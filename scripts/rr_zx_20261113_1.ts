@@ -167,7 +167,8 @@ function sectionI(): void {
   ok(ipc.includes("ipcMain.handle('positions:projectBoard'") && ipc.includes('listProjectPositionBoard(db, projectId)'),
     'I14 IPC 接线：projectBoard 走同一读模型');
   const page = codeOf(`${A}/renderer/src/pages/ProjectDetailPage.tsx`);
-  ok(page.includes('<ProjectPositionsCard projectId={id!} />'), 'I15 项目详情真挂载岗位卡（不是只建文件）');
+  ok(page.includes('<ProjectPositionsCard projectId={id!}') && page.includes('key={posBindTick}'),
+    'I15 项目详情真挂载岗位卡（不是只建文件；一键绑定后以 key 重挂刷新）');
   const card = codeOf(`${A}/renderer/src/components/ProjectPositionsCard.tsx`);
   ok(card.includes('positionsApi.projectBoard(projectId)') && card.includes('positionsApi.projectToggle('),
     'I16 卡只调 main 读/写口，不自造计数');

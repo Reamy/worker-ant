@@ -16,6 +16,10 @@ import { goalEvidenceOf, type AcceptanceCheckLike } from './acceptance-check.js'
 import { REMOTE_ASSIGN_NODE_KEY } from './remote-assign-key.js';
 // zx_20261113_1 B2: 「哪些记忆还活着」只引一处真源——岗位教训读复盘时不得手抄 `!= 'archived'`。
 import { MEM_LIVE_SQL } from './memory-lifecycle.js';
+// zx_20261127_10 DSP-1：`position.auto_apply_top` 的读口（**缺省关**）。
+import { readBoolSettingDefaultOff } from './settings-bool.js';
+// zx_20261127_10 ST-2：三档句读的唯一实现（写侧）。
+import { appendActionHint } from './lesson-text.js';
 
 /** 表 DDL 单一真源：`database.ts` 与 rr 夹具同引这一份。 */
 export const POSITIONS_DDL = `
@@ -150,6 +154,31 @@ export const POSITION_BLOCK_ITEMS = 3;
  * 判据读的是注入账（真发生过的注入），不是"被选进候选"的次数。
  */
 export const POSITION_PROMOTE_SUGGEST_MIN = 3;
+
+/**
+ * zx_20261124_2「岗·续」：**跨项目复用**即视为可迁移的直接证据——
+ * 同一条经验在 ≥N 个不同项目的任务里被真注入过，就够格建议晋升（与 `injectedCount` 二选一）。
+ * 仍是**建议**：晋升须人点；样本不足（当前真库为 0）即不触发，不编数。
+ */
+export const POSITION_CROSS_PROJECT_PROMOTE_MIN = 2;
+
+/**
+ * zx_20261124_2「岗·单」：建单岗位建议的**确定性**门槛——任务文本词元覆盖率与命中词元数下限。
+ * 两个都满足才给候选（防"写一篇文档"这类泛词误命中）；零 LLM、零 token。
+ */
+export const POSITION_SUGGEST_MIN_SCORE = 0.12;
+export const POSITION_SUGGEST_MIN_HITS = 2;
+export const POSITION_SUGGEST_LIMIT = 3;
+
+/**
+ * zx_20261125_1 批1「岗·配」：**拆解子任务自动配岗**的门槛。
+ *
+ * 建单建议（上面 0.12）是"给人看的候选"，可以宽；拆解自动配岗会**直接写 `position_id`**，
+ * 必须更严：分数、命中词数、以及**领先第二名的边际**三者同时满足才配，否则回退父/默认/无。
+ */
+export const POSITION_AUTO_MATCH_MIN_SCORE = 0.25;
+export const POSITION_AUTO_MATCH_MIN_HITS = 2;
+export const POSITION_AUTO_MATCH_MARGIN = 0.08;
 
 /** 相关性排序时的扫描上界（经验再多也不全量读进内存；按最近 50 条取候选再排）。 */
 export const POSITION_LESSON_SCAN_MAX = 50;
@@ -299,6 +328,16 @@ export interface PositionLesson {
   freshness?: LessonFreshness;
   /** 最近一次 `outcome=completed` 的注入时刻（真源=注入账）。 */
   lastUsedAt?: string;
+  /**
+   * zx_20261124_2「岗·积」：**只读建议**——长期（`LESSON_STALE_DAYS`）没有证据且从未跨项目用上，
+   * 建议复核或退休。不自动改库；退役仍走 `positions:lessonLifecycle`（人点才动）。
+   */
+  retireSuggested?: boolean;
+  /**
+   * zx_20261124_2「岗·积」：已采纳可迁移但 `verified_at` 为空（导入/未经本机任务复验），
+   * 只读提示「待复验」。
+   */
+  needsVerify?: boolean;
 }
 
 export interface PositionProjectBinding {
@@ -349,7 +388,7 @@ interface BuiltinSeed {
   skills: string[];
 }
 
-/** 13 个内置岗位：每岗给可执行的四段初稿（知识留空，由任务沉淀与人工维护）。 */
+/** V1 的 13 个内置岗位：每岗给可执行的四段初稿（知识留空，由任务沉淀与人工维护）。 */
 const BUILTIN_POSITIONS: BuiltinSeed[] = [
   {
     id: 'pos_pm', name: '项目经理', category: 'management',
@@ -431,13 +470,133 @@ const BUILTIN_POSITIONS: BuiltinSeed[] = [
   },
 ];
 
-export const BUILTIN_POSITION_NAMES = BUILTIN_POSITIONS.map((p) => p.name);
+/**
+ * zx_20261125_1 B2「岗·谱」：内置岗位扩到覆盖软件生命周期（V2 只补 14 个新增 ID）。
+ *   只写工程可执行口径（规范/技能都能约束执行），不写招聘/绩效。
+ *   迁移纪律：V2 只遍历自己，绝不遍历 V1——用户删掉的旧内置岗不因本轮迁移复活。
+ */
+const BUILTIN_POSITIONS_V2: BuiltinSeed[] = [
+  {
+    id: 'pos_product', name: '产品经理', category: 'product',
+    description: '把问题、目标与优先级说清楚，决定做什么、先做什么、不做什么。',
+    rules: ['先写清要解决的问题与成功判据，再谈方案', '排序按价值/成本/风险给理由，不按声音大小', '不做需求范围外的顺手改动'],
+    skills: ['需求优先级', '范围管理', '验收标准'],
+  },
+  {
+    id: 'pos_ba', name: '需求分析师', category: 'analysis',
+    description: '把模糊诉求澄清成可实现、可验收的需求与边界。',
+    rules: ['每条需求都要有验收标准与反例', '歧义先列出并让人确认，不自行假设', '区分必须、应该、可以'],
+    skills: ['需求澄清', '用例建模', '验收标准'],
+  },
+  {
+    id: 'pos_fullstack', name: '全栈工程师', category: 'tech',
+    description: '端到端打通界面、接口与数据，保证一条链路可跑通。',
+    rules: ['先打通最小闭环，再补边界与异常', '前后端契约只认一处定义', '每层都留可复现的验证方式'],
+    skills: ['前后端联调', '接口契约', '端到端验证'],
+  },
+  {
+    id: 'pos_mobile', name: '移动端工程师', category: 'tech',
+    description: '实现 iOS/Android/小程序端的可用体验，处理生命周期与弱网。',
+    rules: ['适配小屏与系统深色/权限变化', '弱网、断网、后台回收都要有可恢复路径', '发版前在多档机型/版本上验证'],
+    skills: ['移动端 UI', '生命周期', '弱网与离线'],
+  },
+  {
+    id: 'pos_perf', name: '性能工程师', category: 'tech',
+    description: '用可复现的标本定位瓶颈，量化延迟、吞吐与容量边界。',
+    rules: ['先量基线再改，改动前后同条件对比', '结论给分位数（p50/p90/p99）不只均值', '容量结论写明压测条件与边界'],
+    skills: ['压测', '性能剖析', '容量评估'],
+  },
+  {
+    id: 'pos_testdev', name: '自动化测试工程师', category: 'quality',
+    description: '把关键路径固化成可重复执行的自动化测试与 CI 门。',
+    rules: ['每个自动化用例先能稳定复现失败', '测试不依赖执行顺序与真实墙钟', '失败要能定位到具体输入与断言'],
+    skills: ['测试框架', 'CI 流水线', '夹具设计'],
+  },
+  {
+    id: 'pos_security', name: '安全工程师', category: 'security',
+    description: '识别威胁面与依赖风险，守住密钥、权限与输入边界。',
+    rules: ['密钥不进仓库、不进日志、不进产物', '输入在边界校验，权限按最小必要', '依赖漏洞先评估可利用性再定处置'],
+    skills: ['威胁建模', '依赖审计', '密钥与权限'],
+  },
+  {
+    id: 'pos_data', name: '数据工程师', category: 'data',
+    description: '把数据从采集、清洗到数仓可用，保证口径一致与可追溯。',
+    rules: ['每个指标写清口径与数据来源', 'ETL 可重跑且幂等，失败可补数', 'schema 变更须留迁移与回滚'],
+    skills: ['ETL', '数仓建模', '数据质量'],
+  },
+  {
+    id: 'pos_dba', name: '数据库管理员', category: 'data',
+    description: '维护模式、索引、备份与恢复，保证数据可靠、查询可控。',
+    rules: ['变更前有备份与回滚脚本', '索引按真实查询计划加，不凭感觉', '慢查询与锁等待要有观测'],
+    skills: ['模式设计', '索引优化', '备份恢复'],
+  },
+  {
+    id: 'pos_ai', name: 'AI/算法工程师', category: 'data',
+    description: '把模型能力落到任务上，用可复现的评估证明效果与代价。',
+    rules: ['先有评估集与基线，再谈优化', '训练/评测数据不得泄漏到对方', '报告效果时同时给成本与失败样本'],
+    skills: ['模型评估', '数据处理', '实验追踪'],
+  },
+  {
+    id: 'pos_techwriter', name: '技术文档工程师', category: 'docs',
+    description: '把 API、配置与操作路径写成可照做的文档。',
+    rules: ['每个示例都能直接跑通', '写清前提、成功结果与常见失败', '术语与代码里的命名一致'],
+    skills: ['API 文档', '操作指南', '示例校验'],
+  },
+  {
+    id: 'pos_release', name: '发布/版本经理', category: 'delivery',
+    description: '管理版本、灰度与回滚，让每次发布可预期、可撤销。',
+    rules: ['发布前写清变更、影响面与回滚方案', '灰度按可观测指标放量，不一次性全量', '回滚触发条件与责任人提前约定'],
+    skills: ['版本管理', '灰度发布', '回滚演练'],
+  },
+  {
+    id: 'pos_i18n', name: '国际化与可访问性工程师', category: 'quality',
+    description: '让界面在多语言与辅助技术下都可用。',
+    rules: ['文案不拼接、不写死语序', '日期/数字/货币按 locale 格式化', '键盘可达、对比度与语义标签达标'],
+    skills: ['i18n', 'a11y', '多语言验证'],
+  },
+  {
+    id: 'pos_support', name: '客户成功/支持', category: 'support',
+    description: '把用户问题分流、复现并跟进到闭环，把共性反馈回传产品。',
+    rules: ['先复现再解释，不能复现如实说', '每个问题有归属人与下次跟进时间', '共性问题回传产品并留证据'],
+    skills: ['问题分流', '复现与跟进', '反馈归并'],
+  },
+];
 
 /**
- * 播种内置岗位（幂等）。用 `wa_settings.positions_seed_version` 标记首次播种：
+ * 岗位类别中文名：**唯一真源**（renderer 直引，不在页面手抄第二份）。
+ * 分类字段本身仍是自由文本；未知值由展示层原样显示，不强行归类。
+ */
+export const POSITION_CATEGORY_LABEL: Record<string, string> = {
+  management: '管理',
+  tech: '技术',
+  analysis: '分析',
+  design: '设计',
+  delivery: '交付',
+  operation: '运维',
+  business: '商务',
+  product: '产品',
+  quality: '质量',
+  security: '安全',
+  data: '数据',
+  docs: '文档',
+  support: '支持',
+  custom: '自定义',
+};
+
+/** 全部内置岗位名（V1 + V2）：读模型与迁移断言共用。 */
+export const BUILTIN_POSITION_NAMES = [...BUILTIN_POSITIONS, ...BUILTIN_POSITIONS_V2].map((p) => p.name);
+
+/** V2 新增的 14 个内置岗位 ID（迁移/测试只认这一组，绝不拿它当 V1 名单用）。 */
+export const BUILTIN_POSITION_IDS_V2 = BUILTIN_POSITIONS_V2.map((p) => p.id);
+
+/**
+ * 播种内置岗位（幂等，V1）。用 `wa_settings.positions_seed_version` 标记首次播种：
  *   · 重复启动不再 INSERT（用户删掉的内置岗不会被复活）；
  *   · 夹具无 `wa_settings` 时退回 `INSERT OR IGNORE`（仍然不重复插）。
  * 同名用户自定义岗位由 `name UNIQUE` + `OR IGNORE` 保护，不会被覆盖。
+ *
+ * ⚠ 版本判据用「≥1」而非「==='1'」：V2 迁移会把版本写为 `'2'`，若这里仍按相等判断，
+ *   下一次启动会误判「没播过」而重播 V1 ⇒ 用户删掉的旧内置岗复活（违背迁移纪律）。
  */
 export function seedBuiltinPositions(db: PositionDb): number {
   const seedVersion = '1';
@@ -445,13 +604,55 @@ export function seedBuiltinPositions(db: PositionDb): number {
     const row = db
       .prepare("SELECT value FROM wa_settings WHERE key = 'positions_seed_version'")
       .get() as { value?: string } | undefined;
-    if (String(row?.value ?? '') === seedVersion) return 0;
+    const current = Number.parseInt(String(row?.value ?? ''), 10);
+    if (Number.isFinite(current) && current >= 1) return 0;
   } catch {
     // 夹具可能没有 wa_settings；继续按 OR IGNORE 播种。
   }
 
   let inserted = 0;
   for (const p of BUILTIN_POSITIONS) {
+    const r = db
+      .prepare(
+        `INSERT OR IGNORE INTO wa_positions
+           (id, name, category, description, skills_json, rules_json, knowledge_json, enabled, builtin, version)
+         VALUES (?, ?, ?, ?, ?, ?, '[]', 1, 1, 1)`,
+      )
+      .run(p.id, p.name, p.category, p.description, JSON.stringify(p.skills), JSON.stringify(p.rules));
+    inserted += r.changes;
+  }
+  try {
+    db.prepare(
+      `INSERT INTO wa_settings (key, value) VALUES ('positions_seed_version', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+    ).run(seedVersion);
+  } catch {
+    // 无 settings 表也不算失败：上方 OR IGNORE 已保证幂等。
+  }
+  return inserted;
+}
+
+/**
+ * zx_20261125_1 B2「岗·谱」：V2 内置岗位迁移——**只插新增 ID，绝不重播 V1**。
+ *
+ * 版本 `positions_seed_version`：<2（含空/无 settings）时遍历 V2 `INSERT OR IGNORE`，写 `'2'`。
+ * 用户此前删掉的 V1 岗位不在遍历名单里，因此不会被复活；V2 岗删掉后同样不再补。
+ * 同名用户自定义岗位由 `name UNIQUE` + `OR IGNORE` 保护，不会被覆盖。
+ */
+export function seedBuiltinPositionsV2(db: PositionDb): number {
+  const seedVersion = '2';
+  try {
+    const row = db
+      .prepare("SELECT value FROM wa_settings WHERE key = 'positions_seed_version'")
+      .get() as { value?: string } | undefined;
+    const current = Number.parseInt(String(row?.value ?? ''), 10);
+    if (Number.isFinite(current) && current >= 2) return 0;
+  } catch {
+    // 夹具可能没有 wa_settings；继续按 OR IGNORE 播种。
+  }
+
+  let inserted = 0;
+  for (const p of BUILTIN_POSITIONS_V2) {
     const r = db
       .prepare(
         `INSERT OR IGNORE INTO wa_positions
@@ -616,6 +817,7 @@ function rowToPosition(raw: Record<string, unknown>): Position {
 function rowToLesson(raw: Record<string, unknown>): PositionLesson {
   const status = isPositionLessonStatus(raw.status) ? raw.status : 'pending';
   const injectedCount = Number(raw.injected_count ?? 0) || 0;
+  const crossProjectCount = Number(raw.cross_project_count ?? 0) || 0;
   const reusable = Number(raw.reusable ?? 0) === 1;
   const promotedTo = String(raw.promoted_to ?? '');
   return {
@@ -641,8 +843,10 @@ function rowToLesson(raw: Record<string, unknown>): PositionLesson {
     taskTitle: String(raw.task_title ?? ''),
     projectName: String(raw.project_name ?? ''),
     injectedCount,
-    promoteSuggested: status === 'accepted' && reusable && !promotedTo && injectedCount >= POSITION_PROMOTE_SUGGEST_MIN,
-    crossProjectCount: Number(raw.cross_project_count ?? 0) || 0,
+    // zx_20261124_2：两条达标路径——本岗位注入次数够，或已跨 ≥N 个项目用上（可迁移证据）。
+    promoteSuggested: status === 'accepted' && reusable && !promotedTo
+      && (injectedCount >= POSITION_PROMOTE_SUGGEST_MIN || crossProjectCount >= POSITION_CROSS_PROJECT_PROMOTE_MIN),
+    crossProjectCount,
   };
 }
 
@@ -751,7 +955,7 @@ function listPositionProjects(db: PositionDb, positionId: string): PositionProje
   }));
 }
 
-export function listPositionLessons(db: PositionDb, positionId: string): PositionLesson[] {
+export function listPositionLessons(db: PositionDb, positionId: string, opts: { now?: string } = {}): PositionLesson[] {
   const rows = db
     .prepare(
       `SELECT l.*, COALESCE(t.title, '') AS task_title, COALESCE(p.name, '') AS project_name
@@ -765,11 +969,95 @@ export function listPositionLessons(db: PositionDb, positionId: string): Positio
   // zx_20261115_1 M2/M3：注入次数与跨项目数都从注入账派生后并入（不写冗余列）。
   const counts = lessonInjectionCounts(db, positionId);
   const cross = lessonCrossProjectCounts(db, positionId);
-  return rows.map((r) => rowToLesson({
-    ...r,
-    injected_count: counts.get(String(r.id ?? '')) ?? 0,
-    cross_project_count: cross.get(String(r.id ?? '')) ?? 0,
-  }));
+  // zx_20261124_2「岗·积」：时效与逐条建议也在此派生（只读；`now` 可注入）。
+  const usage = lessonCompletedUseMap(db, positionId);
+  const nowIso = opts.now ?? new Date().toISOString();
+  return rows.map((r) => {
+    const l = rowToLesson({
+      ...r,
+      injected_count: counts.get(String(r.id ?? '')) ?? 0,
+      cross_project_count: cross.get(String(r.id ?? '')) ?? 0,
+    });
+    const freshness = lessonFreshness(l, usage.get(l.id), nowIso);
+    const active = l.status === 'accepted' && l.reusable && !l.promotedTo && !l.retiredAt && !l.supersededBy;
+    return {
+      ...l,
+      freshness,
+      needsVerify: l.status === 'accepted' && l.reusable && !l.verifiedAt,
+      retireSuggested: active && freshness === 'stale' && l.crossProjectCount === 0,
+    };
+  });
+}
+
+/**
+ * zx_20261126_2 B1「升」：**沉淀队列**——已采纳、可迁移、未退休/未替代/未晋升的经验，
+ *   按"真被任务用上"的次数降序（同次数看跨项目数，再看新旧）。
+ *
+ * 口径与 `promotePositionLesson` 的拒因**同源**：这里能列出来的，就是那边不会被
+ *   `NOT_ACCEPTED / NOT_REUSABLE / RETIRED / SUPERSEDED / ALREADY_PROMOTED` 拒掉的；
+ *   段满/超长/重复句仍由晋升口逐条如实拒（本函数不预先假装能成）。
+ *
+ * 只读、零 LLM；`limit` 有界（默认 100）——队列是工作面，不是全量导出。
+ */
+export const PROMOTION_QUEUE_LIMIT = 100;
+
+export function listPromotionQueue(
+  db: PositionDb,
+  positionId: string,
+  limit = PROMOTION_QUEUE_LIMIT,
+): PositionLesson[] {
+  const cap = Math.max(1, Math.floor(Number(limit) || 0));
+  return listPositionLessons(db, positionId)
+    .filter((l) => l.status === 'accepted' && l.reusable && !l.promotedTo && !l.retiredAt && !l.supersededBy)
+    .sort((a, b) => {
+      if (b.injectedCount !== a.injectedCount) return b.injectedCount - a.injectedCount;
+      if (b.crossProjectCount !== a.crossProjectCount) return b.crossProjectCount - a.crossProjectCount;
+      return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''));
+    })
+    .slice(0, cap);
+}
+
+/**
+ * zx_20261126_2 B1「升」：**批量晋升**——逐条复用 `promotePositionLesson`（四种拒因、去重、≤200 字、段满
+ *   全部继承），每条独立事务；部分成功**不回滚**，逐条如实回 `{ok, code, message}`。
+ *
+ * ⚠ `ids` 上限 50（与 IPC 同一把尺）：队列是工作面，不是批量导入。
+ * ⚠ 不在这里做"预检通过才动手"——预检与真晋升两套判据会漂；宁可逐条真试、逐条如实。
+ */
+export const PROMOTE_LESSONS_BATCH_MAX = 50;
+
+export interface PromoteLessonsBatchResult {
+  /** 成功项带 `positionId`（审计按真实归属逐条落，不拿"最后一条"顶替）。 */
+  results: Array<{ id: string; ok: boolean; code?: string; message?: string; positionId?: string }>;
+  promoted: number;
+  skipped: number;
+  /** 最后一次成功晋升后的岗位行（无成功 ⇒ `null`）。 */
+  position: Position | null;
+}
+
+export function promotePositionLessons(
+  db: PositionDb,
+  ids: readonly string[],
+  target: PositionLessonPromoteTarget,
+): PromoteLessonsBatchResult {
+  const batch = [...new Set((ids ?? []).map((s) => String(s ?? '').trim()).filter(Boolean))].slice(
+    0,
+    PROMOTE_LESSONS_BATCH_MAX,
+  );
+  const results: PromoteLessonsBatchResult['results'] = [];
+  let promoted = 0;
+  let position: Position | null = null;
+  for (const id of batch) {
+    const r = promotePositionLesson(db, id, target);
+    if (r.ok) {
+      promoted++;
+      position = r.position;
+      results.push({ id, ok: true, positionId: r.position.id });
+    } else {
+      results.push({ id, ok: false, code: r.code, message: r.message });
+    }
+  }
+  return { results, promoted, skipped: batch.length - promoted, position };
 }
 
 export function getPositionDetail(db: PositionDb, id: string): PositionDetail | null {
@@ -930,14 +1218,59 @@ export function defaultPositionForProject(db: PositionReadDb, projectId: string)
  *   none           本单明确无岗位
  *   legacy         旧任务未记录来源（不回溯猜）
  */
-export const TASK_POSITION_SOURCES = ['explicit', 'parent', 'project_default', 'routine', 'remote', 'none', 'legacy'] as const;
+export const TASK_POSITION_SOURCES = ['explicit', 'parent', 'project_default', 'routine', 'remote', 'auto_matched', 'none', 'legacy'] as const;
 export type TaskPositionSource = (typeof TASK_POSITION_SOURCES)[number];
+/**
+ * zx_20261127_10 DSP-6「建议采纳闭环」：`position_match.source` 的**人话名**。
+ *
+ * 与 `TASK_POSITION_SOURCE_LABEL`（任务的岗位**来源**）是两件事：那个答"岗位从哪来"，
+ * 这个答"这次匹配是谁定的"——引擎自动 vs 人工采纳，账上必须分得开。
+ */
+// DSP-6：词表搬到**零依赖模块**（渲染层要引它，而本模块链上有 logger）。
+export { POSITION_MATCH_SOURCE_LABEL, positionMatchSourceLabel } from './position-match-labels.js';
+
+/**
+ * DSP-6：把一条**建议**落成任务岗位（人工采纳）。
+ * 写 `position_id` + `position_source='auto_matched'` + `position_match.source='manual_adopt'`；
+ * **不动历史任务**（只动指定任务），也不碰已有岗位之外的东西。
+ */
+export function adoptPositionSuggestion(
+  db: Database.Database,
+  opts: { taskId: string; positionId: string },
+): { ok: true } | { ok: false; reason: string } {
+  const taskId = String(opts.taskId ?? '').trim();
+  const positionId = String(opts.positionId ?? '').trim();
+  if (!taskId || !positionId) return { ok: false, reason: 'bad_input' };
+  try {
+    const t = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null } | undefined;
+    if (!t) return { ok: false, reason: 'task_not_found' };
+    let ctx: Record<string, unknown> = {};
+    try { ctx = JSON.parse(String(t.context_json ?? '{}')) as Record<string, unknown>; } catch { ctx = {}; }
+    // 只改这两格，兄弟键原样保留（本仓"整份覆写会抹掉兄弟键"的老教训）。
+    ctx.position_source = 'auto_matched';
+    const pm: Record<string, unknown> = { ...((ctx.position_match as Record<string, unknown>) ?? {}), source: 'manual_adopt' };
+    // zx_20261128_2 GUI 目视修：采纳后岗位**真的**换了 ⇒ DSP-7 的「实际差异」也要翻真，
+    //   否则界面仍写「与父任务不同（待采纳）」，与事实相反。
+    if (pm.parent_diff === true) pm.parent_diff_applied = true;
+    if ('parent_suggested_position_id' in pm) delete pm.parent_suggested_position_id;
+    // 已采纳 ⇒ 「为什么没采纳」不再成立，清掉，避免详情页继续写「未采纳原因」。
+    if ('reason' in pm) delete pm.reason;
+    ctx.position_match = pm;
+    db.prepare("UPDATE wa_tasks SET position_id = ?, context_json = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(positionId, JSON.stringify(ctx), taskId);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: String((err as Error)?.message ?? err) };
+  }
+}
+
 export const TASK_POSITION_SOURCE_LABEL: Record<TaskPositionSource, string> = {
   explicit: '显式指派',
   parent: '继承自父任务',
   project_default: '项目默认',
   routine: '岗位例行',
   remote: '跨机派单',
+  auto_matched: '自动匹配',
   none: '未指派',
   legacy: '未记录（旧任务）',
 };
@@ -970,6 +1303,96 @@ export interface DeriveTaskPositionOpts {
  *   ② 父岗位停用/项目未绑定 ⇒ **不继承**（落 none），不“带病继承”；
  *   ③ 纯读（只查 `wa_tasks` / 岗位表）——不写库、不读设置、不依赖时钟。
  */
+/**
+ * zx_20261127_10 DSP-1「统一配岗派生」：**所有建单路唯一的配岗派生口**。
+ *
+ * 病根（盘点稿 DSP-1）：同一个"给任务配岗位"的判断散在 8 处建单路里（GUI 建单 / 计划模式 /
+ * create_task / spawn_subagent / 自动拆解 / 修复立项 / 远端回执 / 启动恢复），各写各的"先看谁、再看谁"，
+ * 迟早分家。本函数把它们收成一处；**本期行为与 `deriveTaskPosition` 逐字等价**——
+ * 不做任何新决策，只做"收敛"，让下一批的 `position.auto_apply_top`（缺省关：只产建议、不写岗位）
+ * 有一个唯一落点可改。
+ *
+ * ⚠ 纪律：新代码**只准**调本函数；`deriveTaskPosition` 退居内部实现（`grep -rn "deriveTaskPosition("`
+ *   应只剩定义处一行）。
+ */
+/** `position.auto_apply_top` 是否打开（**缺省关**；读不到 ⇒ 关）。 */
+export function isAutoApplyTopEnabled(db: PositionReadDb): boolean {
+  try { return readBoolSettingDefaultOff(db as never, 'position.auto_apply_top'); } catch { return false; }
+}
+
+export interface DispatchDraft extends DeriveTaskPositionOpts {
+  /** 任务文本（标题+描述）。**给了才**做"建议 / 形态兜底"；不给 ⇒ 行为与 `deriveTaskPosition` 逐字一致。 */
+  text?: string;
+}
+
+export interface DispatchSuggestion {
+  positionId: string;
+  name: string;
+  score: number;
+  matched: string[];
+  from: 'keyword' | 'form';
+  /** zx_20261128_2 B2：实测可靠性随建议落账（DSP-2 判据②；无样本时 value=0 且带计数）。 */
+  reliability?: { value: number; passed: number; completed: number };
+}
+
+// 注意：`DispatchPosition` 这个名字已被本项目**另一件事**占用（节点上的岗位卡投影），故此处用 Resolved*。
+export interface ResolvedDispatchPosition extends DerivedTaskPosition {
+  /** 建议面：**只写不应用**（开关关时这是唯一产物） */
+  suggested?: DispatchSuggestion;
+  /** 建议是否被采纳（仅当 `position.auto_apply_top` 打开且高置信） */
+  applied?: boolean;
+  /**
+   * zx_20261127_10 DSP-3「落因由」：**为什么没采纳建议 / 为什么回落**。
+   * 不命中就必然有因由——"没有理由"和"理由为空"在用户眼里是同一件事，这里必须说清。
+   */
+  fallback?: { source: 'suggested_not_applied' | 'fallback_parent' | 'fallback_project_default' | 'none'; reason: 'auto_apply_off' | 'below_margin' | 'no_candidate' };
+}
+
+/**
+ * zx_20261127_10 DSP-1 第三步：**建议与采纳分离**。
+ *
+ * 关（缺省）⇒ 返回 `suggested` 但 `positionId` 仍是继承/默认岗位 —— 界面给建议，不改世界；
+ * 开 ⇒ 与旧行为一致（source=`auto_matched`）。
+ */
+export function resolveDispatchPosition(db: PositionReadDb, opts: DispatchDraft): ResolvedDispatchPosition {
+  const base = deriveTaskPosition(db, opts);
+  const text = String(opts.text ?? '').trim();
+  const sourceOf = (b: DerivedTaskPosition): 'fallback_parent' | 'fallback_project_default' | 'none' =>
+    b.source === 'parent' ? 'fallback_parent' : b.source === 'project_default' ? 'fallback_project_default' : 'none';
+  if (!text) return base;
+  let suggestion: DispatchSuggestion | undefined;
+  let hadCandidates = false;
+  try {
+    const suggestions = suggestPositionsForTask(db as never, { projectId: opts.projectId, title: text, description: '' });
+    hadCandidates = suggestions.length > 0;
+    const auto = chooseAutoMatchPosition(suggestions);
+    if (auto) {
+      suggestion = { positionId: auto.positionId, name: auto.name, score: auto.score, matched: auto.matched.slice(0, 5), from: 'keyword', ...(auto.reliability ? { reliability: auto.reliability } : {}) };
+    } else {
+      const form = chooseFormFallbackPosition(db, opts.projectId, text);
+      if (form) {
+        let rel: { value: number; passed: number; completed: number } | undefined;
+        try { rel = positionReliability(db, form.positionId); } catch { rel = undefined; }
+        suggestion = { positionId: form.positionId, name: form.name, score: 0, matched: [form.category], from: 'form', ...(rel ? { reliability: rel } : {}) };
+      }
+    }
+  } catch { suggestion = undefined; }
+  // DSP-3：没建议 ⇒ 如实给因由（有候选但没过闸 = below_margin；压根没候选 = no_candidate）
+  const noSuggestionReason: 'below_margin' | 'no_candidate' = hadCandidates ? 'below_margin' : 'no_candidate';
+  if (!suggestion) return { ...base, fallback: { source: sourceOf(base), reason: noSuggestionReason } };
+  if (!isAutoApplyTopEnabled(db)) {
+    return { ...base, suggested: suggestion, applied: false, fallback: { source: 'suggested_not_applied', reason: 'auto_apply_off' } };
+  }
+  return {
+    positionId: suggestion.positionId,
+    source: 'auto_matched',
+    positionName: suggestion.name,
+    ...(base.parentTaskId ? { parentTaskId: base.parentTaskId } : {}),
+    suggested: suggestion,
+    applied: true,
+  };
+}
+
 export function deriveTaskPosition(db: PositionReadDb, opts: DeriveTaskPositionOpts): DerivedTaskPosition {
   const projectId = String(opts.projectId ?? '').trim();
   const explicit = String(opts.explicitPositionId ?? '').trim();
@@ -1046,6 +1469,177 @@ export function listProjectEnabledPositions(db: PositionReadDb, projectId: strin
   return rows.map(rowToPosition);
 }
 
+/** zx_20261124_2「岗·单」：建单岗位建议（只读、可解释；不写库、不改任务）。 */
+export interface PositionSuggestion {
+  positionId: string;
+  name: string;
+  /** 0..1：任务文本词元被该岗位文本覆盖的比例。 */
+  score: number;
+  /** 命中的词元（前 5 个，供"为什么是它"上屏）。 */
+  matched: string[];
+  /** 直接可上屏的一句人话（不编分数）。 */
+  reason: string;
+  /**
+   * zx_20261127_10 DSP-2：**实测可靠性**（借 `node-match.ts` 的双尺结构）。
+   * `value = acceptancePassed / taskCompleted`（无样本 ⇒ 0，且如实带上计数）。
+   * 权重压在 0.15（方案要求 0.10–0.20），**三道闸原样保留**——它只改排序，不改准入门槛。
+   */
+  reliability?: { value: number; passed: number; completed: number };
+}
+
+/**
+ * zx_20261124_2「岗·单」（维特根斯坦·意义即用法）：**任务文本 → 岗位候选**的确定性派生。
+ *
+ * 职责边界：
+ *   · 候选集＝**本项目已启用 ∧ 岗位启用**（与 `listProjectEnabledPositions` 同一把尺）；
+ *   · 只做词元覆盖（复用经验相关性同一套 `relevanceTokens`），零 LLM、零 token；
+ *   · 未达阈值 ⇒ 空数组（"没算出来"≠"不相关"，也不硬凑一个岗位）；
+ *   · **只建议**：不写 `wa_tasks.position_id`，采纳仍走建单的显式指派。
+ */
+/** DSP-2 的权重（方案要求 0.10–0.20；取中位，且**不**触碰任何闸门常量）。 */
+export const POSITION_RELIABILITY_WEIGHT = 0.15;
+
+/**
+ * zx_20261127_10 DSP-2：某岗位的**实测可靠性** = 该岗位下已完成任务的验收通过率。
+ * 无已完成样本 ⇒ `{ value: 0, passed: 0, completed: 0 }`（**不编**、不按 0.5 填充）。
+ */
+export function positionReliability(db: PositionReadDb, positionId: string): { value: number; passed: number; completed: number } {
+  const id = String(positionId ?? '').trim();
+  if (!id) return { value: 0, passed: 0, completed: 0 };
+  try {
+    const row = db.prepare(
+      `SELECT COUNT(*) AS completed,
+              COALESCE(SUM(CASE WHEN json_extract(context_json,'$.acceptance_check.verified') = 1 THEN 1 ELSE 0 END), 0) AS passed
+         FROM wa_tasks WHERE position_id = ? AND status = 'completed'`,
+    ).get(id) as { completed?: number; passed?: number } | undefined;
+    const completed = Number(row?.completed ?? 0) || 0;
+    const passed = Number(row?.passed ?? 0) || 0;
+    return { value: completed > 0 ? Math.round((passed / completed) * 1000) / 1000 : 0, passed, completed };
+  } catch { return { value: 0, passed: 0, completed: 0 }; }
+}
+
+export function suggestPositionsForTask(
+  db: PositionReadDb,
+  input: { projectId: string; title?: string; description?: string; limit?: number },
+): PositionSuggestion[] {
+  const projectId = String(input.projectId ?? '').trim();
+  if (!projectId) return [];
+  const text = `${String(input.title ?? '').trim()} ${String(input.description ?? '').trim()}`.trim();
+  if (!text) return [];
+  const taskTokens = relevanceTokens(text);
+  if (taskTokens.size === 0) return [];
+  const limit = Math.max(1, Number(input.limit) || POSITION_SUGGEST_LIMIT);
+  const candidates: PositionSuggestion[] = [];
+  for (const p of listProjectEnabledPositions(db, projectId)) {
+    const hay = relevanceTokens([
+      p.name, p.description, ...p.rules, ...p.skills, ...p.knowledge,
+    ].join(' '));
+    let hits = 0;
+    const matched: string[] = [];
+    for (const t of taskTokens) {
+      if (!hay.has(t)) continue;
+      hits++;
+      if (matched.length < 5) matched.push(t);
+    }
+    const base = hits / taskTokens.size;
+    // 准入闸用**基础分**判（三道闸不因可靠性高就放过低分岗位）；可靠性只参与排序。
+    if (hits < POSITION_SUGGEST_MIN_HITS || base < POSITION_SUGGEST_MIN_SCORE) continue;
+    const rel = positionReliability(db, p.id);
+    // ⚠ 不夹到 1：满覆盖（base=1）时若夹断，两岗会打平、胜出靠名字排序（偶然）——可靠性就白算了。
+    const score = Math.round((base + rel.value * POSITION_RELIABILITY_WEIGHT) * 1000) / 1000;
+    candidates.push({
+      positionId: p.id,
+      name: p.name,
+      score,
+      matched,
+      reliability: rel,
+      reason: `岗位「${p.name}」命中：${matched.join('、')}${rel.completed > 0 ? `（实测通过率 ${rel.passed}/${rel.completed}）` : ''}`,
+    });
+  }
+  candidates.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'zh'));
+  return candidates.slice(0, limit);
+}
+
+/**
+ * zx_20261125_1 批1「岗·配」：从建单建议里挑**够格自动配岗**的那一个。
+ *
+ * 规则（三条同时满足；缺一即 `null`，不猜）：
+ *   · `top.score >= POSITION_AUTO_MATCH_MIN_SCORE`；
+ *   · `top.matched.length >= POSITION_AUTO_MATCH_MIN_HITS`；
+ *   · `top.score - second.score >= POSITION_AUTO_MATCH_MARGIN`（无第二名按 0 计）。
+ *
+ * 只读纯函数：不写库、不改任务；调用方（拆解落行）负责把 `position_id`/`position_source`/
+ * `position_match` 落账。候选集已由 `suggestPositionsForTask` 限定为**项目已启用 ∧ 岗位启用**。
+ */
+/**
+ * zx_20261127_4 B5-a「位」：**形态兜底岗位**——关键词打分没命中时，按子任务形态归到同类目的唯一岗位。
+ *
+ * 病根（真标本 `5816c0c7`）：四个子任务 `position_source` **4/4 全是父岗位「设计师」**，
+ * 而其中两个是源码盘点（研究型）、一个是撰写总方案（文档型），项目里明明绑了架构师/分析师/技术文档。
+ * 根因是 `chooseAutoMatchPosition` 的三道闸（最低分/最少命中/领先幅度）对中文短标题过严，
+ * 低置信一律回父岗位——「回旧行为」对"父岗位恰好合适"是保守，对"四个孩子同一岗"就是失真。
+ *
+ * 本函数只兜**两种形态**、且只在同类目**恰好一个**启用岗位时命中（多个 ⇒ 不猜，仍回父岗位）。
+ * 不新增持久化枚举值：`position_source` 仍写 `auto_matched`，来路记在 `position_match.source='form_fallback'`。
+ */
+export const FORM_POSITION_RULES: ReadonlyArray<{ re: RegExp; category: string }> = [
+  { re: /盘点|调研|梳理|分析|对比|评估|现状|排查|定位缺陷/, category: 'analysis' },
+  { re: /撰写|起草|编写|文档|说明书|手册|总方案/, category: 'docs' },
+  // zx_20261127_10 DSP-4：从两条硬正则扩成「形态 → 类目」表（≥4 条），覆盖设计/研发/验证三类常见形态。
+  { re: /界面|视觉|排版|交互|配色|组件库|设计稿/, category: 'design' },
+  { re: /实现|重构|修复|编码|接口开发|功能开发/, category: 'tech' },
+  { re: /测试|用例|回归|复现|验证缺陷/, category: 'quality' },
+];
+
+/** DSP-4：自定义/别写的类目名归一到规范类目（`analyze` → `analysis`，`文档` → `docs`）。 */
+export const FORM_CATEGORY_ALIAS: Record<string, string> = {
+  analyze: 'analysis', analyse: 'analysis', 分析: 'analysis',
+  文档: 'docs', doc: 'docs', documents: 'docs',
+  设计: 'design', tech: 'tech', 研发: 'tech',
+  测试: 'quality', qa: 'quality',
+};
+
+export function canonicalCategory(raw: string): string {
+  const k = String(raw ?? '').trim().toLowerCase();
+  return FORM_CATEGORY_ALIAS[k] ?? k;
+}
+
+export function chooseFormFallbackPosition(
+  db: PositionReadDb,
+  projectId: string,
+  text: string,
+): { positionId: string; name: string; category: string } | null {
+  const t = String(text ?? '');
+  if (!t) return null;
+  for (const rule of FORM_POSITION_RULES) {
+    if (!rule.re.test(t)) continue;
+    let list: Position[] = [];
+    try { list = listProjectEnabledPositions(db, projectId); } catch { return null; }
+    const same = list.filter((p) => canonicalCategory(p.category) === rule.category);
+    if (same.length === 0) return null;
+    if (same.length === 1) return { positionId: same[0]!.id, name: same[0]!.name, category: rule.category };
+    // DSP-4：同类目多岗 ⇒ 用 DSP-2 的**实测可靠性**决胜；打平/全无样本 ⇒ 仍"不猜"。
+    const scored = same
+      .map((p) => ({ p, rel: positionReliability(db, p.id) }))
+      .sort((a, b) => b.rel.value - a.rel.value || b.rel.completed - a.rel.completed);
+    const [first, second] = scored;
+    if (!first || !second) return null;
+    if (first.rel.value === second.rel.value) return null;
+    return { positionId: first.p.id, name: first.p.name, category: rule.category };
+  }
+  return null;
+}
+
+export function chooseAutoMatchPosition(suggestions: readonly PositionSuggestion[]): PositionSuggestion | null {
+  const top = suggestions[0];
+  if (!top) return null;
+  if (top.score < POSITION_AUTO_MATCH_MIN_SCORE) return null;
+  if (top.matched.length < POSITION_AUTO_MATCH_MIN_HITS) return null;
+  const second = suggestions[1];
+  if (top.score - (second?.score ?? 0) < POSITION_AUTO_MATCH_MARGIN) return null;
+  return top;
+}
+
 /**
  * zx_20261113_1 B1「联」：项目详情「岗位」卡的**只读投影**。
  *
@@ -1068,6 +1662,8 @@ export interface ProjectPositionBoardRow {
   taskCompleted: number;
   taskActive: number;
   pendingLessons: number;
+  /** zx_20261124_2「一眼·见」：本项目任务**真注入过**的不同经验条数（真源=注入账）。 */
+  usedLessons: number;
 }
 
 /**
@@ -1094,6 +1690,8 @@ export interface PositionProfile {
     total: number; pending: number; accepted: number; rejected: number; promoted: number;
     /** zx_20261120_3 M3：退役/被替代/待复验/未验证（只统计已采纳可迁移的注入候选）。 */
     retired: number; superseded: number; stale: number; unverified: number;
+    /** zx_20261124_2「岗·积」：逐条建议汇总（只读派生，不自动改）。 */
+    promoteSuggested: number; retireSuggested: number; needsVerify: number;
   };
   /** zx_20261120_3 M4/M6：可调用技能账（草案/已批准/已拒绝/使用次数）。 */
   skills: { draft: number; approved: number; rejected: number; uses: number; lastUsedAt: string };
@@ -1186,21 +1784,35 @@ export function positionProfile(db: PositionDb, positionId: string, opts: { now?
   }
 
   // zx_20261120_3 M3：时效计数只对「可进注入池」的经验（已采纳/可迁移/未退役/未替代）统计。
+  // zx_20261124_2「岗·积」：同一遍顺带汇总逐条建议（只读，不改库）。
   let stale = 0;
   let unverified = 0;
+  let promoteSuggested = 0;
+  let retireSuggested = 0;
+  let needsVerify = 0;
   try {
     const nowIso = opts.now ?? new Date().toISOString();
     const usage = lessonCompletedUseMap(db, pid);
+    const injCounts = lessonInjectionCounts(db, pid);
+    const crossCounts = lessonCrossProjectCounts(db, pid);
     const rows = db.prepare(
       `SELECT * FROM wa_position_lessons
         WHERE position_id = ? AND status = 'accepted' AND reusable = 1
           AND retired_at IS NULL AND (superseded_by IS NULL OR superseded_by = '')`,
     ).all(pid) as Array<Record<string, unknown>>;
     for (const r of rows) {
-      const l = rowToLesson(r);
+      const id = String(r.id ?? '');
+      const l = rowToLesson({
+        ...r,
+        injected_count: injCounts.get(id) ?? 0,
+        cross_project_count: crossCounts.get(id) ?? 0,
+      });
       const f = lessonFreshness(l, usage.get(l.id), nowIso);
       if (f === 'stale') stale++;
       else if (f === 'unverified') unverified++;
+      if (l.promoteSuggested) promoteSuggested++;
+      if (!l.verifiedAt) needsVerify++;
+      if (f === 'stale' && l.crossProjectCount === 0) retireSuggested++;
     }
   } catch { /* 读不到按 0，不抛 */ }
 
@@ -1240,6 +1852,9 @@ export function positionProfile(db: PositionDb, positionId: string, opts: { now?
       superseded: Number(lesson?.superseded) || 0,
       stale,
       unverified,
+      promoteSuggested,
+      retireSuggested,
+      needsVerify,
     },
     skills,
     injections,
@@ -1257,7 +1872,8 @@ export function listProjectPositionBoard(db: PositionDb, projectId: string): Pro
               COALESCE(t.total, 0) AS task_total,
               COALESCE(t.completed, 0) AS task_completed,
               COALESCE(t.active, 0) AS task_active,
-              COALESCE(l.pending, 0) AS pending_lessons
+              COALESCE(l.pending, 0) AS pending_lessons,
+              COALESCE(u.used, 0) AS used_lessons
          FROM wa_positions p
          LEFT JOIN wa_project_positions pp
            ON pp.position_id = p.id AND pp.project_id = ?
@@ -1276,9 +1892,17 @@ export function listProjectPositionBoard(db: PositionDb, projectId: string): Pro
             WHERE project_id = ? AND status = 'pending'
             GROUP BY position_id
          ) l ON l.position_id = p.id
+         LEFT JOIN (
+           SELECT l.position_id, COUNT(DISTINCT substr(ci.ref_id, 8)) AS used
+             FROM wa_context_injections ci
+             JOIN wa_tasks t ON t.id = ci.task_id
+             JOIN wa_position_lessons l ON l.id = substr(ci.ref_id, 8)
+            WHERE ci.source = 'position' AND ci.ref_id LIKE 'lesson:%' AND t.project_id = ?
+            GROUP BY l.position_id
+         ) u ON u.position_id = p.id
         ORDER BY bound DESC, p.enabled DESC, p.name ASC`,
     )
-    .all(pid, pid, pid) as Array<Record<string, unknown>>;
+    .all(pid, pid, pid, pid) as Array<Record<string, unknown>>;
   return rows.map((r) => ({
     id: String(r.id ?? ''),
     name: String(r.name ?? ''),
@@ -1291,6 +1915,7 @@ export function listProjectPositionBoard(db: PositionDb, projectId: string): Pro
     taskCompleted: Number(r.task_completed) || 0,
     taskActive: Number(r.task_active) || 0,
     pendingLessons: Number(r.pending_lessons) || 0,
+    usedLessons: Number(r.used_lessons) || 0,
   }));
 }
 
@@ -2095,6 +2720,20 @@ export interface RetrospectiveLesson {
  * zx_20261113_1 B2：这是岗位与项目的分水岭——项目沉淀"这次发生了什么"，
  * 岗位只取复盘里"下次怎么做"的可迁移部分。
  */
+/**
+ * zx_20261127_4 B5-b「位」：`lesson` 与 `action` 之间那个连接词——**唯一一处派生**。
+ *
+ * 病根（用户在「待审岗位经验」里每次都看到）：`lesson` 本身常以「。」收尾，旧实现又硬编码
+ * `'；下次怎么做：'`，于是呈现为「…教训**。；**下次怎么做：…」。分号既无文法作用，又把句号顶开。
+ *
+ * 口径：`lesson` 已有句末标点（。！？；.!?;）⇒ 直接接「下次怎么做：」；否则补一个「。」
+ * ——**永不补「；」**。长度判据与拼接共用本函数的返回值，禁两处各写一份。
+ */
+export function lessonJoinerFor(lesson: string): string {
+  // zx_20261127_10 ST-2：字符类里不再把「；」当"已有句末标点"——「；」由 `appendActionHint` 换成「。」。
+  return /[。！？.!?]$/.test(String(lesson ?? '').trim()) ? '下次怎么做：' : '。下次怎么做：';
+}
+
 export function readRetrospectiveLesson(db: PositionDb, taskId: string): RetrospectiveLesson | null {
   const id = String(taskId ?? '').trim();
   if (!id) return null;
@@ -2116,9 +2755,12 @@ export function readRetrospectiveLesson(db: PositionDb, taskId: string): Retrosp
     const lesson = retro.lesson.trim();
     if (!lesson) return null;
     const action = typeof retro.action === 'string' ? retro.action.trim() : '';
-    const canAppend = action !== '' && lesson.length + action.length + '；下次怎么做：'.length <= POSITION_LESSON_MAX;
+    // zx_20261127_10 ST-2：三档句读收进 `appendActionHint`（lesson 以「；」收尾时把分号换成「。」）。
+    //   长度判据直接量最终串——不再单独算 joiner 长度（那是第二把尺）。
+    const joined = appendActionHint(lesson, action);
+    const canAppend = action !== '' && joined.length <= POSITION_LESSON_MAX;
     return {
-      content: (canAppend ? `${lesson}；下次怎么做：${action}` : lesson).slice(0, POSITION_LESSON_MAX),
+      content: (canAppend ? joined : lesson).slice(0, POSITION_LESSON_MAX),
       // `reusable` 以复盘判定为准；旧复盘缺该键时，有可行动建议即视为可迁移（与 memory-manager 的 A4 同尺）。
       reusable: retro.reusable === true || (retro.reusable === undefined && action !== ''),
     };

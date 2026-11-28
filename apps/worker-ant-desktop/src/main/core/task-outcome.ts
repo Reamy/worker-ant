@@ -238,6 +238,27 @@ export function buildCompletionAccount(a: {
 }
 
 /**
+ * zx_20261125_4 批五「账」：完成账的**自相矛盾**检查（纯函数，供收口告警与 rr 直引）。
+ *
+ * 真标本（怡寿里 `403652aa`）：`completion_quality` 同时写着
+ *   `goal_evidence:'acceptance_passed_with_waivers'` 与 `goal_achieved:false`。
+ * 按 `goalAchievedOf` 的规则，该凭据本应返回 true（除非 `premature` / 偏离触顶）。
+ * 本轮**不改判据**，只把“两块账为什么对不上”在收口时说出来；复现后再按同一真源收敛。
+ *
+ * 返回 null = 无矛盾（或没有可判的账）；返回字符串 = 可读告警正文（不含字形 `[WARN]` 前缀）。
+ */
+export function completionQualityInconsistency(account: unknown): string | null {
+  if (!account || typeof account !== 'object') return null;
+  const a = account as { goal_achieved?: unknown; goal_evidence?: unknown; premature?: unknown };
+  const evidence = String(a.goal_evidence ?? '');
+  const passedEvidence = evidence === 'acceptance_passed' || evidence === 'acceptance_passed_with_waivers';
+  if (passedEvidence && a.goal_achieved === false && a.premature !== true) {
+    return `完成账不一致：goal_evidence=${evidence} 但 goal_achieved=false（且未标 premature）——凭据与结论互相否认`;
+  }
+  return null;
+}
+
+/**
  * 本 run 新增交付物计数（zx_20261104_1 M1/M2）。
  *
  * `sinceMs` 由 `executeTask` 认领后记下的**本 run 起始时刻**给出——历史交付物不能替"这一轮什么都没做"背书。

@@ -571,8 +571,9 @@ function sectionAF(): void {
 
   // 接线：两处事实构建都读本机派向与项目能力模式。
   const cd = codeOf(`${A}/src/main/core/collab-dispatch.ts`);
-  eq((cd.match(/effectiveNodeParticipateOut\(/g) ?? []).length, 2, 'AF7 两处派发事实都读「能否派出去」');
-  eq((cd.match(/effectiveCapabilityMode\(/g) ?? []).length, 3, 'AF8 能力模式唯一判据一处定义 + 两处调用');
+  // zx_20261126_2 A2：任务详情理由也读同一把尺（建单/既有事实/详情三处），故计数 +1。
+  eq((cd.match(/effectiveNodeParticipateOut\(/g) ?? []).length, 3, 'AF7 三处派发事实都读「能否派出去」（建单/既有/详情）');
+  eq((cd.match(/effectiveCapabilityMode\(/g) ?? []).length, 4, 'AF8 能力模式唯一判据一处定义 + 三处调用');
 
   // 「接」的每跳同步：心跳体带 participate、ANS 侧落列并在拉取口复核。
   const hb = codeOf(`${A}/src/main/core/node-heartbeat.ts`);

@@ -123,17 +123,24 @@ export const ADAPTIVE_STRATEGIES: Record<TaskArchetype, AdaptiveStrategy> = {
 export const ARCHETYPE_TOOL_CATEGORIES: Record<TaskArchetype, ToolCategory[]> = {
   // 保守宽松（方案 §4-M2 边界）：编码/配置天然跨面，宁可少省 token，不让最常用形态缺工具。
   //   ⚠ zx_20261014_2：`device` 已升**底线**（六档全含），此行不再表示"此档特有"。
-  code: ['readonly', 'write', 'shell', 'control', 'memory', 'resource', 'media', 'device'],
-  configuration: ['readonly', 'write', 'shell', 'control', 'memory', 'resource', 'media', 'device'],
+  code: ['readonly', 'write', 'shell', 'shellReadonly', 'control', 'memory', 'resource', 'media', 'device'],
+  configuration: ['readonly', 'write', 'shell', 'shellReadonly', 'control', 'memory', 'resource', 'media', 'device'],
   // 分析：留 shell（要跑统计命令）与 resource（种子点名 `search_web`），减 memory（分析中间态不入项目记忆）。
   //   ⚠ 首版此表**漏了 `resource`**，被 rr 的「种子 ⊆ 档内」判据当场抓住——`analysis` 的种子含 `search_web`，
   //     漏掉它就等于**提示词推荐了一个调不到的工具**。判据抓的是我自己的表错，如实记在方案 §4-M2。
-  analysis: ['readonly', 'write', 'shell', 'control', 'resource', 'media', 'device'],
-  // 调研：留 resource（搜索是本职），减 shell 与 memory。
-  research: ['readonly', 'write', 'control', 'resource', 'media', 'device'],
+  analysis: ['readonly', 'write', 'shell', 'shellReadonly', 'control', 'resource', 'media', 'device'],
+  // 调研：留 resource（搜索是本职），减完整 shell 与 memory。
+  // zx_20261125_4 批二「面」：补**只读** shell（bash）——调研/规划类任务的验收常要求
+  //   `git status` / `grep -c` 一类只读核验，而真标本（怡寿里 `aad0b67e`/`403652aa`）判为
+  //   `research` 后自述“本形态不提供 bash/execute_command”，同一验收项被迫追问用户 3 次。
+  //   仍不含 `shell`（execute_command/git_clone/run_privileged）——题面明确要“运行/编译/执行”时，
+  //   `maybeCapabilityUpgrade` 仍按 `includes('shell')` 升 `code`，拿完整 shell。
+  research: ['readonly', 'write', 'shellReadonly', 'control', 'resource', 'media', 'device'],
   // 文档：留 memory（写文档要翻项目记忆）与 resource（zx_20260930 M10 放开：写文档也要查资料、
   //   调技能、联网核对），减 shell（不跑命令）。
-  document: ['readonly', 'write', 'control', 'memory', 'resource', 'media', 'device'],
+  // zx_20261124_3 批5：document 加**只读** shell（bash）——核验类文档任务要能跑 git status/javap；
+  //   仍不含 `shell`（execute_command/git_clone/run_privileged），不能提交/改文件。
+  document: ['readonly', 'write', 'shellReadonly', 'control', 'memory', 'resource', 'media', 'device'],
   // 对话：**全档最窄**——只有读、资源、设备与收口。**唯一不含 `media` 的档**：
   //   对话任务的图/PDF 素材都由 M2 的开局自动内联（`buildAttachmentParts`）带走，无需模型中途自己读盘。
   //   zx_20260930 M10：`resource` 是后加的（原为"只有读与收口"）——IM 里那句"查一下 / 用那个技能 /
@@ -491,12 +498,18 @@ export function classifyArchetypeKeywordDetailed(text: string): { archetype: Tas
   //   是写文档，不能被下面的「实施方案」执行规则误吞（负标本「撰写一份实施方案」）。
   // 但**题面已经有明确编码动作**（如“写代码 + 附证据文档”）时，证据文档是附带物，不把整题判成 document。
   const hasCodeAction = /(写代码|实现|新增|添加|开发|改造|接入|修复|重构|补全|编写).{0,24}(端点|接口|API|控制器|页面|路由|组件|模块|服务|函数|脚本|引擎|代码)/.test(t);
-  if (!hasCodeAction && /(撰写|编写|写|生成|制定|拟定|设计|产出|输出).{0,8}(方案|计划|报告|文档|总结|README)/.test(t)) {
+  // zx_20261126_3「名」：文档意图补「名词在前」形态——「产品推广营运规划方案编写」这类题面的动词在名词之后，
+  //   旧式只看「动词…名词」⇒ 漏判，随后被下方「推进…方案」误吞成 code（真标本 bf08d6f0）。
+  const docIntent = /(?:(?:撰写|编写|写|生成|制定|拟定|设计|产出|输出).{0,8}(?:方案|计划|报告|文档|总结|README)|(?:方案|计划|报告|文档|总结|README).{0,4}(?:撰写|编写|拟写|写作|定稿))/;
+  if (!hasCodeAction && docIntent.test(t)) {
     return { archetype: 'document', reason: '明确文档生成意图' };
   }
   // zx_20261116_3 M2「名」：**实施/落地方案**是执行，不是写文档。
   //   真标本：主任务「按计划分步实施方案…」曾因「方案」二字被判 document，工具面因此没有 shell。
-  if (/(实施|落地|执行|推进).{0,12}(方案|计划|排期)/.test(raw)) {
+  // zx_20261126_3「名」：**去掉「推进」**——「继续推进商业化方案」是推进一份文档，不是写代码；
+  //   真标本 bf08d6f0 的完整题面里有「请继续推进商业化方案」，被本规则吞成 code。
+  //   正标本「按计划分步实施方案」仍由「实施…方案」命中，不受影响。
+  if (/(实施|落地|执行).{0,12}(方案|计划|排期)/.test(raw)) {
     return { archetype: 'code', reason: '实施/落地方案=编码执行' };
   }
   // zx_20260904_3 D3 (2026-09-04): 规划/调研 + 产出文档意图 → research（在 code 规则前判定，

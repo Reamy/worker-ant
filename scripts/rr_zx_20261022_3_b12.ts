@@ -19,7 +19,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import Database from 'better-sqlite3';
 import { checkBuildPins } from './lib/rr-pins.js';
 import { initDatabase } from '../apps/worker-ant-desktop/src/main/database.js';
 import { classifyArchetype, narrowToolFace } from '../apps/worker-ant-desktop/src/main/core/task-archetype.js';
@@ -81,9 +80,11 @@ function groupA(): void {
   const codeFace = narrowToolFace('code', tools);
   const docFace = narrowToolFace('document', tools);
   ok(codeFace.removed.length === 0, 'A-7 code 形态不删任何工具（含 shell 三件）', `removed=${codeFace.removed.join(',')}`);
-  ok(['execute_command', 'bash', 'git_clone'].every((n) => docFace.removed.includes(n)),
-    'A-8 document 形态确实删掉 shell 三件（旧病根：判 document ⇒ 编译/提交/查库全不可用）', `removed=${docFace.removed.join(',')}`);
-  eq(docFace.kept.sort(), ['read_file', 'write_file'], 'A-9 document 形态保留读写两件');
+  // zx_20261124_3 批5：document 加**只读** bash（核验类文档要跑 git status/javap），
+  //   但仍删可写/特权的 `execute_command`/`git_clone`——不是放宽，是把“只读 shell”与“通用 shell”分开钉。
+  ok(['execute_command', 'git_clone'].every((n) => docFace.removed.includes(n)) && !docFace.removed.includes('bash'),
+    'A-8 document 形态删可写/特权 shell、保留只读 bash', `removed=${docFace.removed.join(',')}`);
+  eq(docFace.kept.sort(), ['bash', 'read_file', 'write_file'], 'A-9 document 形态保留读写两件 + 只读 bash');
 }
 
 /* ── B：任务自有文件账 + 提交闸 ───────────────────────────────────────────── */

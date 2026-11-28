@@ -6,9 +6,12 @@
  */
 import type { ToolDeps } from './deps.js';
 import path from 'node:path';
-import { readBoolSetting } from '../settings-bool.js';
+import { readBoolSetting, readBoolSettingDefaultOff } from '../settings-bool.js';
 import { jsonSchema } from 'ai';
 import { runShellCommand, truncationNote } from '../shell-exec.js';
+import { resolveCommandTimeoutMs } from '../command-timeout.js';
+// zx_20261125_2 B2「等」：长命令后台作业（start/wait/yield）+ 日志尾部。
+import { startBackgroundCommand, waitBackgroundJob, getBackgroundJob, readBackgroundLogTail, backgroundLogPath } from '../background-jobs.js';
 // zx_20261113_2 M3「通」：网络失败分类与「责任应用」提示（一处真源，零依赖）。
 import { networkNoteFor } from '../network-diagnosis.js';
 
@@ -20,9 +23,11 @@ import { makeShellHooks, leftoverNote } from '../background-jobs.js';
 // zx_20261105_1 M1：每次真正落到 shell 的动作（成功/失败/超时/被守卫拒绝）留一条运行证据。
 //   只写旁路账，**不改**任何工具的参数 schema 与返回字符串。
 import { recordRuntimeEvidence, evidenceIdOf } from '../runtime-evidence.js';
+// zx_20261124_3 批1「闸」：提交/推送前扫 staged diff / 待推送提交，命中明文凭据即拒（fail closed）。
+import { secretGateForCommand } from '../secret-scan.js';
 
 export function shellTools(deps: ToolDeps) {
-  const { db, taskId, projectId, workingDir, pauseForDecision, commandWriteQueue } = deps;
+  const { ctx, db, taskId, projectId, workingDir, pauseForDecision, commandWriteQueue, requestBackgroundYield } = deps;
   // zx_20261105_1 M6：拒绝原因与 `deny_kind` 一并落证据账（传入 payload 时自动取出，字符串照旧）。
   const noteDeny = (tool: string, command: string, reason: unknown): string | null => {
     const o = reason && typeof reason === 'object'
@@ -46,15 +51,17 @@ export function shellTools(deps: ToolDeps) {
   };
   return {
     execute_command: {
-      description: '执行通用shell命令（超时30s，配额20次；**可 `cd`、可多步写操作**）。开启 `engine.shell_multi_segment` 时可用 `;`/`&&`/`||` 分段（**每一段都逐段检查**）；**不支持 `|` 管道与后台 `&`**——要管道请用 `bash` 工具；`2>/dev/null` 与 `2>&1` 可用（写文件仍用 `write_file`）。⚠ 工作目录**已经是本任务的项目目录**，一般**无需 `cd`**。',
+      description: '执行通用shell命令（超时默认30s，可用 `timeoutSeconds` 5–300；配额20次；**可 `cd`、可多步写操作**）。开启 `engine.shell_multi_segment` 时可用 `;`/`&&`/`||` 分段（**每一段都逐段检查**）；**不支持 `|` 管道与后台 `&`**——要管道请用 `bash` 工具；`2>/dev/null` 与 `2>&1` 可用（写文件仍用 `write_file`）。⚠ 工作目录**已经是本任务的项目目录**，一般**无需 `cd`**。`background=true` 时把命令交给后台并立即返回 jobId（用于长测试/长构建；用 `wait_background_job` 看结果，长作业用 `yield_to_background` 让出本轮；需先开 `engine.background_wait_on`）。',
       parameters: jsonSchema({
         type: 'object' as const,
         properties: {
           command: { type: 'string', description: '要执行的命令' },
+          background: { type: 'boolean', description: 'true = 起后台作业并立即返回 jobId（不等待）；缺省 false' },
+          timeoutSeconds: { type: 'number', description: '本次最多跑几秒（5–300，缺省 30）；长测试/构建请用 background=true' },
         },
         required: ['command'],
       }),
-      execute: async (args: { command: string }) => {
+      execute: async (args: { command: string; background?: boolean; timeoutSeconds?: number }) => {
         // 安全防护：破坏性命令 + shell 解释器直接执行拦截（对齐原版 bash 安全模型）
         const DESTROY = ['rm -rf', 'mkfs', 'dd if=', 'chmod 777', ':(){', 'fork bomb'];
         if (DESTROY.some(p => args.command.includes(p))) {
@@ -98,6 +105,13 @@ export function shellTools(deps: ToolDeps) {
             return JSON.stringify(cmdReject);
           }
         }
+        // zx_20261124_3 批1「闸」：`git commit`/`git push` 执行前扫 staged diff / 待推送提交。
+        //   只拦会改变世界的动作；读不到 diff 时 fail closed（宁可不提交，也不把口令带出去）。
+        const secretGate = secretGateForCommand(args.command, workingDir);
+        if (secretGate.blocked) {
+          noteDeny('execute_command', args.command, secretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
+          return JSON.stringify(secretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
+        }
         // zx_20261119_2 M6「序」：全仓构建/清理加**同仓构建锁**——有主即拒（给出路），过期自愈，只删自己那把。
         let buildLock: { repoRoot: string; lockPath: string } | null = null;
         if (readBoolSetting(db, 'engine.repo_build_lock') && isRepoWideBuildCommand(args.command)) {
@@ -119,13 +133,36 @@ export function shellTools(deps: ToolDeps) {
           releaseBuildLock({ repoRoot: buildLock.repoRoot, taskId, lockPath: buildLock.lockPath });
           buildLock = null;
         };
+        // zx_20261125_2 B2「等」：长命令交后台——**复用上面全部安全守卫**，不另开一条无闸通道。
+        //   `background=true` 时立即返回 jobId；后台作业由 `wa_background_jobs` 记账，退出时 settle。
+        //   命令写文件不进入本 run 的 `commandWriteQueue`（后台作业跨 run）——产出仍用 write_file/register。
+        if (args.background === true) {
+          if (!readBoolSettingDefaultOff(db, 'engine.background_wait_on')) {
+            releaseIfHeld();
+            noteDeny('execute_command', args.command, { error: '后台作业未启用：请在 设置 → 高级开关 开启 engine.background_wait_on', deny_kind: 'background_disabled' });
+            return JSON.stringify({ error: '后台作业未启用（engine.background_wait_on=false）', deny_kind: 'background_disabled' });
+          }
+          const started = startBackgroundCommand(db, {
+            projectId, taskId, tool: 'execute_command', command: args.command, cwd: workingDir,
+            dataDir: ctx.dataDir, onSettle: releaseIfHeld,
+          });
+          if (!started.ok) {
+            releaseIfHeld();
+            return JSON.stringify({ error: started.error, deny_kind: 'background_start_failed' });
+          }
+          return JSON.stringify({
+            ok: true, background: true, jobId: started.jobId, pid: started.pid, logPath: started.logPath,
+            note: '后台作业已启动。用 wait_background_job 查看结果；长作业用 yield_to_background 让出本轮（作业退出后自动恢复）。作业退出后 wait 会返回可引用的 run:<id>。',
+          });
+        }
         // zx_20260917 M4·§6.1-3: 子进程落盘**零登记**是判卷盲的第二个来源。基准时刻取在命令**启动前**，
         // 命令返回后按它盘点——归因窗口＝该条命令自身（不是"最近 N 分钟"，§6.1-3 红线）。
         const writeBaselineMs = Date.now();
         // zx_20260916_2 M1: 改走异步外壳——命令跑多久不再等于事件循环被占多久
         const tracked = makeShellHooks(db, { projectId, taskId, tool: 'execute_command', command: args.command, cwd: workingDir });
+        const timeoutMs = resolveCommandTimeoutMs(args.timeoutSeconds);
         const r = await (async () => {
-          try { return await runShellCommand(args.command, { cwd: workingDir, timeoutMs: 30_000, maxBuffer: 1024 * 1024, ...tracked.hooks }); }
+          try { return await runShellCommand(args.command, { cwd: workingDir, timeoutMs, maxBuffer: 1024 * 1024, ...tracked.hooks }); }
           finally { releaseIfHeld(); }
         })();
         const runRef = noteRun('execute_command', args.command, r);
@@ -133,9 +170,79 @@ export function shellTools(deps: ToolDeps) {
         commandWriteQueue.enqueue({ projectId, taskId, workingDir, sinceMs: writeBaselineMs, via: 'execute_command' });
         if (!r.ok) {
           const netHint = networkNoteFor(r);
-          return JSON.stringify({ error: r.error, stdout: r.stdout.slice(0, 5000), stderr: r.stderr.slice(0, 5000), ...(netHint ? { network_hint: netHint } : {}), ...(runRef ? { run_id: runRef } : {}) });
+          // zx_20261127_2 B3：超时回执点名后台出口（不自动升级，只把下一手说清）。
+          const longCommandHint = r.timedOut
+            ? `命令超过 ${Math.round(timeoutMs / 1000)}s 被中止。长测试/构建请用 execute_command({command, background:true})，再用 wait_background_job 取 run:<id>。`
+            : undefined;
+          return JSON.stringify({ error: r.error, stdout: r.stdout.slice(0, 5000), stderr: r.stderr.slice(0, 5000), ...(netHint ? { network_hint: netHint } : {}), ...(longCommandHint ? { long_command_hint: longCommandHint } : {}), ...(runRef ? { run_id: runRef } : {}) });
         }
         return r.stdout.slice(0, 10000) + truncationNote(r) + leftoverNote(db, tracked.jobId) + (runRef ? `\n[${runRef}]` : '');
+      },
+    },
+    wait_background_job: {
+      description: '等待一个后台作业到终态（最多 25s）。running 返回 waiting=true + 末尾输出；exited/stopped/leftover 返回 exit_code 与 output_tail。',
+      parameters: jsonSchema({
+        type: 'object' as const,
+        properties: {
+          jobId: { type: 'string', description: 'execute_command(background:true) 返回的 jobId' },
+          timeoutSeconds: { type: 'number', description: '本次最多等几秒（1–25，缺省 25）' },
+        },
+        required: ['jobId'],
+      }),
+      execute: async (args: { jobId: string; timeoutSeconds?: number }) => {
+        const row = getBackgroundJob(db, args.jobId);
+        if (!row) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
+        if (row.task_id !== taskId) return JSON.stringify({ error: '该后台作业不属于当前任务' });
+        const timeoutSeconds = Math.max(1, Math.min(25, Math.floor(Number(args.timeoutSeconds) || 25)));
+        const after = await waitBackgroundJob(db, args.jobId, timeoutSeconds * 1000);
+        if (!after) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
+        const logPath = backgroundLogPath(ctx.dataDir, taskId, args.jobId);
+        const outputTail = readBackgroundLogTail(logPath);
+        if (after.status === 'running') {
+          return JSON.stringify({
+            ok: true, jobId: after.id, status: 'running', waiting: true, outputTail, logPath,
+            run_id: null,
+            hint: '仍在跑：可再等一轮，或调用 yield_to_background 让出本轮（作业退出后自动恢复）。',
+          });
+        }
+        return JSON.stringify({
+          ok: after.status === 'exited' && after.exit_code === 0,
+          jobId: after.id, status: after.status, exitCode: after.exit_code, waiting: false,
+          outputTail, logPath,
+          // zx_20261127_2 B1：后台作业到终态时已写入运行证据；这里交出可直接放进 evidence_refs 的 `run:<id>`。
+          run_id: after.run_id ? evidenceIdOf({ id: after.run_id }) : null,
+          hint: after.status === 'leftover' ? '命令已落幕但进程组仍活；如实报告并决定是否 stop_background_job。' : '已到终态：按 outputTail 继续；失败则如实报告。可将 run_id 放进 finalize_task 的 evidence_refs。',
+        });
+      },
+    },
+    yield_to_background: {
+      description: '让出本轮，等后台作业退出后自动恢复。只能对仍在 running 的 jobId 使用；执行器会暂停本轮并在作业退出后自动 resume。',
+      parameters: jsonSchema({
+        type: 'object' as const,
+        properties: {
+          jobId: { type: 'string', description: '仍在 running 的后台作业 id' },
+          label: { type: 'string', description: '可选：人读标签（命令摘要）' },
+        },
+        required: ['jobId'],
+      }),
+      execute: async (args: { jobId: string; label?: string }) => {
+        const row = getBackgroundJob(db, args.jobId);
+        if (!row) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
+        if (row.task_id !== taskId) return JSON.stringify({ error: '该后台作业不属于当前任务' });
+        if (row.status !== 'running') {
+          return JSON.stringify({ error: `作业状态为 ${row.status}，无需让出；请用 wait_background_job 读取结果`, status: row.status });
+        }
+        if (!requestBackgroundYield) return JSON.stringify({ error: '当前环境不支持让出后台作业' });
+        try {
+          const latest = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
+          const c = JSON.parse(latest?.context_json || '{}') as Record<string, unknown>;
+          c.background_wait = { jobId: args.jobId, label: args.label || '', startedAt: new Date().toISOString() };
+          db.prepare("UPDATE wa_tasks SET context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(c), taskId);
+        } catch (e) {
+          return JSON.stringify({ error: `记录等待状态失败：${(e as Error).message}` });
+        }
+        requestBackgroundYield(args.jobId, args.label);
+        return JSON.stringify({ ok: true, yielded: true, jobId: args.jobId });
       },
     },
     bash: {
@@ -160,6 +267,12 @@ export function shellTools(deps: ToolDeps) {
             return JSON.stringify({ ...verdict.payload, ...shellRejectPayloadForChar(rejChar, 'bash', workingDir) });
           }
           return JSON.stringify(verdict.payload);
+        }
+        // zx_20261124_3 批1「闸」：白名单里 `git` 可执行，`bash` 同样可能是提交/推送入口。
+        const bashSecretGate = secretGateForCommand(command, workingDir);
+        if (bashSecretGate.blocked) {
+          noteDeny('bash', command, bashSecretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
+          return JSON.stringify(bashSecretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
         }
         const tracked = makeShellHooks(db, { projectId, taskId, tool: 'bash', command, cwd: workingDir });
         const r = await runShellCommand(command, { cwd: workingDir, timeoutMs: 30_000, maxBuffer: 1024 * 1024, ...tracked.hooks });
@@ -235,6 +348,12 @@ export function shellTools(deps: ToolDeps) {
             return JSON.stringify({ error: '该命令不可通过特权执行（破坏性命令）。', deny_kind: 'destructive' });
           }
         } catch {}
+        // zx_20261124_3 批1「闸」：特权通道也不给提交/推送留旁路——密钥闸在用户审批之前跑。
+        const privSecretGate = secretGateForCommand(args.command, workingDir);
+        if (privSecretGate.blocked) {
+          noteDeny('run_privileged', args.command, privSecretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
+          return JSON.stringify(privSecretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
+        }
         // 持久化权限：命令指纹（前2 token，如 "pip install"）已批准则自动放行，跳过重复询问
         const fingerprint = args.command.trim().split(/\s+/).slice(0, 2).join(' ');
         const alreadyApproved = (() => {

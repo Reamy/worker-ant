@@ -279,7 +279,8 @@ export function nextActionForTask(f: TaskActionFacts | null | undefined): NextAc
       tone: 'waiting',
       headline: '已暂停',
       ...(f.pauseReason ? { detail: f.pauseReason } : {}),
-      action: { label: '继续', id: 'start_task' },
+      // zx_20261128_1 §37：与动作栏/暂停横幅同一个词（此前这里叫「继续」、别处叫「恢复」，同指一个动作）
+      action: { label: '恢复', id: 'start_task' },
     };
   }
 

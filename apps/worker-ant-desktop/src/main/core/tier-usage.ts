@@ -33,6 +33,7 @@ import { fetchNodes } from './node-list.js';
 import {
   CLOUD_ACCOUNT_MIN_TIER,
   capacityAvailable,
+  capacityLimit,
   countApprovedTerminals,
   countCloudAccounts,
   countDevices,
@@ -43,6 +44,7 @@ import {
   countTaskTemplates,
   countTeamLibraryMemories,
   type CapacityDb,
+  type TierCapacityField,
 } from './tier-capacity.js';
 import { listA2AServers } from './a2a-runtime.js';
 
@@ -168,22 +170,24 @@ export function tierUsageCounts(
     concurrency: { perProjectMax: limits.maxProjectConcurrency, machineLimit: machine },
     seats: { used: db ? countSeats(db) : 0, limit: limits.maxMembers },
     // 容量维度：无库（浏览器态/演示）一律如实 0；A2A 是运行期内存态，与库无关。
-    devices: { used: db ? countDevices(db as unknown as CapacityDb) : 0, limit: limits.maxDevices },
-    externalTerminals: { used: db ? countApprovedTerminals(db as unknown as CapacityDb) : 0, limit: limits.maxExternalTerminals },
-    a2aServers: { used: listA2AServers().length, limit: limits.maxA2AServers },
-    teamLibraryMemories: { used: db ? countTeamLibraryMemories(db as unknown as CapacityDb) : 0, limit: limits.maxTeamLibraryMemories },
-    imChannels: { used: db ? countIMChannels(db as unknown as CapacityDb) : 0, limit: limits.maxIMChannels },
-    taskTemplates: { used: db ? countTaskTemplates(db as unknown as CapacityDb) : 0, limit: limits.maxTaskTemplates },
-    customPositions: { used: db ? countCustomPositions(db as unknown as CapacityDb) : 0, limit: limits.maxCustomPositions },
-    positionRoutines: { used: db ? countPositionRoutines(db as unknown as CapacityDb) : 0, limit: limits.maxPositionRoutines },
+    // zx_20261123_1「创·限」：十维上限一律取 `capacityLimit`（与动作口同一把尺）——
+    //   创始人模式下它统一回 0（不限），本页不另算一份。
+    devices: { used: db ? countDevices(db as unknown as CapacityDb) : 0, limit: capacityLimit(tier, 'maxDevices') },
+    externalTerminals: { used: db ? countApprovedTerminals(db as unknown as CapacityDb) : 0, limit: capacityLimit(tier, 'maxExternalTerminals') },
+    a2aServers: { used: listA2AServers().length, limit: capacityLimit(tier, 'maxA2AServers') },
+    teamLibraryMemories: { used: db ? countTeamLibraryMemories(db as unknown as CapacityDb) : 0, limit: capacityLimit(tier, 'maxTeamLibraryMemories') },
+    imChannels: { used: db ? countIMChannels(db as unknown as CapacityDb) : 0, limit: capacityLimit(tier, 'maxIMChannels') },
+    taskTemplates: { used: db ? countTaskTemplates(db as unknown as CapacityDb) : 0, limit: capacityLimit(tier, 'maxTaskTemplates') },
+    customPositions: { used: db ? countCustomPositions(db as unknown as CapacityDb) : 0, limit: capacityLimit(tier, 'maxCustomPositions') },
+    positionRoutines: { used: db ? countPositionRoutines(db as unknown as CapacityDb) : 0, limit: capacityLimit(tier, 'maxPositionRoutines') },
     cloudAccounts: {
       used: db ? countCloudAccounts(db as unknown as CapacityDb) : 0,
-      limit: limits.maxCloudAccounts,
+      limit: capacityLimit(tier, 'maxCloudAccounts'),
       minTierLabel: capacityAvailable(tier, 'maxCloudAccounts') ? null : TIER_LABEL[CLOUD_ACCOUNT_MIN_TIER],
     },
     knowledgeCards: {
       maxInProject: db ? countMaxKnowledgeCardsInAnyProject(db as unknown as CapacityDb) : 0,
-      limit: limits.maxKnowledgeCardsPerProject,
+      limit: capacityLimit(tier, 'maxKnowledgeCardsPerProject'),
     },
     features: featureRowsOf(tier),
   };
@@ -217,19 +221,23 @@ export function upgradeDifferences(from: LicenseTier, to?: LicenseTier | null): 
   //   措辞沿用「本机账号」（zx_20261023_1 口径），不写「席位」。
   if (a.maxMembers !== b.maxMembers) quotas.push(b.maxMembers === 0 ? '不限本机账号' : `本机账号 ${b.maxMembers}`);
   // zx_20261030_1 M5「限」：容量维度同样只列**确实不同**的项（0 = 不限，不写成 "0 台"）。
-  if (a.maxDevices !== b.maxDevices) quotas.push(b.maxDevices === 0 ? '不限设备登记' : `设备登记 ${b.maxDevices} 台`);
-  if (a.maxExternalTerminals !== b.maxExternalTerminals) quotas.push(b.maxExternalTerminals === 0 ? '不限外部终端' : `外部终端 ${b.maxExternalTerminals} 台`);
-  if (a.maxA2AServers !== b.maxA2AServers) quotas.push(b.maxA2AServers === 0 ? '不限 A2A 服务' : `A2A 服务 ${b.maxA2AServers} 个`);
-  if (a.maxKnowledgeCardsPerProject !== b.maxKnowledgeCardsPerProject) quotas.push(b.maxKnowledgeCardsPerProject === 0 ? '不限每项目知识卡' : `每项目知识卡 ${b.maxKnowledgeCardsPerProject} 张`);
-  if (a.maxTeamLibraryMemories !== b.maxTeamLibraryMemories) quotas.push(b.maxTeamLibraryMemories === 0 ? '不限团队共享记忆' : `团队共享记忆 ${b.maxTeamLibraryMemories} 条`);
+  // zx_20261123_1「创·限」：十维取**生效值**（`capacityLimit`）——创始人模式下两侧同为 0，
+  //   这些「升级差」自动不出现（不向开发者假称「Pro→Team 多 36 张」）。
+  const capFrom = (f: TierCapacityField): number => capacityLimit(from, f);
+  const capTo = (f: TierCapacityField): number => capacityLimit(target, f);
+  if (capFrom('maxDevices') !== capTo('maxDevices')) quotas.push(capTo('maxDevices') === 0 ? '不限设备登记' : `设备登记 ${capTo('maxDevices')} 台`);
+  if (capFrom('maxExternalTerminals') !== capTo('maxExternalTerminals')) quotas.push(capTo('maxExternalTerminals') === 0 ? '不限外部终端' : `外部终端 ${capTo('maxExternalTerminals')} 台`);
+  if (capFrom('maxA2AServers') !== capTo('maxA2AServers')) quotas.push(capTo('maxA2AServers') === 0 ? '不限 A2A 服务' : `A2A 服务 ${capTo('maxA2AServers')} 个`);
+  if (capFrom('maxKnowledgeCardsPerProject') !== capTo('maxKnowledgeCardsPerProject')) quotas.push(capTo('maxKnowledgeCardsPerProject') === 0 ? '不限每项目知识卡' : `每项目知识卡 ${capTo('maxKnowledgeCardsPerProject')} 张`);
+  if (capFrom('maxTeamLibraryMemories') !== capTo('maxTeamLibraryMemories')) quotas.push(capTo('maxTeamLibraryMemories') === 0 ? '不限团队共享记忆' : `团队共享记忆 ${capTo('maxTeamLibraryMemories')} 条`);
   // zx_20261101_1 M4「授」：IM 渠道与任务模板（0 = 不限，不写成 "0 个"）。
-  if (a.maxIMChannels !== b.maxIMChannels) quotas.push(b.maxIMChannels === 0 ? '不限 IM 渠道' : `IM 渠道 ${b.maxIMChannels} 个`);
-  if (a.maxTaskTemplates !== b.maxTaskTemplates) quotas.push(b.maxTaskTemplates === 0 ? '不限任务模板' : `任务模板 ${b.maxTaskTemplates} 套`);
+  if (capFrom('maxIMChannels') !== capTo('maxIMChannels')) quotas.push(capTo('maxIMChannels') === 0 ? '不限 IM 渠道' : `IM 渠道 ${capTo('maxIMChannels')} 个`);
+  if (capFrom('maxTaskTemplates') !== capTo('maxTaskTemplates')) quotas.push(capTo('maxTaskTemplates') === 0 ? '不限任务模板' : `任务模板 ${capTo('maxTaskTemplates')} 套`);
   // zx_20261101_2 M6「衡」：设备云账号（第八维）。
-  if (a.maxCloudAccounts !== b.maxCloudAccounts) quotas.push(b.maxCloudAccounts === 0 ? '不限设备云账号' : `设备云账号 ${b.maxCloudAccounts} 个`);
+  if (capFrom('maxCloudAccounts') !== capTo('maxCloudAccounts')) quotas.push(capTo('maxCloudAccounts') === 0 ? '不限设备云账号' : `设备云账号 ${capTo('maxCloudAccounts')} 个`);
   // zx_20261120_3 M7：自建岗位 / 岗位例行（0 = 不限，不写成 "0 个"）。
-  if (a.maxCustomPositions !== b.maxCustomPositions) quotas.push(b.maxCustomPositions === 0 ? '不限自建岗位' : `自建岗位 ${b.maxCustomPositions} 个`);
-  if (a.maxPositionRoutines !== b.maxPositionRoutines) quotas.push(b.maxPositionRoutines === 0 ? '不限岗位例行' : `岗位例行 ${b.maxPositionRoutines} 套`);
+  if (capFrom('maxCustomPositions') !== capTo('maxCustomPositions')) quotas.push(capTo('maxCustomPositions') === 0 ? '不限自建岗位' : `自建岗位 ${capTo('maxCustomPositions')} 个`);
+  if (capFrom('maxPositionRoutines') !== capTo('maxPositionRoutines')) quotas.push(capTo('maxPositionRoutines') === 0 ? '不限岗位例行' : `岗位例行 ${capTo('maxPositionRoutines')} 套`);
 
   return { toTier: target, toLabel: TIER_LABEL[target], capabilities, quotas };
 }

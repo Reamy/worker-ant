@@ -5,7 +5,7 @@ import { encryptApiKey, decryptApiKey, hmacAuth } from '../utils/security.js';
 import { notFound, AppError, ErrorCode } from '../utils/errors.js';
 import { AuditService } from '../services/audit.js';
 import { validateCapabilities } from '../services/model-capabilities.js';
-import { getRecommendedConfig, providerCurrencyOf } from '../services/recommended-config.js';
+import { getRecommendedConfig, providerCurrencyOf, catalogMetaOf } from '../services/recommended-config.js';
 import { parsePagination, paginationClause, paginationArgs, pageMeta } from '../utils/pagination.js';
 // zx_20261113_2 M6：端点测试的协议自适应（Ollama 原生 /api/embed 不再 GET .../models）。
 import { buildEndpointTestRequest } from '../services/endpoint-test.js';
@@ -208,6 +208,26 @@ export function modelsRoutes(db: Database.Database) {
           };
         });
         return { data, ...pageMeta(total, page, data.length) };
+      })
+      // zx_20261124_1：全部活跃端点的**只读快照**（供桌面模型配置顾问一次取全）。
+      // ⚠ 显式列字段，**绝不** `SELECT *`——那会把 `api_key_ref` 带到桌面。
+      // ⚠ 静态段 `/endpoints` 必须在 `/:id` 之前注册，避免被当成 id='endpoints'。
+      .get('/endpoints', () => {
+        const rows = db
+          .prepare(
+            `
+            SELECT e.id, e.model_id, m.name AS model_name, m.provider_id, p.name AS provider_name,
+                   e.url, e.priority, e.weight, e.status, e.last_latency_ms,
+                   COALESCE(e.health_status, '') AS health_status, e.health_check_at
+            FROM ans_model_endpoints e
+            JOIN ans_ai_models m ON m.id = e.model_id
+            JOIN ans_ai_providers p ON p.id = m.provider_id
+            WHERE e.status = 'active'
+            ORDER BY p.name, m.name, e.priority DESC
+          `,
+          )
+          .all() as Array<Record<string, unknown>>;
+        return { data: rows };
       })
       .get('/:id', ({ params: { id } }) => {
         const row = db.prepare('SELECT * FROM ans_ai_models WHERE id = ?').get(id);
@@ -493,8 +513,12 @@ export function modelsRoutes(db: Database.Database) {
           )
           .all() as Array<Record<string, unknown>>;
         // 合并JSON中的供应商指引信息
+        // zx_20261124_1：逐模型元数据（released_at/highlight）来自目录 JSON——DB 没有这两列，
+        //   故在此按 id 合并；查不到 ⇒ null/false，不猜。
+        const metaById = new Map(config.models.map((mm) => [mm.id, mm]));
         const enriched = models.map((m) => {
           const providerConfig = config.providers.find((p) => p.id === m.provider_id);
+          const meta = metaById.get(String(m.id ?? ''));
           return {
             ...m,
             provider_website: providerConfig?.website || '',
@@ -502,12 +526,18 @@ export function modelsRoutes(db: Database.Database) {
             has_endpoint: (m.endpoint_count as number) > 0,
             // zx_20261107_1 B6：逐行币种 + 顶层映射同源于目录 JSON（界面不再自抄一份）。
             currency: providerCurrencyOf(config, typeof m.provider_id === 'string' ? m.provider_id : null),
+            released_at: typeof meta?.released_at === 'string' ? meta.released_at : null,
+            highlight: meta?.highlight === true,
           };
         });
         return {
           data: enriched,
           use_cases: config.use_cases,
           provider_currency: config.provider_currency ?? {},
+          // zx_20261125_1：供应商范围随目录下发；桌面顾问按它做「中国/全球/本地」筛选。
+          providers: config.providers.map((p) => ({ id: p.id, name: p.name, scope: p.scope })),
+          // zx_20261124_1：目录版本/更新日/价格口径——顾问据此判断「目录是否过期」。
+          catalog: catalogMetaOf(config),
         };
       })
   );

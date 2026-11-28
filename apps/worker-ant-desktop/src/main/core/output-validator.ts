@@ -22,6 +22,7 @@ import { estimateTokensFromChars } from './token-estimate.js';
 import { decodePlainText } from './doc-text.js';
 // zx_20261003 M1: `.pdf` 是**二进制**不是文本——抽正文复用附件层**同一份** `extractPdfText`，不另写一套。
 import { extractPdfText } from './pdf-text.js';
+import { checkLargeDocument } from './large-doc-check.js';
 
 const logger = createLogger('output-validator');
 
@@ -105,7 +106,11 @@ export const ARCHETYPE_VALIDATION: Record<string, ArchetypeValidationRule> = {
     // **全部命中才算通过**的列表（见 `quickFileCheckAdaptive` 的逐条 push），加第二条会让每个
     // `.java`/`.py` 都缺第二条而全线判红。
     requiredPatterns: [
-      { label: '函数/类/模块定义', pattern: /(?:^|\n)[ \t]*(?:import|from|def|class|function|const|let|var|export|interface|type|package|public|private|fn|func|#include|module|use|struct|enum|async|await|create|alter|insert|update|delete|grant|drop)\b/i },
+      // zx_20261125_2 B3「验」：`.sql` 的顶层构造不只 `CREATE/ALTER…` 行首形态——迁移脚本常把 DDL
+      //   包进 `SET @ddl := …` + `PREPARE/EXECUTE/DEALLOCATE` 的动态 SQL 里（ALTER 在字符串内，行首是引号）。
+      //   真标本 `20261125-t_job_config-skip-columns.sql`（3308B）因此被判「缺少函数/类/模块定义」。
+      //   补 `set @` / `prepare` / `execute` / `deallocate` / `call`，仍只有一条 pattern（全中语义不能拆两条）。
+      { label: '函数/类/模块定义', pattern: /(?:^|\n)[ \t]*(?:import|from|def|class|function|const|let|var|export|interface|type|package|public|private|fn|func|#include|module|use|struct|enum|async|await|create|alter|insert|update|delete|grant|drop|set\s+@|prepare|execute|deallocate|call)\b/i },
     ],
     forbiddenPatterns: [
       // zx_20260911_1 M1: 原 /TODO(?!.*[\\u2705\\u2713])/ 中 \\u2705 在正则字面量里是"反斜杠+u2705"，
@@ -523,7 +528,7 @@ async function llmSufficiencyCheck(
   filePath: string,
   archetype: string,
   budget?: SufficiencyBudget,
-): Promise<{ sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; usage?: number }> {
+): Promise<{ sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; usage?: number; confidence?: number }> {
   // zx_20261109_1 B3：本轮已熔断 ⇒ 立即记"未核"，不再为后续文件各等一次。
   if (budget?.breaker?.tripped) {
     return { sufficient: true, reason: '本轮辅助模型已超时，未再等待', suggestion: '', missingAspects: [], unavailable: true, reasonCode: 'timeout' };
@@ -559,15 +564,27 @@ async function llmSufficiencyCheck(
       return { sufficient: true, reason: `无法按 UTF-8/BOM 解码，内容校验跳过`, suggestion: '请将成果转存为 UTF-8', missingAspects: [], unavailable: true, reasonCode: 'undecodable' };
     }
     const content = r.content;
-    // zx_20261110_2 B5：大文档止步于规则/快速检查（不记失败、不冒充"问过"）。
+    // zx_20261125_3 B3「卷」：大文档**结构校验**（标题/结论/占位/空段），不逐段 LLM。
+    //   结构通过 ⇒ status=ok + confidence 0.6，reason 明写“未逐段 LLM”；不通过 ⇒ insufficient。
     if (content.length > LARGE_DOC_SKIP_CHARS) {
+      const large = checkLargeDocument(content);
+      if (!large.sufficient) {
+        return {
+          sufficient: false,
+          reason: `大文档结构校验未通过（${content.length} 字符 > ${LARGE_DOC_SKIP_CHARS}；未逐段 LLM）`,
+          suggestion: large.issues.join('；'),
+          missingAspects: large.issues,
+          unavailable: false,
+          confidence: 0.4,
+        };
+      }
       return {
         sufficient: true,
-        reason: `文档较大（${content.length} 字符 > ${LARGE_DOC_SKIP_CHARS}），未逐条问辅助模型；规则与快速检查结论照常有效`,
+        reason: `大文档结构校验通过（${content.length} 字符 > ${LARGE_DOC_SKIP_CHARS}；标题 ${large.headings} / 段 ${large.sections}；未逐段 LLM）`,
         suggestion: '',
         missingAspects: [],
-        unavailable: true,
-        reasonCode: 'skipped_large_doc',
+        unavailable: false,
+        confidence: 0.6,
       };
     }
     const { system, prompt, window: win } = buildSufficiencyPrompt(filePath, archetype, content);
@@ -669,11 +686,11 @@ export async function validateOutput(
   return {
     sufficient: llm.sufficient,
     status,
-    confidence: llm.sufficient ? 0.85 : 0.4,
+    confidence: llm.confidence ?? (llm.sufficient ? 0.85 : 0.4),
     quickCheck: quick,
     llmCheck: llm,
     usage: llm.usage,
-    reason: status === 'unknown' ? (llm.reason || '辅助模型不可用') : undefined,
+    reason: status === 'unknown' ? (llm.reason || '辅助模型不可用') : (llm.reason || undefined),
   };
 }
 

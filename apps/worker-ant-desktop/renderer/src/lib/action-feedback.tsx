@@ -61,15 +61,15 @@ export function ActionFeedback({ note, onClose }: { note: ActionFeedbackState | 
   return (
     <div
       role="status"
-      className={`mb-3 rounded-lg border px-3 py-2 text-xs flex items-start justify-between gap-3 ${
-        ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-red-50 border-red-200 text-red-700'
+      className={`mb-3 rounded-control border px-3 py-2 text-xs flex items-start justify-between gap-3 ${
+        ok ? 'bg-ok-soft border-ok/30 text-ok' : 'bg-bad-soft border-bad/30 text-bad'
       }`}
     >
       <span className="flex items-start gap-1.5">
         {ok ? <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
         <span>{note.text}</span>
       </span>
-      <button type="button" onClick={onClose} className="p-0.5 hover:bg-white/60 rounded shrink-0" title="关闭">
+      <button aria-label="关闭" type="button" onClick={onClose} className="p-0.5 hover:bg-surface/60 rounded shrink-0" title="关闭">
         <X className="w-3.5 h-3.5" />
       </button>
     </div>

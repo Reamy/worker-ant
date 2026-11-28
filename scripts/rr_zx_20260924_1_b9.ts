@@ -253,7 +253,9 @@ eq(resolveMaxSteps(20, 1.5, 0), 30, 'B-15 该同值即基础预算态 max(round(
 
 // ═════════════════════════════════════════════════════════════════════════
 console.log('\n【C】M9-c 界面：两个新概念上屏 + 只显示不拦截（源码级；本轮不跑 renderer 构建）');
-const detailSrc = fs.readFileSync(path.join(RENDERER, 'pages/TaskDetailPage.tsx'), 'utf-8');
+// zx_20261128_1 片6：完成来源已搬到 TaskCloseMeta.tsx —— 判据按两处合计。
+const detailSrc = fs.readFileSync(path.join(RENDERER, 'pages/TaskDetailPage.tsx'), 'utf-8')
+  + '\n' + fs.readFileSync(path.join(RENDERER, 'components/task/TaskCloseMeta.tsx'), 'utf-8');
 const lineWith = (s: string): string => detailSrc.split('\n').find((l) => l.includes(s)) ?? '';
 
 ok(detailSrc.includes('完成来源：'), 'C-1 「完成来源」在场（`completion_quality.via` 从前**零消费面**）');

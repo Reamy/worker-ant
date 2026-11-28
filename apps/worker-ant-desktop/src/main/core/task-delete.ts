@@ -59,6 +59,17 @@ function deleteOneTask(db: TaskJobDb, id: string): void {
       .run(...dIds);
   }
   db.prepare('DELETE FROM wa_deliverables WHERE task_id = ?').run(id);
+  // zx_20261127_4 B4-a「洁」（道德经·知止）：这三本账此前**全仓没有一条 DELETE**，
+  //   任务删了它们还留着 ⇒ 孤儿行只增不减。实测标本（`5816c0c7` 五节点）：运行证据 148 行、
+  //   文件账 3 行、注入账 156 行，共 307 行在任务删除后原样留在库里。
+  //   逐表 try/catch：老库可能没有这些表，一张缺表不该让整棵删除回滚。
+  for (const sql of [
+    'DELETE FROM wa_task_runtime_evidence WHERE task_id = ?',
+    'DELETE FROM wa_task_files WHERE task_id = ?',
+    'DELETE FROM wa_context_injections WHERE task_id = ?',
+  ]) {
+    try { db.prepare(sql).run(id); } catch { /* 缺表/缺列 ⇒ 跳过该本账 */ }
+  }
   // 须在 `DELETE FROM wa_tasks` 之前：tombstoneMemoriesBy 要先按 task_id 取到记忆行。
   tombstoneMemoriesBy(db, 'task_id', id, MEM_DELETE_REASONS.taskCascade);
   db.prepare('DELETE FROM wa_notifications WHERE task_id = ?').run(id);

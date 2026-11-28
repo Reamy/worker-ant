@@ -46,6 +46,12 @@ export interface CapabilityDispatchDecision {
   margin: number;
   /** 直接可上屏的人话理由。 */
   reason: string;
+  /** zx_20261128_3 P1-b：任务点名的岗位（空串=没点名）。 */
+  positionId?: string;
+  /** 对端**明确上报了岗位但不含该 id**（只加权/提示，不否决）。 */
+  remotePositionMissing?: boolean;
+  /** 对端是否上报过岗位（未上报 ⇒ 不把"不知道"说成"没有"）。 */
+  remotePositionReported?: boolean;
 }
 
 export interface PlanCapabilityDispatchInput {
@@ -97,6 +103,10 @@ export function planCapabilityDispatch(input: PlanCapabilityDispatchInput): Capa
     //   早已因缺类目否决，故此处兜底只取第一个，不会把缺类目的派出去。
     const category = req.categories.find((c) => best!.peer.categories.includes(c)) ?? req.categories[0]!;
 
+    // DSP-8：缺岗位只作为加权/提示，**绝不 continue**。
+    const positionId = String(req.positionId ?? '').trim();
+    const remotePositionReported = best.peer.positionsReported ?? Array.isArray(best.peer.positions);
+    const remotePositionMissing = !!positionId && remotePositionReported === true && !(best.peer.positions ?? []).includes(positionId);
     decisions.push({
       taskId: task.id,
       peerNodeId: best.peer.nodeId,
@@ -104,8 +114,12 @@ export function planCapabilityDispatch(input: PlanCapabilityDispatchInput): Capa
       peerScore: best.result.score,
       localScore: localResult.score,
       margin: best.margin,
-      reason: `能力更匹配 ${best.peer.nodeId}（${best.margin.toFixed(2)}）：对端 ${best.result.reason}｜本机 ${localResult.reason}`,
+      reason: `能力更匹配 ${best.peer.nodeId}（${best.margin.toFixed(2)}）：对端 ${best.result.reason}｜本机 ${localResult.reason}`
+        + (remotePositionMissing ? `｜对端缺岗位 ${positionId}（经验注入可能不完整）` : ''),
       order,
+      ...(positionId ? { positionId } : {}),
+      remotePositionMissing,
+      remotePositionReported,
     });
   });
 
@@ -231,6 +245,7 @@ export function peerProfileOf(
     resources: resourceProfileOfStatus(node.status),
     // B5：岗位公示取卡、类目忙闲与机器上限取心跳快照；缺哪样就哪样未知（不加不减）。
     positions: cardPositionIdsOf(card),
+    positionsReported: Array.isArray((card as Record<string, unknown> | null | undefined)?.positions),
     classRunning: classRunningOfStatus(node.status),
     machineLimit: machineLimitOfStatus(node.status),
   };

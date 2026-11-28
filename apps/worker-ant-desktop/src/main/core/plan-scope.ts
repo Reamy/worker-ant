@@ -10,6 +10,10 @@
  * 判据刻意收窄：
  *   · 只认**明确的边界句**（`只形成方案` / `不动代码` / `仅方案` …），不把裸“方案”二字当边界——
  *     否则所有带“方案”的实施任务都会被误拦；
+ *   · 边界句的扫描面含 `acceptance_criteria`（zx_20261124_3 批2「界」）：真标本 `8a2577f9`
+ *     的边界只写在验收标准第 1 条（「只出方案，不动代码」），description 里没有；只扫
+ *     title/description 会漏判 ⇒ 派生“修复已落地”任务。意义即用法：边界按用户实际写下验收的
+ *     地方认，不按标题字面认。
  *   · 只看**非终态**祖先（completed/failed/archived 的方案轮已经结束，不该再约束后续实施任务）；
  *   · 祖先收集走 `task-accounting.collectAncestorIds`（既有唯一真源），不另写上溯循环。
  *
@@ -28,6 +32,7 @@ interface AncestorRow {
   id?: unknown;
   title?: unknown;
   description?: unknown;
+  acceptance_criteria?: unknown;
   status?: unknown;
 }
 
@@ -41,14 +46,14 @@ export function planOnlyScope(db: PlanScopeDb, taskId: string): { id: string; ti
   for (const id of ids) {
     let row: AncestorRow | undefined;
     try {
-      row = db.prepare('SELECT id, title, description, status FROM wa_tasks WHERE id = ?').get(id) as AncestorRow | undefined;
+      row = db.prepare('SELECT id, title, description, acceptance_criteria, status FROM wa_tasks WHERE id = ?').get(id) as AncestorRow | undefined;
     } catch {
       continue;
     }
     if (!row) continue;
     const status = String(row.status ?? '');
     if (status === 'completed' || status === 'failed' || status === 'archived') continue;
-    const text = `${String(row.title ?? '')} ${String(row.description ?? '')}`;
+    const text = `${String(row.title ?? '')} ${String(row.description ?? '')} ${String(row.acceptance_criteria ?? '')}`;
     if (PLAN_ONLY_RE.test(text)) return { id: String(row.id ?? id), title: String(row.title ?? id) };
   }
   return null;

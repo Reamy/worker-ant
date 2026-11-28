@@ -295,11 +295,11 @@ export function slotFillView(env: NodeEnvView | null): { label: string; ratio: n
 
 /** 派单填充比的档位色——表现层的事，不进领域模块。 */
 export function fillColor(ratio: number | null): string {
-  if (ratio == null) return 'bg-gray-200';
-  if (ratio >= 1) return 'bg-red-500';
-  if (ratio >= 0.5) return 'bg-amber-500';
-  if (ratio > 0) return 'bg-emerald-500';
-  return 'bg-gray-300';
+  if (ratio == null) return 'bg-line';
+  if (ratio >= 1) return 'bg-bad';
+  if (ratio >= 0.5) return 'bg-warn';
+  if (ratio > 0) return 'bg-ok';
+  return 'bg-line-strong';
 }
 
 /**
@@ -314,11 +314,11 @@ export function capacityView(env: NodeEnvView | null): { label: string; ratio: n
 
 /** 余力档位色——**余力越低越红**（与填充条反向）。表现层的事，不进领域模块。 */
 export function capacityColor(ratio: number | null): string {
-  if (ratio == null) return 'bg-gray-200';
-  if (ratio <= 0) return 'bg-red-500';
-  if (ratio < 0.2) return 'bg-red-500';
-  if (ratio < 0.5) return 'bg-amber-500';
-  return 'bg-emerald-500';
+  if (ratio == null) return 'bg-line';
+  if (ratio <= 0) return 'bg-bad';
+  if (ratio < 0.2) return 'bg-bad';
+  if (ratio < 0.5) return 'bg-warn';
+  return 'bg-ok';
 }
 
 /**

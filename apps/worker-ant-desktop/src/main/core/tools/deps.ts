@@ -57,7 +57,25 @@ export interface ToolDeps {
    */
   pauseTask: typeof import('../pause-task.js').pauseTask;
   approvePathWrite: (resolvedPath: string) => Promise<{ allowed: boolean; reason?: string; response?: string }>;
+  /**
+   * zx_20261127_4 B1-a「属」：**整篇覆盖一份不在本任务产出账内的既有文档**之前的确认闸。
+   *
+   * 与 `approvePathWrite` 同一咽喉（`pauseForDecision`）、同一持久化表（`wa_approvals`，`kind='overwrite'`，
+   * 指纹 = 目标文件绝对路径），但语义不同：前者问"能不能往这个目录写"，后者问"能不能把别人的文档换掉"。
+   *
+   * 可选：受控回归的既有夹具不建这条线，读侧 `?.` 兼容 ⇒ 缺省 **不做闸**（旧行为逐字不变）。
+   * 生产由 `agent-executor.ts` 注入，见 `approveForeignOverwrite`。
+   */
+  approveForeignOverwrite?: (
+    absPath: string,
+    detail: { displayPath: string; oldHeading: string; oldSize: number; newSize: number },
+  ) => Promise<{ allowed: boolean; response?: string }>;
   ensureSkillsLoaded: () => Promise<void>;
+  /**
+   * zx_20261125_2 B2「等」：`yield_to_background` 的**让出入口**（工具层不直接拿控制器）。
+   * 执行器注入的实现会记下待恢复的 jobId 并 abort 本轮；受控回归可注入假实现观察调用形状。
+   */
+  requestBackgroundYield?: (jobId: string, label?: string) => void;
 
   /**
    * zx_20261004 M8（承 §3「真网络只走注入」）: 设备控制的**传动**（实际下发命令那一跳）。

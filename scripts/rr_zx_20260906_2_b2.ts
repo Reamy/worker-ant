@@ -23,7 +23,10 @@ const ROOT = path.join(__dirname, '..');
 // zx_20261109_1 B6 按符号重定向（改钉更强的扫描面，非放宽）：验收判卷搬至 `exec-acceptance.ts`，
 //   扫描面随真源扩为引擎全量（`engineSrc()` = 执行体 ∪ `core/exec-*.ts` ∪ 工具面）。
 const exe = engineSrc();
-const tdp = fs.readFileSync(path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx'), 'utf-8');
+// zx_20261128_1 片 1：验收块搬到 components/task/TaskAcceptance.tsx —— 内容断言按**两处合计**判（同一批代码，只是换了家）。
+const tdp = fs.readFileSync(path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')
+  + '\n' + fs.readFileSync(path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/components/task/TaskAcceptance.tsx'), 'utf-8')
+  + '\n' + fs.readFileSync(path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/hooks/useAcceptanceView.ts'), 'utf-8');
 
 console.log('S1 2a buildAcceptanceCheckPayload 行为');
 const allPass = buildAcceptanceCheckPayload([

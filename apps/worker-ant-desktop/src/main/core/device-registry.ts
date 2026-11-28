@@ -462,6 +462,11 @@ export function setDeviceLiveState(
     attributes?: Record<string, unknown>;
     /** `''` ⇒ 清除此前的属性解析错误（成功即清）。 */
     attributes_error?: string;
+    /**
+     * zx_20261126_2 C1「真」：平台**明确**的在线态。`true/false` 才写 `wa_devices.online`；
+     *   `null`/缺省 = 不碰（查询失败、不支持、"平台没说"都走这条），未知不被写成离线。
+     */
+    online?: boolean | null;
   },
   now?: string,
 ): AnsDevice | null {
@@ -477,7 +482,12 @@ export function setDeviceLiveState(
   const err = patch.attributes_error !== undefined ? patch.attributes_error : (prev?.attributes_error ?? '');
   if (err) live.attributes_error = err;
   const status: Record<string, unknown> = { ...(dev.status ?? {}), live };
-  db.prepare('UPDATE wa_devices SET status_json = ? WHERE id = ?').run(JSON.stringify(status), id);
+  if (patch.online === true || patch.online === false) {
+    db.prepare('UPDATE wa_devices SET status_json = ?, online = ? WHERE id = ?')
+      .run(JSON.stringify(status), patch.online ? 1 : 0, id);
+  } else {
+    db.prepare('UPDATE wa_devices SET status_json = ? WHERE id = ?').run(JSON.stringify(status), id);
+  }
   return getDevice(db, id);
 }
 

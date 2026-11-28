@@ -38,7 +38,7 @@ export function Pill({ tone = 'neutral', children, dot = false, title, className
     <span
       title={title}
       className={cx(
-        'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4',
+        'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-mini font-medium leading-4',
         t.box,
         className,
       )}

@@ -18,6 +18,8 @@ export interface RecommendedProviderConfig {
   website?: string;
   protocol?: string;
   api_key_guide?: unknown;
+  /** zx_20261125_1：供应商范围（cn/global/local）。 */
+  scope?: string;
 }
 
 export interface RecommendedModelConfig {
@@ -30,6 +32,9 @@ export interface RecommendedModelConfig {
   input_price_per_1k?: number;
   output_price_per_1k?: number;
   description?: string;
+  /** zx_20261124_1：发布日期与重点标记（可选；缺省 = 未知）。 */
+  released_at?: string;
+  highlight?: boolean;
 }
 
 export interface RecommendedCatalogConfig {

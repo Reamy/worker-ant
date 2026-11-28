@@ -167,48 +167,48 @@ export default function CollabBoardCard({ projectId }: { projectId: string }) {
     : null;
 
   return (
-    <div className="mt-3 bg-white rounded-lg border p-4">
+    <div className="mt-3 bg-surface rounded-control border p-4">
       <div className="flex items-center justify-between mb-2 gap-2">
-        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-gray-700">
+        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-ink-soft">
           <Network className="w-4 h-4 text-accent" />协同看板
-          <span className="text-[10px] font-normal px-1.5 py-0.5 rounded-full bg-accent-soft text-accent border border-accent/25">
+          <span className="text-micro font-normal px-1.5 py-0.5 rounded-full bg-accent-soft text-accent border border-accent/25">
             团队版旗舰
           </span>
         </h3>
-        <button type="button" onClick={() => void load()} title="刷新" className="p-1 rounded hover:bg-gray-100">
-          <RefreshCw className={`w-3.5 h-3.5 text-gray-400 ${busy ? 'animate-spin' : ''}`} />
+        <button aria-label="刷新" type="button" onClick={() => void load()} title="刷新" className="p-1 rounded hover:bg-paper">
+          <RefreshCw className={`w-3.5 h-3.5 text-ink-mute ${busy ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
       {locked ? (
-        <div className="rounded-lg border border-accent/25 bg-accent-soft px-3 py-2">
+        <div className="rounded-control border border-accent/25 bg-accent-soft px-3 py-2">
           <div className="text-xs font-medium text-accent mb-0.5">「多机协同」是团队版旗舰能力</div>
-          <div className="text-[11px] text-accent">{gate?.detail}</div>
-          <div className="text-[11px] text-accent mt-1">
+          <div className="text-mini text-accent">{gate?.detail}</div>
+          <div className="text-mini text-accent mt-1">
             专业版仍为单机（并发与项目照常，不跨机派活）；团队授权包覆盖最多 20 台协同节点。
           </div>
         </div>
       ) : first ? (
-        <p className="text-xs text-gray-400 py-2">读取协同状态…</p>
+        <p className="text-xs text-ink-mute py-2">读取协同状态…</p>
       ) : (
         <>
           {errors.length > 0 && (
-            <div className="mb-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
+            <div className="mb-2 rounded border border-warn/30 bg-warn-soft px-2 py-1.5 text-mini text-warn">
               部分数据读不到：{errors.join('；')}
             </div>
           )}
-          {modeLine && <p className="text-[11px] text-gray-500 mb-2">{modeLine}</p>}
+          {modeLine && <p className="text-mini text-ink-mute mb-2">{modeLine}</p>}
 
-          <div className="rounded bg-gray-50 px-2.5 py-2 mb-2">
-            <div className="flex items-center gap-1.5 text-xs text-gray-700">
-              <Activity className="w-3.5 h-3.5 text-gray-400" />
+          <div className="rounded bg-paper px-2.5 py-2 mb-2">
+            <div className="flex items-center gap-1.5 text-xs text-ink-soft">
+              <Activity className="w-3.5 h-3.5 text-ink-mute" />
               <span className="font-medium">参与者</span>
-              <span className="text-gray-400">
+              <span className="text-ink-mute">
                 {participating.length === 0 ? '—' : `${onlineOfParticipating}/${participating.length} 在线`}
               </span>
             </div>
             {participating.length === 0 ? (
-              <p className="mt-1 text-[11px] text-gray-500">
+              <p className="mt-1 text-mini text-ink-mute">
                 {rows.length === 0
                   ? '台账里还没有其他节点——当前为本机单机运行。'
                   : '尚未登记参与分工——交给 ANS 按余力自动选；本项目如有在线对端，仍可能被溢出派活。'}
@@ -218,10 +218,10 @@ export default function CollabBoardCard({ projectId }: { projectId: string }) {
                 {participating.map((r) => (
                   <span
                     key={r.node_id}
-                    className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-gray-200 text-gray-700"
+                    className="text-micro px-1.5 py-0.5 rounded bg-surface border border-line text-ink-soft"
                     title={`${r.name || r.node_id}（${r.node_id}）`}
                   >
-                    <span className={`inline-block w-1.5 h-1.5 rounded-full mr-1 ${r.online ? 'bg-green-500' : 'bg-gray-300'}`} />
+                    <span className={`inline-block w-1.5 h-1.5 rounded-full mr-1 ${r.online ? 'bg-ok' : 'bg-line-strong'}`} />
                     {r.name || r.node_id.slice(0, 8)}
                     {r.role ? ` · ${roleLabel(r.role)}` : ''}
                     {` · 权重 ${r.weight}`}
@@ -230,7 +230,7 @@ export default function CollabBoardCard({ projectId }: { projectId: string }) {
               </div>
             )}
             {standingDown.length > 0 && (
-              <p className="mt-1 text-[10px] text-gray-400">
+              <p className="mt-1 text-micro text-ink-mute">
                 不承接：{standingDown.map((r) => r.name || r.node_id.slice(0, 8)).join(' / ')}
                 （本项目退出或项目角色为观察者）
               </p>
@@ -238,9 +238,9 @@ export default function CollabBoardCard({ projectId }: { projectId: string }) {
           </div>
 
           <div className="mb-2">
-            <div className="text-xs font-medium text-gray-700 mb-1">当前跨机任务（{running.length}）</div>
+            <div className="text-xs font-medium text-ink-soft mb-1">当前跨机任务（{running.length}）</div>
             {running.length === 0 ? (
-              <p className="text-[11px] text-gray-500">本项目此刻没有跨机在跑的任务。</p>
+              <p className="text-mini text-ink-mute">本项目此刻没有跨机在跑的任务。</p>
             ) : (
               <div className="space-y-1.5">
                 {running.map((row) => {
@@ -257,29 +257,29 @@ export default function CollabBoardCard({ projectId }: { projectId: string }) {
                   const reason = last?.reason || ansReason;
                   const status = rec?.status ?? 'pending';
                   return (
-                    <div key={String(row.id)} className="rounded border border-gray-200 px-2 py-1.5 text-[11px]">
+                    <div key={String(row.id)} className="rounded border border-line px-2 py-1.5 text-mini">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-gray-800 font-medium truncate max-w-[22rem]" title={String(row.title ?? '')}>
+                        <span className="text-ink font-medium truncate max-w-[22rem]" title={String(row.title ?? '')}>
                           {String(row.title ?? '')}
                         </span>
-                        <span className="text-gray-500">→ {nameOf(nodeId)}</span>
-                        <span className="text-gray-400">{statusText(TASK_STATUS_LABEL, String(row.status ?? ''))}</span>
-                        <span className="ml-auto font-mono text-gray-400">码 {reqId.slice(0, 8)}</span>
+                        <span className="text-ink-mute">→ {nameOf(nodeId)}</span>
+                        <span className="text-ink-mute">{statusText(TASK_STATUS_LABEL, String(row.status ?? ''))}</span>
+                        <span className="ml-auto font-mono text-ink-mute">码 {reqId.slice(0, 8)}</span>
                       </div>
-                      <div className="mt-0.5 text-gray-500">
+                      <div className="mt-0.5 text-ink-mute">
                         {progress
                           ? (
                             <>
                               {progress.stepText}
                               {progress.note ? ` · ${progress.note}` : ''}
-                              <span className={progress.stale ? ' text-amber-700' : ' text-gray-400'}>
+                              <span className={progress.stale ? ' text-warn' : ' text-ink-mute'}>
                                 {' · '}{progress.ago}前{progress.stale ? '（可能失联）' : ''}
                               </span>
                             </>
                           )
                           : '对方尚未上报进度'}
                       </div>
-                      <div className="mt-0.5 text-gray-500">
+                      <div className="mt-0.5 text-ink-mute">
                         {reason ? `派单理由：${reason}` : '派单理由未记录'}
                         {rec?.dispatchedAt ? ` · 派出于 ${fmtAt(rec.dispatchedAt)}` : ''}
                         {status !== 'pending' ? ` · 台账状态 ${status}` : ''}
@@ -292,26 +292,26 @@ export default function CollabBoardCard({ projectId }: { projectId: string }) {
           </div>
 
           <div>
-            <div className="flex items-center gap-1.5 text-xs font-medium text-gray-700 mb-1">
-              <ArrowRightLeft className="w-3.5 h-3.5 text-gray-400" />改派与结局
+            <div className="flex items-center gap-1.5 text-xs font-medium text-ink-soft mb-1">
+              <ArrowRightLeft className="w-3.5 h-3.5 text-ink-mute" />改派与结局
             </div>
             {attemptRows.length === 0 ? (
-              <p className="text-[11px] text-gray-500">本项目还没有跨机派发记录。</p>
+              <p className="text-mini text-ink-mute">本项目还没有跨机派发记录。</p>
             ) : (
               <div className="space-y-1.5">
                 {attemptRows.map(({ row, attempts }) => (
-                  <div key={String(row.id)} className="rounded bg-gray-50 px-2 py-1.5 text-[11px]">
-                    <div className="text-gray-700 truncate" title={String(row.title ?? '')}>
+                  <div key={String(row.id)} className="rounded bg-paper px-2 py-1.5 text-mini">
+                    <div className="text-ink-soft truncate" title={String(row.title ?? '')}>
                       {String(row.title ?? '')}
-                      <span className="ml-1 text-gray-400">（{statusText(TASK_STATUS_LABEL, String(row.status ?? ''))}）</span>
+                      <span className="ml-1 text-ink-mute">（{statusText(TASK_STATUS_LABEL, String(row.status ?? ''))}）</span>
                     </div>
                     <ol className="mt-0.5 space-y-0.5">
                       {attempts.map((a, i) => (
-                        <li key={`${a.requestId}-${i}`} className="text-gray-500">
+                        <li key={`${a.requestId}-${i}`} className="text-ink-mute">
                           {i + 1}. → {nameOf(a.nodeId)} · {attemptResultWord(a.result)}
                           {a.reason ? ` · ${a.reason}` : ''}
-                          <span className="text-gray-400"> · {fmtAt(a.at)}</span>
-                          <span className="font-mono text-gray-400"> · 码 {a.requestId.slice(0, 8)}</span>
+                          <span className="text-ink-mute"> · {fmtAt(a.at)}</span>
+                          <span className="font-mono text-ink-mute"> · 码 {a.requestId.slice(0, 8)}</span>
                         </li>
                       ))}
                     </ol>

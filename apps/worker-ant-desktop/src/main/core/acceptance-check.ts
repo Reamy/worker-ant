@@ -455,7 +455,7 @@ const CMD_LITERAL_RE = /`([^`\n]{1,80})`/g;
 /** 可识别的命令首词。只有命令被反引号明确写出且首词在此，才产出候选。 */
 const SUGGESTIBLE_COMMAND_HEADS = new Set([
   'npm', 'pnpm', 'yarn', 'npx', 'mvn', 'gradle', 'make', 'cmake', 'javac', 'java',
-  'python', 'python3', 'node', 'tsc', 'vitest', 'jest', 'pytest', 'cargo', 'go',
+  'python', 'python3', 'node', 'tsc', 'tsx', 'vitest', 'jest', 'pytest', 'cargo', 'go',
   'docker', 'bash', 'sh', 'curl',
 ]);
 
@@ -759,7 +759,8 @@ const RUNTIME_RESULT_RE = /退出码|不报错|无报错|有值|显示|返回|�
 const RUNTIME_EXEC_RESULT_RE = /全绿|全部通过|退出码|BUILD SUCCESS|构建成功|编译通过|测试通过|运行通过/;
 
 /** 执行类命令前缀——纯 `grep|cat|ls|find|sed|awk` 不算"跑过"。 */
-const EXEC_COMMAND_RE = /^(?:cd\s+[^&]+&&\s*)?(mvn|gradle|npm|pnpm|yarn|node|npx|python3?|bash|sh|java|go|cargo|make)\b/i;
+// zx_20261127_2 B5：补 `tsx|vitest|jest|pytest`（本仓/本项目的测试入口；仍只认首词，不猜参数）。
+const EXEC_COMMAND_RE = /^(?:cd\s+[^&]+&&\s*)?(mvn|gradle|npm|pnpm|yarn|npx|tsx|vitest|jest|pytest|node|python3?|bash|sh|java|go|cargo|make)\b/i;
 
 export function criterionNeedsRuntime(text: string | null | undefined): boolean {
   const s = String(text ?? '');
@@ -777,14 +778,75 @@ export function isExecutionCommand(command: string | null | undefined): boolean 
 }
 
 /** 运行证据的命令索引（id 形如 `run:<uuid>`）——M3 用于区分"执行 run"与"grep run"。 */
+export interface EvidenceCommandMeta {
+  tool: string;
+  command: string;
+  /** zx_20261127_2 B2：候选展示用；缺省/旧调用方不填即显示 `-`。 */
+  ok?: boolean;
+  exitCode?: number | null;
+}
 export interface EvidenceCommandIndex {
-  own?: ReadonlyMap<string, { tool: string; command: string }>;
+  own?: ReadonlyMap<string, EvidenceCommandMeta>;
   /** zx_20261117_1 M3：直接子任务的执行 run（带归属，供父任务引用） */
-  tree?: ReadonlyMap<string, { tool: string; command: string }>;
+  tree?: ReadonlyMap<string, EvidenceCommandMeta>;
 }
 
 /** 强制降级时追加的固定文案（判据与文案一处真源）。 */
 export const RUNTIME_EVIDENCE_REQUIRED_REASON = '未提供运行证据（需附 run:<id>）';
+
+/** 候选项的一行展示：run id + 命令前 80 字 + 退出码（未知 `-`）。 */
+function describeExecutionCandidate(id: string, meta: EvidenceCommandMeta): string {
+  const cmd = String(meta.command ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const exit = meta.exitCode == null ? '-' : String(meta.exitCode);
+  return `${id} (cmd=${cmd}, exit=${exit})`;
+}
+
+/**
+ * zx_20261127_2 B2「明」：**降级理由要说清是哪一种**，并给出可引用的执行 run。
+ *
+ * 真标本 `39827145`：模型引用了两条 `bash grep` 后台日志的 run（都在账上、都是只读），
+ * 旧文案统一回「未提供运行证据」——模型无从知道"我引了，但引错了类型"，于是反复前台重试。
+ * 本函数只读：不验证是否通过，只回答"为什么没绑上、可以改引哪一条"。
+ */
+export function describeEvidenceBindingFailure(
+  refs: readonly unknown[],
+  evidenceIndex: ReadonlySet<string>,
+  commandIndex?: EvidenceCommandIndex,
+  limit = 3,
+): string {
+  const runRefs = refs
+    .filter((r): r is string => typeof r === 'string' && r.trim().startsWith('run:'))
+    .map((r) => r.trim());
+  const known = runRefs.filter((r) => evidenceIndex.has(r));
+  const execKnown = known.filter((r) => {
+    const m = commandIndex?.own?.get(r) ?? commandIndex?.tree?.get(r);
+    return !!m && isExecutionCommand(m.command);
+  });
+  const readonlyCount = known.length - execKnown.length;
+  const unknownCount = runRefs.length - known.length;
+  const parts: string[] = [];
+  if (runRefs.length === 0) parts.push('引用为空');
+  if (readonlyCount > 0) parts.push(`引用的 ${readonlyCount} 条本任务 run 均为只读命令，不构成执行证据`);
+  if (unknownCount > 0) parts.push(`引用的 ${unknownCount} 条 run 不在本任务账上`);
+  const candidates: string[] = [];
+  if (commandIndex) {
+    const seen = new Set<string>();
+    const all: Array<[string, EvidenceCommandMeta]> = [
+      ...(commandIndex.own ?? new Map<string, EvidenceCommandMeta>()),
+      ...(commandIndex.tree ?? new Map<string, EvidenceCommandMeta>()),
+    ];
+    for (const [id, meta] of all) {
+      if (seen.has(id) || !isExecutionCommand(meta.command)) continue;
+      seen.add(id);
+      candidates.push(describeExecutionCandidate(id, meta));
+      if (candidates.length >= Math.max(1, limit)) break;
+    }
+  }
+  parts.push(candidates.length > 0
+    ? `可引用的执行 run：${candidates.join('、')}`
+    : '本任务暂无可引用的执行 run；长命令请用 background=true 并 wait_background_job 取 run:<id>');
+  return parts.join('；');
+}
 
 /**
  * zx_20261105_1 M1（王阳明·知行合一）: **运行类判据必须引用本任务账上的运行证据**。
@@ -820,11 +882,13 @@ export function enforceEvidenceBoundChecks(
       : refs.some((r) => typeof r === 'string' && evidenceIndex.has(r.trim()));
     if (bound) return c;
     const reason = String(c.reason ?? '').trim();
+    // zx_20261127_2 B2：固定原句**结尾保留**（旧断言钉着它），细因与候选追加在前面。
+    const detail = `${describeEvidenceBindingFailure(refs, evidenceIndex, commandIndex)}；${RUNTIME_EVIDENCE_REQUIRED_REASON}`;
     return {
       ...c,
       passed: false,
       evidence_missing: true,
-      reason: reason ? `${reason}；${RUNTIME_EVIDENCE_REQUIRED_REASON}` : RUNTIME_EVIDENCE_REQUIRED_REASON,
+      reason: reason ? `${reason}；${detail}` : detail,
     };
   });
 }

@@ -16,6 +16,8 @@
  *
  * ⚠ 首启判据**不在此页**：真源在 main `core/first-run.ts`，渲染层经 `lib/firstRun.ts` 读。
  */
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Card } from '../components/ui/Card';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invoke, ans as ansApi, ansProxy, newClientRequestId } from '../lib/ipc';
@@ -248,7 +250,7 @@ export default function SetupPage() {
     } finally { setBusy(false); }
   };
 
-  const inputCls = 'w-full px-3 py-2 border rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent';
+  const inputCls = 'w-full px-3 py-2 border rounded-control text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent';
   const modelsLine = probeModelsLine(probe);
   // 本页答的是"这台机器跑起来没有" ⇒ 绿只认"有可用 chat 模型"（zx_20261010 M3：`ok` 取 `hasChat`）。
   const canRun = probe.reachable && probe.hasChat;
@@ -258,15 +260,15 @@ export default function SetupPage() {
   const skip = () => { skipOnboarding(); navigate('/'); };
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-paper">
       <div className="max-w-2xl mx-auto px-4 pt-8 pb-12">
         <div className="text-center">
-          <h1 className="text-2xl font-bold text-gray-900">欢迎使用工蚁</h1>
-          <p className="text-sm mt-1 text-gray-500">三步跑出你的第一个成果</p>
+          <h1 className="text-2xl font-bold text-ink">欢迎使用工蚁</h1>
+          <p className="text-sm mt-1 text-ink-mute">三步跑出你的第一个成果</p>
         </div>
         {/* zx_20261011_5: 软跳过出口——不想现在配置也能先进桌面看看（判据不变，只免一次；首屏会如实提示缺模型）。 */}
         <div className="flex justify-end mt-3">
-          <button onClick={skip} className="text-xs text-gray-400 hover:text-gray-600">先进去看看，稍后再配置 →</button>
+          <button onClick={skip} className="text-xs text-ink-mute hover:text-ink-soft">先进去看看，稍后再配置 →</button>
         </div>
 
         {/* zx_20261023_4: 本机所有者已在后台自动登录；此时可顺手设自己的密码（不设也不影响使用）。 */}
@@ -278,34 +280,34 @@ export default function SetupPage() {
         <div className="flex items-center gap-2 mt-8 mb-6">
           {STEPS.map((s, i) => (
             <div key={s} className="flex-1 flex items-center gap-2">
-              <div className={`flex items-center justify-center w-6 h-6 shrink-0 rounded-full text-xs font-semibold ${i < step ? 'bg-green-500 text-white' : i === step ? 'bg-accent text-white' : 'bg-gray-200 text-gray-500'}`}>
+              <div className={`flex items-center justify-center w-6 h-6 shrink-0 rounded-full text-xs font-semibold ${i < step ? 'bg-ok text-paper' : i === step ? 'bg-accent text-paper' : 'bg-line text-ink-mute'}`}>
                 {i < step ? <Check className="w-3.5 h-3.5" /> : i + 1}
               </div>
-              <span className={`text-xs truncate ${i === step ? 'text-gray-900 font-medium' : 'text-gray-400'}`}>{s}</span>
+              <span className={`text-xs truncate ${i === step ? 'text-ink font-medium' : 'text-ink-mute'}`}>{s}</span>
             </div>
           ))}
         </div>
 
-        <div className="bg-white rounded-xl border p-6 shadow-sm">
+        <Card padded={false} className="p-6">
           {step === 0 && (
             <div className="space-y-4">
-              <div className="flex items-center gap-2 text-gray-900"><Plug className="w-4 h-4" /><h2 className="font-semibold">连接 AI 资源（ANS 网关）</h2></div>
-              <p className="text-xs text-gray-500">模型由 ANS 网关统一提供。若本机已装 ANS，直接回车即可（启动时会自动拉起）；否则填入你的 ANS 地址与凭据。</p>
+              <div className="flex items-center gap-2 text-ink"><Plug className="w-4 h-4" /><h2 className="font-semibold">连接 AI 资源（ANS 网关）</h2></div>
+              <p className="text-xs text-ink-mute">模型由 ANS 网关统一提供。若本机已装 ANS，直接回车即可（启动时会自动拉起）；否则填入你的 ANS 地址与凭据。</p>
               <div><label className="block text-sm font-medium mb-1">服务地址</label>
                 <input value={ansForm.url} onChange={(e) => setAnsForm({ ...ansForm, url: e.target.value })} placeholder={ansDefaultUrl || 'http://localhost:27183'} className={inputCls} /></div>
               <div><label className="block text-sm font-medium mb-1">API Key</label>
                 <input value={ansForm.apiKey} onChange={(e) => setAnsForm({ ...ansForm, apiKey: e.target.value })} placeholder={ansSecretSet.apiKey ? '已配置（留空不修改）' : '未配置'} className={inputCls} /></div>
               <div><label className="block text-sm font-medium mb-1">Secret Key</label>
                 <input type="password" value={ansForm.secretKey} onChange={(e) => setAnsForm({ ...ansForm, secretKey: e.target.value })} placeholder={ansSecretSet.secretKey ? '已配置（留空不修改）' : '未配置'} className={inputCls} /></div>
-              {probe.phase === 'running' && <p className="flex items-center gap-2 text-sm text-gray-500"><Loader2 className="w-4 h-4 animate-spin" />正在探测 ANS 服务与模型…</p>}
+              {probe.phase === 'running' && <p className="flex items-center gap-2 text-sm text-ink-mute"><Loader2 className="w-4 h-4 animate-spin" />正在探测 ANS 服务与模型…</p>}
               {probe.phase === 'done' && (
-                <div className="space-y-2 rounded-lg border border-gray-200 bg-gray-50/60 p-3">
-                  <p className={`flex items-center gap-2 text-sm ${probe.reachable ? 'text-green-600' : 'text-amber-600'}`}>
+                <div className="space-y-2 rounded-control border border-line bg-paper/60 p-3">
+                  <p className={`flex items-center gap-2 text-sm ${probe.reachable ? 'text-ok' : 'text-warn'}`}>
                     {probe.reachable ? <Check className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
                     {probe.reachable ? 'ANS 服务可达' : `ANS 不可达：${probe.note || '未知原因'}`}
                   </p>
                   {probe.reachable && (
-                    <p className={`flex items-center gap-2 text-sm ${modelsLine.ok ? 'text-green-600' : 'text-amber-600'}`}>
+                    <p className={`flex items-center gap-2 text-sm ${modelsLine.ok ? 'text-ok' : 'text-warn'}`}>
                       {modelsLine.ok ? <Check className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
                       {modelsLine.text}
                     </p>
@@ -315,16 +317,16 @@ export default function SetupPage() {
               {/* 就地配置 chat 模型端点（zx_20261010 M5）：缺可用 chat 时给出**走得通**的动作，
                   不再只写"去 ANS 配"却无路可达（首启态下模型页会被守卫弹回）。 */}
               {probe.phase === 'done' && probe.reachable && !probe.hasChat && chatModels.length > 0 && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 space-y-2">
-                  <p className="text-xs font-medium text-gray-700">就地配置一个 chat 模型端点（保存后自动重探）</p>
-                  <select value={epModel} onChange={(e) => pickEpModel(e.target.value)} className="w-full px-2 py-1.5 border rounded-lg text-sm bg-white">
+                <div className="rounded-control border border-warn/30 bg-warn-soft/50 p-3 space-y-2">
+                  <p className="text-xs font-medium text-ink-soft">就地配置一个 chat 模型端点（保存后自动重探）</p>
+                  <select value={epModel} onChange={(e) => pickEpModel(e.target.value)} className="w-full px-2 py-1.5 border rounded-control text-sm bg-surface">
                     {chatModels.map((m) => <option key={m.id} value={m.id}>{m.name}{m.provider_id ? ` — ${m.provider_id}` : ''}</option>)}
                   </select>
                   <input value={epUrl} onChange={(e) => setEpUrl(e.target.value)} placeholder="Base URL，如 https://api.deepseek.com/v1" className={inputCls} />
                   <input type="password" value={epKey} onChange={(e) => setEpKey(e.target.value)} placeholder="API Key" className={inputCls} />
-                  {epErr && <p className="text-xs text-red-600">{epErr}</p>}
+                  {epErr && <p className="text-xs text-bad">{epErr}</p>}
                   <div className="flex justify-end">
-                    <button onClick={saveEndpoint} disabled={epBusy} className="flex items-center gap-1 px-4 py-1.5 bg-accent text-white rounded-lg text-xs hover:bg-accent/90 disabled:opacity-50">
+                    <button onClick={saveEndpoint} disabled={epBusy} className="flex items-center gap-1 px-4 py-1.5 bg-accent text-paper rounded-control text-xs hover:bg-accent/90 disabled:opacity-50">
                       {epBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />}保存并重探
                     </button>
                   </div>
@@ -333,15 +335,15 @@ export default function SetupPage() {
               <div className="flex justify-end gap-2">
                 {probe.phase === 'done' && (
                   <>
-                    <button onClick={runProbe} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">重新自检</button>
+                    <button onClick={runProbe} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">重新自检</button>
                     {/* 自检未过仍可继续——但如实标注"可能跑不出结果"，不假装通过（承「缺失即如实」纪律）。 */}
-                    <button onClick={goProjects} className={`px-5 py-2 rounded-lg text-sm text-white ${canRun ? 'bg-accent hover:bg-accent/90' : 'bg-gray-400 hover:bg-gray-500'}`}>
+                    <button onClick={goProjects} className={`px-5 py-2 rounded-control text-sm text-paper ${canRun ? 'bg-accent hover:bg-accent/90' : 'bg-line-strong hover:bg-sidebar'}`}>
                       {canRun ? '下一步' : '仍要继续'}
                     </button>
                   </>
                 )}
                 {probe.phase !== 'done' && (
-                  <button onClick={saveAndProbe} disabled={saving} className="flex items-center gap-1 px-5 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">
+                  <button onClick={saveAndProbe} disabled={saving} className="flex items-center gap-1 px-5 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">
                     {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <ChevronRight className="w-4 h-4" />}保存并自检
                   </button>
                 )}
@@ -351,11 +353,11 @@ export default function SetupPage() {
 
           {step === 1 && (
             <div className="space-y-4">
-              <div className="flex items-center gap-2 text-gray-900"><FolderPlus className="w-4 h-4" /><h2 className="font-semibold">选择或新建项目</h2></div>
+              <div className="flex items-center gap-2 text-ink"><FolderPlus className="w-4 h-4" /><h2 className="font-semibold">选择或新建项目</h2></div>
               {projects.length > 0 && (
                 <div className="space-y-1 max-h-48 overflow-y-auto">
                   {projects.map((p) => (
-                    <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer ${picked === p.id ? 'border-accent bg-accent-soft' : 'hover:bg-gray-50'}`}>
+                    <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-control border cursor-pointer ${picked === p.id ? 'border-accent bg-accent-soft' : 'hover:bg-paper'}`}>
                       <input type="radio" name="proj" checked={picked === p.id} onChange={() => setPicked(p.id)} />
                       <span className="text-sm">{p.name}</span>
                     </label>
@@ -365,51 +367,51 @@ export default function SetupPage() {
               <div><label className="block text-sm font-medium mb-1">新建项目</label>
                 <div className="flex gap-2">
                   <input value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} placeholder="例如：我的第一个项目" className={inputCls} />
-                  <button onClick={createProject} disabled={busy} className="shrink-0 px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">创建</button>
+                  <button onClick={createProject} disabled={busy} className="shrink-0 px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">创建</button>
                 </div>
               </div>
               <div className="flex justify-between">
-                <button onClick={() => setStep(0)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">上一步</button>
-                <button onClick={() => goTemplates()} disabled={!picked} className="px-5 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">下一步</button>
+                <button onClick={() => setStep(0)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">上一步</button>
+                <button onClick={() => goTemplates()} disabled={!picked} className="px-5 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">下一步</button>
               </div>
             </div>
           )}
 
           {step === 2 && (
             <div className="space-y-4">
-              <div className="flex items-center gap-2 text-gray-900"><Rocket className="w-4 h-4" /><h2 className="font-semibold">跑出第一个成果</h2></div>
-              <p className="text-xs text-gray-500">选一个开箱模板，工蚁会自动拆解并执行——这是你的第一个成果。</p>
+              <div className="flex items-center gap-2 text-ink"><Rocket className="w-4 h-4" /><h2 className="font-semibold">跑出第一个成果</h2></div>
+              <p className="text-xs text-ink-mute">选一个开箱模板，工蚁会自动拆解并执行——这是你的第一个成果。</p>
               <div className="space-y-1 max-h-64 overflow-y-auto">
                 {templates.map((t) => (
-                  <label key={t.id} className={`flex items-start gap-2 px-3 py-2 rounded-lg border cursor-pointer ${pickedTpl === t.id ? 'border-accent bg-accent-soft' : 'hover:bg-gray-50'}`}>
+                  <label key={t.id} className={`flex items-start gap-2 px-3 py-2 rounded-control border cursor-pointer ${pickedTpl === t.id ? 'border-accent bg-accent-soft' : 'hover:bg-paper'}`}>
                     <input type="radio" name="tpl" className="mt-1" checked={pickedTpl === t.id} onChange={() => setPickedTpl(t.id)} />
-                    <span><span className="text-sm font-medium">{t.name}</span><span className="block text-xs text-gray-500">{t.description}</span></span>
+                    <span><span className="text-sm font-medium">{t.name}</span><span className="block text-xs text-ink-mute">{t.description}</span></span>
                   </label>
                 ))}
-                {templates.length === 0 && <p className="text-sm text-gray-400">暂无可用模板。</p>}
+                {templates.length === 0 && <p className="text-sm text-ink-mute">暂无可用模板。</p>}
               </div>
               {/* M4（《道德经·六十三章》为之于未有）：缺可用 chat 模型时**前置如实标注**——任务照建，但成果可能出不来。
                   与②"仍要继续"同一纪律：**不禁用**按钮（不假装通过，也不阻断）。 */}
               {probe.phase === 'done' && !probe.hasChat && (
-                <p className="flex items-start gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                <p className="flex items-start gap-2 text-xs text-warn bg-warn-soft border border-warn/30 rounded-control px-3 py-2">
                   <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                   <span>当前无可用 chat 模型——任务会创建，但**可能跑不出成果**（执行侧选不到模型会如实记 no_model）。回第 ① 步：在配置区为该模型填写端点与 Key。</span>
                 </p>
               )}
               <div className="flex justify-between">
-                <button onClick={() => setStep(1)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">上一步</button>
-                <button onClick={runFirstTask} disabled={busy || !pickedTpl} className="flex items-center gap-1 px-5 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">
+                <button onClick={() => setStep(1)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">上一步</button>
+                <button onClick={runFirstTask} disabled={busy || !pickedTpl} className="flex items-center gap-1 px-5 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">
                   {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}创建并开始
                 </button>
               </div>
             </div>
           )}
 
-          {err && <p className="mt-4 text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{err}</p>}
-        </div>
+          {err && <p className="mt-4 text-sm text-bad bg-bad-soft border border-bad/30 rounded-control px-3 py-2">{err}</p>}
+        </Card>
 
         <p className="text-center mt-4">
-          <button onClick={() => { invalidateNeedsSetup(); navigate('/preferences-wizard'); }} className="text-xs text-gray-400 hover:text-gray-600">偏好设置（可选）→</button>
+          <button onClick={() => { invalidateNeedsSetup(); navigate('/preferences-wizard'); }} className="text-xs text-ink-mute hover:text-ink-soft">偏好设置（可选）→</button>
         </p>
       </div>
     </div>

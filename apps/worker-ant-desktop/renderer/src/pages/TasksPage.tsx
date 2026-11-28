@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { confirmDialog } from '../lib/dialog';
 import { projects, tasks as tasksApi, nodes, invoke, newClientRequestId, positions as positionsApi, packs as packsApi, type Position } from '../lib/ipc';
 // zx_20261112_1 B2「任」: 岗位建议打分只引 main 侧纯函数（零 LLM、确定性），不手抄第二份算法。
 import { scorePositionsForTask } from '../../../src/main/core/positions.js';
@@ -18,7 +19,7 @@ import { formatTokens } from '../lib/format';
 // M4「四个账说清」：来路人话与详情页同引一份
 import { taskSourceLabel } from '../lib/task-source';
 // M4：账徽标与「自评」小字的判据唯一真源（纯函数，受控回归直接喂标本）
-import { accountBadgeTask as accountBadge, isAwaitingReplyTask as isAwaitingReply, isSelfAssessedQuality } from '../lib/task-badges';
+import { accountBadgeTask as accountBadge, awaitingAgeOf, isAwaitingReplyTask as isAwaitingReply, isSelfAssessedQuality } from '../lib/task-badges';
 // zx_20261106_3 B5「见」: 「在节点 X 上运行」的判据与措辞一处（与 main 侧远端键名同源）。
 import { remoteRunBadgeOf } from '../lib/node-view';
 // zx_20261121_3 M5：页头 / 主按钮 / 三态收进共用原语（呈现层，判据与请求原样）
@@ -282,13 +283,38 @@ export default function TasksPage() {
     catch (e) { showToast(`${failPrefix}：${failMsg(e)}`, 'error'); }
     finally { setActing(null); }
   }
-  async function handleStatus(id: string, status: string) { await runAction(`${id}:status:${status}`, () => tasksApi.updateStatus(id, status), `已置为「${statusText(TASK_STATUS_LABEL, status)}」`, '状态更新失败'); }
+  async function handleStatus(id: string, status: string) {
+    // zx_20261127_2 B4：完成前若有未豁免验收，main 会回 ACCEPTANCE_UNMET；确认后带 confirmUnmet 重试。
+    if (status !== 'completed') {
+      await runAction(`${id}:status:${status}`, () => tasksApi.updateStatus(id, status), `已置为「${statusText(TASK_STATUS_LABEL, status)}」`, '状态更新失败');
+      return;
+    }
+    if (acting) return;
+    setActing(`${id}:status:completed`);
+    try {
+      try {
+        await tasksApi.updateStatus(id, 'completed');
+      } catch (e) {
+        if ((e as { code?: string }).code === 'ACCEPTANCE_UNMET' && (await confirmDialog({ title: `${(e as Error).message}\n\n仍要标记完成吗？` }))) {
+          await tasksApi.updateStatus(id, 'completed', { confirmUnmet: true });
+        } else {
+          throw e;
+        }
+      }
+      showToast('已置为「已完成」', 'success');
+      await loadTasks();
+    } catch (e) {
+      showToast(`状态更新失败：${failMsg(e)}`, 'error');
+    } finally {
+      setActing(null);
+    }
+  }
   async function handleRetry(id: string) { await runAction(`${id}:retry`, () => tasksApi.retry(id), '已重新开始执行', '重试失败'); }
   async function handleResume(id: string) { await runAction(`${id}:resume`, () => tasksApi.resume(id), '已恢复执行', '恢复失败'); }
-  async function handleInterrupt(id: string) { if (!confirm('确定中止此任务的当前执行？')) return; await runAction(`${id}:interrupt`, () => tasksApi.interrupt(id), '已中止当前执行', '中止失败'); }
+  async function handleInterrupt(id: string) { if (!(await confirmDialog({ title: '确定中止此任务的当前执行？' }))) return; await runAction(`${id}:interrupt`, () => tasksApi.interrupt(id), '已中止当前执行', '中止失败'); }
   // zx_20261027_2 M1/M2: 已归档任务同样可删（归档是"弃"，弃了就允许清走）；
   //   删除清的是整棵子树，确认文案须先说出来，不能删完才让用户发现子任务也没了。
-  async function handleDelete(id: string) { if (!confirm('确定删除此任务？其全部子任务、对话记录和产出物将被一并清除。')) return; await runAction(`${id}:delete`, () => tasksApi.delete(id), '任务已删除', '删除失败'); }
+  async function handleDelete(id: string) { if (!(await confirmDialog({ title: '确定删除此任务？其全部子任务、对话记录和产出物将被一并清除。' }))) return; await runAction(`${id}:delete`, () => tasksApi.delete(id), '任务已删除', '删除失败'); }
   // zx_20260914 M0.6(老子·为之于未有 / 康德·范畴穷尽): 一次点击只该创建一个任务。
   // 此前双击 = 两次并发 IPC = 两行（真库实证 f07ad74a/8d9be3f8 相隔 286ms 各建一份，各自跑完判型/目标/记忆）。
   // 两层：①在途标志挡"已在创建中"（体验）；②本次表单会话的键随提交上送，main 侧查—插幂等（判据）。
@@ -474,7 +500,7 @@ export default function TasksPage() {
 
   return (
     <div>
-      {toast && <div className={`fixed top-4 right-4 z-50 px-4 py-2 rounded shadow-lg text-sm ${toast.type === 'success' ? 'bg-green-600 text-white' : 'bg-red-600 text-white'}`}>{toast.msg}</div>}
+      {toast && <div className={`fixed top-4 right-4 z-50 px-4 py-2 rounded shadow-lg text-sm ${toast.type === 'success' ? 'bg-ok text-paper' : 'bg-bad text-paper'}`}>{toast.msg}</div>}
       <PageHeader
         eyebrow="任务"
         title="任务管理"
@@ -487,20 +513,20 @@ export default function TasksPage() {
 
       {/* 项目选择器 + 过滤器 */}
       <div className="flex items-center gap-3 mb-4">
-        <select value={selectedPid} onChange={e=>setSelectedPid(e.target.value)} className="px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent min-w-[200px]">
+        <select value={selectedPid} onChange={e=>setSelectedPid(e.target.value)} className="px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent min-w-[200px]">
           {projList.map(p=><option key={p.id} value={p.id}>{p.name} ({statusText(PROJECT_STATUS_LABEL, p.status)})</option>)}
         </select>
-        <div className="flex gap-1 bg-gray-100 rounded-lg p-0.5">
-          {(['await','active','completed','all']as const).map(f=>f==='await'&&awaitCount===0?null:(<button key={f} onClick={()=>setFilter(f)} className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${filter===f?'bg-white shadow text-gray-900':'text-gray-500 hover:text-gray-700'}`}>{f==='await'?`待回复(${awaitCount})`:f==='active'?`活跃(${activeCount})`:f==='completed'?'已完成':'全部'}</button>))}
+        <div className="flex gap-1 bg-paper rounded-control p-0.5">
+          {(['await','active','completed','all']as const).map(f=>f==='await'&&awaitCount===0?null:(<button key={f} onClick={()=>setFilter(f)} className={`px-3 py-1 rounded-control text-xs font-medium transition-colors ${filter===f?'bg-surface shadow text-ink':'text-ink-mute hover:text-ink-soft'}`}>{f==='await'?`待回复(${awaitCount})`:f==='active'?`活跃(${activeCount})`:f==='completed'?'已完成':'全部'}</button>))}
         </div>
         <div className="flex-1"/>
-        <div className="flex gap-1 bg-gray-100 rounded-lg p-0.5">
-          <button onClick={()=>setView('list')} className={`px-2 py-1 rounded-md text-xs ${view==='list'?'bg-white shadow text-gray-900':'text-gray-500'}`}><LayoutList className="w-3.5 h-3.5 inline"/></button>
-          <button onClick={()=>setView('kanban')} className={`px-2 py-1 rounded-md text-xs ${view==='kanban'?'bg-white shadow text-gray-900':'text-gray-500'}`}><Columns className="w-3.5 h-3.5 inline"/></button>
+        <div className="flex gap-1 bg-paper rounded-control p-0.5">
+          <button aria-label="列表视图" onClick={()=>setView('list')} className={`px-2 py-1 rounded-control text-xs ${view==='list'?'bg-surface shadow text-ink':'text-ink-mute'}`}><LayoutList className="w-3.5 h-3.5 inline"/></button>
+          <button aria-label="看板视图" onClick={()=>setView('kanban')} className={`px-2 py-1 rounded-control text-xs ${view==='kanban'?'bg-surface shadow text-ink':'text-ink-mute'}`}><Columns className="w-3.5 h-3.5 inline"/></button>
         </div>
         {/* zx_20261018_3 批五「显」: 分页后如实写"已加载 K / 共 M"，并把未载部分做成一个可达动作 */}
-        <span className="text-xs text-gray-400 tnum">{filtered.length} 个任务{allTasks.length < tasksTotal ? `（已加载 ${allTasks.length}/${tasksTotal}）` : ''}</span>
-        {allTasks.length < tasksTotal && <button onClick={()=>loadTasks(true)} disabled={loading} className="px-2 py-1 text-xs border rounded-lg hover:bg-gray-50 disabled:opacity-50">加载更多</button>}
+        <span className="text-xs text-ink-mute tnum">{filtered.length} 个任务{allTasks.length < tasksTotal ? `（已加载 ${allTasks.length}/${tasksTotal}）` : ''}</span>
+        {allTasks.length < tasksTotal && <button onClick={()=>loadTasks(true)} disabled={loading} className="px-2 py-1 text-xs border rounded-control hover:bg-paper disabled:opacity-50">加载更多</button>}
       </div>
 
       {view==='kanban' ? (
@@ -509,19 +535,19 @@ export default function TasksPage() {
             {(['pending','planning','preparing','executing','running','paused','failed','completed'] as const).map(status => {
               const colTasks = filtered.filter(t=>t.status===status);
               return (
-                <div key={status} className="flex-1 min-w-[120px] bg-gray-50 rounded-lg p-2">
+                <div key={status} className="flex-1 min-w-[120px] bg-paper rounded-control p-2">
                   <div className="flex items-center justify-between mb-2">
                     <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${taskStatusPill(status)}`}>{statusText(TASK_STATUS_LABEL, status)}</span>
-                    <span className="text-xs text-gray-400 tnum">{colTasks.length}</span>
+                    <span className="text-xs text-ink-mute tnum">{colTasks.length}</span>
                   </div>
                   <div className="space-y-1 max-h-[60vh] overflow-y-auto">
                     {colTasks.map(t=>(
-                      <div key={t.id} className="bg-white rounded border p-2 text-xs cursor-pointer hover:shadow-sm" onClick={()=>navigate(`/tasks/${t.id}`)}>
+                      <div key={t.id} className="bg-surface rounded border p-2 text-xs cursor-pointer hover:shadow-sm" onClick={()=>navigate(`/tasks/${t.id}`)}>
                         <p className="font-medium truncate">{t.title}</p>
                         <div className="flex items-center gap-1 mt-1">
-                          {t.priority>0&&<span className="text-orange-500">P{t.priority}</span>}
-                          {isStuck(t)&&<span className="text-red-500">●卡住</span>}
-                          <span className="text-gray-400">{taskSourceLabel(t.source)}</span>
+                          {t.priority>0&&<span className="text-warn">P{t.priority}</span>}
+                          {isStuck(t)&&<span className="text-bad">●卡住</span>}
+                          <span className="text-ink-mute">{taskSourceLabel(t.source)}</span>
                         </div>
                       </div>
                     ))}
@@ -540,8 +566,8 @@ export default function TasksPage() {
         loadErr && allTasks.length === 0
           ? <ErrorState reason={loadErr} onRetry={() => void loadTasks()} />
           : <EmptyState title="暂无任务" action={<Button variant="secondary" size="sm" onClick={openCreate}>新建任务</Button>} />
-      ) : <div className="space-y-1"><div className="flex items-center gap-2 mb-1 text-xs text-gray-400 px-1"><span className="flex-1 cursor-pointer hover:text-gray-600" onClick={()=>toggleSort('title')}>任务名称 {sortBy==='title'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-gray-600" onClick={()=>toggleSort('priority')}>优先级 {sortBy==='priority'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-gray-600" onClick={()=>toggleSort('status')}>状态 {sortBy==='status'&&(sortAsc?'↑':'↓')}</span><span className="w-24 text-center cursor-pointer hover:text-gray-600" onClick={()=>toggleSort('date')}>时间 {sortBy==='date'&&(sortAsc?'↑':'↓')}</span></div>{taskTree.map(({task:t,depth,hasChildren})=>{
-        const stuck=isStuck(t); const dp=getDynamicPriority(t); const quality=getQualityScore(t); const badge=accountBadge(t); const tokens=getTokensUsed(t); const budgetMax=getBudgetMax(t); const overBudget = budgetMax!=null && tokens!=null && tokens>budgetMax; const prog=progressMap[t.id]; const liveTokens=prog?.tokens ?? tokens; const liveStep=prog?.step;
+      ) : <div className="space-y-1"><div className="flex items-center gap-2 mb-1 text-xs text-ink-mute px-1"><span className="flex-1 cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('title')}>任务名称 {sortBy==='title'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('priority')}>优先级 {sortBy==='priority'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('status')}>状态 {sortBy==='status'&&(sortAsc?'↑':'↓')}</span><span className="w-24 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('date')}>时间 {sortBy==='date'&&(sortAsc?'↑':'↓')}</span></div>{taskTree.map(({task:t,depth,hasChildren})=>{
+        const stuck=isStuck(t); const dp=getDynamicPriority(t); const quality=getQualityScore(t); const badge=accountBadge(t); const awaitAge=awaitingAgeOf(t); const tokens=getTokensUsed(t); const budgetMax=getBudgetMax(t); const overBudget = budgetMax!=null && tokens!=null && tokens>budgetMax; const prog=progressMap[t.id]; const liveTokens=prog?.tokens ?? tokens; const liveStep=prog?.step;
         // zx_20261106_3 B5「见」: 有外派且未回传 ⇒ 行上说得出「在节点 X 上运行」。
         const remote = remoteRunBadgeOf(getCtx(t), (nid) => nodeNames[nid] ?? '');
         // 该行的动作是否有在途请求（在途即整簇动作不可点，防重复提交）
@@ -553,11 +579,108 @@ export default function TasksPage() {
         const strat = getStrategySource(t); const bottleneckInfo = getBottleneckExplain(t);
         // zx_20260904_6 D8 修(2026-09-04): 整卡按 depth 递增左移(marginLeft)，层级线(border-l)随卡右移——消除"L2 与 L1 视觉平级"
         const ml = depth * 20;
-        return (<div key={t.id} className={`bg-white rounded-lg border p-3 hover:shadow-sm transition-shadow cursor-pointer ${depth>0?'border-l-2 border-l-blue-200':''}`} style={{ marginLeft: depth > 0 ? ml : 0 }} onClick={()=>navigate(`/tasks/${t.id}`)}><div className="flex items-center justify-between"><div className="flex-1 min-w-0"><div className="flex items-center gap-2 mb-1 flex-wrap">{hasChildren&&<button onClick={e=>{e.stopPropagation();toggleCollapse(t.id);}} className="p-0.5 hover:bg-gray-100 rounded">{collapsed.has(t.id)?<ChevronRight className="w-3.5 h-3.5"/>:<ChevronDown className="w-3.5 h-3.5"/>}</button>}<span className="font-medium text-sm truncate">{t.title}</span>{depth>0&&<span className="text-[10px] text-gray-400 bg-gray-50 px-1 rounded">L{depth}</span>}{t.parent_task_id&&idTitleMap.get(t.parent_task_id)?<button onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${t.parent_task_id}`);}} className="text-[10px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100 shrink-0" title={`父任务: ${idTitleMap.get(t.parent_task_id)}`}>↑{String(idTitleMap.get(t.parent_task_id)).slice(0,10)}</button>:null}{(t.depends_on||'').split(',').map(s=>s.trim()).filter(Boolean).slice(0,3).map(did=>idTitleMap.get(did)?<button key={did} onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${did}`);}} title={`前置任务: ${idTitleMap.get(did)}`} className="text-[10px] px-1 py-0.5 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 shrink-0">前置:{String(idTitleMap.get(did)).slice(0,10)}</button>:null)}<span className={`text-xs px-1.5 py-0.5 rounded-full shrink-0 ${taskStatusPill(t.status)}`}>{statusText(TASK_STATUS_LABEL, t.status)}</span>{t.position_name&&<span title={`指派岗位：${t.position_name}（执行时注入其说明/规范/技能/知识与已采纳经验）`} className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 bg-emerald-50 text-emerald-700">岗：{t.position_name}</span>}{remote&&<span title="已外派到这台机器执行——本机不重复跑这单" className="text-[10px] px-1 py-0.5 rounded-full shrink-0 bg-cyan-50 text-cyan-700">{remote.label}</span>}{badge&&<span title={badge.title} className={`text-[10px] px-1 py-0.5 rounded-full shrink-0 ${badge.cls}`}>{badge.text}</span>}{t.priority>0&&<span className="text-xs text-orange-500 font-medium shrink-0 tnum">P{t.priority}</span>}{t.status!=='completed'&&depInfo.state!=='met'&&<span title={depInfo.text} className={`text-[10px] px-1 py-0.5 rounded-full shrink-0 ${depInfo.state==='dead'?'bg-red-100 text-red-700':depInfo.state==='unresolved'?'bg-gray-100 text-gray-500':'bg-yellow-100 text-yellow-700'}`}>{depInfo.state==='dead'?'前置永不可满足':depInfo.state==='unresolved'?'前置不存在':'⏳等待前置'}</span>}{strat&&<span title="模型策略来源" className="text-[10px] px-1 py-0.5 rounded-full bg-teal-50 text-teal-600 shrink-0">{STRATEGY_SOURCE_LABEL[strat]||strat}</span>}{dp!=null&&<span title={bottleneckInfo||'未分析'} className="text-xs text-accent shrink-0">动态{dp}</span>}{stuck&&<span title={bottleneckInfo||'未分析'} className="text-xs text-red-500 shrink-0">●卡住</span>}{quality!=null&&<span title={`完成质量 ${quality}分${isSelfAssessedQuality(t)?'（自评·未跑引擎六维评估）':''}`} className={`text-[10px] px-1 py-0.5 rounded-full font-medium tnum ${quality>=80?'bg-green-100 text-green-700':quality>=60?'bg-yellow-100 text-yellow-700':quality>=40?'bg-orange-100 text-orange-700':'bg-red-100 text-red-600'}`}>★{quality}{isSelfAssessedQuality(t)?'·自评':''}</span>}{liveTokens!=null&&<span title={overBudget?'超出预算':'Token消耗'} className={`text-[10px] px-1 py-0.5 rounded-full tnum ${overBudget?'bg-red-100 text-red-700':'bg-gray-100 text-gray-500'}`}>{formatTokens(liveTokens)}{overBudget?' ⚠':''}</span>}{liveStep!=null&&<span title={prog?.toolCalls||'最近执行进度'} className="text-[10px] px-1 py-0.5 rounded-full bg-accent-soft text-accent tnum">⏵第{liveStep}步</span>}{summaryOn&&t.status==='completed'&&(Number(t.deliverable_count)||0)>0&&<span title="本任务及子任务交付的产出物/验收（已完成任务成果回看；计数在 task:list 由子树聚合）" className="text-[10px] px-1 py-0.5 rounded-full bg-accent-soft text-accent shrink-0 tnum">成果 {t.deliverable_count}{Number(t.acc_total)>0?` · ✓验收 ${Number(t.acc_passed)||0}/${Number(t.acc_total)}`:''}{Number(t.primary_count)>0?` · ★主${t.primary_count}`:''}</span>}</div><p className="text-xs text-gray-400">{taskSourceLabel(t.source)} · {formatDbTime(t.created_at)}</p></div><div className={`flex items-center gap-1 ml-2 shrink-0 ${rowBusy?'pointer-events-none opacity-40':''}`} aria-busy={rowBusy} onClick={e=>e.stopPropagation()}>{rowBusy&&<span className="text-[10px] text-accent animate-pulse">处理中…</span>}{t.status==='pending'&&<button onClick={()=>handleStatus(t.id,'running')} className="p-1 hover:bg-green-50 rounded" title="执行"><Play className="w-3.5 h-3.5 text-green-600"/></button>}{(t.status==='executing'||t.status==='running')&&<button onClick={()=>handleStatus(t.id,'paused')} className="p-1 hover:bg-orange-50 rounded" title="暂停（立即中止在途，可恢复）"><Pause className="w-3.5 h-3.5 text-orange-600"/></button>}{(t.status==='executing'||t.status==='running')&&<button onClick={()=>handleInterrupt(t.id)} className="p-1 hover:bg-red-50 rounded" title="中止（立即中断；同暂停，保留产出可恢复）"><AlertTriangle className="w-3.5 h-3.5 text-red-500"/></button>}{(t.status==='paused'||t.status==='failed')&&<button onClick={()=>handleResume(t.id)} className="p-1 hover:bg-accent-soft rounded" title="恢复（保留对话继续）"><RotateCcw className="w-3.5 h-3.5 text-accent"/></button>}{t.status==='failed'&&<button onClick={()=>handleRetry(t.id)} className="p-1 hover:bg-accent-soft rounded" title="重试（清空对话从零开始）"><RefreshCw className="w-3.5 h-3.5 text-accent"/></button>}{(t.status==='paused'||t.status==='failed')&&<button onClick={()=>handleStatus(t.id,'completed')} className="p-1 hover:bg-emerald-50 rounded" title="标记完成"><Check className="w-3.5 h-3.5 text-emerald-600"/></button>}{t.status==='completed'&&<button onClick={()=>handleRetry(t.id)} className="p-1 hover:bg-accent/90 rounded" title="重新执行"><RotateCcw className="w-3.5 h-3.5 text-accent"/></button>}{(t.status==='completed'||t.status==='failed'||t.status==='archived')&&<button onClick={()=>handleDelete(t.id)} className="p-1 hover:bg-red-50 rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-red-500"/></button>}<button onClick={()=>{setEditing(t);setEditForm({title:t.title,description:t.description||'',priority:t.priority,acceptance_criteria:t.acceptance_criteria||'',positionId:t.position_id||''});setShowEdit(true);}} className="p-1 hover:bg-gray-100 rounded" title="编辑"><Edit className="w-3.5 h-3.5 text-gray-400"/></button></div></div></div>);
+        return (<div key={t.id} className={`bg-surface rounded-control border p-3 hover:shadow-sm transition-shadow cursor-pointer ${depth>0?'border-l-2 border-l-accent/30':''}`} style={{ marginLeft: depth > 0 ? ml : 0 }} onClick={()=>navigate(`/tasks/${t.id}`)}><div className="flex items-center justify-between"><div className="flex-1 min-w-0"><div className="flex items-center gap-2 mb-1 flex-wrap">{hasChildren&&<button aria-label="展开" onClick={e=>{e.stopPropagation();toggleCollapse(t.id);}} className="p-0.5 hover:bg-paper rounded">{collapsed.has(t.id)?<ChevronRight className="w-3.5 h-3.5"/>:<ChevronDown className="w-3.5 h-3.5"/>}
+</button>}
+<span className="font-medium text-sm truncate">{t.title}
+</span>
+{t.parent_task_id&&idTitleMap.get(t.parent_task_id)?<button onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${t.parent_task_id}`);}} className="text-micro px-1 py-0.5 rounded bg-warn-soft text-warn hover:bg-warn-soft shrink-0" title={`父任务: ${idTitleMap.get(t.parent_task_id)}`}>↑{String(idTitleMap.get(t.parent_task_id)).slice(0,10)}
+</button>:null}
+<span className={`text-xs px-1.5 py-0.5 rounded-full shrink-0 ${taskStatusPill(t.status)}`}>{statusText(TASK_STATUS_LABEL, t.status)}
+</span>{t.position_name&&<span title={`指派岗位：${t.position_name}（执行时注入其说明/规范/技能/知识与已采纳经验）`} className="text-micro px-1.5 py-0.5 rounded-full shrink-0 bg-ok-soft text-ok">岗：{t.position_name}
+</span>}
+{badge&&<span title={badge.title} className={`text-micro px-1 py-0.5 rounded-full shrink-0 ${badge.cls}`}>{badge.text}
+</span>}
+                {(t.depends_on||'').split(',').map(s=>s.trim()).filter(Boolean).slice(0,3).map(did=>idTitleMap.get(did)?<button key={did} onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${did}`);}} title={`前置任务: ${idTitleMap.get(did)}`} className="text-micro px-1 py-0.5 rounded bg-bad-soft text-bad hover:bg-bad-soft shrink-0">前置:{String(idTitleMap.get(did)).slice(0,10)}
+</button>:null)}
+{summaryOn&&t.status==='completed'&&(Number(t.deliverable_count)||0)>0&&<span title="本任务及子任务交付的产出物/验收（已完成任务成果回看；计数在 task:list 由子树聚合）" className="text-micro px-1 py-0.5 rounded-full bg-accent-soft text-accent shrink-0 tnum">成果 {t.deliverable_count}
+{Number(t.acc_total)>0?` · ✓验收 ${Number(t.acc_passed)||0}/${Number(t.acc_total)}`:''}
+{Number(t.primary_count)>0?` · ★主${t.primary_count}`:''}
+</span>}<details className="shrink-0 relative" onClick={(e) => e.stopPropagation()}>
+                  <summary className="cursor-pointer list-none select-none inline-flex items-center gap-0.5 text-micro text-ink-soft bg-paper border border-line rounded-full px-1.5 py-0.5 hover:border-accent/40 hover:text-accent transition-colors" title="其余判据与统计——默认收起，避免一屏十几个徽标">更多<ChevronDown className="w-3 h-3 text-ink-mute" aria-hidden="true"/></summary>
+                  <div className="absolute right-0 top-full z-20 mt-1 flex w-max min-w-[220px] max-w-[560px] flex-wrap items-center gap-1 rounded-control border border-line bg-surface p-2 shadow-card">
+                  {depth>0&&<span className="text-micro text-ink-mute bg-paper px-1 rounded">L{depth}
+                  </span>}
+{remote&&<span title="已外派到这台机器执行——本机不重复跑这单" className="text-micro px-1 py-0.5 rounded-full shrink-0 bg-accent-soft text-accent">{remote.label}
+</span>}
+{awaitAge&&<span title="从提问时刻算起，尚未收到你的回复——等多久本身就是决策信息" className="text-micro px-1 py-0.5 rounded-full shrink-0 bg-warn-soft text-warn border border-warn/30">{awaitAge}
+</span>}
+{t.priority>0&&<span className="text-xs text-warn font-medium shrink-0 tnum">P{t.priority}
+</span>}
+{t.status!=='completed'&&depInfo.state!=='met'&&<span title={depInfo.text} className={`text-micro px-1 py-0.5 rounded-full shrink-0 ${depInfo.state==='dead'?'bg-bad-soft text-bad':depInfo.state==='unresolved'?'bg-paper text-ink-mute':'bg-warn-soft text-warn'}`}>{depInfo.state==='dead'?'前置永不可满足':depInfo.state==='unresolved'?'前置不存在':'⏳等待前置'}
+</span>}
+{strat&&<span title="模型策略来源" className="text-micro px-1 py-0.5 rounded-full bg-ok-soft text-ok shrink-0">{STRATEGY_SOURCE_LABEL[strat]||strat}
+</span>}
+{dp!=null&&<span title={bottleneckInfo||'未分析'} className="text-xs text-accent shrink-0">动态{dp}
+</span>}
+{stuck&&<span title={bottleneckInfo||'未分析'} className="text-xs text-bad shrink-0">●卡住</span>}
+{quality!=null&&<span title={`完成质量 ${quality}分${isSelfAssessedQuality(t)?'（自评·未跑引擎六维评估）':''}`} className={`text-micro px-1 py-0.5 rounded-full font-medium tnum ${quality>=80?'bg-ok-soft text-ok':quality>=60?'bg-warn-soft text-warn':quality>=40?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`}>★{quality}
+{isSelfAssessedQuality(t)?'·自评':''}
+</span>}
+{liveTokens!=null&&<span title={overBudget?'超出预算':'Token消耗'} className={`text-micro px-1 py-0.5 rounded-full tnum ${overBudget?'bg-bad-soft text-bad':'bg-paper text-ink-mute'}`}>{formatTokens(liveTokens)}
+{overBudget?' ⚠':''}
+</span>}
+{liveStep!=null&&<span title={prog?.toolCalls||'最近执行进度'} className="text-micro px-1 py-0.5 rounded-full bg-accent-soft text-accent tnum">⏵第{liveStep}步</span>}
+
+                  </div>
+                </details>
+</div><p className="text-xs text-ink-mute">{taskSourceLabel(t.source)} · {formatDbTime(t.created_at)}
+</p></div><div className={`flex items-center gap-1 ml-2 shrink-0 ${rowBusy?'pointer-events-none opacity-40':''}`} aria-busy={rowBusy} onClick={e=>e.stopPropagation()}>{rowBusy&&<span className="text-micro text-accent animate-pulse">处理中…</span>}
+{t.status==='pending'&&<button aria-label="执行" onClick={()=>handleStatus(t.id,'running')} className="p-1 hover:bg-ok-soft rounded" title="执行"><Play className="w-3.5 h-3.5 text-ok"/>
+</button>}
+{(t.status==='executing'||t.status==='running')&&<button aria-label="暂停（立即中止在途，可恢复）" onClick={()=>handleStatus(t.id,'paused')} className="p-1 hover:bg-warn-soft rounded" title="暂停（立即中止在途，可恢复）"><Pause className="w-3.5 h-3.5 text-warn"/>
+</button>}
+{(t.status==='executing'||t.status==='running')&&<button aria-label="中止（立即中断；同暂停，保留产出可恢复）" onClick={()=>handleInterrupt(t.id)} className="p-1 hover:bg-bad-soft rounded" title="中止（立即中断；同暂停，保留产出可恢复）"><AlertTriangle className="w-3.5 h-3.5 text-bad"/>
+</button>}
+{(t.status==='paused'||t.status==='failed')&&<button aria-label="恢复（保留对话继续）" onClick={()=>handleResume(t.id)} className="p-1 hover:bg-accent-soft rounded" title="恢复（保留对话继续）"><RotateCcw className="w-3.5 h-3.5 text-accent"/>
+</button>}
+{t.status==='failed'&&<button aria-label="重试（清空对话从零开始）" onClick={()=>handleRetry(t.id)} className="p-1 hover:bg-accent-soft rounded" title="重试（清空对话从零开始）"><RefreshCw className="w-3.5 h-3.5 text-accent"/>
+</button>}
+{(t.status==='paused'||t.status==='failed')&&<button aria-label="标记完成" onClick={()=>handleStatus(t.id,'completed')} className="p-1 hover:bg-ok-soft rounded" title="标记完成"><Check className="w-3.5 h-3.5 text-ok"/>
+</button>}
+{t.status==='completed'&&<button aria-label="重新执行" onClick={()=>handleRetry(t.id)} className="p-1 hover:bg-accent/90 rounded" title="重新执行"><RotateCcw className="w-3.5 h-3.5 text-accent"/>
+</button>}
+{(t.status==='completed'||t.status==='failed'||t.status==='archived')&&<button aria-label="删除" onClick={()=>handleDelete(t.id)} className="p-1 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-bad"/>
+</button>}
+<button aria-label="编辑" onClick={()=>{setEditing(t);setEditForm({title:t.title,description:t.description||'',priority:t.priority,acceptance_criteria:t.acceptance_criteria||'',positionId:t.position_id||''});setShowEdit(true);}} className="p-1 hover:bg-paper rounded" title="编辑"><Edit className="w-3.5 h-3.5 text-ink-mute"/>
+</button></div></div></div>);
       })}</div>}
 
-      {showCreate && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>setShowCreate(false)}><div className="bg-white rounded-xl shadow-lg p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">新建任务</h3><div className="space-y-3">{templates.length>0&&<div><label className="block text-sm font-medium mb-1">任务模板</label><select onChange={e=>applyTemplate(e.target.value)} defaultValue="" className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"><option value="" disabled>选择模板（可选）</option>{templates.map((t,i)=><option key={i} value={t.id as string}>{t.name as string} · {t.category as string}</option>)}</select></div>}<div><label className="block text-sm font-medium mb-1">标题*</label><input value={newTask.title} onChange={e=>setNewTask({...newTask,title:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">描述</label><textarea value={newTask.description} onChange={e=>setNewTask({...newTask,description:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={7}/></div>{packSuggestions.length>0&&<div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3 py-2"><div className="text-xs text-teal-800 mb-1">本项目可用的领域经验包（按题面命中）——启用只影响本项目后续任务的上下文，不会自动改已有任务</div>{packSuggestions.map(p=><div key={p.id} className="flex items-center gap-2 text-xs text-teal-900 py-0.5"><span className="flex-1 truncate" title={p.hits.join('、')}>{p.name}（命中 {p.hits.slice(0,3).join('、')}）</span><button type="button" onClick={()=>void applySuggestedPack(p.id)} disabled={packsBusy} className="shrink-0 px-2 py-0.5 rounded bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-50">{packsBusy?'处理中…':'启用并用于本项目'}</button><button type="button" onClick={()=>void dismissSuggestedPack(p.id)} className="shrink-0 px-2 py-0.5 rounded border border-teal-300 text-teal-700 hover:bg-teal-100">忽略</button></div>)}</div>}<div><label className="block text-sm font-medium mb-1">优先级</label><select value={newTask.priority} onChange={e=>setNewTask({...newTask,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div><div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选）"/>{criteriaSuggestions.length>0&&<div className="mt-2 rounded-lg border border-sky-200 bg-sky-50/50 px-3 py-2"><div className="flex items-center justify-between gap-2"><span className="text-xs text-sky-800">判据候选（点击「采用」才写入；不采用则照常记为未设验收标准）</span><button type="button" onClick={()=>adoptCriteria(criteriaSuggestions)} className="shrink-0 text-xs px-2 py-0.5 rounded bg-sky-600 text-white hover:bg-sky-700">全部采用</button></div><ul className="mt-1.5 space-y-1">{criteriaSuggestions.map(c=><li key={c} className="flex items-center gap-2 text-xs text-sky-900"><span className="flex-1 break-all">{c}</span><button type="button" onClick={()=>adoptCriteria([c])} className="shrink-0 px-2 py-0.5 rounded border border-sky-300 text-sky-700 hover:bg-sky-100">采用</button></li>)}</ul></div>}</div><div><label className="block text-sm font-medium mb-1">父任务（可选）</label><select value={newTask.parentTaskId} onChange={e=>setNewTask({...newTask,parentTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value="">无（独立任务）</option>{parentOptions.map(o=>{const st=statusText(TASK_STATUS_LABEL, o.status); return <option key={o.id} value={o.id}>{(o.title||'').slice(0,40)}{o.status==='completed'?' ✓':''}（{st}）</option>;})}</select></div><div><label className="block text-sm font-medium mb-1">岗位（可选）</label><select value={newTask.positionId} onChange={e=>{positionTouchedRef.current=true; setNewTask({...newTask,positionId:e.target.value});}} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value="">不指派岗位</option>{positionOptions.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>{defaultPositionId&&!positionTouchedRef.current&&<p className="mt-1 text-xs text-emerald-700">项目默认岗位：{positionOptions.find(p=>p.id===defaultPositionId)?.name||defaultPositionId}（已预选，可改；选「不指派岗位」即不指派）</p>}{positionSuggestion&&positionSuggestion.positionId!==newTask.positionId&&<div className="mt-1.5 flex items-center gap-2 text-xs text-gray-500"><span>建议：{positionSuggestion.name}（命中 {positionSuggestion.hits.slice(0,3).join('、')}）</span><button type="button" onClick={()=>{positionTouchedRef.current=true; setNewTask({...newTask,positionId:positionSuggestion.positionId});}} className="shrink-0 px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></div>}{positionOptions.length===0&&<p className="mt-1 text-xs text-gray-400">本项目没有已启用的岗位——可到「岗位」页启用并绑定本项目。</p>}</div>{/* zx_20260909_1 M4(Z1): 新建即选"关联方案(规划)"——创建即落 scheme_ref, 先于 ≈10s 自动动工; 仅 link_at_create 开 & 同项目有方案任务 */}{linkOn && createPlans.length>0 && <div><label className="block text-sm font-medium mb-1">🔗 关联方案（规划）</label><select value={newTask.planTaskId} onChange={e=>setNewTask({...newTask,planTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value="">无（不关联方案）</option>{createPlans.map(p=><option key={p.id} value={p.id}>{(p.title||'').slice(0,40)}（{statusText(TASK_STATUS_LABEL, p.status)} · M{p.milestoneCount}）</option>)}</select></div>}{/* zx_20261013_1 批二(K7): 本地挂件——选/拖文件随建任务一并挂上（件就在手边，路在此接通） */}<div><label className="block text-sm font-medium mb-1">附件（可选）</label><div onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();dropAttachments(e.dataTransfer?.files??null);}} onClick={pickAttachments} className="border-2 border-dashed rounded-lg p-3 text-center text-xs text-gray-400 hover:border-accent/40 hover:text-accent cursor-pointer">拖文件到此，或点击选择（图片/文档/音视频）</div>{newTask.attachmentPaths.length>0&&<ul className="mt-2 space-y-1">{newTask.attachmentPaths.map(p=><li key={p} className="flex items-center justify-between gap-2 text-xs bg-gray-50 rounded px-2 py-1"><span className="truncate" title={p}>{p.split(/[\\/]/).pop()}</span><button type="button" onClick={()=>removeAttachment(p)} className="text-red-400 hover:text-red-600 shrink-0">移除</button></li>)}</ul>}</div></div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowCreate(false)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button><button onClick={handleCreate} disabled={!newTask.title || creating} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{creating ? '创建中…' : '创建'}</button></div></div></div>}
-      {showEdit && editing && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>setShowEdit(false)}><div className="bg-white rounded-xl shadow-lg p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">编辑任务</h3><div className="space-y-3"><div><label className="block text-sm font-medium mb-1">标题</label><input value={editForm.title} onChange={e=>setEditForm({...editForm,title:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">描述</label><textarea value={editForm.description} onChange={e=>setEditForm({...editForm,description:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={6}/></div><div><label className="block text-sm font-medium mb-1">优先级</label><select value={editForm.priority} onChange={e=>setEditForm({...editForm,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div><div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={editForm.acceptance_criteria} onChange={e=>setEditForm({...editForm,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={4} placeholder="完成标准（可选）"/></div><div><label className="block text-sm font-medium mb-1">岗位（可选）</label>{editing.status==='completed'||editing.status==='archived'?<p className="text-xs text-gray-400">任务已结束（完成/归档）——不能改派岗位：那会改写已沉淀经验的来路。</p>:<><select value={editForm.positionId} onChange={e=>setEditForm({...editForm,positionId:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value="">不指派岗位</option>{positionOptions.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>{positionOptions.length===0&&<p className="mt-1 text-xs text-gray-400">本项目没有已启用的岗位——可到「岗位」页启用并绑定本项目。</p>}</>}</div></div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowEdit(false)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button><button onClick={handleUpdate} disabled={!editForm.title} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">保存</button></div></div></div>}
+      {showCreate && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>setShowCreate(false)}><div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">新建任务</h3><div className="space-y-3">{templates.length>0&&<div><label className="block text-sm font-medium mb-1">任务模板</label><select onChange={e=>applyTemplate(e.target.value)} defaultValue="" className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"><option value="" disabled>选择模板（可选）</option>{templates.map((t,i)=><option key={i} value={t.id as string}>{t.name as string} · {t.category as string}
+</option>)}
+</select></div>}
+<div><label className="block text-sm font-medium mb-1">标题*</label><input value={newTask.title} onChange={e=>setNewTask({...newTask,title:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/>
+</div><div><label className="block text-sm font-medium mb-1">描述</label><textarea value={newTask.description} onChange={e=>setNewTask({...newTask,description:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={7}/>
+</div>{packSuggestions.length>0&&<div className="rounded-control border border-ok/30 bg-ok-soft/60 px-3 py-2"><div className="text-xs text-ok mb-1">本项目可用的领域经验包（按题面命中）——启用只影响本项目后续任务的上下文，不会自动改已有任务</div>{packSuggestions.map(p=><div key={p.id} className="flex items-center gap-2 text-xs text-ok py-0.5"><span className="flex-1 truncate" title={p.hits.join('、')}>{p.name}（命中 {p.hits.slice(0,3).join('、')}）</span><button type="button" onClick={()=>void applySuggestedPack(p.id)} disabled={packsBusy} className="shrink-0 px-2 py-0.5 rounded bg-ok text-paper hover:bg-ok disabled:opacity-50">{packsBusy?'处理中…':'启用并用于本项目'}
+</button><button type="button" onClick={()=>void dismissSuggestedPack(p.id)} className="shrink-0 px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">忽略</button></div>)}
+</div>}
+<div><label className="block text-sm font-medium mb-1">优先级</label><select value={newTask.priority} onChange={e=>setNewTask({...newTask,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div><div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选）"/>
+{criteriaSuggestions.length>0&&<div className="mt-2 rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><div className="flex items-center justify-between gap-2"><span className="text-xs text-accent">判据候选（点击「采用」才写入；不采用则照常记为未设验收标准）</span><button type="button" onClick={()=>adoptCriteria(criteriaSuggestions)} className="shrink-0 text-xs px-2 py-0.5 rounded bg-accent text-paper hover:bg-accent">全部采用</button></div><ul className="mt-1.5 space-y-1">{criteriaSuggestions.map(c=><li key={c} className="flex items-center gap-2 text-xs text-accent"><span className="flex-1 break-all">{c}
+</span><button type="button" onClick={()=>adoptCriteria([c])} className="shrink-0 px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></li>)}
+</ul></div>}
+</div><div><label className="block text-sm font-medium mb-1">父任务（可选）</label><select value={newTask.parentTaskId} onChange={e=>setNewTask({...newTask,parentTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">无（独立任务）</option>{parentOptions.map(o=>{const st=statusText(TASK_STATUS_LABEL, o.status); return <option key={o.id} value={o.id}>{(o.title||'').slice(0,40)}
+{o.status==='completed'?' ✓':''}（{st}）</option>;})}
+</select></div><div><label className="block text-sm font-medium mb-1">岗位（可选）</label><select value={newTask.positionId} onChange={e=>{positionTouchedRef.current=true; setNewTask({...newTask,positionId:e.target.value});}} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">不指派岗位</option>{positionOptions.map(p=><option key={p.id} value={p.id}>{p.name}
+</option>)}
+</select>{defaultPositionId&&!positionTouchedRef.current&&<p className="mt-1 text-xs text-ok">项目默认岗位：{positionOptions.find(p=>p.id===defaultPositionId)?.name||defaultPositionId}（已预选，可改；选「不指派岗位」即不指派）</p>}
+{positionSuggestion&&positionSuggestion.positionId!==newTask.positionId&&<div className="mt-1.5 flex items-center gap-2 text-xs text-ink-mute"><span>建议：{positionSuggestion.name}（命中 {positionSuggestion.hits.slice(0,3).join('、')}）</span><button type="button" onClick={()=>{positionTouchedRef.current=true; setNewTask({...newTask,positionId:positionSuggestion.positionId});}} className="shrink-0 px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></div>}
+{positionOptions.length===0&&<p className="mt-1 text-xs text-ink-mute">本项目没有已启用的岗位——可到「岗位」页启用并绑定本项目。</p>}
+</div>{/* zx_20260909_1 M4(Z1): 新建即选"关联方案(规划)"——创建即落 scheme_ref, 先于 ≈10s 自动动工; 仅 link_at_create 开 & 同项目有方案任务 */}
+{linkOn && createPlans.length>0 && <div><label className="block text-sm font-medium mb-1">🔗 关联方案（规划）</label><select value={newTask.planTaskId} onChange={e=>setNewTask({...newTask,planTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">无（不关联方案）</option>{createPlans.map(p=><option key={p.id} value={p.id}>{(p.title||'').slice(0,40)}（{statusText(TASK_STATUS_LABEL, p.status)} · M{p.milestoneCount}）</option>)}
+</select></div>}
+{/* zx_20261013_1 批二(K7): 本地挂件——选/拖文件随建任务一并挂上（件就在手边，路在此接通） */}
+<div><label className="block text-sm font-medium mb-1">附件（可选）</label><div onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();dropAttachments(e.dataTransfer?.files??null);}} onClick={pickAttachments} className="border-2 border-dashed rounded-control p-3 text-center text-xs text-ink-mute hover:border-accent/40 hover:text-accent cursor-pointer">拖文件到此，或点击选择（图片/文档/音视频）</div>{newTask.attachmentPaths.length>0&&<ul className="mt-2 space-y-1">{newTask.attachmentPaths.map(p=><li key={p} className="flex items-center justify-between gap-2 text-xs bg-paper rounded px-2 py-1"><span className="truncate" title={p}>{p.split(/[\\/]/).pop()}
+</span><button type="button" onClick={()=>removeAttachment(p)} className="text-bad hover:text-bad shrink-0">移除</button></li>)}
+</ul>}
+</div></div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowCreate(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleCreate} disabled={!newTask.title || creating} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{creating ? '创建中…' : '创建'}
+</button></div></div></div>}
+      {showEdit && editing && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>setShowEdit(false)}><div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">编辑任务</h3><div className="space-y-3"><div><label className="block text-sm font-medium mb-1">标题</label><input value={editForm.title} onChange={e=>setEditForm({...editForm,title:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/>
+</div><div><label className="block text-sm font-medium mb-1">描述</label><textarea value={editForm.description} onChange={e=>setEditForm({...editForm,description:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={6}/>
+</div><div><label className="block text-sm font-medium mb-1">优先级</label><select value={editForm.priority} onChange={e=>setEditForm({...editForm,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div><div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={editForm.acceptance_criteria} onChange={e=>setEditForm({...editForm,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={4} placeholder="完成标准（可选）"/>
+</div><div><label className="block text-sm font-medium mb-1">岗位（可选）</label>{editing.status==='completed'||editing.status==='archived'?<p className="text-xs text-ink-mute">任务已结束（完成/归档）——不能改派岗位：那会改写已沉淀经验的来路。</p>:<><select value={editForm.positionId} onChange={e=>setEditForm({...editForm,positionId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">不指派岗位</option>{positionOptions.map(p=><option key={p.id} value={p.id}>{p.name}
+</option>)}
+</select>{positionOptions.length===0&&<p className="mt-1 text-xs text-ink-mute">本项目没有已启用的岗位——可到「岗位」页启用并绑定本项目。</p>}
+</>}
+</div></div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowEdit(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleUpdate} disabled={!editForm.title} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button></div></div></div>}
     </div>
   );
 }

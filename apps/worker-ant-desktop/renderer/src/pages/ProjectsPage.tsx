@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Card, Section } from '../components/ui/Card';
 import { useNavigate } from 'react-router-dom';
 import { projects, invoke, license as licenseApi } from '../lib/ipc';
 // zx_20261022_3 批九: 项目用量/档位差异取 main 真源（`core/tier-usage.ts`）；本页不自行数库或猜上限。
@@ -178,8 +180,8 @@ export default function ProjectsPage() {
   }
 
   const statusBadge = (s: string) => {
-    const map: Record<string, string> = { active: 'bg-green-100 text-green-700', paused: 'bg-yellow-100 text-yellow-700', completed: 'bg-accent-soft text-accent', archived: 'bg-gray-100 text-gray-500' };
-    return `text-xs px-2 py-0.5 rounded-full font-medium ${map[s] || 'bg-gray-100'}`;
+    const map: Record<string, string> = { active: 'bg-ok-soft text-ok', paused: 'bg-warn-soft text-warn', completed: 'bg-accent-soft text-accent', archived: 'bg-paper text-ink-mute' };
+    return `text-xs px-2 py-0.5 rounded-full font-medium ${map[s] || 'bg-paper'}`;
   };
 
   // zx_20261121_3 M5：首屏三态同形（载入骨架 / 读失败可重试 / 空态给出口），读不到不冒充"没有项目"。
@@ -239,7 +241,7 @@ export default function ProjectsPage() {
       {/* zx_20261022_3 批九: 已达项目上限时把**真实**升级差异摆出来（能力名取自 tier-catalog，
           上限取自 TIER_LIMITS，不另写卖点）。未达上限不占版面。 */}
       {atProjectLimit && usage && (
-        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 tnum">
+        <div className="mb-4 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn tnum">
           项目已用 {usage.projects.used}/{projectLimit}（{usage.tierLabel}上限）。
           {usage.upgrade.toLabel && upgradeGains.length > 0
             ? <>升级{usage.upgrade.toLabel}可获得：{upgradeGains.join('、')}。</>
@@ -251,15 +253,15 @@ export default function ProjectsPage() {
       {q.error && <div className="mb-4"><ErrorState reason={String(q.error)} onRetry={() => { void q.reload(); }} /></div>}
       {error && <div className="mb-4"><ErrorState title="操作失败" reason={error} /></div>}
       {notice && (
-        <div className="mb-4 rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs text-cyan-800 flex items-start justify-between gap-3">
+        <div className="mb-4 rounded-control border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-accent flex items-start justify-between gap-3">
           <span>{notice}</span>
-          <button type="button" onClick={() => setNotice('')} className="text-cyan-600 hover:text-cyan-800 shrink-0">关闭</button>
+          <button type="button" onClick={() => setNotice('')} className="text-accent hover:text-accent shrink-0">关闭</button>
         </div>
       )}
 
-      <div className="relative mb-4 w-64">
-        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"/>
-        <input value={search} onChange={e=>setSearch(e.target.value)} className="w-full pl-9 pr-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="搜索项目名称或描述..."/>
+      <div className="relative mb-4 w-[16rem]">
+        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-mute"/>
+        <input value={search} onChange={e=>setSearch(e.target.value)} className="w-full pl-9 pr-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="搜索项目名称或描述..."/>
       </div>
 
       {/* zx_20261121_3 M5：读失败已在上方如实上屏，这里不再拿空态冒充"没有项目"。 */}
@@ -274,41 +276,41 @@ export default function ProjectsPage() {
       ) : (
         <div className="space-y-3">
           {paginatedList.map(p => (
-            <div key={p.id} className="bg-white rounded-lg border p-4 hover:shadow-sm transition-shadow">
+            <Card padded={false} className="p-4 hover:shadow-sm transition-shadow">
               <div className="flex items-start justify-between">
                 <div className="flex-1 cursor-pointer" onClick={() => navigate(`/projects/${p.id}`)}>
                   <div className="flex items-center gap-2 mb-1">
-                    <h3 className="font-semibold text-gray-900 hover:text-accent">{p.name}</h3>
-                    {p.is_sample === 1 && <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-700 border border-amber-200">示例</span>}
+                    <h3 className="font-semibold text-ink hover:text-accent">{p.name}</h3>
+                    {p.is_sample === 1 && <span className="px-1.5 py-0.5 rounded text-micro bg-warn-soft text-warn border border-warn/30">示例</span>}
                     <span className={statusBadge(p.status)}>{statusText(PROJECT_STATUS_LABEL, p.status)}</span>
-                    {p.staleness === 'stale' && <span className="text-xs text-orange-500">● 长时间未更新</span>}
+                    {p.staleness === 'stale' && <span className="text-xs text-warn">● 长时间未更新</span>}
                   </div>
-                  {p.description && <p className="text-sm text-gray-500 mb-2">{p.description.slice(0,120)}</p>}
-                  <div className="flex items-center gap-4 text-xs text-gray-400 flex-wrap">
+                  {p.description && <p className="text-sm text-ink-mute mb-2">{p.description.slice(0,120)}</p>}
+                  <div className="flex items-center gap-3 sm:gap-4 text-xs text-ink-mute flex-wrap">
                     {p.taskStatsUnavailable
-                      ? <span className="text-orange-500" title="任务统计取数失败——不是「没有任务」">统计不可用</span>
+                      ? <span className="text-warn" title="任务统计取数失败——不是「没有任务」">统计不可用</span>
                       : <span className="tnum">任务 {p.taskStats?.total||0}(✅{p.taskStats?.completed||0})</span>}
                     {p.deliverableStats?.total ? <span className="tnum">产出物 {p.deliverableStats.total} (MCP:{p.deliverableStats.mcp||0} A2A:{p.deliverableStats.a2a||0})</span> : null}
                     {p.tokenStats?.total_tokens ? <span className="tnum">Token {formatTokens(p.tokenStats.total_tokens)}</span> : null}
                     {p.cron_schedule && <span className="font-mono">⏰ {p.cron_schedule}</span>}
                     {p.budget?.max_tokens_per_task ? <span className="tnum" title="任务Token预算">💰 {formatTokens(p.budget.max_tokens_per_task)}</span> : null}
                     {p.rhythm && (p.rhythm.activeHourStart!=null || p.rhythm.activeHourEnd!=null) && <span className="tnum" title={`活跃时间 ${p.rhythm.activeHourStart??''}-${p.rhythm.activeHourEnd??''}点`}>🕐 {p.rhythm.activeHourStart??0}-{p.rhythm.activeHourEnd??24}点</span>}
-                    {p.staleness==='stale' && <span className="text-orange-500">● 低活跃</span>}
-                    {p.staleness==='dormant' && <span className="text-red-400">● 不活跃</span>}
+                    {p.staleness==='stale' && <span className="text-warn">● 低活跃</span>}
+                    {p.staleness==='dormant' && <span className="text-bad">● 不活跃</span>}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 ml-4">
-                  {p.status === 'active' && <button onClick={() => handleStatus(p.id, 'paused')} title="暂停" className="p-1.5 hover:bg-yellow-50 rounded"><Pause className="w-4 h-4 text-yellow-600" /></button>}
-                  {p.status === 'paused' && <button onClick={() => handleStatus(p.id, 'active')} title="恢复" className="p-1.5 hover:bg-green-50 rounded"><Play className="w-4 h-4 text-green-600" /></button>}
-                  {(p.status === 'active' || p.status === 'paused') && <button onClick={() => handleStatus(p.id, 'completed')} title="完成" className="p-1.5 hover:bg-accent-soft rounded"><Check className="w-4 h-4 text-accent" /></button>}
-                  {p.status === 'completed' && <button onClick={() => handleStatus(p.id, 'archived')} title="归档" className="p-1.5 hover:bg-gray-100 rounded"><Archive className="w-4 h-4 text-gray-500" /></button>}
-                  <button onClick={() => openEdit(p)} title="编辑" className="p-1.5 hover:bg-gray-100 rounded"><Edit className="w-4 h-4 text-gray-500" /></button>
-                  <button onClick={() => handleClone(p.id)} title="克隆" className="p-1.5 hover:bg-accent/90 rounded"><Copy className="w-4 h-4 text-accent" /></button>
-                  <button onClick={() => navigate(`/projects/${p.id}/memories`)} title="项目记忆" className="p-1.5 hover:bg-green-50 rounded"><Brain className="w-4 h-4 text-green-500" /></button>
-                  <button onClick={() => setPendingDelete({ id: p.id, name: p.name })} title="删除" className="p-1.5 hover:bg-red-50 rounded"><Trash2 className="w-4 h-4 text-red-500" /></button>
+                  {p.status === 'active' && <button aria-label="暂停" onClick={() => handleStatus(p.id, 'paused')} title="暂停" className="p-1.5 hover:bg-warn-soft rounded"><Pause className="w-4 h-4 text-warn" /></button>}
+                  {p.status === 'paused' && <button aria-label="恢复" onClick={() => handleStatus(p.id, 'active')} title="恢复" className="p-1.5 hover:bg-ok-soft rounded"><Play className="w-4 h-4 text-ok" /></button>}
+                  {(p.status === 'active' || p.status === 'paused') && <button aria-label="完成" onClick={() => handleStatus(p.id, 'completed')} title="完成" className="p-1.5 hover:bg-accent-soft rounded"><Check className="w-4 h-4 text-accent" /></button>}
+                  {p.status === 'completed' && <button aria-label="归档" onClick={() => handleStatus(p.id, 'archived')} title="归档" className="p-1.5 hover:bg-paper rounded"><Archive className="w-4 h-4 text-ink-mute" /></button>}
+                  <button aria-label="编辑" onClick={() => openEdit(p)} title="编辑" className="p-1.5 hover:bg-paper rounded"><Edit className="w-4 h-4 text-ink-mute" /></button>
+                  <button aria-label="克隆" onClick={() => handleClone(p.id)} title="克隆" className="p-1.5 hover:bg-accent/90 rounded"><Copy className="w-4 h-4 text-accent" /></button>
+                  <button aria-label="项目记忆" onClick={() => navigate(`/projects/${p.id}/memories`)} title="项目记忆" className="p-1.5 hover:bg-ok-soft rounded"><Brain className="w-4 h-4 text-ok" /></button>
+                  <button aria-label="删除" onClick={() => setPendingDelete({ id: p.id, name: p.name })} title="删除" className="p-1.5 hover:bg-bad-soft rounded"><Trash2 className="w-4 h-4 text-bad" /></button>
                 </div>
               </div>
-            </div>
+            </Card>
           ))}
         </div>
       )}
@@ -316,9 +318,9 @@ export default function ProjectsPage() {
       {/* 分页 */}
       {filteredList.length > PAGE_SIZE && (
         <div className="flex items-center justify-center gap-3 mt-4 text-sm">
-          <button onClick={() => setPage(Math.max(0, page - 1))} disabled={page === 0} className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-40">上一页</button>
-          <span className="tnum text-gray-500">第 {page + 1} / {totalPages} 页（共 {filteredList.length} 个）</span>
-          <button onClick={() => setPage(Math.min(totalPages - 1, page + 1))} disabled={page >= totalPages - 1} className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-40">下一页</button>
+          <button onClick={() => setPage(Math.max(0, page - 1))} disabled={page === 0} className="px-3 py-1 border rounded hover:bg-paper disabled:opacity-40">上一页</button>
+          <span className="tnum text-ink-mute">第 {page + 1} / {totalPages} 页（共 {filteredList.length} 个）</span>
+          <button onClick={() => setPage(Math.min(totalPages - 1, page + 1))} disabled={page >= totalPages - 1} className="px-3 py-1 border rounded hover:bg-paper disabled:opacity-40">下一页</button>
         </div>
       )}
 
@@ -335,28 +337,28 @@ export default function ProjectsPage() {
       {/* 创建/编辑弹窗 */}
       {showModal && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowModal(false)}>
-          <div className="bg-white rounded-xl shadow-lg p-6 w-full max-w-4xl max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+          <div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-4xl max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-bold mb-4">{editing ? '编辑项目' : '新建项目'}</h3>
             <div className="space-y-3">
-              <div><label className="block text-sm font-medium mb-1">名称 *</label><input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="项目名称" /></div>
-              <div><label className="block text-sm font-medium mb-1">描述</label><textarea value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={2} placeholder="项目描述（可选）" /></div>
-              <div><label className="block text-sm font-medium mb-1">定时调度 (cron)</label><div className="flex flex-wrap gap-1.5 mb-2">{CRON_PRESETS.map(p => <button key={p.expr} type="button" onClick={() => setForm({ ...form, cron_schedule: form.cron_schedule === p.expr ? '' : p.expr })} className={`px-2 py-1 rounded text-xs border ${form.cron_schedule === p.expr ? 'bg-accent text-white border-accent' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}`}>{p.label}</button>)}</div><input value={form.cron_schedule} onChange={e => setForm({ ...form, cron_schedule: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono" placeholder="或手动输入: 分 时 日 月 周（可选）" /></div>
+              <div><label className="block text-sm font-medium mb-1">名称 *</label><input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="项目名称" /></div>
+              <div><label className="block text-sm font-medium mb-1">描述</label><textarea value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={2} placeholder="项目描述（可选）" /></div>
+              <div><label className="block text-sm font-medium mb-1">定时调度 (cron)</label><div className="flex flex-wrap gap-1.5 mb-2">{CRON_PRESETS.map(p => <button key={p.expr} type="button" onClick={() => setForm({ ...form, cron_schedule: form.cron_schedule === p.expr ? '' : p.expr })} className={`px-2 py-1 rounded text-xs border ${form.cron_schedule === p.expr ? 'bg-accent text-paper border-accent' : 'bg-surface text-ink-soft border-line-strong hover:bg-paper'}`}>{p.label}</button>)}</div><input value={form.cron_schedule} onChange={e => setForm({ ...form, cron_schedule: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono" placeholder="或手动输入: 分 时 日 月 周（可选）" /></div>
               {form.cron_schedule && <>
-                <div><label className="block text-sm font-medium mb-1">时区</label><select value={form.cron_timezone} onChange={e => setForm({ ...form, cron_timezone: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent">{COMMON_TIMEZONES.map(tz => <option key={tz} value={tz}>{tz}</option>)}</select></div>
-                <div><label className="block text-sm font-medium mb-1">定时任务标题（可选，设置后 cron 自动创建该任务）</label><input value={form.cron_task_title} onChange={e => setForm({ ...form, cron_task_title: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="如：定时刷新最新数据" /></div>
-                {form.cron_task_title && <div><label className="block text-sm font-medium mb-1">定时任务描述</label><textarea value={form.cron_task_desc} onChange={e => setForm({ ...form, cron_task_desc: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={2} placeholder="任务详细描述，AI Agent 据此执行" /></div>}
-                <div><label className="block text-sm font-medium mb-1">定时执行命令（可选，设置后直接执行 shell 命令绕过 AI）</label><input value={form.cron_run_command} onChange={e => setForm({ ...form, cron_run_command: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono text-xs" placeholder="cd scripts && python3 run.py" /></div>
+                <div><label className="block text-sm font-medium mb-1">时区</label><select value={form.cron_timezone} onChange={e => setForm({ ...form, cron_timezone: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent">{COMMON_TIMEZONES.map(tz => <option key={tz} value={tz}>{tz}</option>)}</select></div>
+                <div><label className="block text-sm font-medium mb-1">定时任务标题（可选，设置后 cron 自动创建该任务）</label><input value={form.cron_task_title} onChange={e => setForm({ ...form, cron_task_title: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="如：定时刷新最新数据" /></div>
+                {form.cron_task_title && <div><label className="block text-sm font-medium mb-1">定时任务描述</label><textarea value={form.cron_task_desc} onChange={e => setForm({ ...form, cron_task_desc: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={2} placeholder="任务详细描述，AI Agent 据此执行" /></div>}
+                <div><label className="block text-sm font-medium mb-1">定时执行命令（可选，设置后直接执行 shell 命令绕过 AI）</label><input value={form.cron_run_command} onChange={e => setForm({ ...form, cron_run_command: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono text-xs" placeholder="cd scripts && python3 run.py" /></div>
               </>}
-              <div><label className="block text-sm font-medium mb-1">工作目录</label><input value={form.working_dir} onChange={e => setForm({ ...form, working_dir: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono text-xs" placeholder="留空自动创建（可选）" /></div>
-              <div><label className="block text-sm font-medium mb-1">安全沙箱</label><select value={form.sandbox_mode} onChange={e => setForm({ ...form, sandbox_mode: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value="workspace">工作区读写（默认）</option><option value="strict">严格只读</option><option value="off">无限制</option></select></div>
-              <div><label className="block text-sm font-medium mb-1">资源节奏</label><div className="flex items-center gap-2 text-sm"><span>活跃</span><input type="number" value={form.rhythm_start} onChange={e => setForm({ ...form, rhythm_start: e.target.value })} className="w-16 px-2 py-1 border rounded-lg text-sm" /> 时 - <input type="number" value={form.rhythm_end} onChange={e => setForm({ ...form, rhythm_end: e.target.value })} className="w-16 px-2 py-1 border rounded-lg text-sm" /> 时 <span className="ml-2">最大并行</span><input type="number" value={form.rhythm_conc} onChange={e => setForm({ ...form, rhythm_conc: e.target.value })} className="w-16 px-2 py-1 border rounded-lg text-sm" /></div><p className="text-[10px] text-gray-400 mt-1">默认全天活跃/最大2并行</p></div>
-              <div><label className="block text-sm font-medium mb-1">Token 预算</label><div className="flex gap-2"><input value={form.budget_tokens} onChange={e => setForm({ ...form, budget_tokens: e.target.value })} className="flex-1 px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="单任务Token上限(如400000)" /><input value={form.budget_cost} onChange={e => setForm({ ...form, budget_cost: e.target.value })} className="flex-1 px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="单任务费用上限¥(如3.6)" /></div><p className="text-[10px] text-gray-400 mt-1">费用上限留空 = 不设金额闸（任务仅按 Token 预算收敛）；金额闸只在填写后生效，系统不再自动兜底一个默认金额</p></div>
-              <div><label className="block text-sm font-medium mb-1">自治模式</label><select value={form.autonomous_mode} onChange={e => setForm({ ...form, autonomous_mode: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-accent"><option value="off">关闭（仅人工）</option><option value="supervised">半自动（自动创建需确认）</option><option value="auto">全自动（自动创建并执行）</option></select></div>
-              {form.autonomous_mode !== 'off' && <div><label className="block text-sm font-medium mb-1">待办列表 (backlog)</label><textarea value={form.backlog} onChange={e => setForm({ ...form, backlog: e.target.value })} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={3} placeholder="每行一项待办任务" /></div>}
+              <div><label className="block text-sm font-medium mb-1">工作目录</label><input value={form.working_dir} onChange={e => setForm({ ...form, working_dir: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono text-xs" placeholder="留空自动创建（可选）" /></div>
+              <div><label className="block text-sm font-medium mb-1">安全沙箱</label><select value={form.sandbox_mode} onChange={e => setForm({ ...form, sandbox_mode: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="workspace">工作区读写（默认）</option><option value="strict">严格只读</option><option value="off">无限制</option></select></div>
+              <div><label className="block text-sm font-medium mb-1">资源节奏</label><div className="flex items-center gap-2 text-sm"><span>活跃</span><input type="number" value={form.rhythm_start} onChange={e => setForm({ ...form, rhythm_start: e.target.value })} className="w-16 px-2 py-1 border rounded-control text-sm" /> 时 - <input type="number" value={form.rhythm_end} onChange={e => setForm({ ...form, rhythm_end: e.target.value })} className="w-16 px-2 py-1 border rounded-control text-sm" /> 时 <span className="ml-2">最大并行</span><input type="number" value={form.rhythm_conc} onChange={e => setForm({ ...form, rhythm_conc: e.target.value })} className="w-16 px-2 py-1 border rounded-control text-sm" /></div><p className="text-micro text-ink-mute mt-1">默认全天活跃/最大2并行</p></div>
+              <div><label className="block text-sm font-medium mb-1">Token 预算</label><div className="flex gap-2"><input value={form.budget_tokens} onChange={e => setForm({ ...form, budget_tokens: e.target.value })} className="flex-1 px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="单任务Token上限(如400000)" /><input value={form.budget_cost} onChange={e => setForm({ ...form, budget_cost: e.target.value })} className="flex-1 px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="单任务费用上限¥(如3.6)" /></div><p className="text-micro text-ink-mute mt-1">费用上限留空 = 不设金额闸（任务仅按 Token 预算收敛）；金额闸只在填写后生效，系统不再自动兜底一个默认金额</p></div>
+              <div><label className="block text-sm font-medium mb-1">自治模式</label><select value={form.autonomous_mode} onChange={e => setForm({ ...form, autonomous_mode: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="off">关闭（仅人工）</option><option value="supervised">半自动（自动创建需确认）</option><option value="auto">全自动（自动创建并执行）</option></select></div>
+              {form.autonomous_mode !== 'off' && <div><label className="block text-sm font-medium mb-1">待办列表 (backlog)</label><textarea value={form.backlog} onChange={e => setForm({ ...form, backlog: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={3} placeholder="每行一项待办任务" /></div>}
             </div>
             <div className="flex justify-end gap-2 mt-6">
-              <button onClick={() => setShowModal(false)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button>
-              <button onClick={handleSave} disabled={!form.name} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">保存</button>
+              <button onClick={() => setShowModal(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
+              <button onClick={handleSave} disabled={!form.name} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button>
             </div>
           </div>
         </div>

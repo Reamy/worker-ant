@@ -67,21 +67,21 @@ export function statusText(table: Record<string, string>, status: unknown): stri
  * 只给类名，不给含义；未知取值按中性灰（不认识 ≠ 有某种颜色含义）。
  */
 export const TASK_STATUS_TONE: Record<string, string> = {
-  pending: 'bg-gray-100 text-gray-600',
+  pending: 'bg-paper text-ink-soft',
   planning: 'bg-accent-soft text-accent',
   preparing: 'bg-accent-soft text-accent',
-  executing: 'bg-yellow-100 text-yellow-700',
-  running: 'bg-yellow-100 text-yellow-700',
-  completed: 'bg-green-100 text-green-700',
-  failed: 'bg-red-100 text-red-600',
-  paused: 'bg-orange-100 text-orange-600',
+  executing: 'bg-warn-soft text-warn',
+  running: 'bg-warn-soft text-warn',
+  completed: 'bg-ok-soft text-ok',
+  failed: 'bg-bad-soft text-bad',
+  paused: 'bg-warn-soft text-warn',
   investigating: 'bg-accent-soft text-accent',
-  stabilizing: 'bg-amber-50 text-amber-700',
-  archived: 'bg-gray-200 text-gray-600',
+  stabilizing: 'bg-warn-soft text-warn',
+  archived: 'bg-line text-ink-soft',
 };
 
 /** 任务状态章色调。未知取值取中性灰（与 `statusText` 的「如实回显」是两个维度，故分开）。 */
 export function taskStatusPill(status: unknown): string {
   const s = String(status ?? '');
-  return TASK_STATUS_TONE[s] || 'bg-gray-100';
+  return TASK_STATUS_TONE[s] || 'bg-paper';
 }

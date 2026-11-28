@@ -5,6 +5,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+// zx_20261124_3 批6（道德经·知不知上）：世界快照的 **git 通道**——仓库里增删判定不再受 2000 采样上限所限。
+//   用 `execFile` 而非 shell 字符串：路径不经 shell 解释（工作目录里可能有空格/元字符）。
+import { execFile } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import { tagWithRun } from './run-trace.js';
 import { createLogger } from './logger.js';
@@ -270,12 +273,83 @@ export function snapshotFromScan(
   } catch { return null; }
 }
 
+// ── zx_20261124_3 批6：git 通道 ───────────────────────────────────────────
+/**
+ * 跑一条 git 命令取 stdout；失败/超时/非零退出 ⇒ `null`（调用方据此**回退**，不把"读不到"当"没有变化"）。
+ *
+ * `git -C <cwd>` 而非 `chdir`：本函数可能在主进程并发调用，改全局 cwd 会与别处竞态。
+ */
+function gitCapture(cwd: string, args: string[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile('git', ['-C', cwd, ...args], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+        resolve(err ? null : String(stdout));
+      });
+    } catch { resolve(null); }
+  });
+}
+
+/**
+ * 解析 `git status --porcelain -z` 的 NUL 分隔输出为字符串数组，每条形如 `"XY <path>"`。
+ *
+ * `-z` 下**路径不转义**（含空格/中文的路径原样），且 rename/copy 会**多带一个**原路径字段
+ * （`R  new\0old\0`）——必须一并吞掉，否则那个原路径会被当成下一条记录的状态串。
+ */
+export function parseGitStatusPorcelainZ(stdout: string): string[] {
+  const out: string[] = [];
+  const tokens = String(stdout ?? '').split('\0');
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (!t || t.length < 4) continue;
+    const code = t.slice(0, 2);
+    const p = t.slice(3);
+    if (!p) continue;
+    out.push(`${code} ${p}`);
+    // R/C：下一个 token 是本条的原路径（无 XY 前缀），吞掉。
+    if (code[0] === 'R' || code[0] === 'C') i++;
+  }
+  return out;
+}
+
+/**
+ * 取 git 通道的两项状态：工作树的 `status`（相对路径 + XY）与 `HEAD`。
+ * 非 git 工作树 / 命令失败 ⇒ `null`（审计回退采样通道）。
+ */
+export async function captureGitState(workingDir: string): Promise<{ gitStatus: string[]; gitHead: string } | null> {
+  const dir = String(workingDir ?? '').trim();
+  if (!dir) return null;
+  try {
+    const top = await gitCapture(dir, ['rev-parse', '--show-toplevel']);
+    if (!top || !top.trim()) return null;
+    const [statusOut, headOut] = await Promise.all([
+      gitCapture(dir, ['status', '--porcelain', '-z']),
+      gitCapture(dir, ['rev-parse', 'HEAD']),
+    ]);
+    if (statusOut == null) return null;
+    return {
+      gitStatus: parseGitStatusPorcelainZ(statusOut),
+      // 空仓库没有 HEAD（`rev-parse HEAD` 失败）⇒ 空串，如实"没有提交"，不编一个假 hash。
+      gitHead: headOut == null ? '' : headOut.trim(),
+    };
+  } catch { return null; }
+}
+
+/** 给快照挂上 git 通道（成功才挂；失败保持原快照，审计走采样回退）。 */
+async function enrichWithGit(snap: Record<string, unknown>, workingDir: string): Promise<Record<string, unknown>> {
+  const git = await captureGitState(workingDir);
+  if (git) { snap.gitStatus = git.gitStatus; snap.gitHead = git.gitHead; }
+  return snap;
+}
+
 /** B2: 捕获世界快照（文件列表+任务状态+产出物状态）
  *
  *  zx_20260916_2 M3：改 `async`，并把**排序提到 stat 之前**。
  *  旧序是「先对**全部**条目 statSync → 再排序 → 再截断到 2000」——被截掉的 4000 多个 stat 是白算的，
  *  而在主进程里同步算这些 = 界面陪着冻（实测 maxLag 669ms）。`size` 只进哈希、**不参与排序**，
  *  故「先截断后 stat」产出与旧实现**逐字节相同**（`fileCount` 与样本哈希均已实测比对）。
+ *
+ *  zx_20261124_3 批6：额外挂 `gitStatus`/`gitHead`（若是 git 工作树）。采样上限**不变**（2000）——
+ *  大仓全量 stat 的开销不在这里付；git 通道只补"仓库里哪些文件增删/改动"这件采样看不到的事。
  */
 export async function captureWorldSnapshot(db: Database.Database, projectId: string): Promise<Record<string, unknown> | null> {
   try {
@@ -283,7 +357,9 @@ export async function captureWorldSnapshot(db: Database.Database, projectId: str
     // zx_20261109_1 B2：一次扫描（walker + 全量 stat）产出候选与样本 size，快照由 `snapshotFromScan` 一处成文。
     //   采样面不变：文件仍由 `isSampledWorkingFile` 最终过滤（B1 剪枝口径），`fileCount` 仍记截断前真实总数。
     const scan = proj?.working_dir ? await scanWorkingDirOnce(proj.working_dir) : null;
-    return snapshotFromScan(db, projectId, scan);
+    const snap = snapshotFromScan(db, projectId, scan);
+    if (!snap) return null;
+    return await enrichWithGit(snap, proj?.working_dir ?? '');
   } catch { return null; }
 }
 
@@ -326,6 +402,10 @@ export function persistWorldSnapshot(
         fileHashes: Array.isArray(snap.fileHashes) ? snap.fileHashes : [],
         taskStates: Array.isArray(snap.taskStates) ? snap.taskStates : [],
         deliverableStates: Array.isArray(snap.deliverableStates) ? snap.deliverableStates : [],
+        // zx_20261124_3 批6：git 通道随快照一起落侧表——不存的话 before 走 ref 取回后就没有 gitStatus，
+        //   审计永远只能回退采样。`undefined` 会被 JSON.stringify 丢掉（非 git 快照不白占体积）。
+        gitStatus: Array.isArray(snap.gitStatus) ? snap.gitStatus : undefined,
+        gitHead: typeof snap.gitHead === 'string' ? snap.gitHead : undefined,
       }),
     );
     db.prepare(`DELETE FROM wa_world_snapshots WHERE task_id = ? AND id NOT IN (
@@ -403,6 +483,23 @@ export function pruneTerminalInlineSnapshots(db: Database.Database): { tasks: nu
   return { tasks, bytes };
 }
 
+/** git 状态条目 → `path → XY` 映射；快照里没有 gitStatus（非 git/旧快照）⇒ `null`（回退采样）。 */
+function gitChangeMap(snap: Record<string, unknown>): Map<string, string> | null {
+  if (!Array.isArray(snap.gitStatus)) return null;
+  const m = new Map<string, string>();
+  for (const raw of snap.gitStatus as unknown[]) {
+    const line = String(raw ?? '');
+    if (line.length < 4) continue;
+    const p = line.slice(3);
+    if (p) m.set(p, line.slice(0, 2));
+  }
+  return m;
+}
+/** `??`（untracked）或含 `A`（staged/已添加）⇒ 新增方向。 */
+function isGitAddCode(code: string): boolean { return code === '??' || code.includes('A'); }
+/** 含 `D`（已删除/工作树删除）⇒ 删除方向。 */
+function isGitDeleteCode(code: string): boolean { return code.includes('D'); }
+
 /** B2: 对比执行前后快照，检测意外副作用和不一致。
  *  `opts` 仅供大批变更落盘（缺省=纯函数零 IO）；`scopeTaskIds` 给了就只比这部分任务的流转
  *  （供审计「只对自己的变化负责」用），且本次审计主体（`opts.taskId`）自身的流转不算告警。 */
@@ -412,46 +509,80 @@ export function compareSnapshots(
   opts?: { taskId?: string; dataDir?: string; scopeTaskIds?: string[] },
 ): string[] {
   const issues: string[] = [];
-  const beforeFiles = new Set(before.fileHashes as string[]);
-  const afterFiles = new Set(after.fileHashes as string[]);
 
-  // M3①: 任一侧样本被截断 ⇒ **放弃增删判定**。
-  //   before/after 的样本集一旦一侧被截到"字典序前 2000 条"，边界之后的文件一律被记成"消失"——
-  //   §1.4 的"323 个文件消失"即此（before 435 条未截断、after 超限被截），该数字由截断边界决定而非真实删除。
-  //   空性：不知道就不说。**逐侧如实标注**（只报"已截断"那一侧，不笼统说"均超上限"）。
-  const beforeN = Number(before.fileCount) || 0;
-  const afterN = Number(after.fileCount) || 0;
-  const beforeTrunc = before.truncated === true;
-  const afterTrunc = after.truncated === true;
-  if (beforeTrunc || afterTrunc) {
-    // zx_20260922_1 M5（F7 治法2）：**显式声明结论的适用边界**——只说"已截断"不够，
-    //   须说清"样本只覆盖哪些路径" ⇒ 读者不会把"样本内无增删"读成"无增删"。
-    //   zx_20261021_4 批五：抽样口径由「全局字典序前 N」改为「按顶层目录轮转」⇒ 这句边界如实跟着改，
-    //   不得让说明继续谎称"看的是字典序前 N"（说明与实现分家，正是本轮要治的同一种病）。
-    // zx_20261104_1 M7: 覆盖率由 `describeSnapshotCoverage` 一处派生（N/M + 抽样口径 + "样本外未审计"），
-    //   不在文案里手抄 `SNAPSHOT_FILE_LIMIT`——样本量被 stat 失败缩小时说明仍如实。
-    const side = (snap: Record<string, unknown>, n: number, t: boolean) => `${n}${t
-      ? ` 已截断（${describeSnapshotCoverage(snap).coverageText}）`
-      : ' 未截断'}`;
-    issues.push(`${TRUNCATION_ISSUE_PREFIX} 未做增删判定（before ${side(before, beforeN, beforeTrunc)} / after ${side(after, afterN, afterTrunc)}）`);
-  } else {
-    const newFiles = [...afterFiles].filter(f => !beforeFiles.has(f));
-    const deletedFiles = [...beforeFiles].filter(f => !afterFiles.has(f));
-    const deletedNames = new Set(deletedFiles.map(extractName));
-    const newNames = new Set(newFiles.map(extractName));
-    const actualDeletions = deletedFiles.filter(f => !newNames.has(extractName(f)));
-    const actualAdditions = newFiles.filter(f => !deletedNames.has(extractName(f)));
-
-    if (actualDeletions.length > 0 && actualDeletions.length <= 3) {
-      issues.push(`[文件删除] ${actualDeletions.length}个文件消失: ${actualDeletions.join(', ')}`);
-    } else if (actualDeletions.length > 3) {
+  // 增删两条告警的**唯一**成文处（采样通道与 git 通道共用，避免两套文案分家）。
+  //   放在函数体内：`compareSnapshots` 仍是纯同步函数，本块不引入任何 I/O。
+  const reportFileChanges = (
+    deletions: string[],
+    additions: string[],
+  ): void => {
+    if (deletions.length > 0 && deletions.length <= 3) {
+      issues.push(`[文件删除] ${deletions.length}个文件消失: ${deletions.join(', ')}`);
+    } else if (deletions.length > 3) {
       // M3③: 大批变更不再只给一句"大量变更，可能异常"——列前 N 个 + 总数，完整清单落盘以复核
-      const shown = actualDeletions.slice(0, SNAPSHOT_LIST_LIMIT).map(extractName);
-      const tail = actualDeletions.length > shown.length ? ` …（共 ${actualDeletions.length} 个）` : '';
-      issues.push(`[文件删除] ${actualDeletions.length}个文件消失: ${shown.join(', ')}${tail}${writeDiffDump(opts, actualDeletions, actualAdditions)}`);
+      const shown = deletions.slice(0, SNAPSHOT_LIST_LIMIT).map(extractName);
+      const tail = deletions.length > shown.length ? ` …（共 ${deletions.length} 个）` : '';
+      issues.push(`[文件删除] ${deletions.length}个文件消失: ${shown.join(', ')}${tail}${writeDiffDump(opts, deletions, additions)}`);
     }
-    if (actualAdditions.length > 0 && actualAdditions.length <= 3) {
-      issues.push(`[文件新增] ${actualAdditions.join(', ')}`);
+    if (additions.length > 0 && additions.length <= 3) {
+      issues.push(`[文件新增] ${additions.join(', ')}`);
+    }
+  };
+
+  // zx_20261124_3 批6：**git 通道优先**——两次快照都有 `gitStatus` 时，按 git 的增删/改判定，
+  //   不再受 2000 采样上限牵制（"样本外未审计"这句话因此**不必**在 git 仓库里再说一遍）。
+  //   非 git / 其中一侧没有 gitStatus（旧快照）⇒ 回退采样通道，行为与改造前逐字一致。
+  const beforeGit = gitChangeMap(before);
+  const afterGit = gitChangeMap(after);
+  if (beforeGit && afterGit) {
+    const additions: string[] = [];
+    const deletions: string[] = [];
+    for (const [p, code] of afterGit) {
+      const prev = beforeGit.get(p);
+      if (isGitAddCode(code) && !(prev && isGitAddCode(prev))) additions.push(p);
+      if (isGitDeleteCode(code) && !(prev && isGitDeleteCode(prev))) deletions.push(p);
+    }
+    // before 有、after 没有：新增/删除在两次之间被"撤销"（如 untracked 文件被删、已删文件被恢复）。
+    for (const [p, code] of beforeGit) {
+      if (afterGit.has(p)) continue;
+      if (isGitAddCode(code)) deletions.push(p);
+      else if (isGitDeleteCode(code)) additions.push(p);
+    }
+    reportFileChanges(deletions, additions);
+  } else {
+
+    const beforeFiles = new Set(before.fileHashes as string[]);
+    const afterFiles = new Set(after.fileHashes as string[]);
+
+    // M3①: 任一侧样本被截断 ⇒ **放弃增删判定**。
+    //   before/after 的样本集一旦一侧被截到"字典序前 2000 条"，边界之后的文件一律被记成"消失"——
+    //   §1.4 的"323 个文件消失"即此（before 435 条未截断、after 超限被截），该数字由截断边界决定而非真实删除。
+    //   空性：不知道就不说。**逐侧如实标注**（只报"已截断"那一侧，不笼统说"均超上限"）。
+    const beforeN = Number(before.fileCount) || 0;
+    const afterN = Number(after.fileCount) || 0;
+    const beforeTrunc = before.truncated === true;
+    const afterTrunc = after.truncated === true;
+    if (beforeTrunc || afterTrunc) {
+      // zx_20260922_1 M5（F7 治法2）：**显式声明结论的适用边界**——只说"已截断"不够，
+      //   须说清"样本只覆盖哪些路径" ⇒ 读者不会把"样本内无增删"读成"无增删"。
+      //   zx_20261021_4 批五：抽样口径由「全局字典序前 N」改为「按顶层目录轮转」⇒ 这句边界如实跟着改，
+      //   不得让说明继续谎称"看的是字典序前 N"（说明与实现分家，正是本轮要治的同一种病）。
+      // zx_20261104_1 M7: 覆盖率由 `describeSnapshotCoverage` 一处派生（N/M + 抽样口径 + "样本外未审计"），
+      //   不在文案里手抄 `SNAPSHOT_FILE_LIMIT`——样本量被 stat 失败缩小时说明仍如实。
+      const side = (snap: Record<string, unknown>, n: number, t: boolean) => `${n}${t
+        ? ` 已截断（${describeSnapshotCoverage(snap).coverageText}）`
+        : ' 未截断'}`;
+      issues.push(`${TRUNCATION_ISSUE_PREFIX} 未做增删判定（before ${side(before, beforeN, beforeTrunc)} / after ${side(after, afterN, afterTrunc)}）`);
+    } else {
+      const newFiles = [...afterFiles].filter(f => !beforeFiles.has(f));
+      const deletedFiles = [...beforeFiles].filter(f => !afterFiles.has(f));
+      const deletedNames = new Set(deletedFiles.map(extractName));
+      const newNames = new Set(newFiles.map(extractName));
+      const actualDeletions = deletedFiles.filter(f => !newNames.has(extractName(f)));
+      const actualAdditions = newFiles.filter(f => !deletedNames.has(extractName(f)));
+
+      // zx_20261124_3 批6：增删两条告警由 `reportFileChanges` 一处成文（git 通道与采样通道同文案）。
+      reportFileChanges(actualDeletions, actualAdditions);
     }
   }
   // 任务状态变更与文件采样无关（taskStates 从不截断）——截断时这一项照常如实比
@@ -550,8 +681,11 @@ export async function auditWorldConsistency(
     // zx_20261109_1 B2：after 快照复用**同一份** scan（不再二次 readdir/stat）。
     //   扫描不可用 ⇒ 与旧 `captureWorldSnapshot` **同形**（空候选的合法快照，`fileCount` 记 0）——
     //   这是既有语义，不在此擅自改判；只保证不拿"扫了一半"冒充全量（`truncatedScan` 已进 `truncated`）。
-    const after = snapshotFromScan(db, projectId, await ensureScan());
-    if (!after) return;
+    const afterBase = snapshotFromScan(db, projectId, await ensureScan());
+    if (!afterBase) return;
+    // zx_20261124_3 批6：after 快照也挂 git 通道——before 从侧表取回时已带 gitStatus，
+    //   两侧都带才走 git 判定；任一侧缺（旧快照/非 git）⇒ `compareSnapshots` 回退采样。
+    const after = await enrichWithGit(afterBase, workingDir);
     // zx_20261030_2 M6: 只对本任务自己造成的世界变化负责——范围 = 本任务 + 直接子任务；
     //   本任务自身的 executing→paused 属正常流转，由 compareSnapshots 按 opts.taskId 排除。
     let childIds: string[] = [];

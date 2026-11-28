@@ -433,9 +433,13 @@ export function createTuyaProvider(config: TuyaConfig, deps: TuyaProviderDeps = 
       const env = parseEnvelope(res.body);
       if (!env.ok) return { ok: false, error: `涂鸦云状态查询失败：${env.error}` };
       const detail = env.result as { online?: unknown; status?: unknown };
-      const state: Record<string, unknown> = { values: tuyaStateValues(detail?.status) };
-      if (typeof detail?.online === 'boolean') state.online = detail.online;
-      return { ok: true, state };
+      // zx_20261126_2 C1「真」：在线态提升到**顶层**（不再混进 attributes 冒充设备属性），
+      //   由 `livePatchFromProviderState` 写进 `wa_devices.online`，K-6 离线闸才管得住云设备。
+      return {
+        ok: true,
+        state: { values: tuyaStateValues(detail?.status) },
+        ...(typeof detail?.online === 'boolean' ? { online: detail.online } : {}),
+      };
     } catch (e) {
       return { ok: false, error: `涂鸦云状态查询失败：${(e as Error)?.message || String(e)}` };
     }

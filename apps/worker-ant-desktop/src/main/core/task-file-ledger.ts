@@ -12,6 +12,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import { runShellCommand } from './shell-exec.js';
+import { collectRepoStatuses } from './working-tree.js';
 
 /** 记一笔自有文件（幂等：同任务同路径只更新时间与来源）。 */
 export function recordTaskFile(db: Database.Database, taskId: string, absPath: string, via: string): void {
@@ -38,6 +39,59 @@ export function ownedPaths(db: Database.Database, taskId: string): string[] {
     for (const r of rows) if (r.file_path) out.add(path.resolve(r.file_path));
   } catch { /* 查询失败按无登记 */ }
   return [...out];
+}
+
+/**
+ * 纯判据：**自有路径 ∩ 工作树脏路径** → 本任务自有的未提交绝对路径清单。
+ *
+ * zx_20261123_2「见」：提交闸与收口提示**共用这一份实现**——此前闸内联同一段计算，
+ * 收口提示却只看整树（把别人的脏账算到本任务头上），两处口径不同才是"未提交看不见"的根。
+ */
+export function computeOwnedDirty(
+  owned: readonly string[],
+  dirt: ReadonlyArray<{ root: string; lines: readonly string[] }>,
+): string[] {
+  const ownedAbs = new Set(owned.map((p) => path.resolve(p)));
+  const ownedDirty = new Set<string>();
+  for (const d of dirt) {
+    for (const line of d.lines) {
+      for (const rel of porcelainPaths(line)) {
+        const abs = path.resolve(d.root, rel);
+        if (ownedAbs.has(abs)) ownedDirty.add(abs);
+      }
+    }
+  }
+  return [...ownedDirty];
+}
+
+/**
+ * 收口提示行（纯文本、零 IO）：本任务自有未提交文件 > 0 才出行。
+ *
+ * 与 `gitWorkingTreeAdvice`（整树 INFO）并列：那条回答"工作树有多脏"，本行回答
+ * "**本任务自己的活有没有提交**"——后者才是「completed 掩盖未提交」需要被看见的那一面。
+ */
+export function ownedDirtyWarnLine(ownedDirty: readonly string[], limit = 8): string | null {
+  if (ownedDirty.length === 0) return null;
+  const shown = ownedDirty.slice(0, Math.max(1, limit));
+  return `[WARN] 本任务自有 ${ownedDirty.length} 个文件未提交：${shown.join('、')}`
+    + `${ownedDirty.length > shown.length ? ' 等' : ''}。项目约定要求提交；引擎不自动提交。`;
+}
+
+/** 取本任务自有未提交路径（只读 `git status`；非 git/失败 ⇒ 空）。 */
+export function ownedDirtyPaths(db: Database.Database, taskId: string, workingDir: string): string[] {
+  const owned = ownedPaths(db, taskId);
+  if (owned.length === 0) return [];
+  const statuses = collectRepoStatuses(workingDir);
+  return computeOwnedDirty(owned, statuses.map((s) => ({ root: s.root, lines: [...s.untracked, ...s.modified] })));
+}
+
+/** 收口用：本任务自有未提交文件的 WARN 行（无则 `null`，永不抛）。 */
+export function ownedDirtyCheckLine(db: Database.Database, taskId: string, workingDir: string): string | null {
+  try {
+    return ownedDirtyWarnLine(ownedDirtyPaths(db, taskId, workingDir));
+  } catch {
+    return null;
+  }
 }
 
 /** `git status --porcelain` 的一行 → 该行涉及的仓内相对路径（含重命名的两端）。 */
@@ -128,17 +182,7 @@ export interface GitGateVerdict {
  */
 export function gitGateVerdict(input: GitGateInput): GitGateVerdict {
   if (!input.mentionsGit) return { mode: 'pass', ownedDirty: [], reason: '题面未要求提交' };
-  const ownedAbs = new Set(input.owned.map((p) => path.resolve(p)));
-  const ownedDirty = new Set<string>();
-  for (const d of input.dirt) {
-    for (const line of d.lines) {
-      for (const rel of porcelainPaths(line)) {
-        const abs = path.resolve(d.root, rel);
-        if (ownedAbs.has(abs)) ownedDirty.add(abs);
-      }
-    }
-  }
-  const list = [...ownedDirty];
+  const list = computeOwnedDirty(input.owned, input.dirt);
   if (!input.hasShell) {
     return { mode: 'warn', ownedDirty: list, reason: '本任务形态无 shell 工具面——提交无法由执行体完成，降级为警示' };
   }

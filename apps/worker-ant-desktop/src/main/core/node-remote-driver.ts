@@ -41,6 +41,8 @@ import { markTaskFailed, type TaskTerminalDb } from './task-terminal.js';
 import { archiveTask } from './task-archive.js';
 // zx_20261030_1 M4：远端 done 的回执**自洽核对**（三选一；不符即不记完成）。
 import { receiptNote, verifyRemoteReceipt } from './node-receipt.js';
+// zx_20261122_3 M4「回」：远端教训回原项目（只产 pending；开关仍开才收）。
+import { ingestRemoteLessons, sanitizeRemoteLessons } from './cross-node-lessons.js';
 
 const logger = createLogger('node-remote-driver');
 
@@ -178,6 +180,26 @@ function summarizeResult(status: string, result: Record<string, unknown> | null)
     return s.length > 200 ? `${s.slice(0, 200)}…` : s;
   } catch {
     return `远端 ${status}（回传摘要不可序列化）`;
+  }
+}
+
+/**
+ * zx_20261122_3 M4「回」：把远端回传的教训写进**原项目**的 pending 候选。
+ * 只产待批、幂等、有界；失败只留日志，绝不改收口结局。
+ */
+function absorbRemoteLessons(
+  db: Database.Database,
+  projectId: string,
+  taskId: string,
+  nodeId: string,
+  result: Record<string, unknown> | null | undefined,
+): void {
+  try {
+    const lessons = sanitizeRemoteLessons(result?.lessons);
+    if (lessons.length === 0) return;
+    ingestRemoteLessons(db, { projectId, taskId, nodeId, lessons });
+  } catch (e) {
+    logger.warn({ taskId, nodeId, err: (e as Error)?.message }, '远端教训回流失败（不改收口结局）');
   }
 }
 
@@ -333,6 +355,7 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
           [REMOTE_SUMMARY_KEY]: reason,
           [REMOTE_RESULT_AT_KEY]: checkedAt,
         });
+        absorbRemoteLessons(db, String(row.project_id ?? ''), taskId, assign.nodeId, req.result);
         appendSystemNote(db, taskId, `[协同·回执不符] 子任务由他机（${assign.nodeId.slice(0, 8)}）回传 done，但${reason}。本机如实置 failed（不把不符的回执记成完成）。`);
         try {
           await emit('task.failed', { taskId, task_id: taskId, projectId: row.project_id, error: reason, phase: 'remote' });
@@ -354,6 +377,7 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
         [REMOTE_SUMMARY_KEY]: summary,
         [REMOTE_RESULT_AT_KEY]: checkedAt,
       });
+      absorbRemoteLessons(db, String(row.project_id ?? ''), taskId, assign.nodeId, req.result);
       appendSystemNote(db, taskId, `[协同·远端完成] 子任务已由他机（${assign.nodeId.slice(0, 8)}）执行并回传 done。${receiptNote(receipt)}（只核回执自洽，未重跑其产出）。回传摘要：${summary}`);
       try {
         await emit('task.completed', { taskId, task_id: taskId, projectId: row.project_id, ...buildTaskOutcome(db, taskId, 0), remote_result: resultWithReceipt });
@@ -400,6 +424,7 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
       out.failed++;
       markRemoteAttemptResult(db as unknown as OrchestrateDb, taskId, assign.requestId, 'failed', summary);
       patchContext(db, taskId, { [REMOTE_RESULT_KEY]: req.result, [REMOTE_RESULT_AT_KEY]: new Date(nowMs()).toISOString() });
+      absorbRemoteLessons(db, String(row.project_id ?? ''), taskId, assign.nodeId, req.result);
       appendSystemNote(db, taskId, `[协同·远端失败] 子任务由他机（${assign.nodeId.slice(0, 8)}）执行后回传 error，本机如实置 failed。回传：${summary}`);
       try {
         await emit('task.failed', { taskId, task_id: taskId, projectId: row.project_id, error: summary, phase: 'remote' });

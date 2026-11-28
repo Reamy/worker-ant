@@ -5,6 +5,8 @@
  * 依赖面（6 项）由 `ToolDeps` 声明式给出，不再依赖隐式闭包。
  */
 import type { ToolDeps } from './deps.js';
+// zx_20261127_1「代」：浏览器代发六件并入 resource 组（主开关关时由 agent-executor 整组删除）。
+import { browserTools } from './browser.js';
 import { enqueueJob } from '../job-enqueuer.js';
 import { jsonSchema } from 'ai';
 import { createLogger } from '../logger.js';
@@ -28,7 +30,7 @@ import { mergeTaskContext } from '../context-merge.js';
 // zx_20261106_1 M3：子任务判据来源随上下文落库（模型给的标 model、留空标 missing、辩论/角色标 intentional_empty）。
 import { withAcceptanceSource } from '../task-decompose.js';
 // zx_20261120_3 M1「职·全」：辩论/蚁群子任务继承父岗位（与 create_task / spawn_subagent 同一把尺）。
-import { deriveTaskPosition, positionContextFields, resolveTaskPosition } from '../positions.js';
+import { resolveDispatchPosition, positionContextFields, resolveTaskPosition } from '../positions.js';
 /** zx_20261120_3 M4：当前任务**有效**岗位 id（停用/未绑定 ⇒ 空，不暴露岗位技能）。 */
 function currentTaskPositionId(db: unknown, taskId: string, projectId: string): string {
   try {
@@ -88,6 +90,7 @@ export function resourceTools(deps: ToolDeps) {
     cacheKey: `${projectId}|${resolveAnsCreds(db).baseUrl}`,
   });
   return {
+    ...browserTools(deps),
     find_best_model: {
       description: '查找最优模型。',
       parameters: jsonSchema({
@@ -122,7 +125,7 @@ export function resourceTools(deps: ToolDeps) {
         const parentRow = db.prepare('SELECT context_json, position_id FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null; position_id?: string | null } | undefined;
         const parentCtx = JSON.parse(parentRow?.context_json || '{}') as Record<string, unknown>;
         // zx_20261120_3 M1：与 create_task/辩论/蚁群同一派生（父岗位停用/未绑定 ⇒ none）。
-        const derivedPosition = deriveTaskPosition(db, { projectId, parentTaskId: taskId });
+        const derivedPosition = resolveDispatchPosition(db, { projectId, parentTaskId: taskId });
         const childDepth = (parentCtx.depth as number || 0) + 1;
         // zx_20260916_3 M1（D2 裁定：统一为 5）：原为 2 —— 与 create_task 的 5 是**同名同义两值**
         //（"嵌套深度"在两个出口被两样地用）。且 `childDepth > 2` 使任何 depth≥2 的任务调本工具必被拒
@@ -297,7 +300,7 @@ export function resourceTools(deps: ToolDeps) {
         const tasks: Array<{ taskId: string; perspective: string }> = [];
         const skipped: string[] = [];
         // zx_20261120_3 M1：继承父任务岗位（父岗位停用/未绑定 ⇒ none，不“带病继承”）。
-        const derivedPosition = deriveTaskPosition(db, { projectId, parentTaskId: taskId });
+        const derivedPosition = resolveDispatchPosition(db, { projectId, parentTaskId: taskId });
         for (const p of perspectives) {
           // zx_20260916_3 M1（D1 全覆盖）：引擎自发建子同样受理于广度闸；闸满即**停建**并如实登记，
           // 不静默突破（新子任务落 'pending' 即计入在途，故逐条调用即天然把同批已建者算进去）。
@@ -336,7 +339,7 @@ export function resourceTools(deps: ToolDeps) {
         const tasks: Array<{ taskId: string; role: string }> = [];
         const skipped: string[] = [];
         // zx_20261120_3 M1：同辩论——蚁群子任务继承父岗位。
-        const derivedPosition = deriveTaskPosition(db, { projectId, parentTaskId: taskId });
+        const derivedPosition = resolveDispatchPosition(db, { projectId, parentTaskId: taskId });
         for (const r of roles) {
           // zx_20260916_3 M1（D1 全覆盖）：同 debate——引擎自发建子受理于同一道广度闸。
           if (childBreadthRefusal(db, taskId)) { skipped.push(r.role); continue; }

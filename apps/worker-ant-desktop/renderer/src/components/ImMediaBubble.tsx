@@ -82,20 +82,20 @@ export function ImMediaBubble({ media, onNotice }: Props) {
   // 件没到手：**写出原因**，不显示成普通文本（`media_error` 非空就是"这件没到手"）。
   if (media.error) {
     return (
-      <div className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">
+      <div className="rounded border border-bad/30 bg-bad-soft p-2 text-xs text-bad">
         <p className="flex items-center gap-1"><Paperclip className="w-3 h-3" />件未到手：{media.error}</p>
-        {media.fileName && <p className="mt-0.5 text-red-500 opacity-80">对方发的是「{media.fileName}」</p>}
+        {media.fileName && <p className="mt-0.5 text-bad opacity-80">对方发的是「{media.fileName}」</p>}
       </div>
     );
   }
 
   return (
-    <div className="rounded border border-gray-200 bg-white p-2 text-xs">
-      <p className="flex items-center gap-1 text-gray-700">
-        <Paperclip className="w-3 h-3 text-gray-400" />
+    <div className="rounded border border-line bg-surface p-2 text-xs">
+      <p className="flex items-center gap-1 text-ink-soft">
+        <Paperclip className="w-3 h-3 text-ink-mute" />
         <span className="truncate" title={media.path}>{media.fileName || '（无名件）'}</span>
-        {sizeText && <span className="text-gray-400 shrink-0">{sizeText}</span>}
-        {media.ext && <span className="text-gray-300 shrink-0">{media.ext}</span>}
+        {sizeText && <span className="text-ink-mute shrink-0">{sizeText}</span>}
+        {media.ext && <span className="text-ink-mute shrink-0">{media.ext}</span>}
       </p>
 
       {media.render === 'image' && (
@@ -104,38 +104,38 @@ export function ImMediaBubble({ media, onNotice }: Props) {
               className="mt-1.5 max-w-[200px] max-h-[200px] rounded border cursor-pointer"
               onClick={() => void handleOpen()} title="点击用系统默认程序打开" />
           : readErr
-            ? <p className="mt-1 text-amber-700">预览不了：{readErr}（件本身仍在盘上，可用「打开」查看）</p>
-            : <p className="mt-1 flex items-center gap-1 text-gray-400"><Loader2 className="w-3 h-3 animate-spin" />读取中…</p>
+            ? <p className="mt-1 text-warn">预览不了：{readErr}（件本身仍在盘上，可用「打开」查看）</p>
+            : <p className="mt-1 flex items-center gap-1 text-ink-mute"><Loader2 className="w-3 h-3 animate-spin" />读取中…</p>
       )}
 
       {media.render === 'audio' && (
         inline
           ? <audio controls src={inline.dataUrl} className="mt-1.5 w-full max-w-[260px]" />
           : readErr
-            ? <p className="mt-1 text-amber-700">预览不了：{readErr}（件本身仍在盘上，可用「另存」留存）</p>
-            : <p className="mt-1 flex items-center gap-1 text-gray-400"><Loader2 className="w-3 h-3 animate-spin" />读取中…</p>
+            ? <p className="mt-1 text-warn">预览不了：{readErr}（件本身仍在盘上，可用「另存」留存）</p>
+            : <p className="mt-1 flex items-center gap-1 text-ink-mute"><Loader2 className="w-3 h-3 animate-spin" />读取中…</p>
       )}
 
       {/* 格式浏览器解不了时**必须说**——一个按下去没反应的播放条会被读成"文件坏了/发丢了"。
           （这话的真源在 `im-media-view.audioPlayNote`，此处只显示，不另写一句。） */}
       {media.render === 'audio' && audioPlayNote(media.ext) && (
-        <p className="mt-1 text-amber-700">{audioPlayNote(media.ext)}</p>
+        <p className="mt-1 text-warn">{audioPlayNote(media.ext)}</p>
       )}
 
       {media.render === 'video' && (
         inline
           ? <video controls src={inline.dataUrl} className="mt-1.5 w-full max-w-[320px] rounded border" />
           : readErr
-            ? <p className="mt-1 text-amber-700">预览不了：{readErr}（件本身仍在盘上，可用「另存」留存）</p>
-            : <p className="mt-1 flex items-center gap-1 text-gray-400"><Loader2 className="w-3 h-3 animate-spin" />读取中…</p>
+            ? <p className="mt-1 text-warn">预览不了：{readErr}（件本身仍在盘上，可用「另存」留存）</p>
+            : <p className="mt-1 flex items-center gap-1 text-ink-mute"><Loader2 className="w-3 h-3 animate-spin" />读取中…</p>
       )}
 
       {/* 同上：格式浏览器解不了时**必须说**（真源在 `im-media-view.videoPlayNote`，此处只显示）。 */}
       {media.render === 'video' && videoPlayNote(media.ext) && (
-        <p className="mt-1 text-amber-700">{videoPlayNote(media.ext)}</p>
+        <p className="mt-1 text-warn">{videoPlayNote(media.ext)}</p>
       )}
 
-      <div className="mt-1.5 flex items-center gap-2 text-gray-500">
+      <div className="mt-1.5 flex items-center gap-2 text-ink-mute">
         <button onClick={() => void handleOpen()} disabled={!!busy}
           className="flex items-center gap-1 hover:text-accent disabled:opacity-50" title="用系统默认程序打开">
           {busy === 'open' ? <Loader2 className="w-3 h-3 animate-spin" /> : <ExternalLink className="w-3 h-3" />}打开
@@ -148,7 +148,7 @@ export function ImMediaBubble({ media, onNotice }: Props) {
           <FolderOpen className="w-3 h-3" />在文件夹中显示
         </button>
       </div>
-      {notice && <p className="mt-1 text-gray-500">{notice}</p>}
+      {notice && <p className="mt-1 text-ink-mute">{notice}</p>}
     </div>
   );
 }

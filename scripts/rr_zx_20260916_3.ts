@@ -595,13 +595,16 @@ function main(): void {
     // zx_20261119_1 M5「名」：新增 2 条**已宣告**前缀（`tools/probe-*` / `tools/probe_*`）——
     //   与 3 条 `_verify/_probe/_tmp` 同性质（显式目录+前缀，不是按文件名长相推断）。
     //   断言随之改钉为 5+6，并补一条正面断言：新增的两条必须**逐字**是 tools 前缀。
-    ok(clauses.length === 11
-      && clauses.filter((c) => c === 'NOT LIKE').length === 5
+    ok(clauses.length === 12
+      && clauses.filter((c) => c === 'NOT LIKE').length === 6
       && clauses.filter((c) => c === 'NOT GLOB').length === 6,
-      'B ★ 判据恰 **5 条 NOT LIKE（3 宣告标记 + 2 tools 前缀）+ 6 条数字前缀 NOT GLOB**——"被宣告的标记"仍是唯一事实源',
+      'B ★ 判据恰 **6 条 NOT LIKE（3 宣告标记 + 2 tools 前缀 + 1 reasoning-probe 目录）+ 6 条数字前缀 NOT GLOB**——"被宣告的标记"仍是唯一事实源',
       clauses.join(' / '));
     ok(/NOT LIKE '%\/tools\/probe-%'/.test(ruler) && /NOT LIKE '%\/tools\/probe\\_%' ESCAPE '\\'/.test(ruler),
       'B ★ tools 下的 `probe-*` / `probe_*` 是新增的**已宣告**前缀（非按文件名长相推断）');
+    // zx_20261126_3「洁」：引擎自己的推理探针目录是**已宣告**路径，不是按长相推断（与 JS 侧 isProbePath 同义）。
+    ok(/NOT LIKE '%\/reasoning-probe\/%'/.test(ruler),
+      'B ★ reasoning-probe 是新增的**已宣告**目录（引擎探针 trace 不冒充成果）');
     ok(!/NOT GLOB '\*test_/.test(dlcSrc) && !/NOT GLOB '[^']*\?/.test(dlcSrc),
       'B ★ 全模块**代码**内再无"按文件名长相"的探针判据（去注释后扫描：无 `test_` 变体、无通配 `?`）');
     // 旧判据的**原形**（= 本轮改动前 `deliverable-lifecycle.ts` 里那一行，逐字）——保留在本脚本里**只作反证**，
@@ -721,7 +724,9 @@ function main(): void {
       'B-5 ★ run_close 路落**用户可见**记录（会话记录；本路没有 `finalize_checks` 可落）且同样含去向');
     ok(finBlk.includes('_tmp/_probe/_verify') && closeRegion.includes('_tmp/_probe/_verify'),
       'B-5 ★ 两条收口路的告知**同形**：都说清"判据是什么"（否则用户看到"已退休 3 个"无从知道哪些文件被动了；M8 就地改钉：finalize 体在 control-finalize.ts）');
-    const detailPage = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+    // zx_20261128_1 片6：finalize_checks 逐条渲染已搬到 TaskCloseMeta.tsx。
+    // 2026-11-28 zx_20261128_1 片 13：会话历史逐条渲染已搬进 TaskConversationCard ⇒ 合计判
+    const detailPage = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskCloseMeta.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskConversationCard.tsx`);
     ok(detailPage.includes('finalizeChecks.map') && detailPage.includes('{convs.map('),
       'B-5 ★ 两处告知在 renderer **真有着落**（`finalize_checks` 逐条渲染 + 会话历史逐条渲染）——不落在无人读的字段上');
   }
@@ -1006,8 +1011,9 @@ function main(): void {
     //   其中"经 `persistTurnMessage` 落库"这一路的 `role='user'` 由上面两条断言实际覆盖。
 
     // ── ⑥ renderer 第二落点：用**同一个真源**，且**不含第二份词表** ──────────
-    const tdpSrc = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
-    ok(tdpSrc.includes("import { isEngineDraftedTurn } from '../../../src/main/core/turn-authorship.js';"),
+    // 2026-11-28 zx_20261128_1 片 13：对话流已搬进 TaskConversationCard（组件多一层目录 ⇒ 相对路径多一级）
+    const tdpSrc = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskCloseMeta.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskConversationCard.tsx`);
+    ok(/import \{ isEngineDraftedTurn \} from '(?:\.\.\/)+src\/main\/core\/turn-authorship\.js';/.test(tdpSrc),
       'E-1 ★ renderer 跨根 import **同一个真源**（承 zx_20260913 `dep-graph.ts` 先例）——不是手抄一份词表');
     ok(tdpSrc.includes("{isEngineDraftedTurn(c.content) ? '引擎' : c.role}"),
       'E-1 ★ 气泡标签：代拟行印 `引擎`、真人行仍印 `user`（对话流里两种来源**可分辨**——这就是 O-F 要的那件事）');
@@ -1116,7 +1122,8 @@ function main(): void {
       + '⇒ 账等于没归成一本（zx_20260922_1 M1 后：**处置方式**按 `MIXED_SHELL_TOOLS` 分流，'
       + '"按哪个集合收人"这条判据一字未动）',
       iHard >= 0 ? `@${iHard}` : '(未找到 hard 分支)');
-    ok(exeSrc.includes('countsTowardToolQuota(tc.toolName, tc.args)'),
+    // zx_20261125_3 B5：调用新增可选 `fileReadsExempt`；仍按前缀定位真判据。
+    ok(exeSrc.includes('countsTowardToolQuota(tc.toolName, tc.args'),
       'E-2 归一**未动**"哪些调用吃额度"那把尺（收尾命令仍不计入——D4 只合并账，不合并尺）');
   }
 

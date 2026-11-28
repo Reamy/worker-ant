@@ -9,7 +9,7 @@ import type { Tool } from 'ai';
 import { resolveExplorationQuota } from './step-budget.js';
 import type { ExploreLedgerSnapshot } from './quota-ledger.js';
 
-export type ToolCategory = 'readonly' | 'write' | 'control' | 'shell' | 'memory' | 'resource' | 'media' | 'device';
+export type ToolCategory = 'readonly' | 'write' | 'control' | 'shell' | 'shellReadonly' | 'memory' | 'resource' | 'media' | 'device';
 export type PermissionLevel = 'normal' | 'privileged';
 
 export interface ToolQuota {
@@ -50,7 +50,7 @@ export const SHELL_EXPLORE_QUOTA: ToolQuota = {
   soft: 12,
   hard: 20,
   softMsg: '[探索配额] 探索类命令已调用 12 次（bash 与 execute_command 共用这一本账；跑测试/构建/git 提交等收尾命令不计入）。硬线 20 次；立即停止探索——用 write_file 直接写入产出文件。',
-  hardMsg: '[探索配额告警] 探索类命令已调用 20 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。',
+  hardMsg: '[探索配额告警] 探索类命令已调用 20 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。',
 };
 
 /**
@@ -61,7 +61,8 @@ export const SHELL_EXPLORE_QUOTA: ToolQuota = {
  *
  * 比例与上下限的**真源**在 `step-budget.resolveExplorationQuota`（纯函数，rr 与生产跑同一份）；
  * 本函数只负责把派生值落成**带本次数字的文案**——禁在这里抄一份比例表。
- * 静态 `SHELL_EXPLORE_QUOTA` 仍保留给 meta 声明（无步数上下文时用它）；`maxSteps >= 40` 时两者数字相同（12/20）。
+ * 静态 `SHELL_EXPLORE_QUOTA` 仍保留给 meta 声明（无步数上下文时用它）；`maxSteps >= 40` 时**不再一律相同**：
+ * `code`/`configuration` 按 `EXPLORATION_HARD_CAP` 到 30，其余仍到 20（真源在 `step-budget.ts`）。
  */
 export function deriveShellExploreQuota(maxSteps: number, archetype?: string): ToolQuota {
   const { soft, hard } = resolveExplorationQuota(maxSteps, archetype);
@@ -71,7 +72,9 @@ export function deriveShellExploreQuota(maxSteps: number, archetype?: string): T
     softMsg: `[探索配额] 探索类命令已调用 ${soft} 次（bash 与 execute_command 共用这一本账；跑测试/构建/git 提交等收尾命令不计入）。硬线 ${hard} 次；立即停止探索——用 write_file 直接写入产出文件。`,
     // zx_20261119_1 M4「通」：点名**免费替代**——探索配额只管 shell，`read_file` / `search_content` 不占这本账。
     //   旧文案只说"去写产出"，模型随后仍反复用 grep 碰壁（真库标本：同一任务链路 18 次 exploration_limit）。
-    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。`,
+    // zx_20261127_4 B3-c「度」：加一句"未复核须标注"——真标本 `06f9ecf0` 配额耗尽后凭记忆写了
+    //   "自写 spinner 只有 SkillsPage 1 页"（实测 16 页 31 处），产出因此带过时数字而不自知。
+    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。`,
   };
 }
 
@@ -137,10 +140,10 @@ export class ExploreQuotaLedger {
 }
 
 /**
- * 64 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
+ * 72 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
  * zx_20260921 M5 新增 `view_image` / `read_document` → 57+2；zx_20261004 M8 新增
  * `list_devices` / `device_status` / `device_control` → 59+3；zx_20261018_1 批五新增 `device_intent` → 62+1；
- * zx_20261030_2 M3 新增 `await_subagents` → 63+1）。
+ * zx_20261030_2 M3 新增 `await_subagents` → 63+1；zx_20261125_2 B2 新增 `wait_background_job` / `yield_to_background` → 64+2）。
  *
  * `list_skills` 须在册：`toolRegistry.listReadOnlyNames()` 供 Step1 只读工具集派生（agent-executor），
  * 缺登即被剔出只读步——而「开跑第一步先看看有哪些技能」正是只读步最需要的场景。
@@ -227,7 +230,9 @@ export const TOOL_METAS: ToolMeta[] = [
   },
   {
     name: 'bash',
-    category: 'shell',
+    // zx_20261124_3 批5「器」：只读 shell 单独成一类——`document` 核验任务需要 `git status`/`javap`，
+    //   但不能因此拿到 `execute_command`（可写/可提交）。`shell` 类仍是通用命令面。
+    category: 'shellReadonly',
     isReadOnly: false,
     permissionLevel: 'normal',
     description: '执行只读 shell 命令',
@@ -235,6 +240,9 @@ export const TOOL_METAS: ToolMeta[] = [
     quotaKey: SHELL_EXPLORE_QUOTA_KEY,
   },
   { name: 'git_clone', category: 'shell', isReadOnly: false, permissionLevel: 'normal', description: '克隆仓库' },
+  // zx_20261125_2 B2「等」：后台作业的等待与让出（与 execute_command 同一套守卫；等待不写世界）。
+  { name: 'wait_background_job', category: 'shellReadonly', isReadOnly: true, permissionLevel: 'normal', description: '等待后台作业到终态并读输出尾部' },
+  { name: 'yield_to_background', category: 'control', isReadOnly: false, permissionLevel: 'normal', description: '让出本轮等后台作业退出后自动恢复' },
   { name: 'run_privileged', category: 'shell', isReadOnly: false, permissionLevel: 'privileged', description: '用户批准后执行特权命令' },
 
   // memory
@@ -270,6 +278,13 @@ export const TOOL_METAS: ToolMeta[] = [
     description: '抓取网页内容',
     quota: { soft: 5, hard: 8, softMsg: '[抓取配额] 已抓取5次网页。请聚焦核心内容，避免过度抓取。', hardMsg: '[抓取配额耗尽] 抓取已禁用。请基于已有内容直接产出。' },
   },
+  // zx_20261127_1「代」：浏览器代发（主开关关时 buildTools 会把整组从工具面移除）。
+  { name: 'browser_status', category: 'resource', isReadOnly: true, permissionLevel: 'normal', description: '检查代发浏览器/CDP 是否可用' },
+  { name: 'browser_launch', category: 'resource', isReadOnly: false, permissionLevel: 'normal', description: '启动代发浏览器（独立 profile）' },
+  { name: 'browser_open', category: 'resource', isReadOnly: false, permissionLevel: 'normal', description: '在白名单域名内打开页面' },
+  { name: 'browser_read', category: 'resource', isReadOnly: true, permissionLevel: 'normal', description: '读取当前页正文与停手信号' },
+  { name: 'browser_screenshot', category: 'resource', isReadOnly: false, permissionLevel: 'normal', description: '当前页截图留证' },
+  { name: 'browser_act', category: 'resource', isReadOnly: false, permissionLevel: 'normal', description: '点击/填写/按键（受三闸约束）' },
   { name: 'list_skills', category: 'resource', isReadOnly: true, permissionLevel: 'normal', description: '列出可用技能（含来源分类）' },
   { name: 'skill', category: 'resource', isReadOnly: false, permissionLevel: 'normal', description: '执行技能' },
   { name: 'spawn_subagent', category: 'resource', isReadOnly: false, permissionLevel: 'normal', description: '派生子代理' },

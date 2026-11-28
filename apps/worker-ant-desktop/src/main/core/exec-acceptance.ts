@@ -10,7 +10,9 @@ import { isPlanOrImplTask } from "./task-accounting.js";
 import { deliverableScopeSql, docNotProbe, markTaskVerifiedVia } from "./deliverable-lifecycle.js";
 import { proposeAcceptanceCriteria, recordProposedCheck, recordAcceptanceOutcome, decideAcceptanceOutcome, parseAcceptanceChecks, enforceEvidenceBoundChecks, splitCriteriaLines, summarizeAcceptanceFailures, type AcceptanceOutcome, type AcceptanceCheckPayload, type EvidenceCommandIndex, type ProposedCriteria } from "./acceptance-check.js";
 import { addSideTokens, usageTokensOf, logger, type AgentContext } from "./agent-executor.js";
-import { collectEvidence, renderEvidence } from "./exec-evidence.js";
+import { acceptanceBackedVerificationEvidence, collectEvidence, renderEvidence } from "./exec-evidence.js";
+// B10：验证类豁免的接线点（agent-executor 既有 import 行接上，不新开一行）。
+export { acceptanceBackedVerificationEvidence };
 import { renderOwnedRepoEvidence } from "./task-file-ledger.js";
 import { evidenceIdOf } from "./runtime-evidence.js";
 // zx_20261117_1 M4「忆」：验收失败记忆解除（零依赖模块，rr 可直跑）。
@@ -147,6 +149,14 @@ export async function checkAcceptanceCriteria(
   //   基底枚举不完整/读盘失败一律 fail-open——宁可漏拦，不可把合法判据判成不可核（本判定会直接置 paused）。
   let projectHintBlock = '';
   /**
+   * zx_20261127_4 B1-b「属」：判卷上下文里的一句**事实**——哪些判据引用的文件开工前就已在盘上。
+   *
+   * 为什么只"说"不"判"：判据形如「`xxx.ts` 存在」（源码定位类）与「产出落在 `plans/xxx.md`」（成果类）
+   * 都会走同一条 `working_dir` 解析，机械拦死会把前者全部打红——那是拿一个真缺陷换一批假缺陷。
+   * 故这里只把事实喂给判卷模型 + 落账 + 留痕，由它结合判据语义判断"这算不算本任务交付的"。
+   */
+  let preexistingHint = '';
+  /**
    * zx_20261110_2 B6：**非 own** 的判据路径解析账（跨任务/快照）。四处结局都随载荷走——
    * 结论要说清，`resolved_as`/`resolved_from` 也要留得下（事故 `68c0a607` 教训：只记"缺了什么"，
    * 就永远看不出"其实在父任务名下"）。
@@ -217,6 +227,33 @@ export async function checkAcceptanceCriteria(
         }, '判据引用的路径在仓库中不存在（阶梯走完仍无命中）——不计通过，按未核记账');
         return { outcome: decided.outcome, block: null, payload };
       }
+    // zx_20261127_4 B1-b：`working_dir` 命中但**不在本任务产出账内**的判据路径 ⇒ 开工前就存在的既有文件。
+    //   真标本：子任务 `06f9ecf0` 的判据「`zx_20261126_2.md` 存在」靠上一轮的旧文档过关，验收被记通过。
+    //   本批只做**如实记账 + 告知判卷模型**（见上方 `preexistingHint` 注释，为何不硬判失败）。
+    try {
+      const ownPaths = new Set<string>();
+      for (const r of ownRows) if (r.file_path) ownPaths.add(path.resolve(r.file_path));
+      const ledgerRows = db.prepare('SELECT path FROM wa_task_files WHERE task_id = ?').all(taskId) as Array<{ path?: string }>;
+      for (const r of ledgerRows) if (r.path) ownPaths.add(path.resolve(r.path));
+      const preexisting = resolved.results
+        .filter((r) => r.resolved && !!r.resolved_as && r.resolved_from === 'working_dir' && !ownPaths.has(path.resolve(r.resolved_as!)))
+        .map((r) => r.ref);
+      if (preexisting.length > 0) {
+        preexistingHint = `\n\n【开工前已存在的文件（引擎实测，非模型自述）】下列判据引用的文件在本任务开工前就已在盘上、`
+          + `且不在本任务产出账内：${preexisting.slice(0, 8).join('、')}${preexisting.length > 8 ? ` 等 ${preexisting.length} 条` : ''}。`
+          + `若某条判据要求的是「本任务产出/写入/新建」该文件，它**尚未**由本任务交付，须判 passed:false 并说明；`
+          + `若该判据只要求「该文件存在/可复核」（如源码定位类），如实按存在判。`;
+        try {
+          db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+            .run(crypto.randomUUID(), taskId, `[判据路径] ${preexisting.length} 条判据引用的文件开工前就已存在、且不在本任务产出账内：${preexisting.slice(0, 8).join('、')}`);
+          // json_set 只加这一格，兄弟键（awaiting_input / acceptance_check / 方案引用…）原样保留。
+          db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.criteria_preexisting', json(?)) WHERE id = ?")
+            .run(JSON.stringify(preexisting), taskId);
+        } catch { /* 留痕失败不阻断判卷 */ }
+        logger.info({ taskId: taskId.slice(0, 8), count: preexisting.length, refs: preexisting.slice(0, 5) },
+          '判据引用的文件开工前就已存在（不在本任务产出账内）');
+      }
+    } catch { /* 归属核验失败 ⇒ 不加提示，判卷照旧（不因核验本身失败而改变结论） */ }
     }
     // G10：有须知 → 判卷上下文（≤300 字）；无须知 ⇒ 空串（提示词逐字节不变）。
     //   zx_20261111_1：按**内容**判（`status` 是最近一次尝试的结局，失败重跑不丢旧须知）。
@@ -239,8 +276,12 @@ export async function checkAcceptanceCriteria(
     const bundle = collectEvidence(db, taskId);
     evidenceIndex = new Set(bundle.runtimeEvidence.map(evidenceIdOf));
     commandIndex = {
-      own: new Map(bundle.runtimeEvidence.map((r) => [evidenceIdOf(r), { tool: r.tool, command: r.command ?? '' }])),
-      tree: new Map((bundle.childRuntimeEvidence ?? []).map((r) => [evidenceIdOf(r), { tool: r.tool, command: r.command ?? '' }])),
+      own: new Map(bundle.runtimeEvidence.map((r) => [evidenceIdOf(r), {
+        tool: r.tool, command: r.command ?? '', ok: r.ok === 1, exitCode: r.exit_code,
+      }])),
+      tree: new Map((bundle.childRuntimeEvidence ?? []).map((r) => [evidenceIdOf(r), {
+        tool: r.tool, command: r.command ?? '', ok: r.ok === 1, exitCode: r.exit_code,
+      }])),
     };
     const evidenceBase = renderEvidence(
       bundle,
@@ -273,11 +314,12 @@ export async function checkAcceptanceCriteria(
         //   同名旧版文档也读进来，遂对着已废止的方案判新交付（`f79b1abb` 假阴性）：旧地图判新路。
         // zx_20261105_1 M1（王阳明·知行合一）：每条判据须附 `evidence_refs`；运行类判据
         //   只有引用本任务账上的 `run:<id>` 才算数——没跑过的"重启不报错"不成立。
-        prompt: `以下是工蚁系统一个任务的验收标准与已完成工作内容。请逐条判断验收标准是否已达成。\n\n验收标准：\n${criteria}\n\n已完成工作：\n${evidence || '（无产出记录）'}\n\n只按下所列文件与记录判卷；未列出的旧版本不是本轮交付，不得据其判定未达成。\n\n若判据是「只读/不改源码」，只以本 run 的写工具记录为准；证据串 [run 起点基线] 中已存在的未跟踪/已修改文件不得算作本 run 违反只读；没有 [run 起点基线] 时按“无法区分历史与本次”，对只读类判据只认同批写工具记录，不拿 git status 的未跟踪文件定罪。\n\n若证据串含 [子任务异常账] 或 [覆盖链]，总体结论必须逐条点名并说明是否接受；未点名的总体结论不得判通过。\n\n每条判据须附 evidence_refs（数组），元素取自证据串中的 run:<id>、文件路径或会话行；没有证据的条目一律 passed:false。`
+        prompt: `以下是工蚁系统一个任务的验收标准与已完成工作内容。请逐条判断验收标准是否已达成。\n\n验收标准：\n${criteria}\n\n已完成工作：\n${evidence || '（无产出记录）'}\n\n只按下所列文件与记录判卷；未列出的旧版本不是本轮交付，不得据其判定未达成。\n\n若判据是「只读/不改源码」，只以本 run 的写工具记录为准；证据串 [run 起点基线] 中已存在的未跟踪/已修改文件不得算作本 run 违反只读；没有 [run 起点基线] 时按“无法区分历史与本次”，对只读类判据只认同批写工具记录，不拿 git status 的未跟踪文件定罪。\n\n若证据串含 [子任务异常账] 或 [覆盖链]，总体结论必须逐条点名并说明是否接受；未点名的总体结论不得判通过。\n\n若判据涉及「点击发布/提交、暂停等待确认、用户拒绝/允许」，必须以证据串中的 [暂停与用户答复] 与 [本任务审计] 为准：问题、选项、用户答复（decision/value）、审计动作就是证据；这两段没有相应记录时才可判未达成。不要因为 assistant 消息没提到闸门就判未触发。\n\n每条判据须附 evidence_refs（数组），元素取自证据串中的 run:<id>、文件路径、会话行、[暂停与用户答复] 行或 [本任务审计] 行；没有证据的条目一律 passed:false。`
           // zx_20261109_1 G10：有 ready 须知时才追加；空串 ⇒ 提示词逐字节不变。
           + (projectHintBlock
             ? `\n\n${projectHintBlock}\n\n判据引用的路径若在仓库中不存在，须判 passed:false 或说明无法核实，不得因"框架通常如此"判通过。`
             : '')
+          + preexistingHint
           + `\n\n输出 JSON 数组：[{"criterion":"...","passed":true/false,"reason":"...","evidence_refs":["run:<id>", ...]}]，每条验收标准对应一项。只输出 JSON，不要其他文字。`,
       });
       text = result.text || '';

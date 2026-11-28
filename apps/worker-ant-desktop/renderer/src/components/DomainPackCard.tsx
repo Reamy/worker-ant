@@ -114,61 +114,61 @@ export default function DomainPackCard({ projectId, onChanged }: { projectId: st
   const packStats = new Map((stats?.packs ?? []).map((p) => [p.pack_id, p]));
 
   return (
-    <div className="mt-3 bg-white rounded-lg border p-4">
+    <div className="mt-3 bg-surface rounded-control border p-4">
       <div className="flex items-center justify-between mb-2">
-        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-gray-700">
-          <Boxes className="w-4 h-4 text-teal-600" />领域包
+        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-ink-soft">
+          <Boxes className="w-4 h-4 text-ok" />领域包
           {rows.length > 0 && (
-            <span className="text-[10px] font-normal px-1.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200">
+            <span className="text-micro font-normal px-1.5 py-0.5 rounded-full bg-ok-soft text-ok border border-ok/30">
               共 {rows.length} 份 · 本项目启用 {appliedCount}
             </span>
           )}
         </h3>
         <div className="flex items-center gap-2">
-          <button
+          <button aria-label="刷新"
             type="button"
             onClick={() => void load()}
             disabled={busy !== null}
             title="刷新"
-            className="p-1 rounded hover:bg-gray-100 disabled:opacity-50"
+            className="p-1 rounded hover:bg-paper disabled:opacity-50"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-gray-400" />
+            <RefreshCw className="w-3.5 h-3.5 text-ink-mute" />
           </button>
           <button
             type="button"
             onClick={() => void derive()}
             disabled={busy !== null}
-            className="flex items-center gap-1 text-xs px-2 py-1 rounded border text-gray-600 hover:text-teal-700 hover:border-teal-300 disabled:opacity-50"
+            className="flex items-center gap-1 text-xs px-2 py-1 rounded border text-ink-soft hover:text-ok hover:border-ok/30 disabled:opacity-50"
           >
             <Plus className="w-3.5 h-3.5" />{busy === 'derive' ? '生成中…' : '从本项目生成'}
           </button>
         </div>
       </div>
 
-      <p className="text-[10px] text-gray-300 mb-2">
+      <p className="text-micro text-ink-mute mb-2">
         从本项目既有知识派生出可携带的三节（领域与术语 / 验收与失败 / 配方与样板）；<strong>不训练</strong>。
         启用后执行期注入，<strong>撤销前常开</strong>；从共享库导入的包不会自动启用。
       </p>
 
       {stats && (
-        <p className="text-[11px] text-gray-500 mb-2">
+        <p className="text-mini text-ink-mute mb-2">
           领域包注入 {stats.injections} 次 · ≈{stats.chars} 字
-          {stats.injections > 0 && <span className="text-gray-400"> · 成功 {stats.completed} / 失败 {stats.failed}</span>}
+          {stats.injections > 0 && <span className="text-ink-mute"> · 成功 {stats.completed} / 失败 {stats.failed}</span>}
         </p>
       )}
 
       {locked && (
-        <p className="mb-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+        <p className="mb-2 text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1">
           领域包是专业版能力：{locked}
         </p>
       )}
-      {error && <p className="mb-2 text-xs text-red-600">领域包操作失败：{error}</p>}
+      {error && <p className="mb-2 text-xs text-bad">领域包操作失败：{error}</p>}
       {notice && (
-        <p className="mb-2 text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">{notice}</p>
+        <p className="mb-2 text-mini text-ok bg-ok-soft border border-ok/30 rounded px-2 py-1">{notice}</p>
       )}
 
       {rows.length === 0 && !error && (
-        <p className="text-xs text-gray-400">
+        <p className="text-xs text-ink-mute">
           库里还没有领域包——可从本项目生成，或在「团队共享库」导入别人分享的领域包。
         </p>
       )}
@@ -178,35 +178,35 @@ export default function DomainPackCard({ projectId, onChanged }: { projectId: st
           {rows.map((r) => {
             const st = packStats.get(r.id);
             return (
-              <div key={r.id} className="p-2 bg-gray-50 rounded flex items-start justify-between gap-3">
+              <div key={r.id} className="p-2 bg-paper rounded flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-gray-700 flex items-center gap-2 flex-wrap">
+                  <p className="text-xs font-medium text-ink-soft flex items-center gap-2 flex-wrap">
                     {r.name}
-                    <span className="text-[10px] font-normal text-gray-400">
+                    <span className="text-micro font-normal text-ink-mute">
                       {r.section_count} 节 · ≈{r.chars} 字
                       {r.source_project_name ? ` · 源项目「${r.source_project_name}」` : ''}
                     </span>
                     {r.applied && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">注入常开</span>
+                      <span className="text-micro px-1.5 py-0.5 rounded-full bg-ok-soft text-ok">注入常开</span>
                     )}
                     {/* zx_20261113_4 B3「注」：逐包成效——注入过几次、其中完成/失败各几件 */}
                     {st && st.injections > 0 && (
-                      <span className="text-[10px] text-gray-400">
+                      <span className="text-micro text-ink-mute">
                         已注入 {st.injections} 次 · 完成 {st.completed} / 失败 {st.failed}
                       </span>
                     )}
                     {r.applied && (!st || st.injections === 0) && (
-                      <span className="text-[10px] text-gray-400">尚未注入</span>
+                      <span className="text-micro text-ink-mute">尚未注入</span>
                     )}
                   </p>
-                  {r.description && <p className="mt-0.5 text-[11px] text-gray-500">{r.description}</p>}
+                  {r.description && <p className="mt-0.5 text-mini text-ink-mute">{r.description}</p>}
                 </div>
                 <span className="shrink-0 flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => openPreview(r.id)}
                     disabled={busy !== null}
-                    className="flex items-center gap-1 text-xs px-2 py-1 rounded border text-gray-600 border-gray-300 hover:text-teal-700 hover:border-teal-300 disabled:opacity-50"
+                    className="flex items-center gap-1 text-xs px-2 py-1 rounded border text-ink-soft border-line-strong hover:text-ok hover:border-ok/30 disabled:opacity-50"
                     title="查看包内三节全文（只读；启用仍走右侧按钮）"
                   >
                     <Eye className="w-3.5 h-3.5" />查看
@@ -217,8 +217,8 @@ export default function DomainPackCard({ projectId, onChanged }: { projectId: st
                     disabled={busy !== null}
                     className={`text-xs px-2 py-1 rounded border disabled:opacity-50 ${
                       r.applied
-                        ? 'text-gray-600 border-gray-300 hover:text-red-600 hover:border-red-300'
-                        : 'text-gray-600 border-gray-300 hover:text-teal-700 hover:border-teal-300'
+                        ? 'text-ink-soft border-line-strong hover:text-bad hover:border-bad/30'
+                        : 'text-ink-soft border-line-strong hover:text-ok hover:border-ok/30'
                     }`}
                   >
                     {busy === `apply:${r.id}` || busy === `unapply:${r.id}`

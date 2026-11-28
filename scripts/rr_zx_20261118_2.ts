@@ -93,10 +93,10 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
   ok(/whitespace-pre-wrap break-words max-h-24 overflow-y-auto/.test(bar), 'A3 说明位可换行且超长块内滚动（不省略）');
   ok(/<span className="font-medium min-w-0 flex-1">\{action\.headline\}<\/span>/.test(bar), 'A3 标题独占一行且不再被说明挤窄');
 
-  const page = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n');
+  const page = stripKeepingLines((fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskAcceptance.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskMilestones.tsx'), 'utf-8'))).join('\n');
   ok(/const awaitOpt = normalizeOptionItems\(/.test(page), 'A3 待答块渲染前走 normalizeOptionItems');
   ok(/awaitOpt\.map\(\(o, i\) => \(<li key=\{i\}><button/.test(page), 'A3 候选答案逐项独占一行（li+button）');
-  ok(/text-sm leading-relaxed text-amber-900 whitespace-pre-wrap break-words/.test(page), 'A3 问题全文按原样换行、不截断');
+  ok(/text-sm leading-relaxed text-warn whitespace-pre-wrap break-words/.test(page), 'A3 问题全文按原样换行、不截断');
 }
 
 // ── B 组「问」 ───────────────────────────────────────────────────────────────
@@ -321,8 +321,11 @@ const W = (criterion: string, reason = '环境上不可能满足'): { criterion:
   const bus = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/event-bus.ts'), 'utf-8')).join('\n');
   ok(bus.includes("'task.acceptance_waived': { aggregate_type: 'task'"), 'E6 豁免事件有聚合映射（可落库）');
   const tool = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/tools/control-finalize.ts'), 'utf-8')).join('\n');
-  ok(!/waive/i.test(tool), 'E6 finalize_task 工具无豁免参数（agent 不能自豁免）');
-  const page = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n');
+  // zx_20261124_3 批2/3：finalize 现在会**读**已豁免判据（`waivedCriteriaOf`/`matchesWaivedCriterion`），
+  //   但绝不能**写**。判据从“文件里没有 waive 字样”改为“没有豁免写口/参数”——只读不算自豁免。
+  ok(!/acceptance_waiver\s*=|task:waiveAcceptance|waiveAcceptance\s*\(/.test(tool) && !/waive\s*:/i.test(tool),
+    'E6 finalize_task 工具无豁免写口/参数（agent 不能自豁免；只读已豁免判据不算）');
+  const page = stripKeepingLines((fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskAcceptance.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskMilestones.tsx'), 'utf-8'))).join('\n');
   ok(page.includes('豁免此条'), 'E6 验收块有「豁免此条」按钮');
   ok(page.includes('豁免并收口'), 'E6 弹窗有「豁免并收口」');
   ok(page.includes('tasks.waiveAcceptance'), 'E6 页面调用唯一写口');
@@ -391,7 +394,7 @@ const W = (criterion: string, reason = '环境上不可能满足'): { criterion:
   ok(notice.includes('qualityLabel(score, via)'), 'G2 通知用 qualityLabel');
   ok(!notice.includes('（质量 ${score}/100）'), 'G2 通知不再手写「质量 N/100」');
 
-  const detail = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n');
+  const detail = stripKeepingLines((fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskAcceptance.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskMilestones.tsx'), 'utf-8'))).join('\n');
   ok(/completionVia === 'finalize_task' \? '（自评）' : ''/.test(detail), 'G2 详情分数徽标合并「（自评）」');
   ok(!detail.includes('title="finalize_task 的分数是收口方自评'), 'G2 详情不再另贴独立自评小胶囊');
 

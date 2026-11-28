@@ -321,10 +321,12 @@ function runG(): void {
   const read = (rel: string): string => fs.readFileSync(path.join(root, A, rel), 'utf-8');
 
   const css = read('renderer/src/index.css');
+  // zx_20261128_3 P3：暗色 token 独立到 dark.css（Tailwind 处理 index.css 时会丢掉大段 html.wa-dark 块）。
+  const darkCss = read('renderer/src/dark.css');
   ok(css.includes('@theme'), '浅色 token 仍在 @theme');
-  ok(css.includes('html.wa-dark'), '暗色作用域在册（html.wa-dark）');
+  ok(darkCss.includes('html.wa-dark'), '暗色作用域在册（dark.css 的 html.wa-dark）');
   for (const pair of [['--color-paper', '#14130f'], ['--color-ink', '#f2eee4'], ['--color-surface', '#1c1a15'], ['--color-accent', '#8fb3c7'], ['--color-cinnabar', '#d9775e']]) {
-    ok(new RegExp(`${pair[0]}:\\s*${pair[1]}`, 'i').test(css), `暗色 token：${pair[0]} = ${pair[1]}`);
+    ok(new RegExp(`${pair[0]}:\\s*${pair[1]}`, 'i').test(darkCss), `暗色 token：${pair[0]} = ${pair[1]}`);
   }
   const html = read('renderer/index.html');
   ok(html.includes("localStorage.getItem('wa.theme')") && html.includes('dataset.theme'), '首屏内联脚本在册（无闪）');
@@ -343,7 +345,8 @@ function runG(): void {
 
   // 产出物验证行：暗色下曾因 `bg-emerald-50/50`（浅底未映射）+ `text-gray-500` 而几乎看不清。
   // 该行直连 token，不再依赖兼容层。
-  const tdp = read('renderer/src/pages/TaskDetailPage.tsx');
+  // 2026-11-28 zx_20261128_1 片 9：产出物验证行已搬进 TaskValidationCard ⇒ 页面 + 组件合计判
+  const tdp = read('renderer/src/pages/TaskDetailPage.tsx') + read('renderer/src/components/task/TaskValidationCard.tsx');
   ok(tdp.includes('bg-ok-soft/50') && tdp.includes('border-ok/30') && tdp.includes('text-ink-soft'), '产出物验证行用语义 token');
 
   // 产出物管理：窄窗时表格必须可横向滚动（原 `overflow-hidden` 会把右侧列裁掉）。
@@ -383,35 +386,53 @@ function runG(): void {
   eq(legacy, [], '源码无 blue/indigo 类残留（暗色不映射它们）');
 }
 
-// ==================== H：暗色兼容层 ====================
+// ==================== H：暗色兼容层（已退役，改为 token 真源） ====================
 function runH(): void {
-  console.log('\n[H] 暗色兼容层');
-  const css = fs.readFileSync(path.join(root, A, 'renderer/src/index.css'), 'utf-8');
-  // 只取暗色作用域块，避免把浅色/其他规则算进来
-  const darkStart = css.indexOf('html.wa-dark');
-  const darkBlob = darkStart >= 0 ? css.slice(darkStart) : '';
-  const need = [
-    '.bg-white', '.bg-gray-50', '.bg-gray-900', '.text-gray-800', '.text-gray-500',
-    '.border-gray-200', '.border-gray-300', '.hover\\:bg-gray-50', '.bg-amber-50',
-    '.text-amber-700', '.bg-red-50', '.text-red-700', '.bg-green-50', '.bg-sky-50', '.bg-teal-50',
-  ];
-  for (const sel of need) {
-    ok(darkBlob.includes(`html.wa-dark ${sel}`), `暗色映射：${sel}`);
+  console.log('\n[H] 暗色：token 真源 + 旧类兜底已退役');
+  const read = (rel: string): string => fs.readFileSync(path.join(root, A, rel), 'utf-8');
+  const darkCss = read('renderer/src/dark.css');
+  // 暗色 token 必须齐全（同一 token、同一语义，只改值）
+  for (const [name, val] of [
+    ['--color-paper', '#14130f'], ['--color-ink', '#f2eee4'], ['--color-surface', '#1c1a15'],
+    ['--color-accent', '#8fb3c7'], ['--color-cinnabar', '#d9775e'],
+    ['--color-ok', '#93b89b'], ['--color-warn', '#d6a96b'], ['--color-bad', '#e08a78'],
+    ['--color-plum', '#cf9fbe'],
+  ] as const) {
+    ok(new RegExp(`${name}:\\s*${val}`, 'i').test(darkCss), `暗色 token：${name} = ${val}`);
   }
-  ok(darkBlob.includes('[class~="bg-accent"][class~="text-white"]'), '暗色主色底改深字（白字对比不足）');
-  // 语义底/字/线的 -50 透明度变体与 -200/300 边框：存量页面大量使用，
-  // 不映射会留下「浅底 + 暗色字」或「亮边框」的失配（产出物验证行即其一）。
-  const needMore = [
-    '[class~="bg-emerald-50/50"]', '[class~="bg-red-50/50"]', '[class~="bg-amber-50/50"]', '[class~="bg-sky-50/50"]',
-    '.border-emerald-200', '.border-red-200', '.border-amber-300', '.border-emerald-300',
-    '.text-emerald-500', '.bg-green-200', '.text-amber-900', '.text-sky-900',
-    '.bg-gray-200', '.bg-gray-300', '.bg-stone-50',
-  ];
-  for (const sel of needMore) {
-    ok(darkBlob.includes(`html.wa-dark ${sel}`), `暗色映射（补）：${sel}`);
-  }
-  ok(!/^\.bg-white\s*\{/m.test(css), '不全局改 .bg-white（只在暗色作用域）');
-  ok(!/^\.text-gray-800\s*\{/m.test(css), '不全局改 .text-gray-800');
+  // 旧类兼容层必须退役（源码已 token 化，再留映射就是第二份会漂的真相）
+  ok(!/html\.wa-dark \./.test(darkCss), '暗色旧类兼容层已删净（html.wa-dark .* = 0）');
+  ok(read('renderer/src/main.tsx').includes("import './dark.css'"), 'dark.css 已引入（产物 CSS 才会带暗色块）');
+  const distCss = fs.readdirSync(path.join(root, A, 'renderer/dist/assets')).filter((f) => f.endsWith('.css'))
+    .map((f) => fs.readFileSync(path.join(root, A, 'renderer/dist/assets', f), 'utf-8')).join('\n');
+  ok(distCss.includes('wa-dark'), '产物 CSS 里暗色块真的存在');
+
+  // 更强的替代：源码里原始色名必须归零（不再需要任何"映射"）
+  const raw: string[] = [];
+  const walkRaw = (dir: string): void => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) { walkRaw(p); continue; }
+      if (!/\.(tsx?|ts)$/.test(ent.name)) continue;
+      const text = fs.readFileSync(p, 'utf-8');
+      if (/(?:bg|text|border|ring|divide|fill|stroke)-(?:red|green|blue|gray|amber|rose|cyan|emerald|indigo|purple|pink|orange|yellow|teal|slate|lime|violet|fuchsia|sky|stone|zinc|neutral)-\d{2,3}/.test(text)) {
+        raw.push(path.relative(root, p));
+      }
+    }
+  };
+  walkRaw(path.join(root, A, 'renderer/src'));
+  eq(raw, [], '源码原始色名 = 0（不再依赖暗色映射）');
+  let white = 0;
+  const walkWhite = (dir: string): void => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) { walkWhite(p); continue; }
+      if (!/\.(tsx?|ts)$/.test(ent.name)) continue;
+      white += (fs.readFileSync(p, 'utf-8').match(/\b(?:bg|text|border|ring)-white\b/g) ?? []).length;
+    }
+  };
+  walkWhite(path.join(root, A, 'renderer/src'));
+  eq(white, 0, 'bg-white/text-white = 0（改用 surface/paper/sidebar-ink）');
 }
 
 // ==================== I：反证与静态 ====================
@@ -425,7 +446,10 @@ function runI(): void {
 
   const scan = read('src/main/core/self-evolve-scan.ts');
   ok(scan.includes('recordProposal') && !scan.includes('decideProposal('), '自省只投提案，不自动批准');
-  ok(!scan.includes("kind: 'skill'") && !scan.includes('"skill"'), '不产 skill 提案（无应用器）');
+  // zx_20261128_2 B3a：skill 已有应用器（RSI-4），旧断言「不产 skill」不再成立。
+  // 按符号重定向为更强的新真源：可产，但 target 必须在 self_skills 命名空间且绑回归门。
+  ok(scan.includes("kind: 'skill'") && scan.includes('self_skills.'), 'skill 生产者存在（RSI-4）且 target 非源码树');
+  ok(scan.includes('DEFAULT_SELF_EVOLVE_VERIFY_CMDS'), 'skill 提案绑回归门（RSI-3 不再永不触发）');
   ok(!/INSERT\s+INTO\s+wa_settings/i.test(scan), '不直接写规则清单（应用仍走人工闸）');
   ok(scan.includes('self_rules.') && !scan.includes('apps/'), 'target 非源码树');
   ok(!/from\s+'electron'/.test(scan) && !/fetch\(|node:https?/.test(scan), '自省零 electron/网络');

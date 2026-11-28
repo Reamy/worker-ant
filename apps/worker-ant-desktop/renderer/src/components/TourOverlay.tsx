@@ -59,7 +59,7 @@ export default function TourOverlay({ onDone, onSkip }: { onDone: () => void; on
     <div className="fixed inset-0 z-[60]">
       {/* 高亮环：`box-shadow` 铺满四周做遮罩，环内即"聚光灯"（无需 SVG 挖洞）。 */}
       {rect ? (
-        <div className="pointer-events-none fixed z-[61] rounded-md ring-2 ring-accent transition-all"
+        <div className="pointer-events-none fixed z-[61] rounded-control ring-2 ring-accent transition-all"
           style={{
             top: rect.top - 4, left: rect.left - 4, width: rect.width + 8, height: rect.height + 8,
             boxShadow: '0 0 0 9999px rgba(0,0,0,0.45)',
@@ -68,37 +68,37 @@ export default function TourOverlay({ onDone, onSkip }: { onDone: () => void; on
         <div className="absolute inset-0 bg-black/45" />
       )}
 
-      <div className="fixed z-[62] w-[360px] rounded-xl bg-white shadow-2xl border border-gray-200 p-4"
+      <div className="fixed z-[62] w-[360px] rounded-card bg-surface shadow-2xl border border-line p-4"
         style={{ left: 248, top: cardTop }}>
         <div className="flex items-start justify-between gap-3 mb-2">
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-accent uppercase tracking-wider">
+            <p className="text-mini font-semibold text-accent uppercase tracking-wider">
               功能导览 · {i + 1}/{STEPS.length}
             </p>
-            <h3 className="text-base font-bold text-gray-800 truncate">{step.label}</h3>
+            <h3 className="text-base font-bold text-ink truncate">{step.label}</h3>
           </div>
-          <button type="button" onClick={onSkip} title="跳过（本次会话不再提示）"
-            className="shrink-0 p-1 -m-1 text-gray-400 hover:text-gray-700"><X className="w-4 h-4" /></button>
+          <button aria-label="跳过（本次会话不再提示）" type="button" onClick={onSkip} title="跳过（本次会话不再提示）"
+            className="shrink-0 p-1 -m-1 text-ink-mute hover:text-ink-soft"><X className="w-4 h-4" /></button>
         </div>
 
-        <p className="text-sm text-gray-600 leading-relaxed mb-4 min-h-[40px]">{step.tour}</p>
+        <p className="text-sm text-ink-soft leading-relaxed mb-4 min-h-[40px]">{step.tour}</p>
 
         {/* 进度点：一眼看出"走到哪、还剩几步"（不是必需，但没有它用户不知何时结束）。 */}
         <div className="flex items-center gap-1 mb-3">
           {STEPS.map((s, k) => (
-            <span key={s.to} className={`h-1.5 rounded-full transition-all ${k === i ? 'w-4 bg-accent' : 'w-1.5 bg-gray-200'}`} />
+            <span key={s.to} className={`h-1.5 rounded-full transition-all ${k === i ? 'w-4 bg-accent' : 'w-1.5 bg-line'}`} />
           ))}
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <button type="button" onClick={onSkip} className="text-xs text-gray-500 hover:text-gray-800">跳过</button>
+          <button type="button" onClick={onSkip} className="text-xs text-ink-mute hover:text-ink">跳过</button>
           <div className="flex items-center gap-2">
             <button type="button" disabled={i === 0} onClick={() => setI((v) => Math.max(0, v - 1))}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm rounded-md border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">
+              className="flex items-center gap-1 px-3 py-1.5 text-sm rounded-control border border-line text-ink-soft hover:bg-paper disabled:opacity-40 disabled:cursor-not-allowed">
               <ChevronLeft className="w-3.5 h-3.5" />上一步
             </button>
             <button type="button" onClick={() => (last ? onDone() : setI((v) => v + 1))}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm rounded-md bg-accent text-white hover:bg-accent/90">
+              className="flex items-center gap-1 px-3 py-1.5 text-sm rounded-control bg-accent text-paper hover:bg-accent/90">
               {last ? '开始使用' : '下一步'}<ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>

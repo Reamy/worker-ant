@@ -1,9 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
 import { useNavigate } from 'react-router-dom';
 // zx_20260914 M2-4: ACCEPT_REASON_TEXT 与抽屉同源——失败说明一处映射，两处出口不许各写一份中文
+import { confirmDialog } from '../lib/dialog';
 import { deliverables, invoke, license, projects as projectsApi, tasks as tasksApi, ACCEPT_REASON_TEXT } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
-import { Search, RefreshCw, RotateCcw, Eye, Copy, Play, Square, Pencil, Check, X, Trash2, History, Package, ExternalLink, Upload, Star, FolderOpen, Plus, Download } from 'lucide-react';
+import { Search, RefreshCw, RotateCcw, Eye, Copy, Play, Square, Pencil, Check, X, Trash2, History, Package, ExternalLink, Upload, Star, FolderOpen, Plus, Download, Maximize2, Minimize2 } from 'lucide-react';
 import { useSettings } from '../lib/settingsStore';
 // zx_20260911_5 M3-1(得鱼忘筌): 列表行点开**既有**就地抽屉——此前该页是全仓 5 个成果入口里唯一不接抽屉的（E5）
 import { useDeliverableDrawer } from '../lib/deliverableDrawer';
@@ -13,6 +16,7 @@ import { simpleLineDiff } from '../lib/diff';
 import { DELIVERABLE_TYPE_LABEL, DELIVERABLE_STATUS_LABEL, formatDbTime, formatBytes, versionSizeText, isLocalAbsolutePath as isLocalPath } from '../lib/deliverable-view';
 // zx_20260930 M4-2: 列表批次大小（本页/项目页/任务详情共用一份，见该模块头注）
 import { LIST_PAGE_SIZE, pageExhausted } from '../lib/list-page';
+import Portal from '../components/Portal';
 // zx_20261018_2 批六「见新」：运行态以事件驱动为主，轮询只作兜底——节拍一处真源。
 import { FALLBACK_POLL_MS } from '../lib/refresh';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——渲染层不再自带第二份写法
@@ -57,9 +61,9 @@ interface Deliverable { id: string; project_id: string; project_name?: string; t
   version_count?: number; other_writers?: Array<{ id: string; title: string }>; }
 interface RuntimeInfo { running: boolean; port?: number; endpoint?: string; }
 
-const TYPE_COLORS: Record<string, string> = { mcp: 'bg-accent-soft text-accent', a2a: 'bg-green-100 text-green-700', ui: 'bg-accent-soft text-accent', doc: 'bg-amber-100 text-amber-700', daemon: 'bg-orange-100 text-orange-700', code: 'bg-slate-100 text-slate-700' };
+const TYPE_COLORS: Record<string, string> = { mcp: 'bg-accent-soft text-accent', a2a: 'bg-ok-soft text-ok', ui: 'bg-accent-soft text-accent', doc: 'bg-warn-soft text-warn', daemon: 'bg-warn-soft text-warn', code: 'bg-plum-soft text-plum' };
 // zx_20260906 批3 (3e): 软退休状态 chip 灰色兜底（重试旧成果）
-const STATUS_CLS: Record<string, string> = { retired: 'bg-gray-200 text-gray-500 line-through', stale: 'bg-yellow-100 text-yellow-600', failed: 'bg-red-100 text-red-600', running: 'bg-green-100 text-green-700', registered: 'bg-accent-soft text-accent', stopped: 'bg-orange-100 text-orange-600' };
+const STATUS_CLS: Record<string, string> = { retired: 'bg-line text-ink-mute line-through', stale: 'bg-warn-soft text-warn', failed: 'bg-bad-soft text-bad', running: 'bg-ok-soft text-ok', registered: 'bg-accent-soft text-accent', stopped: 'bg-warn-soft text-warn' };
 
 /** 任务筛选的"项目级"哨兵值：`task_id IS NULL`（手工成果/项目级成果）也须可选，故不用空串占位。
  *  zx_20261108_1 B6: 字面量真源在 main 侧零依赖模块 `deliverable-types`（服务端 `deliverable-query` 同引），
@@ -141,6 +145,8 @@ export default function DeliverablesPage() {
   const [diffView, setDiffView] = useState<Array<{ type: 'same' | 'add' | 'del'; line: string }> | null>(null);
   // 预览
   const [preview, setPreview] = useState<{ id: string; name: string; type: string; content: string; version: number; filePath?: string; fileExists?: boolean; contentTruncated?: boolean; contentSource?: string } | null>(null);
+  // zx_20261125_1 批3「屏」：预览全屏状态。仅渲染层状态，不落库、不加 IPC。
+  const [previewFull, setPreviewFull] = useState(false);
   // zx_20260930 M3-c(手工建成果上 GUI): 此前 `deliverables.create` 端口在 renderer **零调用点**——
   //   成果只能由 agent 的工具写入，人在 GUI 上无法立项（E2E 实测暴露）。本表单是该端口的唯一入口，
   //   与 agent 的 `create_deliverable` **共用 main 侧同一个 `createDeliverable`**（校验/去重/落库/通报一处），
@@ -350,7 +356,7 @@ export default function DeliverablesPage() {
   //   START_FAILED 及子进程 stderr）丢弃，与 handleRegister 不同尺。启动不了时用户看不到"为什么"。
   const handleStart = async (id: string, name: string) => { try { await invoke('deliverable:start', id); showToast(`${name} 启动成功`, 'success'); load(); } catch (e) { showToast(`启动失败: ${(e as Error).message}`, 'error'); } };
   const handleStop = async (id: string, name: string) => { try { await invoke('deliverable:stop', id); showToast(`${name} 已停止`, 'success'); load(); } catch { showToast('停止失败', 'error'); } };
-  const handleDelete = async (id: string, name: string) => { if (!confirm(`确定删除「${name}」？`)) return; try { await invoke('deliverable:delete', id); showToast(`${name} 已删除`, 'success'); load(); void loadFacets(); } catch { showToast('删除失败', 'error'); } };
+  const handleDelete = async (id: string, name: string) => { if (!(await confirmDialog({ title: `确定删除「${name}」？` }))) return; try { await invoke('deliverable:delete', id); showToast(`${name} 已删除`, 'success'); load(); void loadFacets(); } catch { showToast('删除失败', 'error'); } };
   const handleRegister = async (id: string, name: string) => { try { await deliverables.register(id); showToast(`${name} 已注册到ANS`, 'success'); load(); } catch (e) { showToast(`注册失败: ${(e as Error).message}`, 'error'); } };
 
   // zx_20260930 M3-c: 新建成果表单——项目候选取**全量项目表**（不是本页 items 派生出的那个，
@@ -414,8 +420,11 @@ export default function DeliverablesPage() {
   };
 
   // 预览
+  // zx_20261125_1 批3「屏」：关闭/切换文件时一律还原为普通尺寸，不把上一次的全屏态带进下一次。
+  const closePreview = () => { setPreview(null); setPreviewFull(false); };
   const handlePreview = async (d: Deliverable) => {
     setPreviewErr('');
+    setPreviewFull(false);
     // UI类型：用系统默认浏览器打开
     if (d.type === 'ui') {
       try {
@@ -440,6 +449,18 @@ export default function DeliverablesPage() {
       setPreview({ id: d.id, name: d.name, type: d.type, content, version, filePath, fileExists, contentTruncated: pd.content_truncated === true, contentSource: pd.content_source as string | undefined });
     } catch (e) { setPreviewErr(messageOf(e)); setPreviewErrDeliv(d); showToast(`预览失败：${messageOf(e)}`, 'error'); }
   };
+
+  // zx_20261125_1 批3「屏」：Esc 分层退出——全屏时先还原（并留在预览里），普通态才关闭预览。
+  useEffect(() => {
+    if (!preview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (previewFull) { setPreviewFull(false); return; }
+      setPreview(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [preview, previewFull]);
 
   // zx_20261110_1 B5：本地绝对路径判据覆盖盘符/UNC/POSIX（此前只认 `/`，Windows 盘符恒假）。
   //   与抽屉同源——真身在 `lib/deliverable-view.ts` 的 `isLocalAbsolutePath`。
@@ -632,7 +653,7 @@ export default function DeliverablesPage() {
   return (
     <div>
       {/* Toast */}
-      {toast && <div className={`fixed top-4 right-4 z-50 px-4 py-2 rounded shadow-lg text-sm ${toast.type === 'success' ? 'bg-green-600 text-white' : 'bg-red-600 text-white'}`}>{toast.msg}</div>}
+      {toast && <div className={`fixed top-4 right-4 z-50 px-4 py-2 rounded shadow-lg text-sm ${toast.type === 'success' ? 'bg-ok text-paper' : 'bg-bad text-paper'}`}>{toast.msg}</div>}
 
       {/* zx_20261121_3 M5：页头先回答「这是哪」，告警与第一行排在其后。 */}
       {header}
@@ -642,7 +663,7 @@ export default function DeliverablesPage() {
           <div className="flex-1">
             <LoadFailure what="「成果预览」" reason={previewErr} onRetry={() => { if (previewErrDeliv) void handlePreview(previewErrDeliv); }} />
           </div>
-          <button onClick={() => { setPreviewErr(''); setPreviewErrDeliv(null); }} className="p-1 hover:bg-gray-100 rounded shrink-0" title="关闭"><X className="w-4 h-4 text-gray-400" /></button>
+          <button aria-label="关闭" onClick={() => { setPreviewErr(''); setPreviewErrDeliv(null); }} className="p-1 hover:bg-paper rounded shrink-0" title="关闭"><X className="w-4 h-4 text-ink-mute" /></button>
         </div>
       )}
 
@@ -650,26 +671,26 @@ export default function DeliverablesPage() {
       <div className="mb-3"><NextActionBar action={deliverableNextAction} onAction={handleNextAction} /></div>
       <div className="flex items-center gap-2 flex-wrap mb-4">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-ink-mute absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input value={keyword} onChange={e => setKeyword(e.target.value)} placeholder="搜名称/描述/类型/路径（跨项目）"
-              className="pl-8 pr-2 py-1.5 border rounded-lg text-sm bg-white w-52 placeholder:text-gray-300" />
+              className="pl-8 pr-2 py-1.5 border rounded-control text-sm bg-surface w-52 placeholder:text-ink-mute" />
           </div>
-          <select value={filterProj} onChange={e => setFilterProj(e.target.value)} className="px-2 py-1.5 border rounded-lg text-sm bg-white">
+          <select value={filterProj} onChange={e => setFilterProj(e.target.value)} className="px-2 py-1.5 border rounded-control text-sm bg-surface">
             <option value="">全部项目</option>
             {projects.map(([id, name]) => <option key={id} value={id} title={id}>{name}</option>)}
           </select>
           {/* 下拉文案同取共享词表（用户可见文案也是词表，不另抄一份）——此处只定呈现次序 */}
-          <select value={filterType} onChange={e => setFilterType(e.target.value)} className="px-2 py-1.5 border rounded-lg text-sm bg-white">
+          <select value={filterType} onChange={e => setFilterType(e.target.value)} className="px-2 py-1.5 border rounded-control text-sm bg-surface">
             <option value="">全部类型</option>
             {(['daemon','mcp','a2a','ui','doc','code'] as const).map((t) => <option key={t} value={t}>{DELIVERABLE_TYPE_LABEL[t]}</option>)}
           </select>
           {/* zx_20260906_1 3b: 状态筛选（含 retired 细分，直接选即可切回查看） */}
-          <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} className="px-2 py-1.5 border rounded-lg text-sm bg-white">
+          <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} className="px-2 py-1.5 border rounded-control text-sm bg-surface">
             <option value="">全部状态</option>
             {(['draft','running','registered','stopped','completed','failed','stale','retired'] as const).map((s) => <option key={s} value={s}>{DELIVERABLE_STATUS_LABEL[s]}</option>)}
           </select>
           {/* zx_20260906_1 3b: 时间窗筛选（按创建时间） */}
-          <select value={String(recentDays)} onChange={e => setRecentDays(Number(e.target.value))} className="px-2 py-1.5 border rounded-lg text-sm bg-white">
+          <select value={String(recentDays)} onChange={e => setRecentDays(Number(e.target.value))} className="px-2 py-1.5 border rounded-control text-sm bg-surface">
             <option value="0">全部时间</option>
             <option value="7">近7天</option>
             <option value="30">近30天</option>
@@ -677,12 +698,12 @@ export default function DeliverablesPage() {
           {/* zx_20260906 批3 (3e): 已退休产出物切换（默认过滤，计数透出提示不丢） */}
           {retiredCount > 0 && (
             <button onClick={() => setShowRetired(v => !v)} title="已退休产出物（重试后旧成果 soft-retired，默认隐藏）"
-              className={`text-xs px-2 py-1.5 rounded-lg border ${showRetired ? 'bg-gray-200 text-gray-700 border-gray-300' : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100'}`}>
+              className={`text-xs px-2 py-1.5 rounded-control border ${showRetired ? 'bg-line text-ink-soft border-line-strong' : 'bg-paper text-ink-mute border-line hover:bg-paper'}`}>
               {showRetired ? '隐藏已退休' : `已退休 ${retiredCount} 项`}
             </button>
           )}
           {/* zx_20260924_1 M5-b(E-5): 产出任务筛选——「项目级」（task_id IS NULL）也是一个可选项，不是"没有任务" */}
-          <select value={filterTask} onChange={e => setFilterTask(e.target.value)} className="px-2 py-1.5 border rounded-lg text-sm bg-white max-w-[190px]"
+          <select value={filterTask} onChange={e => setFilterTask(e.target.value)} className="px-2 py-1.5 border rounded-control text-sm bg-surface max-w-[190px]"
             title="按产出任务筛选（项目级 = 未挂到任何任务上的成果，如手工新建）">
             <option value="">全部任务</option>
             <option value={TASK_NONE}>项目级（无产出任务{noTaskCount > 0 ? ` · ${noTaskCount}` : ''}）</option>
@@ -690,20 +711,20 @@ export default function DeliverablesPage() {
           </select>
           {/* zx_20260924_1 M5-b: 「仅显示主成果」——★ 互斥谓词（M5-a 已收敛到一处），本筛只读 is_primary 列 */}
           <button onClick={() => setOnlyPrimary(v => !v)} title="只显示标记为 ★ 主要成果的产出物"
-            className={`text-xs px-2 py-1.5 rounded-lg border ${onlyPrimary ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100'}`}>
+            className={`text-xs px-2 py-1.5 rounded-control border ${onlyPrimary ? 'bg-warn-soft text-warn border-warn/30' : 'bg-paper text-ink-mute border-line hover:bg-paper'}`}>
             {onlyPrimary ? '★ 仅主成果' : '仅显示主成果'}
           </button>
           {/* zx_20260924_1 M5-b(E-5): 目录树/平铺切换——树与任务详情同源（buildDeliverableTree） */}
           <button onClick={() => setViewMode(v => (v === 'tree' ? 'flat' : 'tree'))}
             title={viewMode === 'tree' ? '当前是目录树（与任务详情同一份实现）——点击切回平铺表' : '点击切到目录树（与任务详情同一份实现）'}
-            className={`text-xs px-2 py-1.5 rounded-lg border ${viewMode === 'tree' ? 'bg-accent-soft text-accent border-accent/25' : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100'}`}>
+            className={`text-xs px-2 py-1.5 rounded-control border ${viewMode === 'tree' ? 'bg-accent-soft text-accent border-accent/25' : 'bg-paper text-ink-mute border-line hover:bg-paper'}`}>
             {viewMode === 'tree' ? '目录树' : '平铺表'}
           </button>
           {/* zx_20260913 M2-7: 按项目分组的开关（默认开）——关掉即回到跨项目的 7 列排序。
               zx_20260924_1 M5-b: 仅平铺表可见——目录树自带层级，再叠一层项目分组只会两套层级打架。 */}
           {viewMode === 'flat' && (
             <button onClick={() => setGroupByProject(v => !v)} title={groupByProject ? '当前按项目分组（点击关闭，回到全表排序）' : '点击按项目分组查看'}
-              className={`text-xs px-2 py-1.5 rounded-lg border ${groupByProject ? 'bg-accent-soft text-accent border-accent/25' : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100'}`}>
+              className={`text-xs px-2 py-1.5 rounded-control border ${groupByProject ? 'bg-accent-soft text-accent border-accent/25' : 'bg-paper text-ink-mute border-line hover:bg-paper'}`}>
               {groupByProject ? '已按项目分组' : '按项目分组'}
             </button>
           )}
@@ -714,10 +735,10 @@ export default function DeliverablesPage() {
               读不到裁定（`null`）时不禁用——不因读档失败把功能藏掉。 */}
           <button onClick={handleExportCsv} disabled={exporting || exportGate?.unlocked === false}
             title={exportGate ? exportGate.detail : '按当前筛选条件导出 CSV（需专业版）'}
-            className={`flex items-center gap-1 text-sm px-3 py-1.5 rounded-lg border ${exportGate?.unlocked === false ? 'bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'} disabled:opacity-60`}>
+            className={`flex items-center gap-1 text-sm px-3 py-1.5 rounded-control border ${exportGate?.unlocked === false ? 'bg-paper text-ink-mute border-line cursor-not-allowed' : 'bg-surface text-ink-soft border-line-strong hover:bg-paper'} disabled:opacity-60`}>
             <Download className="w-3.5 h-3.5" />{exporting ? '导出中…' : '导出 CSV'}
           </button>
-          <button onClick={load} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="刷新产出物列表"><RefreshCw className="w-4 h-4" /></button>
+          <button onClick={load} className="p-2 hover:bg-paper rounded-control" aria-label="刷新产出物列表"><RefreshCw className="w-4 h-4" /></button>
       </div>
 
       {/* zx_20261110_1 B5：读失败 ≠ 没有——列表/「加载更多」/筛选名录各自带因由与重试 */}
@@ -739,22 +760,22 @@ export default function DeliverablesPage() {
         />
         )
       ) : (
-        <div className="bg-white rounded-lg border overflow-hidden">
+        <Section padded={false} className="overflow-hidden">
           {/* 窄窗（窗口较小时）表格会超出容器：必须给横向滚动，否则右侧列被 overflow-hidden 裁掉、看不见也够不着。
               滚动只包表格；分页页脚留在外层，不随表横向移动。 */}
           <div className="overflow-x-auto">
             <table className="w-full min-w-[880px] text-sm tnum">
-            <thead className="bg-gray-50 border-b">
+            <thead className="bg-paper border-b">
               <tr>
                 {([['name','名称'],['project','所属项目'],['type','类型'],['status','状态'],['quality','质量'],['size','大小'],['updated','最近变更'],['created','创建时间']] as Array<[typeof sortBy,string]>).map(([f,label], idx) => (
-                  <th key={f} className={`text-left p-3 font-medium ${f==='created'?'hidden md:table-cell':''} ${idx===7?'text-xs text-gray-400':''}`}>
+                  <th key={f} className={`text-left p-3 font-medium ${f==='created'?'hidden md:table-cell':''} ${idx===7?'text-xs text-ink-mute':''}`}>
                     <button type="button" onClick={() => toggleSort(f)} title={`按${label}排序`}
-                      className={`uppercase tracking-wide ${f==='created'?'hidden md:table-cell':''} inline-flex items-center gap-1 hover:text-gray-700 ${sortBy===f?'text-accent':''}`}>
-                      {label}<span className="text-[9px]">{sortBy===f?(sortAsc?'▲':'▼'):'⇅'}</span>
+                      className={`uppercase tracking-wide ${f==='created'?'hidden md:table-cell':''} inline-flex items-center gap-1 hover:text-ink-soft ${sortBy===f?'text-accent':''}`}>
+                      {label}<span className="text-meta">{sortBy===f?(sortAsc?'▲':'▼'):'⇅'}</span>
                     </button>
                   </th>
                 ))}
-                <th className="text-right p-3 font-medium text-gray-500">操作</th>
+                <th className="text-right p-3 font-medium text-ink-mute">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -763,22 +784,22 @@ export default function DeliverablesPage() {
               {renderRows.map((g, gi) => {
                 // zx_20260924_1 M5-b: 目录树的两种非成果行——说明行 / 目录行（目录自带后代件数，点开前先看得见分量）
                 if (g.kind === 'note') return (
-                  <tr key={g.key} className="border-t bg-gray-50/60">
-                    <td colSpan={9} className="px-3 py-1.5 text-xs text-gray-400">{g.text}</td>
+                  <tr key={g.key} className="border-t bg-paper/60">
+                    <td colSpan={9} className="px-3 py-1.5 text-xs text-ink-mute">{g.text}</td>
                   </tr>
                 );
                 if (g.kind === 'dir') return (
-                  <tr key={g.key} className="border-t bg-gray-50/80">
-                    <td colSpan={9} className="px-3 py-1.5 text-xs font-medium text-gray-500" style={{ paddingLeft: `${16 + g.depth * 14}px` }}>
-                      <FolderOpen className="w-3 h-3 inline mr-1 text-gray-400" />{g.name} <span className="text-gray-400">· {g.count} 件</span>
+                  <tr key={g.key} className="border-t bg-paper/80">
+                    <td colSpan={9} className="px-3 py-1.5 text-xs font-medium text-ink-mute" style={{ paddingLeft: `${16 + g.depth * 14}px` }}>
+                      <FolderOpen className="w-3 h-3 inline mr-1 text-ink-mute" />{g.name} <span className="text-ink-mute">· {g.count} 件</span>
                     </td>
                   </tr>
                 );
                 // zx_20260913 M2-7: 分组头行——项目名 + 该项目当前可见成果数（计数与本表所见同源，非另查一遍）
                 if (g.kind === 'head') return (
-                  <tr key={`head-${g.projectId}-${gi}`} className="border-t bg-gray-50/80">
-                    <td colSpan={9} className="px-3 py-1.5 text-xs font-medium text-gray-500" title={g.projectId || undefined}>
-                      {g.label} <span className="text-gray-400">· {g.n} 项</span>
+                  <tr key={`head-${g.projectId}-${gi}`} className="border-t bg-paper/80">
+                    <td colSpan={9} className="px-3 py-1.5 text-xs font-medium text-ink-mute" title={g.projectId || undefined}>
+                      {g.label} <span className="text-ink-mute">· {g.n} 项</span>
                     </td>
                   </tr>
                 );
@@ -808,43 +829,43 @@ export default function DeliverablesPage() {
                 // 抽屉关时不落死区：回落跳该成果的产出任务（与交付单行内点跳同尺）
                 return (
                   <tr key={d.id} onClick={() => { if (drawerOn) openDeliv(d.id); else if (d.task_id) navigate(`/tasks/${d.task_id}`); }}
-                    className={`border-t hover:bg-gray-50 ${drawerOn || d.task_id ? 'cursor-pointer' : ''} ${isRetired ? 'opacity-60 bg-gray-50' : ''}`}>
+                    className={`border-t hover:bg-paper ${drawerOn || d.task_id ? 'cursor-pointer' : ''} ${isRetired ? 'opacity-60 bg-paper' : ''}`}>
                     {/* 目录树里层级只在首列左缩进上体现（12px = 平铺时 p-3 的左内边距，故平铺视图零变化） */}
                     <td className="p-3" style={{ paddingLeft: `${12 + depth * 14}px` }}>
                       {editingId === d.id ? (
                         <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
                           <input className="border rounded px-2 py-0.5 text-sm w-48" value={editingName} onChange={e => setEditingName(e.target.value)}
                             onKeyDown={e => { if (e.key === 'Enter') saveName(d); if (e.key === 'Escape') cancelEdit(); }} autoFocus />
-                          <button onClick={() => saveName(d)} className="p-0.5 hover:bg-green-50 rounded"><Check className="w-3.5 h-3.5 text-green-600" /></button>
-                          <button onClick={cancelEdit} className="p-0.5 hover:bg-red-50 rounded"><X className="w-3.5 h-3.5 text-red-500" /></button>
+                          <button aria-label="标记完成" onClick={() => saveName(d)} className="p-0.5 hover:bg-ok-soft rounded"><Check className="w-3.5 h-3.5 text-ok" /></button>
+                          <button aria-label="取消编辑" onClick={cancelEdit} className="p-0.5 hover:bg-bad-soft rounded"><X className="w-3.5 h-3.5 text-bad" /></button>
                         </div>
                       ) : (
                         <div className="flex items-center gap-1 group flex-wrap">
                           <span className="font-medium">{d.name}</span>
                           {primaryEnabled && (
-                            <button onClick={(e) => { e.stopPropagation(); handleTogglePrimary(d); }} title={d.is_primary === 1 ? '主要成果（点击取消）' : '标记为主要成果'}
-                              className={`p-0.5 rounded hover:bg-amber-50 ${d.is_primary === 1 ? '' : 'opacity-0 group-hover:opacity-100'}`}>
-                              <Star className={`w-3.5 h-3.5 ${d.is_primary === 1 ? 'text-amber-500 fill-amber-400' : 'text-gray-300'}`} />
+                            <button aria-label="收藏" onClick={(e) => { e.stopPropagation(); handleTogglePrimary(d); }} title={d.is_primary === 1 ? '主要成果（点击取消）' : '标记为主要成果'}
+                              className={`p-0.5 rounded hover:bg-warn-soft ${d.is_primary === 1 ? '' : 'opacity-0 group-hover:opacity-100'}`}>
+                              <Star className={`w-3.5 h-3.5 ${d.is_primary === 1 ? 'text-warn fill-warn' : 'text-ink-mute'}`} />
                             </button>
                           )}
-                          <button onClick={(e) => { e.stopPropagation(); startEdit(d); }} className="opacity-0 group-hover:opacity-100 p-0.5 hover:bg-gray-100 rounded" title="修改名称"><Pencil className="w-3 h-3 text-gray-400" /></button>
+                          <button aria-label="修改名称" onClick={(e) => { e.stopPropagation(); startEdit(d); }} className="opacity-0 group-hover:opacity-100 p-0.5 hover:bg-paper rounded" title="修改名称"><Pencil className="w-3 h-3 text-ink-mute" /></button>
                           {/* zx_20260914 M2-4(D2: 列表行 + 抽屉两处): 验收入口——仅开关开、类型可验收、尚未带验收、非退休时出。
                               与抽屉同判据、同失败说明(ACCEPT_REASON_TEXT 一处映射)。 */}
                           {acceptEnabled && !acc && !isRetired && isAcceptanceType(d.type) && (
                             <button onClick={(e) => { e.stopPropagation(); handleAccept(d); }} title="标为已验收（落该成果所属任务已有的验收结论）"
-                              className="opacity-0 group-hover:opacity-100 text-[10px] px-1.5 py-0.5 rounded border border-green-200 text-green-700 hover:bg-green-50">
+                              className="opacity-0 group-hover:opacity-100 text-micro px-1.5 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">
                               标为已验收
                             </button>
                           )}
                           {!isRetired && (
                             <button onClick={(e) => { e.stopPropagation(); setRetireTarget(d); setRetireReason(''); }} title="退休：临时件/探针不再计入成果（须写理由，会留痕）"
-                              className="opacity-0 group-hover:opacity-100 text-[10px] px-1.5 py-0.5 rounded border border-gray-300 text-gray-500 hover:bg-gray-50">
+                              className="opacity-0 group-hover:opacity-100 text-micro px-1.5 py-0.5 rounded border border-line-strong text-ink-mute hover:bg-paper">
                               退休
                             </button>
                           )}
                           {acc && (
                             <span title={`产出任务验收 ${accP}/${accT} 项通过${acc.checked_at ? ' · 核验于 ' + formatDbTime(acc.checked_at) : ''}`}
-                              className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium shrink-0 ${accAllPass ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                              className={`text-meta px-1.5 py-0.5 rounded-full font-medium shrink-0 ${accAllPass ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
                               {accAllPass ? '✓ 已验收' : '验收未全过'}{' '}{accP}/{accT}
                             </span>
                           )}
@@ -852,39 +873,39 @@ export default function DeliverablesPage() {
                       )}
                     </td>
                     {/* zx_20260906 批3 (3b): 产出物↔任务溯源跳转——JOIN 回传 task_title/task_id，可直达产出任务 */}
-                    <td className="p-3 text-xs text-gray-500">
+                    <td className="p-3 text-xs text-ink-mute">
                       <div className="flex flex-col gap-0.5">
                         <span title={d.project_id || undefined}>{projLabel(d)}</span>
                         {d.task_id && (
                           <button type="button" onClick={(e) => { e.stopPropagation(); navigate(`/tasks/${d.task_id}`); }} title={`打开产出任务：${d.task_title || d.task_id}`}
-                            className="text-left text-[10px] text-accent hover:text-accent hover:underline truncate max-w-[200px]">
+                            className="text-left text-micro text-accent hover:text-accent hover:underline truncate max-w-[200px]">
                             ↳ 产出任务：{d.task_title || '未知任务'}
                           </button>
                         )}
                         {/* zx_20260913 M2-2(巴特莱特·重构 / D1 裁定): 归属只认首次写出者；后写者之痕如实透出——
                             由 wa_deliverable_versions.changed_by 派生(「这条成果还有谁写过」)，而非夺走归属。 */}
                         {!!d.other_writers?.length && (
-                          <span className="text-[10px] text-gray-400 truncate max-w-[200px]"
+                          <span className="text-micro text-ink-mute truncate max-w-[200px]"
                             title={d.other_writers.map(w => `${w.title}（${w.id}）`).join('\n')}>
                             另有 {d.other_writers.map(w => w.title).join('、')} 写过
                           </span>
                         )}
                         {/* zx_20260906_1 3a: 产出任务状态 chip——区分 任务已完成但成果 retired/进行中/失败 等溯源语义 */}
                         {d.task_id && d.task_status && (
-                          <span title="产出任务当前状态" className={`text-[9px] px-1 rounded shrink-0 ${d.task_status === 'completed' ? 'bg-green-50 text-green-600' : d.task_status === 'running' || d.task_status === 'executing' ? 'bg-accent-soft text-accent' : d.task_status === 'paused' ? 'bg-amber-50 text-amber-600' : d.task_status === 'failed' ? 'bg-red-50 text-red-500' : 'bg-gray-100 text-gray-500'}`}>
+                          <span title="产出任务当前状态" className={`text-meta px-1 rounded shrink-0 ${d.task_status === 'completed' ? 'bg-ok-soft text-ok' : d.task_status === 'running' || d.task_status === 'executing' ? 'bg-accent-soft text-accent' : d.task_status === 'paused' ? 'bg-warn-soft text-warn' : d.task_status === 'failed' ? 'bg-bad-soft text-bad' : 'bg-paper text-ink-mute'}`}>
                             {d.task_status === 'completed' ? '任务完成' : d.task_status === 'running' || d.task_status === 'executing' ? '任务进行中' : d.task_status === 'paused' ? '任务已暂停' : d.task_status === 'failed' ? '任务失败' : d.task_status === 'pending' || d.task_status === 'planning' || d.task_status === 'preparing' ? '任务待执行' : d.task_status}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="p-3"><span className={`text-xs px-2 py-0.5 rounded-full font-medium ${TYPE_COLORS[d.type] || 'bg-gray-100'}`}>{DELIVERABLE_TYPE_LABEL[d.type] || d.type}</span></td>
+                    <td className="p-3"><span className={`text-xs px-2 py-0.5 rounded-full font-medium ${TYPE_COLORS[d.type] || 'bg-paper'}`}>{DELIVERABLE_TYPE_LABEL[d.type] || d.type}</span></td>
                     <td className="p-3">
                       <div className="flex items-center gap-1.5">
-                        <span className={`text-xs px-2 py-0.5 rounded-full ${STATUS_CLS[d.status] || (d.status === 'registered' ? 'bg-accent-soft text-accent' : d.status === 'running' ? 'bg-green-100 text-green-700' : d.status === 'failed' ? 'bg-red-100 text-red-600' : d.status === 'stopped' ? 'bg-orange-100 text-orange-600' : d.status === 'stale' ? 'bg-yellow-100 text-yellow-600' : 'bg-gray-100')}`}>
+                        <span className={`text-xs px-2 py-0.5 rounded-full ${STATUS_CLS[d.status] || (d.status === 'registered' ? 'bg-accent-soft text-accent' : d.status === 'running' ? 'bg-ok-soft text-ok' : d.status === 'failed' ? 'bg-bad-soft text-bad' : d.status === 'stopped' ? 'bg-warn-soft text-warn' : d.status === 'stale' ? 'bg-warn-soft text-warn' : 'bg-paper')}`}>
                           {DELIVERABLE_STATUS_LABEL[d.status] || d.status}
                         </span>
                         {isServiceType && (d.status === 'registered' || d.status === 'running') && (
-                          <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-green-500 animate-pulse' : 'bg-red-400'}`} title={isRunning ? `运行中${rt?.port ? ' :' + rt.port : ''}` : '已停止'} />
+                          <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-ok animate-pulse' : 'bg-bad'}`} title={isRunning ? `运行中${rt?.port ? ' :' + rt.port : ''}` : '已停止'} />
                         )}
                       </div>
                     </td>
@@ -892,24 +913,24 @@ export default function DeliverablesPage() {
                     <td className="p-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {d.task_quality_score != null ? (
-                          <span title="产出任务质量分" className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${d.task_quality_score >= 80 ? 'bg-green-100 text-green-700' : d.task_quality_score >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-600'}`}>{d.task_quality_score}分</span>
-                        ) : <span className="text-xs text-gray-300">-</span>}
+                          <span title="产出任务质量分" className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${d.task_quality_score >= 80 ? 'bg-ok-soft text-ok' : d.task_quality_score >= 60 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>{d.task_quality_score}分</span>
+                        ) : <span className="text-xs text-ink-mute">-</span>}
                         {/* zx_20260915 P0-2(e): 质量分旁如实标出"验收到底有没有"——分数高 ≠ 验过 */}
                         {taHint && (
                           <span title={`产出任务的验收结论：${taHint}——「任务完成/高分」不等于「已验收」，点开该成果或产出任务可见成因`}
-                            className="text-[9px] px-1.5 py-0.5 rounded-full font-medium shrink-0 bg-amber-100 text-amber-700">{taHint}</span>
+                            className="text-meta px-1.5 py-0.5 rounded-full font-medium shrink-0 bg-warn-soft text-warn">{taHint}</span>
                         )}
                       </div>
                     </td>
                     {/* zx_20260924_1 M5-b(管子·度量衡): 大小列——盘上**真实字节**（main 侧按 file_path 现场 stat），
                         不是库里的数（本表根本没有 size 列，见 database.ts 该表注记）；取不到即 `—`——
                         "不知道大小"不印成 0，也不印成 `-` 那种与"就是 0 字节"混同的空占位。 */}
-                    <td className="p-3 text-xs text-gray-500 whitespace-nowrap"
+                    <td className="p-3 text-xs text-ink-mute whitespace-nowrap"
                       title={d.file_path ? `盘上真实字节（现场 stat）：${d.file_path}` : '无盘上路径——无从取得大小'}>
                       {formatBytes(d.size_bytes)}
                     </td>
-                    <td className="p-3 text-xs text-gray-400" title="最近内容/状态变更时间">{formatDbTime(d.updated_at || d.created_at) || '-'}</td>
-                    <td className="p-3 text-xs text-gray-400 hidden md:table-cell">{formatDbTime(d.created_at) || '-'}</td>
+                    <td className="p-3 text-xs text-ink-mute" title="最近内容/状态变更时间">{formatDbTime(d.updated_at || d.created_at) || '-'}</td>
+                    <td className="p-3 text-xs text-ink-mute hidden md:table-cell">{formatDbTime(d.created_at) || '-'}</td>
                     <td className="p-3">
                       {/* zx_20260911_5 M3-1: 操作列整体吞掉冒泡——按钮不误触行级"开抽屉" */}
                       <div className="flex items-center gap-1 justify-end" onClick={e => e.stopPropagation()}>
@@ -923,44 +944,44 @@ export default function DeliverablesPage() {
                             守卫会如实报错 ⇒ 放开不会产生假成功。 */}
                         {isServiceType && (
                           isRunning
-                            ? <button onClick={() => handleStop(d.id, d.name)} className="p-1 hover:bg-red-50 rounded" title="停止"><Square className="w-3.5 h-3.5 text-red-500" /></button>
-                            : <button onClick={() => handleStart(d.id, d.name)} className="p-1 hover:bg-green-50 rounded" title="启动"><Play className="w-3.5 h-3.5 text-green-600" /></button>
+                            ? <button aria-label="停止" onClick={() => handleStop(d.id, d.name)} className="p-1 hover:bg-bad-soft rounded" title="停止"><Square className="w-3.5 h-3.5 text-bad" /></button>
+                            : <button aria-label="启动" onClick={() => handleStart(d.id, d.name)} className="p-1 hover:bg-ok-soft rounded" title="启动"><Play className="w-3.5 h-3.5 text-ok" /></button>
                         )}
                         {/* 版本历史：门禁＝**真有版本行**（version_count>0），不按 type 猜——
                             zx_20260913 M2-6(维特根斯坦·名实相符): 旧判据 `type==='doc'` 对无版本的 doc 也亮钮 ⇒
                             点开只见"暂无版本记录"；而对有版本行的 code 却不亮。名实相符者是**版本行数**本身。 */}
                         {Number(d.version_count) > 0 && (
-                          <button onClick={() => { setVersionDelivId(d.id); setVersionName(d.name); setShowVersions(true); loadVersions(d.id); }} className="p-1 hover:bg-accent-soft rounded" title={`版本历史（${d.version_count} 版）`}><History className="w-3.5 h-3.5 text-accent" /></button>
+                          <button aria-label="历史" onClick={() => { setVersionDelivId(d.id); setVersionName(d.name); setShowVersions(true); loadVersions(d.id); }} className="p-1 hover:bg-accent-soft rounded" title={`版本历史（${d.version_count} 版）`}><History className="w-3.5 h-3.5 text-accent" /></button>
                         )}
                         {/* 预览：UI/doc类型 */}
                         {d.type === 'ui' && (
-                          <button onClick={() => handlePreview(d)} className="p-1 hover:bg-accent-soft rounded" title="在浏览器打开"><ExternalLink className="w-3.5 h-3.5 text-accent" /></button>
+                          <button aria-label="在浏览器打开" onClick={() => handlePreview(d)} className="p-1 hover:bg-accent-soft rounded" title="在浏览器打开"><ExternalLink className="w-3.5 h-3.5 text-accent" /></button>
                         )}
                         {/* zx_20260911_5 M3-2(同一规则): code 与 doc 同门——此前 TYPE_LABELS 有 code 却无预览入口
                             zx_20260913 M2-6: 判据收敛到共享 isPreviewType（与 TaskDetailPage 同一份代码） */}
                         {isPreviewType(d.type) && (
-                          <button onClick={() => handlePreview(d)} className="p-1 hover:bg-accent-soft rounded" title="预览"><Eye className="w-3.5 h-3.5 text-accent" /></button>
+                          <button aria-label="预览" onClick={() => handlePreview(d)} className="p-1 hover:bg-accent-soft rounded" title="预览"><Eye className="w-3.5 h-3.5 text-accent" /></button>
                         )}
                         {d.type === 'ui' && d.file_path && (
-                          <button onClick={() => handleCopyLink(d)} className="p-1 hover:bg-gray-50 rounded" title="复制链接"><Copy className="w-3.5 h-3.5 text-gray-400" /></button>
+                          <button aria-label="复制链接" onClick={() => handleCopyLink(d)} className="p-1 hover:bg-paper rounded" title="复制链接"><Copy className="w-3.5 h-3.5 text-ink-mute" /></button>
                         )}
                         {/* zx_20261108_1 B6: 打开 / 在文件夹中显示——**只递 id**，路径围栏在 main
                             （`core/deliverable-path.ts`：dataDir + 项目工作目录，`..` 与链接越界拒）。
                             「打开」用系统默认程序，服务型成果（mcp/a2a/daemon）不适用——那是脚本不是文档。 */}
                         {d.file_path && !isServiceType && d.type !== 'ui' && (
-                          <button onClick={() => handleOpen(d.id, 'open')} className="p-1 hover:bg-gray-50 rounded" title="用系统默认程序打开"><ExternalLink className="w-3.5 h-3.5 text-gray-400" /></button>
+                          <button aria-label="用系统默认程序打开" onClick={() => handleOpen(d.id, 'open')} className="p-1 hover:bg-paper rounded" title="用系统默认程序打开"><ExternalLink className="w-3.5 h-3.5 text-ink-mute" /></button>
                         )}
                         {d.file_path && (
-                          <button onClick={() => handleOpen(d.id, 'reveal')} className="p-1 hover:bg-gray-50 rounded" title="在文件夹中显示"><FolderOpen className="w-3.5 h-3.5 text-gray-400" /></button>
+                          <button aria-label="在文件夹中显示" onClick={() => handleOpen(d.id, 'reveal')} className="p-1 hover:bg-paper rounded" title="在文件夹中显示"><FolderOpen className="w-3.5 h-3.5 text-ink-mute" /></button>
                         )}
                         {/* 运行时端口/端点信息 */}
-                        {rt?.endpoint && <span className="text-[10px] text-gray-400 truncate max-w-[100px]">{rt.endpoint}</span>}
+                        {rt?.endpoint && <span className="text-micro text-ink-mute truncate max-w-[100px]">{rt.endpoint}</span>}
                         {/* 手动注册到ANS：mcp/a2a 且未注册 */}
                         {['mcp', 'a2a'].includes(d.type) && d.status !== 'registered' && d.status !== 'running' && (
-                          <button onClick={() => handleRegister(d.id, d.name)} className="p-1 hover:bg-accent-soft rounded" title="注册到ANS"><Upload className="w-3.5 h-3.5 text-accent" /></button>
+                          <button aria-label="注册到ANS" onClick={() => handleRegister(d.id, d.name)} className="p-1 hover:bg-accent-soft rounded" title="注册到ANS"><Upload className="w-3.5 h-3.5 text-accent" /></button>
                         )}
                         {/* 删除 */}
-                        <button onClick={() => handleDelete(d.id, d.name)} className="p-1 hover:bg-red-50 rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-red-400" /></button>
+                        <button aria-label="删除" onClick={() => handleDelete(d.id, d.name)} className="p-1 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-bad" /></button>
                       </div>
                     </td>
                   </tr>
@@ -974,22 +995,22 @@ export default function DeliverablesPage() {
               "计数与明细两个口径"（同上一条 M4-3）。
               zx_20261108_1 B6: 筛选/排序已下沉服务端 ⇒ 不再需要"筛选仅覆盖已加载行"的免责声明——
               `total` 就是"当前筛选条件下的全量"，翻页只影响**已取到多少条**。 */}
-          <div className="flex items-center justify-between gap-3 border-t px-3 py-2 bg-gray-50/60 text-xs text-gray-500">
+          <div className="flex items-center justify-between gap-3 border-t px-3 py-2 bg-paper/60 text-xs text-ink-mute">
             <span>已加载 {items.length} / 共 {itemsTotal} 条（当前筛选）</span>
             <div className="flex items-center gap-2">
               {!itemsExhausted && (
                 <>
-                  <span className="text-gray-400">另有 {Math.max(itemsTotal - items.length, 0)} 条未加载</span>
+                  <span className="text-ink-mute">另有 {Math.max(itemsTotal - items.length, 0)} 条未加载</span>
                   <button onClick={loadMoreItems} disabled={moreBusy}
                     title="取下一页（按已列出的条数作偏移，同一条不会重复列出）"
-                    className="px-2 py-1 rounded border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+                    className="px-2 py-1 rounded border border-line-strong bg-surface text-ink-soft hover:bg-paper disabled:opacity-50">
                     {moreBusy ? '加载中…' : '加载更多'}
                   </button>
                 </>
               )}
             </div>
           </div>
-        </div>
+        </Section>
       )}
 
       {/* zx_20260930 M3-c: 新建成果弹窗——类型下拉取共享词表（用户可见文案也是词表）；
@@ -997,61 +1018,61 @@ export default function DeliverablesPage() {
           此处只把同一个理由**提前**说给用户听，不另写一套判据。 */}
       {showCreate && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => !cBusy && setShowCreate(false)}>
-          <div className="bg-white rounded-xl shadow-lg max-w-lg w-full p-6" onClick={e => e.stopPropagation()}>
+          <div className="bg-surface rounded-card shadow-lg max-w-lg w-full p-6" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-bold text-lg">新建成果</h3>
-              <button onClick={() => setShowCreate(false)} disabled={cBusy} className="p-1 hover:bg-gray-100 rounded disabled:opacity-40"><X className="w-4 h-4" /></button>
+              <button aria-label="关闭" onClick={() => setShowCreate(false)} disabled={cBusy} className="p-1 hover:bg-paper rounded disabled:opacity-40"><X className="w-4 h-4" /></button>
             </div>
             <div className="space-y-3 text-sm">
               <div>
-                <label className="block text-xs text-gray-500 mb-1">所属项目 *</label>
+                <label className="block text-xs text-ink-mute mb-1">所属项目 *</label>
                 <select value={cForm.projectId} onChange={e => setCForm(f => ({ ...f, projectId: e.target.value, taskId: '' }))}
-                  className="w-full px-2 py-1.5 border rounded-lg bg-white">
+                  className="w-full px-2 py-1.5 border rounded-control bg-surface">
                   <option value="">请选择项目</option>
                   {cProjects.map(p => <option key={p.id} value={p.id} title={p.id}>{p.name}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs text-gray-500 mb-1">产出任务（可选 · 挂上可回溯）</label>
+                <label className="block text-xs text-ink-mute mb-1">产出任务（可选 · 挂上可回溯）</label>
                 <select value={cForm.taskId} onChange={e => setCForm(f => ({ ...f, taskId: e.target.value }))}
-                  disabled={!cForm.projectId} className="w-full px-2 py-1.5 border rounded-lg bg-white disabled:bg-gray-50">
+                  disabled={!cForm.projectId} className="w-full px-2 py-1.5 border rounded-control bg-surface disabled:bg-paper">
                   <option value="">项目级（不挂任务）</option>
                   {cTasks.map(t => <option key={t.id} value={t.id} title={t.id}>{t.title}</option>)}
                 </select>
               </div>
               <div className="flex gap-3">
                 <div className="flex-1">
-                  <label className="block text-xs text-gray-500 mb-1">名称 *</label>
+                  <label className="block text-xs text-ink-mute mb-1">名称 *</label>
                   <input value={cForm.name} onChange={e => setCForm(f => ({ ...f, name: e.target.value }))}
-                    placeholder="如：数据抓取脚本" className="w-full px-2 py-1.5 border rounded-lg" />
+                    placeholder="如：数据抓取脚本" className="w-full px-2 py-1.5 border rounded-control" />
                 </div>
                 <div className="w-40">
-                  <label className="block text-xs text-gray-500 mb-1">类型</label>
+                  <label className="block text-xs text-ink-mute mb-1">类型</label>
                   <select value={cForm.type} onChange={e => setCForm(f => ({ ...f, type: e.target.value }))}
-                    className="w-full px-2 py-1.5 border rounded-lg bg-white">
+                    className="w-full px-2 py-1.5 border rounded-control bg-surface">
                     {(['doc','code','mcp','a2a','daemon','ui'] as const).map(t => <option key={t} value={t}>{DELIVERABLE_TYPE_LABEL[t] || t}</option>)}
                   </select>
                 </div>
               </div>
               <div>
-                <label className="block text-xs text-gray-500 mb-1">盘上路径（可选 · 相对项目工作目录或绝对路径）</label>
+                <label className="block text-xs text-ink-mute mb-1">盘上路径（可选 · 相对项目工作目录或绝对路径）</label>
                 <input value={cForm.filePath} onChange={e => setCForm(f => ({ ...f, filePath: e.target.value }))}
-                  placeholder="如：src/fetch.py" className="w-full px-2 py-1.5 border rounded-lg font-mono text-xs" />
-                <p className="text-[11px] text-gray-400 mt-1">
+                  placeholder="如：src/fetch.py" className="w-full px-2 py-1.5 border rounded-control font-mono text-xs" />
+                <p className="text-mini text-ink-mute mt-1">
                   路径不存在则**不挂文件**（成果照建，只是暂无可预览的内容）；同路径已有成果时不会重复新建。
                   {['mcp','a2a','daemon','ui'].includes(cForm.type) && ' 服务类型只用于服务入口（如 xxx_server.py）；文档(.md/.txt)与 tools/modules/lib/plugins 下的工具模块请用「文档」或「代码」类型。'}
                 </p>
               </div>
               <div>
-                <label className="block text-xs text-gray-500 mb-1">描述（可选）</label>
+                <label className="block text-xs text-ink-mute mb-1">描述（可选）</label>
                 <textarea value={cForm.description} onChange={e => setCForm(f => ({ ...f, description: e.target.value }))}
-                  rows={2} className="w-full px-2 py-1.5 border rounded-lg resize-none" />
+                  rows={2} className="w-full px-2 py-1.5 border rounded-control resize-none" />
               </div>
-              {cErr && <p className="text-xs text-red-600 bg-red-50 border border-red-100 rounded px-2 py-1.5">{cErr}</p>}
+              {cErr && <p className="text-xs text-bad bg-bad-soft border border-bad/30 rounded px-2 py-1.5">{cErr}</p>}
             </div>
             <div className="flex justify-end gap-2 mt-5">
-              <button onClick={() => setShowCreate(false)} disabled={cBusy} className="px-3 py-1.5 border rounded-lg text-sm hover:bg-gray-50 disabled:opacity-40">取消</button>
-              <button onClick={submitCreate} disabled={cBusy} className="px-4 py-1.5 rounded-lg text-sm bg-accent text-white hover:bg-accent/90 disabled:opacity-50">
+              <button onClick={() => setShowCreate(false)} disabled={cBusy} className="px-3 py-1.5 border rounded-control text-sm hover:bg-paper disabled:opacity-40">取消</button>
+              <button onClick={submitCreate} disabled={cBusy} className="px-4 py-1.5 rounded-control text-sm bg-accent text-paper hover:bg-accent/90 disabled:opacity-50">
                 {cBusy ? '创建中…' : '创建'}
               </button>
             </div>
@@ -1062,17 +1083,17 @@ export default function DeliverablesPage() {
       {/* zx_20261119_1 M5「名」：退休理由页内输入（替代 window.prompt，与归档页同一纪律）。 */}
       {retireTarget && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => !retireBusy && setRetireTarget(null)}>
-          <div className="bg-white rounded-xl shadow-lg p-6 w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-md" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-bold mb-2">退休成果</h3>
-            <p className="text-sm text-gray-600 mb-3 break-all">{retireTarget.name}</p>
-            <p className="text-xs text-gray-500 mb-3">退休后默认不在主列表（可在「显示已退休」中查看），并摘掉 ★；操作留痕。</p>
+            <p className="text-sm text-ink-soft mb-3 break-all">{retireTarget.name}</p>
+            <p className="text-xs text-ink-mute mb-3">退休后默认不在主列表（可在「显示已退休」中查看），并摘掉 ★；操作留痕。</p>
             <label className="block text-sm font-medium mb-1">理由（必填）</label>
             <textarea value={retireReason} onChange={(e) => setRetireReason(e.target.value)} rows={3} autoFocus
-              className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent resize-y"
+              className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent resize-y"
               placeholder="如：一次性探针脚本，不是交付成果" />
             <div className="flex justify-end gap-2 mt-4">
-              <button onClick={() => setRetireTarget(null)} disabled={retireBusy} className="px-3 py-1.5 border rounded-lg text-sm hover:bg-gray-50 disabled:opacity-40">取消</button>
-              <button onClick={() => void confirmRetire()} disabled={retireBusy || !retireReason.trim()} className="px-4 py-1.5 rounded-lg text-sm bg-gray-700 text-white hover:bg-gray-800 disabled:opacity-50">
+              <button onClick={() => setRetireTarget(null)} disabled={retireBusy} className="px-3 py-1.5 border rounded-control text-sm hover:bg-paper disabled:opacity-40">取消</button>
+              <button onClick={() => void confirmRetire()} disabled={retireBusy || !retireReason.trim()} className="px-4 py-1.5 rounded-control text-sm bg-sidebar text-sidebar-ink hover:bg-sidebar disabled:opacity-50">
                 {retireBusy ? '处理中…' : '确认退休'}
               </button>
             </div>
@@ -1083,45 +1104,53 @@ export default function DeliverablesPage() {
       {/* 版本历史弹窗（zx_20260906 批3/3b: 真实 content_snapshot 快照预览 + created_at/size/changed_by + 与上一版简化 diff，去"查看中"占位） */}
       {showVersions && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => { setShowVersions(false); setSelectedVersion(null); setDiffView(null); }}>
-          <div className="bg-white rounded-xl shadow-lg max-w-2xl w-full max-h-[80vh] overflow-y-auto p-6" onClick={e => e.stopPropagation()}>
+          <div className="bg-surface rounded-card shadow-lg max-w-2xl w-full max-h-[80vh] overflow-y-auto p-6" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-bold text-lg">版本历史 · {versionName}</h3>
-              <button onClick={() => { setShowVersions(false); setSelectedVersion(null); setDiffView(null); }} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4" /></button>
+              <button aria-label="关闭" onClick={() => { setShowVersions(false); setSelectedVersion(null); setDiffView(null); }} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4" /></button>
             </div>
             {diffView ? (
               <div>
-                <p className="text-sm text-gray-500 mb-2">版本 {selectedVersion?.version} vs 上一版 · 简化前后对比（绿色新增 / 红色删除）</p>
-                <div className="text-xs font-mono bg-gray-50 p-3 rounded border max-h-[500px] overflow-auto">
-                  {diffView.length === 0 ? <span className="text-gray-400">两版内容一致</span> : diffView.map((l, i) => (
-                    <div key={i} className={`whitespace-pre-wrap ${l.type === 'add' ? 'bg-green-50 text-green-700' : l.type === 'del' ? 'bg-red-50 text-red-600' : 'text-gray-600'}`}>
-                      <span className="w-4 inline-block text-gray-400 select-none">{l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}</span>{l.line || ' '}
+                <p className="text-sm text-ink-mute mb-2">版本 {selectedVersion?.version} vs 上一版 · 简化前后对比（绿色新增 / 红色删除）</p>
+                <div className="text-xs font-mono bg-paper p-3 rounded border max-h-[500px] overflow-auto">
+                  {diffView.length === 0 ? <span className="text-ink-mute">两版内容一致</span> : diffView.map((l, i) => (
+                    <div key={i} className={`whitespace-pre-wrap ${l.type === 'add' ? 'bg-ok-soft text-ok' : l.type === 'del' ? 'bg-bad-soft text-bad' : 'text-ink-soft'}`}>
+                      <span className="w-4 inline-block text-ink-mute select-none">{l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}</span>{l.line || ' '}
                     </div>
                   ))}
                 </div>
                 <div className="flex gap-2 mt-3">
-                  <button onClick={() => setDiffView(null)} className="px-3 py-1 border rounded text-sm hover:bg-gray-50">返回快照</button>
-                  <button onClick={() => setSelectedVersion(null)} className="px-3 py-1 border rounded text-sm hover:bg-gray-50">返回版本列表</button>
+                  <button onClick={() => setDiffView(null)} className="px-3 py-1 border rounded text-sm hover:bg-paper">返回快照</button>
+                  <button onClick={() => setSelectedVersion(null)} className="px-3 py-1 border rounded text-sm hover:bg-paper">返回版本列表</button>
                 </div>
               </div>
             ) : selectedVersion ? (
               <div>
                 <div className="flex items-center gap-2 flex-wrap mb-2">
-                  <p className="text-sm text-gray-500">版本 {selectedVersion.version} 快照</p>
-                  {selectedVersion.created_at && <span className="text-xs text-gray-400">{formatDbTime(selectedVersion.created_at)}</span>}
+                  <p className="text-sm text-ink-mute">版本 {selectedVersion.version} 快照</p>
+                  {selectedVersion.created_at && <span className="text-xs text-ink-mute">{formatDbTime(selectedVersion.created_at)}</span>}
                   {/* zx_20260924_1 M9-d(V-9(b)): 此前把库里的**字符数**当字节除 1024 印成 KB。现由共享的 versionSizeText 换算（本页与抽屉同源）。 */}
-                  {selVerSize && <span className="text-xs text-gray-400" title={selVerSize.title}>{selVerSize.text}</span>}
-                  {selectedVersion.changed_by && <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">由 {selectedVersion.changed_by}</span>}
-                  {versions.length > 1 && <button onClick={() => openVersionDiff(selectedVersion.version)} className="ml-auto text-xs px-2 py-1 rounded border hover:bg-gray-50" title="对比上一版快照">与上一版对比</button>}
+                  {selVerSize && <span className="text-xs text-ink-mute" title={selVerSize.title}>{selVerSize.text}</span>}
+                  {selectedVersion.changed_by && <span className="text-xs px-1.5 py-0.5 rounded bg-paper text-ink-mute">由 {selectedVersion.changed_by}</span>}
+                  {versions.length > 1 && <button onClick={() => openVersionDiff(selectedVersion.version)} className="ml-auto text-xs px-2 py-1 rounded border hover:bg-paper" title="对比上一版快照">与上一版对比</button>}
                 </div>
+                {/* zx_20261124_3 批6：快照可能是截断的（>50KB 存前 30KB+尾 10KB）。`size` 是**全文**字符数、
+                    快照正文只是其中一部分 ⇒ `size > content.length` 即已截断。如实标注，不把部分冒充全文。
+                    （size 列存的是字符数不是字节数——见 database.ts 该表注记与 versionSizeText。） */}
+                {typeof selectedVersion.size === 'number' && selectedVersion.size > selectedVersion.content.length && (
+                  <div className="mb-2 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
+                    快照已截断（全文 {selectedVersion.size} 字符）——此处仅保留前 30KB + 尾 10KB，中间内容未保存。
+                  </div>
+                )}
                 {selectedVersion.content ? (
-                  <div className="text-xs bg-gray-50 p-3 rounded border max-h-[480px] overflow-auto">
+                  <div className="text-xs bg-paper p-3 rounded border max-h-[480px] overflow-auto">
                     <MarkdownSubset source={selectedVersion.content} />
                   </div>
                 ) : (
-                  <div className="text-center text-gray-400 py-8 text-sm bg-gray-50 rounded border">(该版本无内容快照)</div>
+                  <div className="text-center text-ink-mute py-8 text-sm bg-paper rounded border">(该版本无内容快照)</div>
                 )}
                 <div className="flex gap-2 mt-3">
-                  <button onClick={() => setSelectedVersion(null)} className="px-3 py-1 border rounded text-sm hover:bg-gray-50">返回列表</button>
+                  <button onClick={() => setSelectedVersion(null)} className="px-3 py-1 border rounded text-sm hover:bg-paper">返回列表</button>
                 </div>
               </div>
             ) : versionsErr ? (
@@ -1132,17 +1161,17 @@ export default function DeliverablesPage() {
                   // zx_20260924_1 M9-d: 每行有快照正文即实算 UTF-8 字节；无正文则如实标"字符数"（换算只在 lib/deliverable-view 的 versionSizeText 一处）
                   const vs = versionSizeText(v.size, v.content_snapshot);
                   return (
-                    <div key={v.id} className="flex justify-between items-center p-2 hover:bg-gray-50 rounded border cursor-pointer"
+                    <div key={v.id} className="flex justify-between items-center p-2 hover:bg-paper rounded border cursor-pointer"
                       onClick={() => { setDiffView(null); setSelectedVersion({ content: String(v.content_snapshot || ''), version: v.version, created_at: v.created_at, size: v.size, changed_by: v.changed_by }); }}>
                       <span className="font-mono text-sm">v{v.version}</span>
-                      <span className="text-xs text-gray-500 shrink-0 ml-3" title={vs.title}>{v.changed_by ? `由 ${v.changed_by} · ` : ''}{vs.text}</span>
-                      <span className="text-xs text-gray-400 shrink-0">{formatDbTime(v.created_at)}</span>
+                      <span className="text-xs text-ink-mute shrink-0 ml-3" title={vs.title}>{v.changed_by ? `由 ${v.changed_by} · ` : ''}{vs.text}</span>
+                      <span className="text-xs text-ink-mute shrink-0">{formatDbTime(v.created_at)}</span>
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <p className="text-sm text-gray-500 py-4 text-center">暂无版本记录</p>
+              <p className="text-sm text-ink-mute py-4 text-center">暂无版本记录</p>
             )}
           </div>
         </div>
@@ -1150,45 +1179,50 @@ export default function DeliverablesPage() {
 
       {/* 预览弹窗 */}
       {preview && (
-        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setPreview(null)}>
-          <div className="bg-white rounded-xl shadow-lg w-full max-w-5xl max-h-[80vh] flex flex-col" onClick={e => e.stopPropagation()}>
+        <Portal>
+        <div className={`fixed inset-0 bg-black/30 flex items-center justify-center z-[100]${previewFull ? ' p-0' : ''}`} onClick={closePreview}>
+          <div className={`bg-surface shadow-lg flex flex-col ${previewFull ? 'w-screen h-screen max-w-none max-h-screen rounded-none' : 'rounded-card w-full max-w-5xl max-h-[80vh]'}`} onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between p-4 border-b">
               <div>
-                <h3 className="font-bold">{preview.name} <span className="text-xs text-gray-400 ml-2">v{preview.version} · {DELIVERABLE_TYPE_LABEL[preview.type] || preview.type}</span></h3>
-                {preview.filePath && <p className="text-xs text-gray-400 font-mono mt-0.5 truncate max-w-lg">{preview.filePath}</p>}
+                <h3 className="font-bold">{preview.name} <span className="text-xs text-ink-mute ml-2">v{preview.version} · {DELIVERABLE_TYPE_LABEL[preview.type] || preview.type}</span></h3>
+                {preview.filePath && <p className="text-xs text-ink-mute font-mono mt-0.5 truncate max-w-lg">{preview.filePath}</p>}
               </div>
               <div className="flex items-center gap-2">
-                {preview.filePath && <button onClick={() => { navigator.clipboard.writeText(preview.filePath || ''); showToast('路径已复制', 'success'); }} className="p-1 hover:bg-gray-100 rounded" title="复制路径"><Copy className="w-4 h-4 text-gray-400" /></button>}
-                {isLocalPath(preview.filePath) && <button onClick={() => handleOpen(preview.id, 'reveal')} className="p-1 hover:bg-gray-100 rounded" title="在文件夹中显示"><FolderOpen className="w-4 h-4 text-gray-400" /></button>}
-                {preview.type === 'ui' && preview.filePath && <button onClick={async () => { try { await invoke('shell:openExternal', preview.filePath || ''); } catch {} }} className="p-1 hover:bg-accent-soft rounded" title="在浏览器中打开"><ExternalLink className="w-4 h-4 text-accent" /></button>}
-                <button onClick={() => setPreview(null)} className="p-1 hover:bg-gray-100 rounded"><X className="w-5 h-5" /></button>
+                {preview.filePath && <button aria-label="复制路径" onClick={() => { navigator.clipboard.writeText(preview.filePath || ''); showToast('路径已复制', 'success'); }} className="p-1 hover:bg-paper rounded" title="复制路径"><Copy className="w-4 h-4 text-ink-mute" /></button>}
+                {isLocalPath(preview.filePath) && <button aria-label="在文件夹中显示" onClick={() => handleOpen(preview.id, 'reveal')} className="p-1 hover:bg-paper rounded" title="在文件夹中显示"><FolderOpen className="w-4 h-4 text-ink-mute" /></button>}
+                {preview.type === 'ui' && preview.filePath && <button aria-label="在浏览器中打开" onClick={async () => { try { await invoke('shell:openExternal', preview.filePath || ''); } catch {} }} className="p-1 hover:bg-accent-soft rounded" title="在浏览器中打开"><ExternalLink className="w-4 h-4 text-accent" /></button>}
+                {previewFull
+                  ? <button aria-label="退出全屏" onClick={() => setPreviewFull(false)} className="p-1 hover:bg-paper rounded" title="退出全屏"><Minimize2 className="w-4 h-4 text-ink-mute" /></button>
+                  : <button aria-label="全屏预览" onClick={() => setPreviewFull(true)} className="p-1 hover:bg-paper rounded" title="全屏预览"><Maximize2 className="w-4 h-4 text-ink-mute" /></button>}
+                <button aria-label="关闭预览" onClick={closePreview} className="p-1 hover:bg-paper rounded" title="关闭预览"><X className="w-5 h-5" /></button>
               </div>
             </div>
             <div className="flex-1 overflow-auto p-4">
               {/* zx_20260906_1 3d: 溯源诚实——磁盘文件缺失时快照为"历史版本"，显式标注不再静默冒充当前版 */}
               {preview.fileExists === false && isPreviewType(preview.type) && preview.contentSource === 'snapshot' && (
-                <div className="mb-3 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
+                <div className="mb-3 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   磁盘文件已缺失/被移动——当前展示的是{preview.version>1?`版本历史快照 v${preview.version}`:'既有快照'}，非实时文件内容。
                   {preview.filePath && <span className="font-mono block mt-1 truncate">{preview.filePath}</span>}
                 </div>
               )}
               {/* zx_20260911_5 M3-4(夏克特·错误归属): 截断/以描述代之——如实标注，不再静默冒充全文 */}
               {preview.contentTruncated && (
-                <div className="mb-3 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
+                <div className="mb-3 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   文件较大——以下仅为开头 100KB 的内容，非全文。
                 </div>
               )}
               {preview.contentSource === 'description' && (
-                <div className="mb-3 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
+                <div className="mb-3 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   未取到文件内容（文件缺失或非文本）——以下为成果描述，非文件正文。
                 </div>
               )}
               {preview.content ? (
-                <div className="text-sm text-gray-700">
+                // zx_20261125_1 批3「屏」：全屏下 Markdown 限可读宽度；代码/纯文本全宽（宽表格/长行不被 4K 拉散）
+                <div className={`text-sm text-ink-soft${previewFull && preview.type !== 'code' ? ' max-w-6xl mx-auto' : ''}`}>
                   <MarkdownSubset source={preview.content} />
                 </div>
               ) : (
-                <div className="text-center text-gray-400 py-8">
+                <div className="text-center text-ink-mute py-8">
                   <p className="text-sm">(无内容)</p>
                   {preview.filePath && <p className="text-xs mt-2">文件路径: {preview.filePath}</p>}
                 </div>
@@ -1196,6 +1230,7 @@ export default function DeliverablesPage() {
             </div>
           </div>
         </div>
+        </Portal>
       )}
     </div>
   );

@@ -32,7 +32,7 @@ import { randomUUID } from 'node:crypto';
 // zx_20261117_1 M1「案」：与 `task-archetype` 共用同一份方案样板剥离（纯函数，零运行期依赖）。
 import { stripPlanBoilerplate } from './plan-text.js';
 // zx_20261120_3 M1「职·全」：验收修复任务继承来源任务岗位。
-import { deriveTaskPosition, positionContextFields } from './positions.js';
+import { resolveDispatchPosition, positionContextFields } from './positions.js';
 
 /** 单批最多立项的问题数——超出部分由调用方如实上报"另 N 条未立项"。 */
 export const MAX_VERIFICATION_ISSUES = 20;
@@ -98,6 +98,31 @@ const ADVISORY_RE = /建议|待定|风险/;
 const HUMAN_ACTION_RE = /人工|手动|扫码|真机|开发者工具|界面点击|截图|需登录|登录操作|需在你们的|需要你/;
 const HUMAN_RESOURCE_RE = /运行实例|数据库实例|MySQL|MariaDB|外部服务|测试库|沙箱|账号|账户|凭据|密钥|重编译|部署/;
 const HUMAN_QUALIFIER_RE = /需|无法|不允许|不可用|无可用|没有/;
+
+/**
+ * zx_20261124_3 批2「界」：核实发现的问题按**用法**分两类（维特根斯坦·意义即用法）。
+ *
+ * 真标本：`73312451` 的问题原文是
+ *   「待后续批次补齐的运行期证据：调度线程池实际线程数（F10）、tjobconfig 中 14 个 key 的
+ *    实际 enabled 值、多实例抢锁日志样本」
+ * 它要的是**补证据**，不是改业务代码；旧模板对所有问题一律写「修复已落地，并给出可复核证据」，
+ * 模型于是照着模板去改了 backend 5 个生产文件——把“补证”读成了“实施”。
+ *
+ * 判据（宽进严出）：
+ *   · 先看**强缺陷词**（缺陷/报错/失败/不一致/缺失）——含其一即为 `defect`（可修优先）；
+ *   · 否则看证据缺口信号（待补齐/待核实/运行期证据/证据/样本/实测/采集/日志样本/取值/复核）⇒ `evidence_gap`；
+ *   · 两不沾 ⇒ `defect`（保守：宁可要求修，不可把真缺陷误当补证放过）。
+ */
+export type VerificationIssueKind = 'evidence_gap' | 'defect';
+
+const STRONG_DEFECT_RE = /缺陷|报错|失败|不一致|缺失/;
+const EVIDENCE_GAP_RE = /待补齐|待核实|运行期证据|证据|样本|实测|采集|日志样本|取值|复核/;
+
+export function classifyVerificationIssue(issue: string): VerificationIssueKind {
+  const s = String(issue ?? '');
+  if (STRONG_DEFECT_RE.test(s)) return 'defect';
+  return EVIDENCE_GAP_RE.test(s) ? 'evidence_gap' : 'defect';
+}
 
 /** 这一条是否只能由人做（GUI/真机/外部实例/凭据/部署）。 */
 export function isHumanOnlyIssue(issue: string): boolean {
@@ -263,6 +288,11 @@ export function isPlanProposalText(title: string, description: string): boolean 
 export interface DeferredItemExtraction {
   /** 承诺过要补的实施项（可立项） */
   items: string[];
+  /**
+   * zx_20261123_2「核」：**待核实**类延后项（核实遗漏/待确认/待验证）——是"结论待查"，
+   * 不是"缺陷待修"。只登记，不立项（与 zx_20261116_1 M3 的提醒/风险/待定同尺）。
+   */
+  advisories: string[];
   /** 承诺过要补、但只能由人做（真机/凭据/部署…）的项——只登记，不立项 */
   manualItems: string[];
   /**
@@ -277,6 +307,16 @@ export interface DeferredItemExtraction {
 const DEFERRED_RE = /留到|留待|推迟到|延后到|后续批|下一批/;
 const OUT_OF_SCOPE_RE = /明确不做|不在本轮|不纳入本轮|out of scope|非本轮|不做清单/i;
 const DONE_RE = /已完成|已落地|已解决|已实现|已补齐|已作废/;
+
+/**
+ * zx_20261123_2「核」：**待核实**类延后项——"结论待查"，不是"缺陷待修"。
+ *
+ * 真标本（SMS `1effdead`）：方案里写「留待核实：9170 小程序注册（收口核对列为核实遗漏项）」，
+ * 旧口径把它当可修项，派生了一整轮修复任务（56 步 / 198K token）去核实早已实现的 op 9170。
+ * 判据取**两侧**：命中本闸 **且** 不含 `ACTIONABLE_RE`（未实现/缺失/…）才算待核实；
+ * 一句同时含"待核实"与"未实现"时仍按可修项立项（可修优先，不与 zx_20261116_1 M3 相反）。
+ */
+const VERIFY_GAP_RE = /待核实|待确认|待验证|核实遗漏|核实项/;
 
 /** zx_20261119_2 M1：交接措辞的显式信号——说"子任务/兄弟任务"就是把活交出去了。 */
 const HANDOFF_HINT_RE = /子任务|兄弟任务/;
@@ -323,6 +363,7 @@ export function extractDeferredItems(texts: string[], opts: DeferredExtractOptio
   const siblingTitles = Array.isArray(opts.siblingTitles) ? opts.siblingTitles : [];
   const seen = new Set<string>();
   const items: string[] = [];
+  const advisories: string[] = [];
   const manual: string[] = [];
   const handoff: string[] = [];
   let overflow = 0;
@@ -339,6 +380,12 @@ export function extractDeferredItems(texts: string[], opts: DeferredExtractOptio
       const key = dedupKey(cleaned);
       if (!key || seen.has(key)) continue;
       seen.add(key);
+      // zx_20261123_2「核」：待核实/核实遗漏（且无"未实现/缺失"等可修信号）⇒ 只登记，不立项。
+      if (VERIFY_GAP_RE.test(cleaned) && !ACTIONABLE_RE.test(cleaned)) {
+        if (advisories.length < MAX_MANUAL_ITEMS) advisories.push(cleaned);
+        else overflow++;
+        continue;
+      }
       if (isHumanOnlyIssue(cleaned)) {
         if (manual.length < MAX_MANUAL_ITEMS) manual.push(cleaned);
         else overflow++;
@@ -350,7 +397,7 @@ export function extractDeferredItems(texts: string[], opts: DeferredExtractOptio
       items.push(cleaned);
     }
   }
-  return { items, manualItems: manual, handoffItems: handoff, overflow };
+  return { items, advisories, manualItems: manual, handoffItems: handoff, overflow };
 }
 
 /** 只用到 prepare().run()/get() 的最小库接口（M1 起去重合并要读既有行）。 */
@@ -397,11 +444,15 @@ export interface VerificationFixTask {
  * 验收标准逐条带"要什么证据"——旧模板「已落地且可核验」对"未落地"的问题是空话，
  * 修复者只能自报"已落地"，核验者无从复核。
  */
-/** 从「N. xxx」编号描述里取回问题列表（合并时复用）。 */
+/**
+ * 从「N. xxx」编号描述里取回问题列表（合并时复用）。
+ * zx_20261124_3 批2：首行可能带 `[证据缺口]` / `[缺陷修复]` scope 前缀——先剥标记再剥编号，
+ * 否则合并时会把标记当成一条“问题”，标题条数与去重都跟着错。
+ */
 function splitNumbered(text: string): string[] {
   return String(text ?? '')
     .split('\n')
-    .map((line) => line.replace(/^\s*\d+[.、)]\s*/, '').trim())
+    .map((line) => line.replace(/^\s*(?:\[(?:证据缺口|缺陷修复)\]\s*)+/, '').replace(/^\s*\d+[.、)]\s*/, '').trim())
     .filter(Boolean);
 }
 
@@ -416,10 +467,104 @@ function fixTitleOf(issues: string[]): string {
   return `修复核实发现的未落地问题（${issues.length} 个）${head}`;
 }
 
-function acceptanceOf(issues: string[]): string {
+/**
+ * zx_20261124_3 批2「界」：自动核验子任务的题面里，创建时的快照数字**不得当硬性期望**。
+ *
+ * 真标本：自动派生的 `[Sub]` 题面写「backend 除 **5 个文件**外是否有其它改动」；开跑时那 5 个
+ * 文件已被提交，`git status` 只剩 2 个无关未跟踪文件。子任务正确解释了偏差，验收却因“没按 5 个
+ * 文件的结构回传”判未达。核验判据应写“报告实际值 + 解释偏差”——数字是**当时的快照**，不是要求。
+ *
+ * 只改写三类显式快照措辞（`N 个文件` / `恰好 N 条[命令]` / `必须出现 N [个文件|条|项]`），
+ * 避免把普通业务数字（如「14 个 key」）一并改写。
+ */
+const SNAPSHOT_EXPECTATION_RE = /(?:恰好|必须出现|必须)\s*\d+\s*(?:个文件|条(?:命令)?|项)?|(?:除\s*)?\d+\s*个文件/g;
+
+export function rewriteSnapshotExpectation(text: string): string {
+  return String(text ?? '').replace(
+    SNAPSHOT_EXPECTATION_RE,
+    '报告实际值并解释偏差（创建时的快照数字不作硬性要求）',
+  );
+}
+
+/**
+ * zx_20261124_3 批2「界」：按问题类型生成两套验收文案。
+ * 证据缺口 ⇒ 只补证、不改业务代码；缺陷 ⇒ 修复已落地 + 可复核证据。
+ */
+export function acceptanceOf(issues: string[]): string {
   return issues
-    .map((s, i) => `${i + 1}. ${s} —— 修复已落地，并给出可复核证据（文件:行 / 脚本命令与输出 / 构建日志）`)
+    .map((s, i) => {
+      const text = rewriteSnapshotExpectation(s);
+      return classifyVerificationIssue(s) === 'evidence_gap'
+        ? `${i + 1}. ${text} —— 补齐可复核证据（命令/输出/文件:行），并判定该问题是否成立；本任务只补证，不改业务代码。`
+        : `${i + 1}. ${text} —— 修复已落地，并给出可复核证据（文件:行 / 脚本命令与输出 / 构建日志）`;
+    })
     .join('\n');
+}
+
+/** 任务 description 首行的 scope 标记（写在 `1.` 前，保持“一行一题”的行数不变）。 */
+function scopeMarkerOf(issues: string[]): string {
+  const kinds = new Set(issues.map(classifyVerificationIssue));
+  const parts: string[] = [];
+  if (kinds.has('evidence_gap')) parts.push('[证据缺口]');
+  if (kinds.has('defect')) parts.push('[缺陷修复]');
+  return parts.join('');
+}
+
+function descriptionOf(issues: string[]): string {
+  const body = issues.map((s, i) => `${i + 1}. ${s}`).join('\n');
+  if (!body) return body;
+  const marker = scopeMarkerOf(issues);
+  return marker ? `${marker} ${body}` : body;
+}
+
+/**
+ * zx_20261124_3 批2：用户已豁免的判据（只读账，不写账）。
+ *
+ * 两个来源同读：`acceptance_check.failed[].waived === true`（GUI 豁免写口打的标记）与
+ * `acceptance_waiver.items[].criterion`（用户原话与理由）。豁免只能来自人，引擎只据此**不再派单**。
+ */
+export function waivedCriteriaOf(contextJson: unknown): string[] {
+  let ctx: Record<string, unknown> | null = null;
+  if (typeof contextJson === 'string') {
+    try { ctx = JSON.parse(contextJson) as Record<string, unknown>; } catch { return []; }
+  } else if (contextJson && typeof contextJson === 'object') {
+    ctx = contextJson as Record<string, unknown>;
+  }
+  if (!ctx) return [];
+  const out: string[] = [];
+  const acc = ctx.acceptance_check as { failed?: unknown } | undefined;
+  if (acc && Array.isArray(acc.failed)) {
+    for (const f of acc.failed) {
+      if (!f || typeof f !== 'object') continue;
+      const e = f as Record<string, unknown>;
+      const c = typeof e.criterion === 'string' ? e.criterion.trim() : '';
+      if (e.waived === true && c) out.push(c);
+    }
+  }
+  const items = (ctx.acceptance_waiver as { items?: unknown } | undefined)?.items;
+  if (Array.isArray(items)) {
+    for (const it of items) {
+      if (!it || typeof it !== 'object') continue;
+      const c = typeof (it as Record<string, unknown>).criterion === 'string'
+        ? String((it as Record<string, unknown>).criterion).trim()
+        : '';
+      if (c) out.push(c);
+    }
+  }
+  return out.filter((v, i, arr) => arr.indexOf(v) === i);
+}
+
+/**
+ * 报告里的一句问题与账上豁免的 criterion 是否同一件事。
+ * 归一后逐字相等；或短的一方（≥8 字）被长的一方包含——报告句子常带额外前缀，criterion 是验收原文。
+ */
+export function matchesWaivedCriterion(issue: string, criterion: string): boolean {
+  const a = dedupKey(String(issue ?? ''));
+  const b = dedupKey(String(criterion ?? ''));
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length >= 8 && long.includes(short);
 }
 
 export function createVerificationFixTask(opts: CreateVerificationFixOptions): VerificationFixTask {
@@ -447,7 +592,7 @@ export function createVerificationFixTask(opts: CreateVerificationFixOptions): V
       }
       if (added.length > 0) {
         const title = fixTitleOf(merged);
-        const description = merged.map((s, i) => `${i + 1}. ${s}`).join('\n');
+        const description = descriptionOf(merged);
         const acceptanceCriteria = acceptanceOf(merged);
         db.prepare("UPDATE wa_tasks SET title = ?, description = ?, acceptance_criteria = ?, updated_at = datetime('now') WHERE id = ?")
           .run(title, description, acceptanceCriteria, existing.id);
@@ -468,10 +613,10 @@ export function createVerificationFixTask(opts: CreateVerificationFixOptions): V
 
   const id = randomUUID();
   const title = fixTitleOf(issues);
-  const description = issues.map((s, i) => `${i + 1}. ${s}`).join('\n');
+  const description = descriptionOf(issues);
   const acceptanceCriteria = acceptanceOf(issues);
   // zx_20261120_3 M1：来源任务有岗位 ⇒ 修复任务继承（停用/未绑定 ⇒ none）。
-  const derivedPosition = deriveTaskPosition(db, { projectId, parentTaskId: taskId });
+  const derivedPosition = resolveDispatchPosition(db, { projectId, parentTaskId: taskId });
   const contextJson = JSON.stringify({
     depth: 1,
     verification_fix: true,

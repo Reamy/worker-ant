@@ -3,11 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { invoke, deliverables, ACCEPT_REASON_TEXT } from '../lib/ipc';
 import { useSettings } from '../lib/settingsStore';
 import { simpleLineDiff, type DiffLine } from '../lib/diff';
-import { X, Star, Copy, FileText, Check, ArrowRight, FolderOpen } from 'lucide-react';
+import { X, Star, Copy, FileText, Check, ArrowRight, FolderOpen, Maximize2, Minimize2 } from 'lucide-react';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——渲染层不再自带第二份写法
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
 // zx_20260914 M2-1(王阳明·知行合一): 正文「读得动」——与列表页 `:535`/`:597`、任务详情 `:1266` 共用同一渲染器
 import MarkdownSubset from '../lib/markdown-subset';
+import Portal from './Portal';
 // zx_20260914 M2-4: 验收类型判据引**同一份代码**（renderer 是词表的第二个落点，不手抄）
 import { isAcceptanceType } from '../../../src/main/core/deliverable-types.js';
 // 类型/状态词表、库内时间、版本大小换算——四处渲染点共此一份真源（源在本行所示模块）
@@ -33,8 +34,8 @@ type DrawerData = {
   content_truncated?: boolean; content_source?: string;
 };
 
-const TYPE_CLS: Record<string, string> = { mcp: 'bg-accent-soft text-accent', a2a: 'bg-green-100 text-green-700', ui: 'bg-accent-soft text-accent', doc: 'bg-amber-100 text-amber-700', daemon: 'bg-orange-100 text-orange-700', code: 'bg-slate-100 text-slate-700' };
-const STATUS_CLS: Record<string, string> = { completed: 'bg-green-100 text-green-700', retired: 'bg-gray-200 text-gray-500 line-through', running: 'bg-green-100 text-green-700', registered: 'bg-accent-soft text-accent', stopped: 'bg-orange-100 text-orange-600', stale: 'bg-yellow-100 text-yellow-600', failed: 'bg-red-100 text-red-600' };
+const TYPE_CLS: Record<string, string> = { mcp: 'bg-accent-soft text-accent', a2a: 'bg-ok-soft text-ok', ui: 'bg-accent-soft text-accent', doc: 'bg-warn-soft text-warn', daemon: 'bg-warn-soft text-warn', code: 'bg-paper text-ink-soft' };
+const STATUS_CLS: Record<string, string> = { completed: 'bg-ok-soft text-ok', retired: 'bg-line text-ink-mute line-through', running: 'bg-ok-soft text-ok', registered: 'bg-accent-soft text-accent', stopped: 'bg-warn-soft text-warn', stale: 'bg-warn-soft text-warn', failed: 'bg-bad-soft text-bad' };
 
 export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose: () => void }) {
   const navigate = useNavigate();
@@ -51,9 +52,24 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
   const [accMsg, setAccMsg] = useState<{ text: string; ok: boolean } | null>(null);
   // zx_20260914 M2-2: 图片成果的内联预览载荷（三种失败各自的 reason 一并留住，供如实告知）
   const [img, setImg] = useState<{ dataUrl?: string; reason?: string; size?: number; limit?: number } | null>(null);
+  // zx_20261125_1 补「屏」：项目详情/任务详情/成果页共用本抽屉——全屏只在这里做一次，三处一致。
+  const [full, setFull] = useState(false);
+  const close = () => { setFull(false); onClose(); };
 
-  useEffect(() => { void load(); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void load(); setFull(false); // eslint-disable-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // Esc 分层：全屏先还原，普通态才关闭；与成果页预览同一交互。
+  useEffect(() => {
+    if (!id) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (full) { e.preventDefault(); setFull(false); return; }
+      close();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [id, full, onClose]);
 
   async function load() {
     if (!id) { setData(null); setSelVer(null); setDiffView(null); return; }
@@ -166,34 +182,36 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
     && isAcceptanceType(data.type) && !acc && data.status !== 'retired';
   const isDoc = data?.type === 'doc';
   const isCode = data?.type === 'code';
+  const contentMax = full ? 'max-h-[calc(100vh-220px)]' : 'max-h-[46vh]';
 
   return (
-    <div className="fixed inset-0 bg-black/30 flex justify-end z-[70]" onClick={onClose}>
-      <div className="bg-white h-full w-full max-w-4xl flex flex-col shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <Portal>
+    <div className="fixed inset-0 bg-black/30 flex justify-end z-[91]" onClick={close}>
+      <div className={`bg-surface h-full flex flex-col shadow-2xl ${full ? 'w-screen max-w-none' : 'w-full max-w-4xl'}`} onClick={(e) => e.stopPropagation()}>
         {/* 头 */}
         <div className="px-5 py-4 border-b flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded ${TYPE_CLS[data?.type || ''] || 'bg-gray-100 text-gray-600'}`}>{DELIVERABLE_TYPE_LABEL[data?.type || ''] || data?.type || '—'}</span>
-              {data && <span className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded-full ${STATUS_CLS[data.status] || 'bg-gray-100 text-gray-500'}`}>{DELIVERABLE_STATUS_LABEL[data.status] || data.status}</span>}
-              {data && data.is_primary === 1 && <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">★ 主要成果</span>}
-              {acc && accPass && <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-green-100 text-green-700">✓ 已验收 {acc.passed_total}/{acc.criteria_total}</span>}
-              {acc && !accPass && <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">验收 {acc.passed_total}/{acc.criteria_total}</span>}
+              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${TYPE_CLS[data?.type || ''] || 'bg-paper text-ink-soft'}`}>{DELIVERABLE_TYPE_LABEL[data?.type || ''] || data?.type || '—'}</span>
+              {data && <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded-full ${STATUS_CLS[data.status] || 'bg-paper text-ink-mute'}`}>{DELIVERABLE_STATUS_LABEL[data.status] || data.status}</span>}
+              {data && data.is_primary === 1 && <span className="shrink-0 text-micro px-1.5 py-0.5 rounded-full bg-warn-soft text-warn">★ 主要成果</span>}
+              {acc && accPass && <span className="shrink-0 text-micro px-1.5 py-0.5 rounded-full bg-ok-soft text-ok">✓ 已验收 {acc.passed_total}/{acc.criteria_total}</span>}
+              {acc && !accPass && <span className="shrink-0 text-micro px-1.5 py-0.5 rounded-full bg-warn-soft text-warn">验收 {acc.passed_total}/{acc.criteria_total}</span>}
             </div>
             <h3 className="font-bold text-lg mt-1.5 break-all leading-snug">{data?.name || '加载中…'}</h3>
-            {data?.file_path && <p className="text-xs text-gray-400 font-mono mt-1 truncate" title={data.file_path}>{data.file_path}</p>}
+            {data?.file_path && <p className="text-xs text-ink-mute font-mono mt-1 truncate" title={data.file_path}>{data.file_path}</p>}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {canStar && (
-              <button type="button" onClick={togglePrimary} disabled={busy} title={data?.is_primary === 1 ? '取消为主要成果' : '标记为主要成果'}
-                className={`p-2 rounded hover:bg-gray-100 border ${data?.is_primary === 1 ? 'border-amber-200 bg-amber-50' : 'border-gray-200'}`}>
-                <Star className={`w-4 h-4 ${data?.is_primary === 1 ? 'text-amber-500 fill-amber-400' : 'text-gray-400'}`} />
+              <button aria-label="收藏" type="button" onClick={togglePrimary} disabled={busy} title={data?.is_primary === 1 ? '取消为主要成果' : '标记为主要成果'}
+                className={`p-2 rounded hover:bg-paper border ${data?.is_primary === 1 ? 'border-warn/30 bg-warn-soft' : 'border-line'}`}>
+                <Star className={`w-4 h-4 ${data?.is_primary === 1 ? 'text-warn fill-warn' : 'text-ink-mute'}`} />
               </button>
             )}
             {/* zx_20260914 M2-4(王阳明·知行合一): 验收有入口——此前徽标只是"看得到"，想标只能等引擎自己打 */}
             {canAccept && (
               <button type="button" onClick={accept} disabled={busy} title="标为已验收（落该成果所属任务已有的验收结论）"
-                className="px-2 py-1.5 rounded hover:bg-green-50 border border-green-200 text-[11px] text-green-700 disabled:opacity-50">
+                className="px-2 py-1.5 rounded hover:bg-ok-soft border border-ok/30 text-mini text-ok disabled:opacity-50">
                 <Check className="w-3.5 h-3.5 inline mr-0.5" />标为已验收
               </button>
             )}
@@ -201,33 +219,36 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
             {data && data.status !== 'retired' && (
               <button type="button" onClick={() => { setRetireOpen((v) => !v); setRetireMsg(null); }} disabled={busy}
                 title="退休：临时件/探针不再计入成果（须写理由，会留痕）"
-                className="px-2 py-1.5 rounded hover:bg-gray-100 border border-gray-200 text-[11px] text-gray-600 disabled:opacity-50">退休</button>
+                className="px-2 py-1.5 rounded hover:bg-paper border border-line text-mini text-ink-soft disabled:opacity-50">退休</button>
             )}
             {data?.file_path && (
-              <button type="button" onClick={copyPath} title="复制路径" className="p-2 rounded hover:bg-gray-100 border border-gray-200">
-                {copied ? <Check className="w-4 h-4 text-green-600" /> : <Copy className="w-4 h-4 text-gray-500" />}
+              <button aria-label="复制路径" type="button" onClick={copyPath} title="复制路径" className="p-2 rounded hover:bg-paper border border-line">
+                {copied ? <Check className="w-4 h-4 text-ok" /> : <Copy className="w-4 h-4 text-ink-mute" />}
               </button>
             )}
             {/* zx_20260911_5 M3-3: 在系统文件管理器中显示——免"复制路径→再翻目录" */}
             {isLocalPath(data?.file_path) && (
-              <button type="button" onClick={showInFolder} title="在文件夹中显示" className="p-2 rounded hover:bg-gray-100 border border-gray-200">
-                <FolderOpen className="w-4 h-4 text-gray-500" />
+              <button aria-label="在文件夹中显示" type="button" onClick={showInFolder} title="在文件夹中显示" className="p-2 rounded hover:bg-paper border border-line">
+                <FolderOpen className="w-4 h-4 text-ink-mute" />
               </button>
             )}
-            <button type="button" onClick={onClose} className="p-2 rounded hover:bg-gray-100"><X className="w-5 h-5 text-gray-500" /></button>
+            {full
+              ? <button aria-label="退出全屏" type="button" onClick={() => setFull(false)} title="退出全屏" className="p-2 rounded hover:bg-paper"><Minimize2 className="w-4 h-4 text-ink-mute" /></button>
+              : <button aria-label="全屏预览" type="button" onClick={() => setFull(true)} title="全屏预览" className="p-2 rounded hover:bg-paper"><Maximize2 className="w-4 h-4 text-ink-mute" /></button>}
+            <button aria-label="关闭" type="button" onClick={close} className="p-2 rounded hover:bg-paper"><X className="w-5 h-5 text-ink-mute" /></button>
           </div>
         </div>
 
         {/* zx_20260914 M2-4: 打标结果就地如实说明——成功/已标/被拒各有各的话，不笼统报"失败" */}
         {accMsg && (
-          <div className={`px-5 py-2 text-xs border-b ${accMsg.ok ? 'bg-green-50 text-green-700 border-green-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>
+          <div className={`px-5 py-2 text-xs border-b ${accMsg.ok ? 'bg-ok-soft text-ok border-ok/30' : 'bg-warn-soft text-warn border-warn/30'}`}>
             {accMsg.text}
             <button type="button" onClick={() => setAccMsg(null)} className="ml-2 underline opacity-70">知道了</button>
           </div>
         )}
 
         {revealMsg && (
-          <div className="px-5 py-2 text-xs border-b bg-amber-50 text-amber-700 border-amber-100">
+          <div className="px-5 py-2 text-xs border-b bg-warn-soft text-warn border-warn/30">
             {revealMsg}
             <button type="button" onClick={() => setRevealMsg(null)} className="ml-2 underline opacity-70">知道了</button>
           </div>
@@ -235,19 +256,19 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
 
         {/* zx_20261119_1 M5「名」：退休理由（页内输入，不挂起渲染进程） */}
         {retireOpen && (
-          <div className="px-5 py-2.5 border-b bg-gray-50 space-y-2">
-            <p className="text-xs text-gray-600">退休后默认不在主列表（可在「显示已退休」中查看），并摘掉 ★；操作留痕。</p>
+          <div className="px-5 py-2.5 border-b bg-paper space-y-2">
+            <p className="text-xs text-ink-soft">退休后默认不在主列表（可在「显示已退休」中查看），并摘掉 ★；操作留痕。</p>
             <textarea value={retireWhy} onChange={(e) => setRetireWhy(e.target.value)} rows={2} autoFocus
               placeholder="理由（必填）：如一次性探针脚本，不是交付成果"
               className="w-full px-2 py-1.5 border rounded text-xs focus:outline-none focus:ring-2 focus:ring-accent resize-y" />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setRetireOpen(false)} disabled={busy} className="px-2 py-1 text-xs border rounded hover:bg-gray-50 disabled:opacity-40">取消</button>
-              <button type="button" onClick={() => void retire()} disabled={busy || !retireWhy.trim()} className="px-3 py-1 text-xs rounded bg-gray-700 text-white hover:bg-gray-800 disabled:opacity-50">确认退休</button>
+              <button type="button" onClick={() => setRetireOpen(false)} disabled={busy} className="px-2 py-1 text-xs border rounded hover:bg-paper disabled:opacity-40">取消</button>
+              <button type="button" onClick={() => void retire()} disabled={busy || !retireWhy.trim()} className="px-3 py-1 text-xs rounded bg-sidebar text-sidebar-ink hover:bg-sidebar disabled:opacity-50">确认退休</button>
             </div>
           </div>
         )}
         {retireMsg && (
-          <div className={`px-5 py-2 text-xs border-b ${retireMsg.ok ? 'bg-green-50 text-green-700 border-green-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>
+          <div className={`px-5 py-2 text-xs border-b ${retireMsg.ok ? 'bg-ok-soft text-ok border-ok/30' : 'bg-warn-soft text-warn border-warn/30'}`}>
             {retireMsg.text}
             <button type="button" onClick={() => setRetireMsg(null)} className="ml-2 underline opacity-70">知道了</button>
           </div>
@@ -255,7 +276,7 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
 
         {/* 溯源 */}
         {(data?.task_id || data?.project_name || data?.milestones?.length || data?.registry_id) ? (
-          <div className="px-5 py-2.5 border-b bg-gray-50/60 text-xs text-gray-600 space-y-1">
+          <div className="px-5 py-2.5 border-b bg-paper/60 text-xs text-ink-soft space-y-1">
             {data?.project_name && <div>项目：<span className="font-medium">{data.project_name}</span></div>}
             {data?.task_id && (
               <button type="button" onClick={() => { onClose(); navigate(`/tasks/${data.task_id}`); }}
@@ -271,18 +292,18 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
                 <span className="shrink-0">注册端点：</span>
                 {/^https?:\/\//.test(data.registry_id) ? (
                   <button type="button" onClick={() => { void invoke('shell:openExternal', data.registry_id).catch(() => {}); }}
-                    className="font-mono text-[11px] text-accent hover:underline truncate" title={`在浏览器中打开：${data.registry_id}`}>
+                    className="font-mono text-mini text-accent hover:underline truncate" title={`在浏览器中打开：${data.registry_id}`}>
                     {data.registry_id}
                   </button>
                 ) : (
-                  <span className="font-mono text-[11px] text-gray-500 truncate" title={data.registry_id}>{data.registry_id}</span>
+                  <span className="font-mono text-mini text-ink-mute truncate" title={data.registry_id}>{data.registry_id}</span>
                 )}
               </div>
             )}
             {!!data?.milestones?.length && (
               <div className="flex items-center gap-1.5 flex-wrap">支撑里程碑：
                 {data.milestones.map((m, i) => (
-                  <span key={i} className={`text-[10px] px-1.5 py-0.5 rounded-full ${m.status === 'done' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>{m.milestone}{m.status === 'done' ? ' ✓' : ''}</span>
+                  <span key={i} className={`text-micro px-1.5 py-0.5 rounded-full ${m.status === 'done' ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>{m.milestone}{m.status === 'done' ? ' ✓' : ''}</span>
                 ))}
               </div>
             )}
@@ -291,25 +312,25 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
 
         {/* 主内容 */}
         <div className="flex-1 overflow-auto p-5">
-          {loading && <div className="text-center text-gray-400 py-10 text-sm">加载中…</div>}
-          {!loading && !data && <div className="text-center text-gray-400 py-10 text-sm">该产出物不存在或已删除。</div>}
+          {loading && <div className="text-center text-ink-mute py-10 text-sm">加载中…</div>}
+          {!loading && !data && <div className="text-center text-ink-mute py-10 text-sm">该产出物不存在或已删除。</div>}
           {data && (
             <>
               {/* 版本流 */}
               {versions.length > 0 && (
                 <div className="mb-4">
-                  <div className="text-xs font-semibold text-gray-500 mb-1.5">版本流（{versions.length}）— 点击版本看快照 · 「与上一版对比」看 diff</div>
+                  <div className="text-xs font-semibold text-ink-mute mb-1.5">版本流（{versions.length}）— 点击版本看快照 · 「与上一版对比」看 diff</div>
                   <div className="flex flex-wrap gap-1.5">
                     {versions.map((v) => (
                       <span key={v.version}>
                         <button type="button" onClick={() => openVersion(v)}
-                          className={`text-xs px-2 py-1 rounded-lg border ${selVer?.version === v.version ? 'bg-gray-800 text-white border-gray-800' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+                          className={`text-xs px-2 py-1 rounded-control border ${selVer?.version === v.version ? 'bg-sidebar text-sidebar-ink border-line-strong' : 'bg-surface text-ink-soft border-line hover:bg-paper'}`}>
                           v{v.version}
                         </button>
                         {versions.length > 1 && (
                           <button type="button" onClick={() => diffWithPrev(v)} disabled={v.version === versions[0]?.version}
                             title={v.version === versions[0]?.version ? '最早版本无前版可对比' : `对比 v${v.version} 与上一版`}
-                            className="text-[9px] text-accent ml-1 hover:underline disabled:text-gray-300 disabled:no-underline">对比</button>
+                            className="text-meta text-accent ml-1 hover:underline disabled:text-ink-mute disabled:no-underline">对比</button>
                         )}
                       </span>
                     ))}
@@ -317,65 +338,65 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
                   {selVer && (() => {
                     const sz = versionSizeText(selVer.size, selVer.content_snapshot);
                     return (
-                      <div className="text-[11px] text-gray-400 mt-1.5">v{selVer.version} 快照 · {formatDbTime(selVer.created_at)}{selVer.changed_by ? ` · 由 ${selVer.changed_by}` : ''}{` · `}<span title={sz.title}>{sz.text}</span></div>
+                      <div className="text-mini text-ink-mute mt-1.5">v{selVer.version} 快照 · {formatDbTime(selVer.created_at)}{selVer.changed_by ? ` · 由 ${selVer.changed_by}` : ''}{` · `}<span title={sz.title}>{sz.text}</span></div>
                     );
                   })()}
                 </div>
               )}
-              {versions.length === 0 && isDoc && <div className="mb-4 text-[11px] text-gray-400">（无版本快照记录）</div>}
+              {versions.length === 0 && isDoc && <div className="mb-4 text-mini text-ink-mute">（无版本快照记录）</div>}
 
               {/* 内容预览 */}
-              <div className="text-xs font-semibold text-gray-500 mb-1.5">{diffView ? 'diff（绿增/红删）' : (selVer ? `快照内容 v${selVer.version}` : '当前内容')}</div>
+              <div className="text-xs font-semibold text-ink-mute mb-1.5">{diffView ? 'diff（绿增/红删）' : (selVer ? `快照内容 v${selVer.version}` : '当前内容')}</div>
               {/* zx_20260914 M2-2(夏克特·七宗罪·信息失落): 图片成果**就地看得到**——主进程读盘转 data URL 内联。
                   渲染层**不抄白名单**(那会是第二个落点)：直接请求，`unsupported` 即"不是图片"，静默不显；
                   只有 oversize(确为图片但超 10MB 上限) 值得占用版面如实说明——那是用户能采取行动的差异。 */}
               {img?.dataUrl && (
                 <div className="mb-3">
-                  <img src={img.dataUrl} alt={data?.name || '图片成果'} className="max-w-full max-h-[46vh] rounded border border-gray-200 bg-white" />
+                  <img src={img.dataUrl} alt={data?.name || '图片成果'} className={`max-w-full rounded border border-line bg-surface ${contentMax}`} />
                 </div>
               )}
               {img?.reason === 'oversize' && (
-                <div className="mb-2 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
+                <div className="mb-2 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   图片超过内联上限（{((img.limit || 0) / 1024 / 1024).toFixed(0)}MB，实际 {((img.size || 0) / 1024 / 1024).toFixed(1)}MB），未内联显示——可用上方「在文件夹中显示」打开原图。
                 </div>
               )}
               {/* zx_20260906_1 3d: 溯源诚实——磁盘文件缺失时快照为"历史版本"，显式标注不再静默冒充当前版。
                   zx_20260911_5 M3-4: 门开至 code；并只在**确实展示快照**（未选特定版本/diff）且来源为 snapshot 时声明。 */}
               {!selVer && !diffView && !data.file_exists && (isDoc || isCode) && data.content_source === 'snapshot' && (
-                <div className="mb-2 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
+                <div className="mb-2 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   磁盘文件已缺失/被移动——当前展示的是{data.version && data.version > 1 ? `版本历史快照 v${data.version}` : '既有快照'}，非实时文件内容。
                 </div>
               )}
               {/* zx_20260911_5 M3-4(夏克特·错误归属): 截断 / 以描述代之——如实标注，不再静默冒充全文 */}
               {!selVer && !diffView && data.content_truncated && (
-                <div className="mb-2 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
+                <div className="mb-2 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   文件较大——以下仅为开头 100KB 的内容，非全文。
                 </div>
               )}
               {!selVer && !diffView && data.content_source === 'description' && (
-                <div className="mb-2 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
+                <div className="mb-2 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   未取到文件内容（文件缺失或非文本）——以下为成果描述，非文件正文。
                 </div>
               )}
               {diffView ? (
-                <div className="text-xs font-mono bg-gray-50 p-3 rounded border max-h-[46vh] overflow-auto">
-                  {diffView.length === 0 ? <span className="text-gray-400">两版内容一致</span> : diffView.map((l, i) => (
-                    <div key={i} className={`whitespace-pre-wrap ${l.type === 'add' ? 'bg-green-50 text-green-700' : l.type === 'del' ? 'bg-red-50 text-red-600' : 'text-gray-600'}`}>
-                      <span className="w-4 inline-block text-gray-400 select-none">{l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}</span>{l.line || ' '}
+                <div className={`text-xs font-mono bg-paper p-3 rounded border overflow-auto ${contentMax}`}>
+                  {diffView.length === 0 ? <span className="text-ink-mute">两版内容一致</span> : diffView.map((l, i) => (
+                    <div key={i} className={`whitespace-pre-wrap ${l.type === 'add' ? 'bg-ok-soft text-ok' : l.type === 'del' ? 'bg-bad-soft text-bad' : 'text-ink-soft'}`}>
+                      <span className="w-4 inline-block text-ink-mute select-none">{l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}</span>{l.line || ' '}
                     </div>
                   ))}
                 </div>
               ) : content ? (
-                <div className="text-xs bg-gray-50 p-3 rounded border max-h-[46vh] overflow-auto">
+                <div className={`text-xs bg-paper p-3 rounded border overflow-auto ${contentMax}${full ? ' max-w-6xl mx-auto' : ''}`}>
                   <MarkdownSubset source={content} />
                 </div>
               ) : (
-                <div className="text-center text-gray-400 py-8 text-sm bg-gray-50 rounded border">(无内容可预览)</div>
+                <div className="text-center text-ink-mute py-8 text-sm bg-paper rounded border">(无内容可预览)</div>
               )}
               {data.type !== 'doc' && data.preview_url && (
                 <div className="mt-3">
                   <button type="button" onClick={async () => { try { await invoke('shell:openExternal', data.preview_url); } catch { window.open(data.preview_url!, '_blank'); } }}
-                    className="text-xs px-3 py-1.5 rounded-lg border border-accent/25 text-accent hover:bg-accent-soft">
+                    className="text-xs px-3 py-1.5 rounded-control border border-accent/25 text-accent hover:bg-accent-soft">
                     <FileText className="w-3.5 h-3.5 inline mr-1" />在浏览器中打开
                   </button>
                 </div>
@@ -385,5 +406,6 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
         </div>
       </div>
     </div>
+    </Portal>
   );
 }

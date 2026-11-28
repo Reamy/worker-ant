@@ -59,6 +59,8 @@ export interface NodeMatchProfile {
    *   岗位加成只在"任务点名某岗位且此节点公示含该 id"时生效，未命中的一律 0。
    */
   positions?: string[];
+  /** zx_20261128_3 P1-b：岗位公示是否真的上报过（区分「上报了但没有」与「未上报」）。 */
+  positionsReported?: boolean;
   /** B5：六类目在跑数；缺省/`null` = 未知（不加不减，绝不按 0 读成"空闲"）。 */
   classRunning?: Record<NodeCardCategory, number> | null;
   /** B5：机器并发上限；缺省/`null`/≤0 = 未知（类目压力不生效）。 */
@@ -77,13 +79,16 @@ export interface MatchResult {
 }
 
 export const MATCH_WEIGHTS = {
-  category: 0.4,
+  // zx_20261128_3 P1-b（DSP-8）：新增 position 面 0.05，从 category 让出（0.40→0.35），和仍 1.00。
+  //   category 是硬否决面：过了 veto 必然满分 ⇒ 让权不改变既有非岗位维度的相对排序。
+  category: 0.35,
   intent: 0.18,
   device: 0.18,
   reliability: 0.08,
   latency: 0.04,
   free: 0.05,
   resource: 0.07,
+  position: 0.05,
 } as const;
 
 /** 时延归一：≤300ms 记满分，≥5000ms 记 0（`null` 未知按中性 0.5）。 */
@@ -191,24 +196,30 @@ export function capabilityGap(
   return { matched, missing, missingCategories, missingIntents, missingDevices };
 }
 
-/** B5：岗位命中加成上限（**唯一一处**；改值即全处跟，勿在调用方再写 +0.05）。 */
-export const POSITION_BONUS_MAX = 0.05;
+/** zx_20261128_3 P1-b：岗位未上报时的中性分（不把"不知道"当成"没有"）。 */
+export const POSITION_SCORE_NEUTRAL = 0.5;
 /** B5：某类目在跑数达到机器上限的这个比例即开始压分（`ceil(limit×比例)` 为门槛）。 */
 export const CLASS_PRESSURE_RATIO = 0.75;
 /** B5：类目拥挤最多扣这么多分（只压分、**不否决**——拥不拥挤由其余六面继续裁）。 */
 export const CLASS_PRESSURE_PENALTY_MAX = 0.1;
 
 /**
- * B5：岗位匹配加成——任务点名岗位（`req.positionId`）且本节点公示含该 id ⇒ `+0.05`；
- *   未点名 / 未上报 / 未命中 ⇒ **0**（不猜、不惩罚）。
+ * zx_20261128_3 P1-b（DSP-8）：岗位面得分（0..1）。
+ *   · 任务未点名岗位 ⇒ 1（对所有节点常量，不改变相对排序）；
+ *   · 本节点公示含该 id ⇒ 1；
+ *   · **明确上报了岗位但不含** ⇒ 0（只降 0.05 权重，**绝不 veto**——这是 DSP-8 的核心）；
+ *   · 未上报 ⇒ 0.5 中性（不把"不知道"误判成"没有"）。
  */
-export function positionBonus(
-  profile: Pick<NodeMatchProfile, 'positions'>,
+export function positionScore(
+  profile: Pick<NodeMatchProfile, 'positions' | 'positionsReported'>,
   req: DispatchRequirements,
 ): number {
   const wanted = req.positionId;
-  if (!wanted) return 0;
-  return (profile.positions ?? []).includes(wanted) ? POSITION_BONUS_MAX : 0;
+  if (!wanted) return 1;
+  const list = profile.positions ?? [];
+  if (list.includes(wanted)) return 1;
+  const reported = profile.positionsReported ?? Array.isArray(profile.positions);
+  return reported ? 0 : POSITION_SCORE_NEUTRAL;
 }
 
 export interface ClassPressure {
@@ -292,9 +303,13 @@ export function matchNode(profile: NodeMatchProfile, req: DispatchRequirements):
   }
 
   // 过了硬否决 ⇒ 要求的类目/意图/品类**全部具备**（没要求则视为满足），三面各记满分。
-  const relComp = reliability ? clamp01(reliability.successRate) : 0.6;
+  // zx_20261126_2 A1「尺」：未知可靠性一律**中性 0.5**（与 ANS `reliabilityOf` 的拉普拉斯先验同一中性）。
+  //   此前固定 0.6 = 给"没测过"的一侧白送 +0.008 分（0.08 权重 × 0.1）——本机恒未测、对端可能有真实账，
+  //   两边口径不同就不该比强弱。0.5 不偏向任何一方；"未测"这件事在 reason 里明说，不靠分数暗示。
+  const relComp = reliability ? clamp01(reliability.successRate) : 0.5;
   const latScore = latencyScore(reliability?.avgLatencyMs ?? null);
   const resScore = resourceScore(profile.resources);
+  const posScore = positionScore(profile, req);
   const base =
     MATCH_WEIGHTS.category +
     MATCH_WEIGHTS.intent +
@@ -302,21 +317,20 @@ export function matchNode(profile: NodeMatchProfile, req: DispatchRequirements):
     MATCH_WEIGHTS.reliability * relComp +
     MATCH_WEIGHTS.latency * (latScore ?? 0.5) +
     MATCH_WEIGHTS.free * free +
-    MATCH_WEIGHTS.resource * (resScore ?? 0.5);
+    MATCH_WEIGHTS.resource * (resScore ?? 0.5) +
+    MATCH_WEIGHTS.position * posScore;
   const weightNorm = (normWeight(profile.weight) - 1) / 9;
-  // B5：岗位加成（≤+0.05）与类目拥挤扣分（≤−0.10）都是**总分上的修正**，不改 `MATCH_WEIGHTS`；
-  //   两者皆为 0 时（无岗位要求、无类目压力或未知）表达式与旧版**逐字节相同**。
-  const bonus = positionBonus(profile, req);
+  // 类目拥挤扣分仍是总分修正（≤−0.10）；岗位已并入 `MATCH_WEIGHTS.position`，不再额外加成。
   const pressure = classPressurePenalty(profile, req);
-  const score = clamp01(base * (0.7 + 0.3 * weightNorm) + bonus - pressure.penalty);
+  const score = clamp01(base * (0.7 + 0.3 * weightNorm) - pressure.penalty);
 
   const parts = [...matched];
-  parts.push(`成功率:${reliability ? `${Math.round(clamp01(reliability.successRate) * 100)}%` : '未知'}`);
+  parts.push(`成功率:${reliability ? `${Math.round(clamp01(reliability.successRate) * 100)}%` : '未知（未测·按中性计）'}`);
   parts.push(`时延:${typeof reliability?.avgLatencyMs === 'number' ? `${Math.round(reliability.avgLatencyMs)}ms` : '未知'}`);
   parts.push(`余力:${profile.freeRatio === null ? '未知' : `${Math.round(free * 100)}%`}`);
   parts.push(`资源:${resScore === null ? '未知' : `${Math.round(resScore * 100)}%`}`);
   parts.push(`权重:${normWeight(profile.weight)}`);
-  if (bonus > 0) parts.push(`岗位匹配:+${bonus.toFixed(2)}`);
+  if (req.positionId) parts.push(posScore >= 1 ? '岗位:匹配' : posScore <= 0 ? '岗位:缺（权重 0.05）' : '岗位:未上报（中性计）');
   if (pressure.note) parts.push(pressure.note);
   return { score, veto: null, matched, missing, reason: parts.join(' · ') };
 }

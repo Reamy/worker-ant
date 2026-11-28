@@ -11,6 +11,8 @@ import { initAuthIpc } from './ipc/auth.ipc.js';
 import { initProjectIpc, stopAllRuntimeProcesses } from './ipc/project.ipc.js';
 // zx_20261112_1 B1「岗」: 岗位管理出口（判据全在 core/positions.ts）。
 import { initPositionsIpc } from './ipc/positions.ipc.js';
+// zx_20261128_3 P1-c（RSI-6）：建议卡 → 立项。
+import { initImprovementIpc } from './ipc/improvement.ipc.js';
 import { initOpsIpc } from './ipc/ops.ipc.js';
 import { initImIpc, stopAllImAdapters } from './ipc/im.ipc.js';
 import { initAdminIpc, initSkillIpc, initMemoryIpc } from './ipc/admin.ipc.js';
@@ -89,7 +91,7 @@ import { setJobEnqueuer, enqueueJob } from './core/job-enqueuer.js';
 import { runRoutine, backfillRoutineRunForTask } from './core/routine-runner.js';
 import { getRoutine } from './core/position-routines.js';
 // zx_20261120_3 M1「职·全」：项目级 cron 建单也走同一派生（项目默认岗位）。
-import { deriveTaskPosition, positionContextFields } from './core/positions.js';
+import { resolveDispatchPosition, positionContextFields } from './core/positions.js';
 import { registerAiTaskHandlers } from './core/jobs/ai-task.js';
 import { registerAllJobs } from './core/jobs/index.js';
 import { MemoryManager } from './core/memory-manager.js';
@@ -99,6 +101,7 @@ import { initResilience, markShuttingDown } from './resilience.js';
 import { flushLoggersSync } from './core/logger.js';
 import { initDatabase } from './database.js';
 import { setAnsRuntimeMode } from './core/ans-signed-request.js';
+import { initFounderMode } from './core/founder-mode.js';
 import { startupSelfCheck } from './core/architectural-invariants.js';
 import { rebuildPendingApprovalsOnStartup, registerPendingApproval } from './services/im-router.js';
 import { formatOptions } from './core/im/options.js';
@@ -328,6 +331,9 @@ app.whenReady().then(async () => {
   }
 
   setAnsDb(db);
+  // zx_20261123_1「创·限」：创始人模式只属于开发版——`isDev` 之外再加 `!app.isPackaged` 一道闸，
+  //   打包版即使库里有 `dev.founder_unlimited=true` 也不生效、且不读库（判据在 core/founder-mode.ts）。
+  initFounderMode(db, isDev && !app.isPackaged);
   registerIpcHandlers();
   initAuthIpc(db);
   // A1 (2026-08-31): memory 声明提前，供 initProjectIpc 语义模板匹配懒加载
@@ -335,13 +341,20 @@ app.whenReady().then(async () => {
   initProjectIpc(db, dataDir, () => memory);
   // zx_20261112_1 B1「岗」: 岗位列表/详情/增改启停删/项目绑定/经验确认。
   initPositionsIpc(db);
+  initImprovementIpc(db);
   // zx_20261120_1 M9：运维概览（只读；八块读数 + 原因，不编 0）。
   initOpsIpc(db, { dataDir });
   // zx_20260930 M5: 传 `memory` 的惰性取用（与上一行 `initProjectIpc` 同形）——本行执行时它尚未构造。
   initImIpc(db, dataDir, () => memory);
   // zx_20260930 M14-3: 真健康自检的三个外部世界——心跳文件路径、调度器活体（**惰性取用**：
   //   本行执行时 `_scheduler` 尚未构造，与上一行 `initImIpc` 传 `() => memory` 同形）、磁盘量取卷。
-  initAdminIpc(db, { heartbeatFile: CRON_HEARTBEAT_FILE, getScheduler: () => _scheduler, dataDir });
+  initAdminIpc(db, {
+    heartbeatFile: CRON_HEARTBEAT_FILE,
+    getScheduler: () => _scheduler,
+    dataDir,
+    // zx_20261124_1「准·常」：模型配置建议落地复用统一的惰性 ANS 客户端（与设备侧同一缓存）。
+    getAnsClient: async () => (await getAnsClient()) as unknown as import('./core/model-advisor.js').AdviceClient,
+  });
   // zx_20261005 M8: 许可 IPC（license:status / license:activate / app:version）——激活走验签落库，
   //   不经通用 settings:set（那条路能塞坏 key 绕过校验）。
   initLicenseIpc(db);
@@ -1238,7 +1251,7 @@ app.whenReady().then(async () => {
     if (tmpl?.title) {
       const taskId = crypto.randomUUID();
       // zx_20261120_3 M1：cron 建单按项目默认岗位（恰好一个启用岗位时；否则 none）。
-      const derivedPosition = deriveTaskPosition(db, {
+      const derivedPosition = resolveDispatchPosition(db, {
         projectId,
         allowProjectDefault: readBoolSetting(db, 'position.default_from_project'),
       });

@@ -47,7 +47,8 @@ const exe = engineSrc();
 const pip = rd('apps/worker-ant-desktop/src/main/ipc/project.ipc.ts');
 const acc = rd('apps/worker-ant-desktop/src/main/core/acceptance-check.ts');
 const dlc = rd('apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.ts');
-const tdp = rd('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
+// zx_20261128_1 片1/hook2：验收块与验收派生已搬走 —— 判据按**多处合计**。
+const tdp = rd('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskAcceptance.tsx') + rd('apps/worker-ant-desktop/renderer/src/hooks/useAcceptanceView.ts');
 
 /** 建一个带 wa_tasks/wa_deliverables/wa_settings 的内存库（列与生产 schema 一致的必要子集） */
 function mkdb(): any {
@@ -262,12 +263,15 @@ ok(!/if \(ac && typeof ac === 'object' && ac\.checked_at\)/.test(pip), '旧的"�
 {
   const waiveWriteSites = (pip.match(/acceptance_check\s*=/g) || []).length;
   ok(waiveWriteSites === 1, 'project.ipc 对 acceptance_check 的写点恰 1 处（仅 M5 用户豁免写口；其余路径仍只读）');
-  const wStart = pip.indexOf("ipcMain.handle('task:waiveAcceptance'");
-  const wEnd = pip.indexOf("ipcMain.handle('tasks:children'", wStart);
+  // zx_20261124_3 批3：GUI 按钮与聊天回复共用唯一落库实现 `writeAcceptanceWaiver`——
+  //   写点从 handler 内移到 helper 内（仍是**同一处**）。按新真源重钉：helper 内保留兄弟键，
+  //   helper 之外（含 task:updateStatus 等）仍不写。
+  const wStart = pip.indexOf('function writeAcceptanceWaiver(');
+  const wEnd = pip.indexOf("ipcMain.handle('task:waiveAcceptance'", wStart);
   const wBody = wStart >= 0 && wEnd > wStart ? pip.slice(wStart, wEnd) : '';
   ok(wBody.includes('acceptance_check =') && wBody.includes('...(acc as Record<string, unknown>)') && wBody.includes('waived_total: waivedTotal'),
-    'project.ipc 的写点只改 failed/waived_total 且保留兄弟键（不是整份覆写）');
-  ok(!/ctx\.acceptance_check\s*=/.test(pip.slice(0, wStart)) && !/ctx\.acceptance_check\s*=/.test(pip.slice(wEnd)),
+    'project.ipc 的唯一写口只改 failed/waived_total 且保留兄弟键（不是整份覆写）');
+  ok(wStart >= 0 && !/ctx\.acceptance_check\s*=/.test(pip.slice(0, wStart)) && !/ctx\.acceptance_check\s*=/.test(pip.slice(wEnd)),
     'task:updateStatus 等其余路径仍不写 acceptance_check');
 }
 ok((dlc.match(/context_json LIKE '%checked_at%'/g) || []).length === 1, '回填 SQL 全树唯一（deliverable-lifecycle 单点，勿再散落第二处）');

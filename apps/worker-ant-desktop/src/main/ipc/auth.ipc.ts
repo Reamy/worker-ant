@@ -80,10 +80,9 @@ export function initAuthIpc(db: Database.Database): void {
     }
   });
 
-  // 获取当前用户
-  ipcMain.handle('auth:me', async () => {
-    return { error: { code: 'NOT_IMPLEMENTED', message: 'Use token from auth:login' } };
-  });
+  // 获取当前用户：实现随 token 缓存走 `ipc-handlers.ts` 的 `auth:me`（同一份 `_cachedToken`）；
+  //   此处**不再注册占位 handler**——重复 `ipcMain.handle('auth:me')` 会抛
+  //   "Attempted to register a second handler"，且后注册者永远不生效（GUI 启动实测）。
 
   // 刷新 token
   ipcMain.handle('auth:refresh', async (_event, { refreshToken }: { refreshToken: string }) => {

@@ -1,5 +1,9 @@
+import { PageHeader } from '../components/ui';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
 import { useState, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { confirmDialog } from '../lib/dialog';
 import { im, invoke } from '../lib/ipc';
 import type { IntentAuditRow } from '../../../src/main/core/im/im-intent-audit.js';
 import { consumeImOutboxRequest } from '../lib/uiIntent';
@@ -30,11 +34,11 @@ const INTENT_LABEL: Record<string, string> = {
   start_task: '启动', create_task: '建任务', query_status: '查询', general_chat: '闲聊', ambiguous: '待澄清',
 };
 const INTENT_TONE: Record<string, string> = {
-  start_task: 'bg-green-100 text-green-700',
+  start_task: 'bg-ok-soft text-ok',
   create_task: 'bg-accent-soft text-accent',
-  query_status: 'bg-cyan-100 text-cyan-700',
-  general_chat: 'bg-gray-200 text-gray-600',
-  ambiguous: 'bg-amber-100 text-amber-700',
+  query_status: 'bg-accent-soft text-accent',
+  general_chat: 'bg-line text-ink-soft',
+  ambiguous: 'bg-warn-soft text-warn',
 };
 const ROUTE_LABEL: Record<string, string> = {
   help: '帮助', query: '查询', start: '启动', create: '建单', greeting: '问候', llm: '模型判定',
@@ -89,7 +93,7 @@ function dayLabel(createdAt?: string | null): string {
  *  zx_20260920 M3: 判定已移入 `lib/convDelivery.ts`（纯函数，受控复跑直调真实现），
  *  此处只把 tone 翻成配色档——**决定与配色各一处**，不再在 JSX 里各判一份。 */
 const DELIVERY_TONE_CLS: Record<'ok' | 'bad' | 'busy', string> = {
-  ok: 'text-green-600', bad: 'text-red-600', busy: 'text-amber-600',
+  ok: 'text-ok', bad: 'text-bad', busy: 'text-warn',
 };
 /** zx_20260920 M3-b(乐观气泡): 一条**只存在于当前页面**的出站消息。
  *  它不参与 `seq`/滚动/按日分组——那些账算的是库里真有的行，掺进取会虚增"↑ N 条新消息"。 */
@@ -186,21 +190,21 @@ interface ChannelStatusMeta {
   qrClose: 'ok' | 'fail' | 'none';
 }
 const CH_STATUS_META: Record<ChannelStatus, ChannelStatusMeta> = {
-  inactive: { label:'已停止',      cls:'bg-gray-100 text-gray-500',     start:'启动',                    alarm:false, qrClose:'none' },
+  inactive: { label:'已停止',      cls:'bg-paper text-ink-mute',     start:'启动',                    alarm:false, qrClose:'none' },
   // 'stopped' 现行 main 侧无写入点（该列只写 inactive/active 与适配器运行态），保留为历史库值别名以免旧行显示错位。
-  stopped:  { label:'已停止',      cls:'bg-gray-100 text-gray-500',     start:'启动',                    alarm:false, qrClose:'none' },
-  active:   { label:'运行中',      cls:'bg-green-100 text-green-700',   stop:true,                       alarm:false, qrClose:'ok'   },
-  running:  { label:'运行中',      cls:'bg-green-100 text-green-700',   stop:true,                       alarm:false, qrClose:'ok'   },
+  stopped:  { label:'已停止',      cls:'bg-paper text-ink-mute',     start:'启动',                    alarm:false, qrClose:'none' },
+  active:   { label:'运行中',      cls:'bg-ok-soft text-ok',   stop:true,                       alarm:false, qrClose:'ok'   },
+  running:  { label:'运行中',      cls:'bg-ok-soft text-ok',   stop:true,                       alarm:false, qrClose:'ok'   },
   // 握手中：可中止、可强制重启（与 degraded 同待遇）——不可像此前那样"两钮皆无"。
-  starting: { label:'启动中',      cls:'bg-yellow-100 text-yellow-700', start:'强制重启', stop:true,     alarm:false, qrClose:'none' },
-  pending:  { label:'等待扫码',    cls:'bg-yellow-100 text-yellow-700', stop:true,                       alarm:false, qrClose:'none' },
-  degraded: { label:'降级·重连中',  cls:'bg-orange-100 text-orange-700', start:'强制重启', stop:true,     alarm:true,  qrClose:'none' },
-  error:    { label:'异常',        cls:'bg-red-100 text-red-700',       start:'重新启动',                 alarm:true,  qrClose:'fail' },
+  starting: { label:'启动中',      cls:'bg-warn-soft text-warn', start:'强制重启', stop:true,     alarm:false, qrClose:'none' },
+  pending:  { label:'等待扫码',    cls:'bg-warn-soft text-warn', stop:true,                       alarm:false, qrClose:'none' },
+  degraded: { label:'降级·重连中',  cls:'bg-warn-soft text-warn', start:'强制重启', stop:true,     alarm:true,  qrClose:'none' },
+  error:    { label:'异常',        cls:'bg-bad-soft text-bad',       start:'重新启动',                 alarm:true,  qrClose:'fail' },
 };
 /** 词表未收录的值（该列 DDL 是 TEXT，可能是历史/未来取值）——**不冒充「已停止」**（那是假话），
  *  如实说「未知状态」并**两个按钮都给**：与 main 侧「非 inactive 即试一次」同一失败方向——
  *  宁可让用户试，不静默搁置。 */
-const UNKNOWN_STATUS_META: ChannelStatusMeta = { label:'未知状态', cls:'bg-gray-100 text-gray-500', start:'启动', stop:true, alarm:false, qrClose:'none' };
+const UNKNOWN_STATUS_META: ChannelStatusMeta = { label:'未知状态', cls:'bg-paper text-ink-mute', start:'启动', stop:true, alarm:false, qrClose:'none' };
 const statusMeta = (s: string): ChannelStatusMeta => CH_STATUS_META[s as ChannelStatus] ?? UNKNOWN_STATUS_META;
 
 export default function IMPage() {
@@ -355,7 +359,7 @@ export default function IMPage() {
   }
   async function handleOutboxRetry(id: string) {
     // zx_20260911_5 M1-4: 二次确认 + 明示配额口径（与 im:resend 同尺）——不静默消耗配额
-    if (!confirm('确认补发这条消息？\n\n手动补发走主动推送，会计入当日推送配额；配额耗尽时将无法送达。')) return;
+    if (!(await confirmDialog({ title: '确认补发这条消息？\n\n手动补发走主动推送，会计入当日推送配额；配额耗尽时将无法送达。' }))) return;
     setOutboxBusy(s=>new Set(s).add(id)); setOutboxMsg(null);
     try {
       const r = await invoke('im:outboxRetry', id) as unknown as {ok:boolean;status:string;attempts:number;error?:string;note?:string};
@@ -377,7 +381,7 @@ export default function IMPage() {
   }
   // zx_20261110_1 B7: 终态行用户可主动关闭——关闭后不再补发，但记录保留可查。
   async function handleOutboxDismiss(id: string) {
-    if (!confirm('确认关闭这条记录？\n\n关闭后不再补发，记录保留仍可查看；此操作不可撤销。')) return;
+    if (!(await confirmDialog({ title: '确认关闭这条记录？\n\n关闭后不再补发，记录保留仍可查看；此操作不可撤销。' }))) return;
     setOutboxBusy(s=>new Set(s).add(id)); setOutboxMsg(null);
     try {
       const r = await invoke('im:outboxDismiss', id, '用户关闭') as unknown as {ok:boolean;status?:string;error?:string};
@@ -390,7 +394,7 @@ export default function IMPage() {
     const statuses = Array.from(OUTBOX_DISMISSABLE).filter(s=>(outboxCounts[s]||0)>0);
     const total = statuses.reduce((a,s)=>a+(outboxCounts[s]||0),0);
     if (total===0) { setOutboxMsg({ok:false,text:'当前没有可关闭的记录。'}); return; }
-    if (!confirm(`确认关闭全部 ${total} 条不会送达的记录？\n\n仅关闭「最终未送达 / 不会送达 / 等待条件恢复」三类；待补发与已送达不受影响。关闭后不再补发，记录保留可查。`)) return;
+    if (!(await confirmDialog({ title: `确认关闭全部 ${total} 条不会送达的记录？\n\n仅关闭「最终未送达 / 不会送达 / 等待条件恢复」三类；待补发与已送达不受影响。关闭后不再补发，记录保留可查。` }))) return;
     try {
       const r = await invoke('im:outboxDismissTerminal', statuses, '用户批量关闭') as unknown as {dismissed:number};
       setOutboxMsg({ok:true,text:`已关闭 ${r?.dismissed||0} 条。`});
@@ -551,7 +555,7 @@ export default function IMPage() {
     catch(e){ setError(`停止渠道失败：${(e as Error).message || e}`); }
     finally { setBusyChannels(s=>{const n=new Set(s);n.delete(id);return n;}); }
   }
-  async function handleDelete(id: string) { if (!confirm('确定删除？')) return; setError(''); try { await im.deleteChannel(id); await refreshChannels(); } catch(e){ setError(`删除渠道失败：${(e as Error).message || e}`); } }
+  async function handleDelete(id: string) { if (!(await confirmDialog({ title: '确定删除？' }))) return; setError(''); try { await im.deleteChannel(id); await refreshChannels(); } catch(e){ setError(`删除渠道失败：${(e as Error).message || e}`); } }
   /** M1-1/M1-2: 「刷新」钮——走**静默刷新**(已存在), 并带自己的在途态(不混用 busyChannels)。 */
   async function handleRefreshClick() {
     if (uiBusy.has('refresh')) return;
@@ -794,24 +798,24 @@ export default function IMPage() {
   if (loading) return <div className="flex justify-center py-12"><div className="animate-spin h-8 w-8 border-2 border-accent border-t-transparent rounded-full"/></div>;
   return (
     <div>
-      <div className="flex items-center justify-between mb-6"><h2 className="text-xl font-bold">IM 渠道管理</h2><div className="flex items-center gap-2"><button onClick={handleRefreshClick} disabled={uiBusy.has('refresh')} title="刷新（静默：不打断正在看的对话与补发账）" className="p-2 hover:bg-gray-100 rounded-lg disabled:opacity-50">{uiBusy.has('refresh')?<Loader2 className="w-4 h-4 animate-spin"/>:<RefreshCw className="w-4 h-4"/>}</button><button onClick={()=>setShowCreate(true)} className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90"><Plus className="w-4 h-4"/>添加渠道</button></div></div>
-      {error&&<p className="text-red-500 text-sm mb-4">{error}</p>}
+      <div className="flex items-center justify-between mb-6"><PageHeader eyebrow="协作" title="IM 渠道管理" claim="把微信／飞书／钉钉接进来：一处配置，任务通知与派活都走它。" /><div className="flex items-center gap-2"><button onClick={handleRefreshClick} disabled={uiBusy.has('refresh')} title="刷新（静默：不打断正在看的对话与补发账）" className="p-2 hover:bg-paper rounded-control disabled:opacity-50">{uiBusy.has('refresh')?<Loader2 className="w-4 h-4 animate-spin"/>:<RefreshCw className="w-4 h-4"/>}</button><button onClick={()=>setShowCreate(true)} className="flex items-center gap-2 px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90"><Plus className="w-4 h-4"/>添加渠道</button></div></div>
+      {error&&<p className="text-bad text-sm mb-4">{error}</p>}
 
       {/* zx_20260911_5 M1(得鱼忘筌/王阳明·知行合一): 出站补发账——关键通知(完成/失败/介入/长进度)发送失败落此账短窗补发。
           四态穷尽(含等条件恢复的 blocked_quota / other 兜底); 「查看明细」把汇总翻回逐条, 并对未送达行提供「补发」。 */}
-      {(outbox.pending>0||outbox.blocked_quota>0||outbox.dead>0||outbox.other>0)&&<div className={`mb-4 rounded-lg text-sm border ${outbox.dead>0||outbox.other>0?'bg-red-50 text-red-700 border-red-200':'bg-amber-50 text-amber-700 border-amber-200'}`}>
+      {(outbox.pending>0||outbox.blocked_quota>0||outbox.dead>0||outbox.other>0)&&<div className={`mb-4 rounded-control text-sm border ${outbox.dead>0||outbox.other>0?'bg-bad-soft text-bad border-bad/30':'bg-warn-soft text-warn border-warn/30'}`}>
         <div className="p-3 flex items-center flex-wrap gap-x-2 gap-y-1">
           <span>{outbox.dead>0||outbox.other>0?'⚠️ ':'⏳ '}出站补发账：待补发 {outbox.pending} 条{outbox.blocked_quota>0?`，等待条件恢复 ${outbox.blocked_quota} 条`:''}，已送达 {outbox.sent} 条{outbox.dead>0?`，最终未送达 ${outbox.dead} 条`:''}{outbox.other>0?`，其它状态 ${outbox.other} 条（展开明细可见分组）`:''}</span>
           <button onClick={toggleOutbox} className="underline hover:no-underline">{outboxOpen?'收起明细':'查看明细'}</button>
           <button onClick={()=>{void loadOutbox(); if(outboxOpen) void loadOutboxRows();}} className="underline hover:no-underline">刷新</button>
         </div>
         {outboxOpen&&<div className="border-t border-current/20 px-3 py-2 max-h-96 overflow-y-auto">
-          {outboxMsg&&<p className={`mb-2 text-xs ${outboxMsg.ok?'text-green-700':'text-red-700'}`}>{outboxMsg.ok?'✅':'❌'} {outboxMsg.text}</p>}
+          {outboxMsg&&<p className={`mb-2 text-xs ${outboxMsg.ok?'text-ok':'text-bad'}`}>{outboxMsg.ok?'✅':'❌'} {outboxMsg.text}</p>}
           {/* zx_20261110_1 B7: 账头批量出口——「不会再送达的」一次性清掉，但只限三态白名单。 */}
           {(() => {
             const n = Array.from(OUTBOX_DISMISSABLE).reduce((a,s)=>a+(outboxCounts[s]||0),0);
             return n>0 ? <div className="flex justify-end mb-2">
-              <button onClick={()=>void handleOutboxDismissTerminal()} className="text-xs px-2 py-0.5 rounded border border-current/30 hover:bg-white">关闭全部无法补发项（{n}）</button>
+              <button onClick={()=>void handleOutboxDismissTerminal()} className="text-xs px-2 py-0.5 rounded border border-current/30 hover:bg-surface">关闭全部无法补发项（{n}）</button>
             </div> : null;
           })()}
           {/* M8: 分组表与 `OUTBOX_GROUP_LABEL` 同尺——新态漏在这张表里，行就整段不显示(账翻不开)。
@@ -824,16 +828,16 @@ export default function IMPage() {
               <p className="text-xs font-semibold mb-1">{OUTBOX_GROUP_LABEL[g]||g}（{rows.length<tot?`显示 ${rows.length} / 共 ${tot}`:tot}）</p>
               {rows.length===0&&<p className="text-xs opacity-60">该状态的记录尚未取到，点下方「加载更多」。</p>}
               <div className="space-y-1.5">
-                {rows.map(r=><div key={r.id} className="bg-white/70 rounded p-2 text-xs">
+                {rows.map(r=><div key={r.id} className="bg-surface/70 rounded p-2 text-xs">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     {/* M1-3: 用户标识不裸奔 openid——短 handle + title 带全值；渠道名缺失也不显示裸 uuid。 */}
                     <span className="opacity-80">{formatDbTime(r.created_at)} ·<span title={r.channel_id?`渠道 ID：${r.channel_id}`:''}>{r.channel_name||'渠道未知'}</span> · <span title={r.external_user_id?`用户：${r.external_user_id}`:''}>{userLabel(r.external_user_id)}</span> · {OUTBOX_KIND_LABEL[r.kind]||r.kind} · 尝试 {r.attempts} 次</span>
                     {/* zx_20260924_1 M8(V-10 用户裁定「禁用并给 title 说明」): 本通道发不了件的媒体行，
                         补发钮**置灰但仍在**——用户有权知道它为什么点不动，藏起来就成了"这页什么也没说"。
                         理由串取自 main 侧派生的 `media_unsupported_reason`（真源在能力表），此处不另写一句。 */}
-                    {r.status!=='sent'&&r.status!=='dismissed'&&<button onClick={()=>handleOutboxRetry(r.id)} disabled={outboxBusy.has(r.id)||r.media_unsupported} title={r.media_unsupported?`补发钮已置灰：${r.media_unsupported_reason}（本渠道没有发件能力，重试多少次都不会送达；请改用支持发件的渠道）`:'手动补发：计入当日推送配额；失败按 1/2/4 分钟退避、满 3 次转「最终未送达」'} className="shrink-0 px-2 py-0.5 rounded border border-current/30 hover:bg-white disabled:opacity-50">{outboxBusy.has(r.id)?'补发中…':'补发'}</button>}
+                    {r.status!=='sent'&&r.status!=='dismissed'&&<button onClick={()=>handleOutboxRetry(r.id)} disabled={outboxBusy.has(r.id)||r.media_unsupported} title={r.media_unsupported?`补发钮已置灰：${r.media_unsupported_reason}（本渠道没有发件能力，重试多少次都不会送达；请改用支持发件的渠道）`:'手动补发：计入当日推送配额；失败按 1/2/4 分钟退避、满 3 次转「最终未送达」'} className="shrink-0 px-2 py-0.5 rounded border border-current/30 hover:bg-surface disabled:opacity-50">{outboxBusy.has(r.id)?'补发中…':'补发'}</button>}
                     {/* zx_20261110_1 B7: 终态行给「关闭」出口——不会再送达的记录不能永远挂在账上。 */}
-                    {OUTBOX_DISMISSABLE.has(r.status)&&<button onClick={()=>handleOutboxDismiss(r.id)} disabled={outboxBusy.has(r.id)} title="关闭这条记录：不再补发，记录保留可查（不可撤销）" className="shrink-0 px-2 py-0.5 rounded border border-current/30 hover:bg-white disabled:opacity-50">关闭</button>}
+                    {OUTBOX_DISMISSABLE.has(r.status)&&<button onClick={()=>handleOutboxDismiss(r.id)} disabled={outboxBusy.has(r.id)} title="关闭这条记录：不再补发，记录保留可查（不可撤销）" className="shrink-0 px-2 py-0.5 rounded border border-current/30 hover:bg-surface disabled:opacity-50">关闭</button>}
                   </div>
                   {/* zx_20260912 M3(管子·度量衡): 「未送达」必须答得出「为什么」——逐条显示真原因，无则如实说无。 */}
                   {r.status!=='sent'&&r.status!=='dismissed'&&<p className="mt-1 break-words"><span className="opacity-70">失败原因：</span>{outboxReason(r)}</p>}
@@ -842,7 +846,7 @@ export default function IMPage() {
                   {r.status==='pending'&&r.next_retry_at&&<p className="opacity-60 mt-0.5">下次重试：{new Date(r.next_retry_at).toLocaleTimeString('zh-CN',{hour12:false}).slice(0,5)}</p>}
                   {r.last_attempt_at&&<p className="opacity-60 mt-0.5">最近尝试：{formatDbTime(r.last_attempt_at)}</p>}
                   {r.task_title&&<p className="opacity-70 mt-0.5 truncate">任务：{r.task_title}</p>}
-                  <p className="text-gray-700 whitespace-pre-wrap break-words mt-1 max-h-40 overflow-y-auto">{r.message}</p>
+                  <p className="text-ink-soft whitespace-pre-wrap break-words mt-1 max-h-40 overflow-y-auto">{r.message}</p>
                 </div>)}
               </div>
             </div>;
@@ -851,7 +855,7 @@ export default function IMPage() {
               此前在界面上**没有任何一句话**；现在数得到的就取得到（点到底为止）。 */}
           {outboxGroupKeys.length>0&&<div className="pt-1 mt-1 border-t border-current/10 flex items-center justify-between gap-2">
             <span className="text-xs opacity-70">已显示 {outboxRows.length} / 共 {outboxTotal} 条</span>
-            {outboxHasMore&&<button onClick={()=>void loadMoreOutboxRows()} disabled={outboxMoreBusy} className="text-xs px-2 py-0.5 rounded border border-current/30 hover:bg-white disabled:opacity-50">{outboxMoreBusy?'加载中…':'加载更多'}</button>}
+            {outboxHasMore&&<button onClick={()=>void loadMoreOutboxRows()} disabled={outboxMoreBusy} className="text-xs px-2 py-0.5 rounded border border-current/30 hover:bg-surface disabled:opacity-50">{outboxMoreBusy?'加载中…':'加载更多'}</button>}
           </div>}
         </div>}
       </div>}
@@ -859,92 +863,92 @@ export default function IMPage() {
       {/* zx_20261106_1 M7(海德格尔·在场 / 维特根斯坦·意义即使用): 通知意图账——回答「这条任务**到底有没有**尝试通知我」。
           与上面的补发账并列但**恒在**：补发账只在"发了没成"时现身，而用户追问的常是"怎么没通知我"，
           那件事只能靠这本账证明（想过/发了/跳过/聚并各说各的）；只读、不触发发送。 */}
-      <div className="mb-4 rounded-lg border border-gray-200 bg-white text-sm">
+      <Section padded={false} className="mb-4 border-line text-sm">
         <div className="p-3 flex items-center flex-wrap gap-x-2 gap-y-1">
           {/* 未展开时**不报条数**——没取过就说"最近 0 条"是假话（页上那条数是"我没取"，不是"库里没有"）。 */}
-          <span className="text-gray-700">{!notifyOpen?'通知账（决定发没发、结果如何）':notifyLoading&&!notifyRows.length?'通知账：读取中…':`通知账：最近 ${notifyRows.length} 条`}</span>
+          <span className="text-ink-soft">{!notifyOpen?'通知账（决定发没发、结果如何）':notifyLoading&&!notifyRows.length?'通知账：读取中…':`通知账：最近 ${notifyRows.length} 条`}</span>
           <button onClick={toggleNotify} className="text-accent underline hover:no-underline">{notifyOpen?'收起':'查看'}</button>
           {notifyOpen&&<button onClick={()=>void loadNotifyLog()} disabled={notifyLoading} className="text-accent underline hover:no-underline disabled:opacity-50">刷新</button>}
         </div>
-        {notifyOpen&&<div className="border-t border-gray-100 px-3 py-2 max-h-96 overflow-y-auto">
-          {notifyError?<p className="text-xs text-red-600 py-2">读取通知账失败：{notifyError}</p>
-            :notifyLoading?<p className="text-xs text-gray-400 py-2">加载中…</p>
-            :notifyRows.length===0?<p className="text-xs text-gray-400 py-2">没有通知意图记录。</p>
+        {notifyOpen&&<div className="border-t border-line px-3 py-2 max-h-96 overflow-y-auto">
+          {notifyError?<p className="text-xs text-bad py-2">读取通知账失败：{notifyError}</p>
+            :notifyLoading?<p className="text-xs text-ink-mute py-2">加载中…</p>
+            :notifyRows.length===0?<p className="text-xs text-ink-mute py-2">没有通知意图记录。</p>
             :<div className="space-y-1.5">{notifyRows.map(r=>{
               // 空结果**不等于**「意图待回填」：迁移前的老行没有结果列，结果**永远不会**被回填；
               //   把两者混成一词，用户会把一屏历史当"还在等"。故单列一个旧账词，并说明缘由。
               const outcome = r.outcome || 'legacy';
               const outcomeText = outcome==='legacy' ? '旧账（未记结果）' : (NOTIFY_OUTCOME_LABEL[outcome]||outcome);
-              const tone = outcome==='sent'?'text-green-700':outcome==='error'?'text-red-600':outcome==='skipped'?'text-gray-500':outcome==='suppressed'?'text-amber-700':'text-gray-600';
-              return <div key={r.id} className="bg-gray-50 rounded p-2 text-xs">
+              const tone = outcome==='sent'?'text-ok':outcome==='error'?'text-bad':outcome==='skipped'?'text-ink-mute':outcome==='suppressed'?'text-warn':'text-ink-soft';
+              return <div key={r.id} className="bg-paper rounded p-2 text-xs">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   {/* 任务标题取不到（已删/无归属）时退短 id，不拿 id 冒充标题；两样都没有就如实说"无任务"。 */}
-                  <span className="text-gray-600">{formatDbTime(r.at)} · {r.task_title||(r.task_id?r.task_id.slice(0,8):'（无任务）')} · {NOTIFY_KIND_LABEL[r.kind]||r.kind} · <span className={tone} title={outcome==='legacy'?'该行写入于结果列上线之前，结果未被记录，也不会被回填':(r.suppressed?'同项目同类型在聚并窗口内，本次未真发':undefined)}>{outcomeText}</span></span>
+                  <span className="text-ink-soft">{formatDbTime(r.at)} · {r.task_title||(r.task_id?r.task_id.slice(0,8):'（无任务）')} · {NOTIFY_KIND_LABEL[r.kind]||r.kind} · <span className={tone} title={outcome==='legacy'?'该行写入于结果列上线之前，结果未被记录，也不会被回填':(r.suppressed?'同项目同类型在聚并窗口内，本次未真发':undefined)}>{outcomeText}</span></span>
                   {/* `suppressed=1` 是**落库事实**（窗口内被聚并），与 outcome 列分开说——两者可并存（outcome 常停在 intent）。 */}
-                  {!!r.suppressed&&<span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700" title="同项目同类型在聚并窗口内，本次未真发">窗口内聚并</span>}
+                  {!!r.suppressed&&<span className="shrink-0 text-micro px-1.5 py-0.5 rounded-full bg-warn-soft text-warn" title="同项目同类型在聚并窗口内，本次未真发">窗口内聚并</span>}
                 </div>
-                {r.detail&&<p className="text-gray-500 mt-0.5 break-words">原因：{r.detail}</p>}
+                {r.detail&&<p className="text-ink-mute mt-0.5 break-words">原因：{r.detail}</p>}
               </div>;
             })}</div>}
         </div>}
-      </div>
+      </Section>
 
       {/* zx_20261108_1 B3(维特根斯坦·意义即使用 / 管子·度量衡): **理解账**——每条入站消息为什么被当成
           任务/查询/闲聊、走的是哪条路由，连同理由一并可核对；只读，团队版 `audit_view` / `audit_export` 闸。
           与上面的通知账各开各的折叠：一个问"理解对不对"，一个问"通知发没发"。 */}
-      <div className="mb-4 rounded-lg border border-gray-200 bg-white text-sm">
+      <Section padded={false} className="mb-4 border-line text-sm">
         <div className="p-3 flex items-center flex-wrap gap-x-2 gap-y-1">
-          <span className="text-gray-700">{!auditOpen?'理解账（每条消息为何被当成任务/查询/闲聊）':auditLoading&&!auditRows.length?'理解账：读取中…':`理解账：最近 ${auditRows.length} 条${auditTotal>auditRows.length?`（共 ${auditTotal} 条）`:''}`}</span>
+          <span className="text-ink-soft">{!auditOpen?'理解账（每条消息为何被当成任务/查询/闲聊）':auditLoading&&!auditRows.length?'理解账：读取中…':`理解账：最近 ${auditRows.length} 条${auditTotal>auditRows.length?`（共 ${auditTotal} 条）`:''}`}</span>
           <button onClick={toggleIntentAudit} className="text-accent underline hover:no-underline">{auditOpen?'收起':'查看'}</button>
           {auditOpen&&<button onClick={()=>void loadIntentAudit()} disabled={auditLoading} className="text-accent underline hover:no-underline disabled:opacity-50">刷新</button>}
           {auditOpen&&<button onClick={()=>void handleIntentAuditExport()} className="text-accent underline hover:no-underline">导出 CSV</button>}
-          {auditOpen&&convChannel&&<span className="text-xs text-gray-400">仅当前渠道</span>}
-          {auditMsg&&<span className={`text-xs ${auditMsg.ok?'text-green-700':'text-red-600'}`}>{auditMsg.text}</span>}
+          {auditOpen&&convChannel&&<span className="text-xs text-ink-mute">仅当前渠道</span>}
+          {auditMsg&&<span className={`text-xs ${auditMsg.ok?'text-ok':'text-bad'}`}>{auditMsg.text}</span>}
         </div>
-        {auditOpen&&<div className="border-t border-gray-100 px-3 py-2 max-h-96 overflow-y-auto">
-          {auditError?<p className="text-xs text-red-600 py-2">{auditError}</p>
-            :auditLoading?<p className="text-xs text-gray-400 py-2">加载中…</p>
-            :auditRows.length===0?<p className="text-xs text-gray-400 py-2">没有入站消息的理解记录。</p>
+        {auditOpen&&<div className="border-t border-line px-3 py-2 max-h-96 overflow-y-auto">
+          {auditError?<p className="text-xs text-bad py-2">{auditError}</p>
+            :auditLoading?<p className="text-xs text-ink-mute py-2">加载中…</p>
+            :auditRows.length===0?<p className="text-xs text-ink-mute py-2">没有入站消息的理解记录。</p>
             :<div className="space-y-1.5">{auditRows.map(r=>(
-              <div key={r.id} className="bg-gray-50 rounded p-2 text-xs">
+              <div key={r.id} className="bg-paper rounded p-2 text-xs">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-gray-600">{formatDbTime(r.createdAt)} · {r.channelName||r.channelId.slice(0,8)} · {userLabel(r.externalUserId)} · <span className={`px-1 rounded ${INTENT_TONE[r.intent]||'bg-gray-200 text-gray-600'}`}>{INTENT_LABEL[r.intent]||r.intent||'未判定'}</span> · {ROUTE_LABEL[r.route]||r.route||'未记录'}</span>
+                  <span className="text-ink-soft">{formatDbTime(r.createdAt)} · {r.channelName||r.channelId.slice(0,8)} · {userLabel(r.externalUserId)} · <span className={`px-1 rounded ${INTENT_TONE[r.intent]||'bg-line text-ink-soft'}`}>{INTENT_LABEL[r.intent]||r.intent||'未判定'}</span> · {ROUTE_LABEL[r.route]||r.route||'未记录'}</span>
                   {r.taskId&&<button type="button" onClick={()=>navigate(`/tasks/${r.taskId}`)} className="shrink-0 px-1.5 py-0.5 rounded bg-accent-soft text-accent hover:bg-accent-soft" title={`前往任务：${r.taskId}`}>前往任务</button>}
                 </div>
-                {r.routeReason&&<p className="text-gray-500 mt-0.5 break-words">理由：{r.routeReason}</p>}
-                {r.text&&<p className="text-gray-400 mt-0.5 break-words">{r.text}</p>}
+                {r.routeReason&&<p className="text-ink-mute mt-0.5 break-words">理由：{r.routeReason}</p>}
+                {r.text&&<p className="text-ink-mute mt-0.5 break-words">{r.text}</p>}
               </div>
             ))}</div>}
         </div>}
-      </div>
+      </Section>
 
-      {channels.length===0?<div className="bg-white rounded-lg border p-12 text-center text-gray-400"><MessageSquare className="w-12 h-12 mx-auto mb-3 opacity-30"/><p className="text-lg mb-2">暂无 IM 渠道</p></div>:<div className="space-y-3">{channels.map(ch=>{const sm=statusMeta(ch.status);const cfgSum=configSummary(ch.channel_type,ch.config);const un=unreadByChannel[ch.id]||0;return(<div key={ch.id} className="bg-white rounded-lg border p-4"><div className="flex items-center justify-between"><div><div className="flex items-center gap-2 mb-1"><h3 className="font-semibold">{ch.name||typeLabel(ch.channel_type)}</h3>{/* zx_20261003 M12: 逐渠道未读红点——数来自 main（`im.unreadByChannel`），界面不自算。 */}{un>0&&<span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-xs leading-none" title={`${un} 条未读`}>{un>99?'99+':un}</span>}<span className="text-xs text-gray-400">{typeLabel(ch.channel_type)}</span>{ch.channel_type==='wecom'&&<span className="text-xs px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700" title="企业微信无入站通道：能发出通知，收不到用户回复">仅出站</span>}<span className={`text-xs px-1.5 py-0.5 rounded-full ${sm.cls}`}>{sm.label}</span></div>{/* M1-3(庄子·得鱼忘筌): 不再裸奔 uuid——显示渠道名/类型之外只给**非密钥**配置摘要；原 id 移入 title(悬停可看)。 */}<p className="text-xs text-gray-400 font-mono select-all" title={`渠道 ID：${ch.id}`}>{cfgSum||(ch.channel_type==='wechat-personal'?'扫码登录（无附加配置）':'—')}</p>{statusDetail[ch.id]&&<p className={`text-xs mt-0.5 ${sm.alarm?'text-orange-600':'text-gray-500'}`}>{statusDetail[ch.id]}</p>}</div><div className="flex items-center gap-1">
-        {ch.channel_type==='wechat-personal'&&<button onClick={()=>showQr(ch)} className="p-1.5 hover:bg-accent-soft rounded" title="二维码"><QrCode className="w-4 h-4 text-accent"/></button>}
-        <button onClick={()=>showConvs(ch.id)} className="p-1.5 hover:bg-gray-100 rounded" title="对话"><MessageSquare className="w-4 h-4 text-gray-400"/></button>
-        <button onClick={()=>handleDiagnose(ch.id)} className="p-1.5 hover:bg-accent/90 rounded" title="诊断">{diagnosing.has(ch.id)?<Loader2 className="w-4 h-4 text-accent animate-spin"/>:<Stethoscope className="w-4 h-4 text-accent"/>}</button>
-        <button onClick={() => openEdit(ch)} className="p-1.5 hover:bg-gray-100 rounded" title="编辑"><Edit className="w-4 h-4 text-gray-400"/></button>
-        {sm.start&&<button onClick={()=>handleStart(ch.id)} disabled={busyChannels.has(ch.id)} className="p-1.5 hover:bg-green-50 rounded disabled:opacity-50" title={sm.start}>{busyChannels.has(ch.id)?<Loader2 className="w-4 h-4 text-green-600 animate-spin"/>:<Play className="w-4 h-4 text-green-600"/>}</button>}
-        {sm.stop&&<button onClick={()=>handleStop(ch.id)} disabled={busyChannels.has(ch.id)} className="p-1.5 hover:bg-orange-50 rounded disabled:opacity-50">{busyChannels.has(ch.id)?<Loader2 className="w-4 h-4 text-orange-600 animate-spin"/>:<Square className="w-4 h-4 text-orange-600"/>}</button>}
-        <button onClick={()=>handleDelete(ch.id)} className="p-1.5 hover:bg-red-50 rounded"><Trash2 className="w-4 h-4 text-red-500"/></button>
+      {channels.length===0?<Section padded={false} className="p-12 text-center text-ink-mute"><MessageSquare className="w-12 h-12 mx-auto mb-3 opacity-30"/><p className="text-lg mb-2">暂无 IM 渠道</p></Section>:<div className="space-y-3">{channels.map(ch=>{const sm=statusMeta(ch.status);const cfgSum=configSummary(ch.channel_type,ch.config);const un=unreadByChannel[ch.id]||0;return(<Section padded={false} className="p-4"><div className="flex items-center justify-between"><div><div className="flex items-center gap-2 mb-1"><h3 className="font-semibold">{ch.name||typeLabel(ch.channel_type)}</h3>{/* zx_20261003 M12: 逐渠道未读红点——数来自 main（`im.unreadByChannel`），界面不自算。 */}{un>0&&<span className="px-1.5 py-0.5 rounded-full bg-bad text-paper text-xs leading-none" title={`${un} 条未读`}>{un>99?'99+':un}</span>}<span className="text-xs text-ink-mute">{typeLabel(ch.channel_type)}</span>{ch.channel_type==='wecom'&&<span className="text-xs px-1.5 py-0.5 rounded-full bg-warn-soft text-warn" title="企业微信无入站通道：能发出通知，收不到用户回复">仅出站</span>}<span className={`text-xs px-1.5 py-0.5 rounded-full ${sm.cls}`}>{sm.label}</span></div>{/* M1-3(庄子·得鱼忘筌): 不再裸奔 uuid——显示渠道名/类型之外只给**非密钥**配置摘要；原 id 移入 title(悬停可看)。 */}<p className="text-xs text-ink-mute font-mono select-all" title={`渠道 ID：${ch.id}`}>{cfgSum||(ch.channel_type==='wechat-personal'?'扫码登录（无附加配置）':'—')}</p>{statusDetail[ch.id]&&<p className={`text-xs mt-0.5 ${sm.alarm?'text-warn':'text-ink-mute'}`}>{statusDetail[ch.id]}</p>}</div><div className="flex items-center gap-1">
+        {ch.channel_type==='wechat-personal'&&<button aria-label="二维码" onClick={()=>showQr(ch)} className="p-1.5 hover:bg-accent-soft rounded" title="二维码"><QrCode className="w-4 h-4 text-accent"/></button>}
+        <button aria-label="对话" onClick={()=>showConvs(ch.id)} className="p-1.5 hover:bg-paper rounded" title="对话"><MessageSquare className="w-4 h-4 text-ink-mute"/></button>
+        <button aria-label="诊断" onClick={()=>handleDiagnose(ch.id)} className="p-1.5 hover:bg-accent/90 rounded" title="诊断">{diagnosing.has(ch.id)?<Loader2 className="w-4 h-4 text-accent animate-spin"/>:<Stethoscope className="w-4 h-4 text-accent"/>}</button>
+        <button aria-label="编辑" onClick={() => openEdit(ch)} className="p-1.5 hover:bg-paper rounded" title="编辑"><Edit className="w-4 h-4 text-ink-mute"/></button>
+        {sm.start&&<button aria-label="处理中" onClick={()=>handleStart(ch.id)} disabled={busyChannels.has(ch.id)} className="p-1.5 hover:bg-ok-soft rounded disabled:opacity-50" title={sm.start}>{busyChannels.has(ch.id)?<Loader2 className="w-4 h-4 text-ok animate-spin"/>:<Play className="w-4 h-4 text-ok"/>}</button>}
+        {sm.stop&&<button aria-label="处理中" onClick={()=>handleStop(ch.id)} disabled={busyChannels.has(ch.id)} className="p-1.5 hover:bg-warn-soft rounded disabled:opacity-50">{busyChannels.has(ch.id)?<Loader2 className="w-4 h-4 text-warn animate-spin"/>:<Square className="w-4 h-4 text-warn"/>}</button>}
+        <button aria-label="删除" onClick={()=>handleDelete(ch.id)} className="p-1.5 hover:bg-bad-soft rounded"><Trash2 className="w-4 h-4 text-bad"/></button>
       </div></div>
       {/* 诊断结果 */}
-      {diagResults[ch.id]&&<div className="mt-3 p-3 bg-gray-50 rounded-lg space-y-1">{diagResults[ch.id]!.map((r,i)=>(<div key={i} className={`text-xs ${r.pass?'text-green-700':'text-red-600'}`}>{r.pass?'✅':'❌'} {r.check}: {r.detail}</div>))}</div>}
-      </div>);})}</div>}
+      {diagResults[ch.id]&&<div className="mt-3 p-3 bg-paper rounded-control space-y-1">{diagResults[ch.id]!.map((r,i)=>(<div key={i} className={`text-xs ${r.pass?'text-ok':'text-bad'}`}>{r.pass?'✅':'❌'} {r.check}: {r.detail}</div>))}</div>}
+      </Section>);})}</div>}
 
       {/* 对话面板 */}
-      {convChannel && <div className="mt-6 bg-white rounded-lg border p-4"><div className="flex items-center justify-between mb-3"><h3 className="font-semibold text-sm">最近对话{/* zx_20261002 M4: 会话流恒为**倒序**（`rowid DESC` ⇒ 最新在上）——用户从「新消息提示条」的箭头方向看不出这条约定，故**显式标注**，不再让方向靠猜。 */}
-<span className="ml-2 font-normal text-gray-400 text-xs" title="会话按时间倒序：最新一条在最上，往下是更早的">最新在上 · 往下更早</span></h3><button onClick={()=>{setConvChannel(null);setConvs([]);setReplyPeer(null);setResendMsg(null);setConvQ('');setConvDirection('');}} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4"/></button></div>{/* zx_20260913 M1-5(上手状态): 搜索 + 方向筛选——服务端过滤(与游标同 WHERE), 7004 条里找一条。 */}<div className="flex items-center gap-2 mb-3"><input value={convQ} onChange={e=>setConvQ(e.target.value)} placeholder="搜索消息内容…" className="flex-1 px-3 py-1.5 border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-accent"/><select value={convDirection} onChange={e=>setConvDirection(e.target.value as ''|'inbound'|'outbound')} className="px-2 py-1.5 border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-accent"><option value="">全部方向</option><option value="inbound">仅收到</option><option value="outbound">仅发送</option></select></div>{resendMsg&&<p className={`text-xs mb-2 ${resendMsg.ok?'text-green-700':'text-red-600'}`}>{resendMsg.ok?'✅':'❌'} {resendMsg.text}</p>}{copyTip&&<p className="text-xs mb-2 text-gray-500">{copyTip}</p>}{/* zx_20260914 M1-3(海德格尔·在场·不打断): 新消息提示条——只提示、不抢位置，点击才回到最新。 */}{newOnTop>0&&<button onClick={backToTop} className="w-full mb-2 py-1 rounded-lg bg-accent-soft text-accent text-xs hover:bg-accent-soft">↑ {newOnTop} 条新消息 · 点击回到最新</button>}{/* M1-3: 固定高度（加入输入框后不再随消息数伸缩）；滚动位置由上方 effect 统一决定 */}<div ref={convScrollRef} onScroll={e=>{atTopRef.current = e.currentTarget.scrollTop<=24;}} className="space-y-2 h-[55vh] min-h-[20rem] overflow-y-auto">{/* zx_20260920 M3-b: 已按下发送、真行未回的那几条——**不属于任何一天**，故排在按日分组之外（也不进 seq 账）。 */}{optimistic.filter(o=>o.channelId===convChannel).map(o=>(<div key={o.key} className={`p-2 rounded text-sm ${o.failed?(o.sent?'bg-amber-50':'bg-red-50'):'bg-gray-50'}`}><div className="flex items-center justify-between mb-0.5"><p className="text-xs text-gray-400">→ 发送 · <span title={`用户：${o.externalUserId}`}>{userLabel(o.externalUserId)}</span> · {formatDbTime(o.at)}{/* zx_20260930 M2: 两种话分开说——"没送达"与"发出了但这屏还没取到"不是一件事，混说就是假话。 */}{o.failed?<span className={o.sent?'text-amber-600':'text-red-600'}> · {o.sent?'已发出，真行未见':'未送达'} · {o.failed}（此条仅存于当前页面）</span>:<span className="text-amber-600"> · 发送中…</span>}</p></div>{o.media?<ImMediaBubble media={o.media} onNotice={(t,ok)=>setSendMsg({ok,text:t})}/>:<ClampText text={o.text} textClassName="text-gray-700" />}</div>))}{/* zx_20260920 M3-c: 打开会话的在途态——此前那段空档只能说「暂无对话」，一句在没数据时也为真的话，被读成"这渠道没消息"。 */}{convLoading&&convs.length===0?<p className="text-sm text-gray-400 text-center py-4">加载中…</p>:convs.length===0&&optimistic.filter(o=>o.channelId===convChannel).length===0?<p className="text-sm text-gray-400 text-center py-4">{convQ||convDirection?'没有符合条件的对话':'暂无对话'}</p>:(()=>{/* M1-5: 按自然日分组——分组不改条目总数, 只加小标题。 */const groups:Array<[string,Conversation[]]>=[];for(const c of convs){const l=dayLabel(c.created_at);const last=groups[groups.length-1];if(last&&last[0]===l)last[1].push(c);else groups.push([l,[c]]);}return groups.map(([label,items])=>(<div key={label}><p className="text-xs font-semibold text-gray-400 mb-1 mt-2 first:mt-0">{label}（{items.length}）</p>{items.map(c=>{/* zx_20260920 M3-d(海德格尔·上手状态): 在途态与送达态**一处判**（`convDeliveryOf`）——
+      {convChannel && <Section padded={false} className="mt-6 p-4"><div className="flex items-center justify-between mb-3"><h3 className="font-semibold text-sm">最近对话{/* zx_20261002 M4: 会话流恒为**倒序**（`rowid DESC` ⇒ 最新在上）——用户从「新消息提示条」的箭头方向看不出这条约定，故**显式标注**，不再让方向靠猜。 */}
+<span className="ml-2 font-normal text-ink-mute text-xs" title="会话按时间倒序：最新一条在最上，往下是更早的">最新在上 · 往下更早</span></h3><button aria-label="关闭" onClick={()=>{setConvChannel(null);setConvs([]);setReplyPeer(null);setResendMsg(null);setConvQ('');setConvDirection('');}} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4"/></button></div>{/* zx_20260913 M1-5(上手状态): 搜索 + 方向筛选——服务端过滤(与游标同 WHERE), 7004 条里找一条。 */}<div className="flex items-center gap-2 mb-3"><input value={convQ} onChange={e=>setConvQ(e.target.value)} placeholder="搜索消息内容…" className="flex-1 px-3 py-1.5 border rounded-control text-xs focus:outline-none focus:ring-2 focus:ring-accent"/><select value={convDirection} onChange={e=>setConvDirection(e.target.value as ''|'inbound'|'outbound')} className="px-2 py-1.5 border rounded-control text-xs focus:outline-none focus:ring-2 focus:ring-accent"><option value="">全部方向</option><option value="inbound">仅收到</option><option value="outbound">仅发送</option></select></div>{resendMsg&&<p className={`text-xs mb-2 ${resendMsg.ok?'text-ok':'text-bad'}`}>{resendMsg.ok?'✅':'❌'} {resendMsg.text}</p>}{copyTip&&<p className="text-xs mb-2 text-ink-mute">{copyTip}</p>}{/* zx_20260914 M1-3(海德格尔·在场·不打断): 新消息提示条——只提示、不抢位置，点击才回到最新。 */}{newOnTop>0&&<button onClick={backToTop} className="w-full mb-2 py-1 rounded-control bg-accent-soft text-accent text-xs hover:bg-accent-soft">↑ {newOnTop} 条新消息 · 点击回到最新</button>}{/* M1-3: 固定高度（加入输入框后不再随消息数伸缩）；滚动位置由上方 effect 统一决定 */}<div ref={convScrollRef} onScroll={e=>{atTopRef.current = e.currentTarget.scrollTop<=24;}} className="space-y-2 h-[55vh] min-h-[20rem] overflow-y-auto">{/* zx_20260920 M3-b: 已按下发送、真行未回的那几条——**不属于任何一天**，故排在按日分组之外（也不进 seq 账）。 */}{optimistic.filter(o=>o.channelId===convChannel).map(o=>(<div key={o.key} className={`p-2 rounded text-sm ${o.failed?(o.sent?'bg-warn-soft':'bg-bad-soft'):'bg-paper'}`}><div className="flex items-center justify-between mb-0.5"><p className="text-xs text-ink-mute">→ 发送 · <span title={`用户：${o.externalUserId}`}>{userLabel(o.externalUserId)}</span> · {formatDbTime(o.at)}{/* zx_20260930 M2: 两种话分开说——"没送达"与"发出了但这屏还没取到"不是一件事，混说就是假话。 */}{o.failed?<span className={o.sent?'text-warn':'text-bad'}> · {o.sent?'已发出，真行未见':'未送达'} · {o.failed}（此条仅存于当前页面）</span>:<span className="text-warn"> · 发送中…</span>}</p></div>{o.media?<ImMediaBubble media={o.media} onNotice={(t,ok)=>setSendMsg({ok,text:t})}/>:<ClampText text={o.text} textClassName="text-ink-soft" />}</div>))}{/* zx_20260920 M3-c: 打开会话的在途态——此前那段空档只能说「暂无对话」，一句在没数据时也为真的话，被读成"这渠道没消息"。 */}{convLoading&&convs.length===0?<p className="text-sm text-ink-mute text-center py-4">加载中…</p>:convs.length===0&&optimistic.filter(o=>o.channelId===convChannel).length===0?<p className="text-sm text-ink-mute text-center py-4">{convQ||convDirection?'没有符合条件的对话':'暂无对话'}</p>:(()=>{/* M1-5: 按自然日分组——分组不改条目总数, 只加小标题。 */const groups:Array<[string,Conversation[]]>=[];for(const c of convs){const l=dayLabel(c.created_at);const last=groups[groups.length-1];if(last&&last[0]===l)last[1].push(c);else groups.push([l,[c]]);}return groups.map(([label,items])=>(<div key={label}><p className="text-xs font-semibold text-ink-mute mb-1 mt-2 first:mt-0">{label}（{items.length}）</p>{items.map(c=>{/* zx_20260920 M3-d(海德格尔·上手状态): 在途态与送达态**一处判**（`convDeliveryOf`）——
    此前"正在补发"与"没人补发"长得一模一样，用户点完补发只能等；现在它有个看得见的形状（琥珀色「补发中…」），
-   上次失败的原因移进 title，屏上不啰嗦。 */const busy=convBusyOf(c,{resending,retryingOutbox:outboxBusy});const dv=convDeliveryOf(c,busy);return (<div key={c.id} className={`p-2 rounded text-sm ${c.direction==='inbound'?'bg-accent-soft':'bg-gray-50'}`}><div className="flex items-center justify-between mb-0.5"><p className="text-xs text-gray-400">{c.direction==='inbound'?'← 收到':'→ 发送'} · <span title={c.external_user_id?`用户：${c.external_user_id}`:''}>{userLabel(c.external_user_id)}</span> · {formatDbTime(c.created_at)}{/* zx_20261108_1 B3(维特根斯坦·意义即使用): 入站「理解结果」徽标 + 一句路由理由——
+   上次失败的原因移进 title，屏上不啰嗦。 */const busy=convBusyOf(c,{resending,retryingOutbox:outboxBusy});const dv=convDeliveryOf(c,busy);return (<div key={c.id} className={`p-2 rounded text-sm ${c.direction==='inbound'?'bg-accent-soft':'bg-paper'}`}><div className="flex items-center justify-between mb-0.5"><p className="text-xs text-ink-mute">{c.direction==='inbound'?'← 收到':'→ 发送'} · <span title={c.external_user_id?`用户：${c.external_user_id}`:''}>{userLabel(c.external_user_id)}</span> · {formatDbTime(c.created_at)}{/* zx_20261108_1 B3(维特根斯坦·意义即使用): 入站「理解结果」徽标 + 一句路由理由——
    用户能看到这条被当成什么、为什么；理由取库内 `route_reason`（main 一处判定），界面不重算规则。 */}
-{c.direction==='inbound'&&c.intent&&<span className={`ml-1 px-1 rounded ${INTENT_TONE[c.intent]||'bg-gray-200 text-gray-600'}`} title={c.route_reason||`路由：${ROUTE_LABEL[c.route||'']||c.route||'未记录'}`}>{INTENT_LABEL[c.intent]||c.intent}</span>}
-{c.direction==='inbound'&&c.intent_confidence&&c.intent_confidence!=='high'&&<span className={`ml-1 px-1 rounded ${c.intent_confidence==='medium'?'bg-amber-100 text-amber-700':'bg-red-100 text-red-700'}`} title="这是按规则/模型判出的置信度；中/低置信时工蚁会先追问确认再执行">{CONFIDENCE_LABEL[c.intent_confidence]||c.intent_confidence}</span>}
-{c.direction==='inbound'&&c.route_reason&&<span className="ml-1 text-gray-400" title={`路由：${ROUTE_LABEL[c.route||'']||c.route||'未记录'}`}>{c.route_reason}</span>}{dv&&<span className={DELIVERY_TONE_CLS[dv.tone]} title={dv.reason?`上次失败：${dv.reason}`:undefined}> · {dv.label}</span>}{/* zx_20260930 M2-c(维特根斯坦·意义即使用 / 一实一名): 「这句属于哪个任务」的小标牌。
+{c.direction==='inbound'&&c.intent&&<span className={`ml-1 px-1 rounded ${INTENT_TONE[c.intent]||'bg-line text-ink-soft'}`} title={c.route_reason||`路由：${ROUTE_LABEL[c.route||'']||c.route||'未记录'}`}>{INTENT_LABEL[c.intent]||c.intent}</span>}
+{c.direction==='inbound'&&c.intent_confidence&&c.intent_confidence!=='high'&&<span className={`ml-1 px-1 rounded ${c.intent_confidence==='medium'?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`} title="这是按规则/模型判出的置信度；中/低置信时工蚁会先追问确认再执行">{CONFIDENCE_LABEL[c.intent_confidence]||c.intent_confidence}</span>}
+{c.direction==='inbound'&&c.route_reason&&<span className="ml-1 text-ink-mute" title={`路由：${ROUTE_LABEL[c.route||'']||c.route||'未记录'}`}>{c.route_reason}</span>}{dv&&<span className={DELIVERY_TONE_CLS[dv.tone]} title={dv.reason?`上次失败：${dv.reason}`:undefined}> · {dv.label}</span>}{/* zx_20260930 M2-c(维特根斯坦·意义即使用 / 一实一名): 「这句属于哪个任务」的小标牌。
    只在 main **真标了** `task_id` 的行上出现——空串=无归属，界面上就什么都不说（**不替它编一个**）；
    任务名取不到（已删/查无）时正文只说"属于任务"，完整 id 退进 title，不拿 id 冒充标题。
-   zx_20261108_1 B3: 改为可点击——看得见归属就要跳得到任务。 */}{c.task_id&&<button type="button" onClick={()=>navigate(`/tasks/${c.task_id}`)} className="ml-1 px-1 rounded bg-gray-200 text-gray-600 hover:bg-accent-soft hover:text-accent" title={`查看任务：${c.task_title||c.task_id}`}>属于任务{c.task_title?`「${c.task_title}」`:''}</button>}</p><div className="flex items-center gap-1 shrink-0">{/* zx_20261002 M3: 每条会话都能**指定回话对象**——此前整页只有一个"发给最新一条"的口，想回某个稍旧对象无从下手。 */}
-    {!!c.external_user_id&&<button onClick={()=>setReplyPeer(c.external_user_id)} disabled={(replyPeer||'')===c.external_user_id} className="text-gray-400 hover:text-accent disabled:opacity-40 disabled:cursor-default" title={(replyPeer||'')===c.external_user_id?'当前回话对象就是此人':`回话给 ${userLabel(c.external_user_id)}`}><CornerUpLeft className="w-3 h-3"/></button>}
-    {c.direction==='outbound'&&<button onClick={()=>{ if(c.status==='failed'&&c.outbox_id) void handleOutboxRetry(c.outbox_id); else void handleResend(c.id); }} disabled={busy!=='idle'} className="text-gray-400 hover:text-accent disabled:opacity-50" title={busy!=='idle'?'正在处理这条消息…':c.status==='failed'?'补发这条未送达的消息（走补发账同一套语义）':c.status==='blocked_quota'?'重发（此前发送条件缺失未送达；条件恢复前仍会失败）':'重发'}>{busy!=='idle'?<Loader2 className="w-3 h-3 animate-spin"/>:<Send className="w-3 h-3"/>}</button>}</div></div>{(()=>{/* zx_20260914 M1-4(维特根斯坦·意义即使用): 渲染判定收进 `messageViewOf`（纯函数，rr 可跑真实现）——
+   zx_20261108_1 B3: 改为可点击——看得见归属就要跳得到任务。 */}{c.task_id&&<button type="button" onClick={()=>navigate(`/tasks/${c.task_id}`)} className="ml-1 px-1 rounded bg-line text-ink-soft hover:bg-accent-soft hover:text-accent" title={`查看任务：${c.task_title||c.task_id}`}>属于任务{c.task_title?`「${c.task_title}」`:''}</button>}</p><div className="flex items-center gap-1 shrink-0">{/* zx_20261002 M3: 每条会话都能**指定回话对象**——此前整页只有一个"发给最新一条"的口，想回某个稍旧对象无从下手。 */}
+    {!!c.external_user_id&&<button aria-label="回复" onClick={()=>setReplyPeer(c.external_user_id)} disabled={(replyPeer||'')===c.external_user_id} className="text-ink-mute hover:text-accent disabled:opacity-40 disabled:cursor-default" title={(replyPeer||'')===c.external_user_id?'当前回话对象就是此人':`回话给 ${userLabel(c.external_user_id)}`}><CornerUpLeft className="w-3 h-3"/></button>}
+    {c.direction==='outbound'&&<button onClick={()=>{ if(c.status==='failed'&&c.outbox_id) void handleOutboxRetry(c.outbox_id); else void handleResend(c.id); }} disabled={busy!=='idle'} className="text-ink-mute hover:text-accent disabled:opacity-50" title={busy!=='idle'?'正在处理这条消息…':c.status==='failed'?'补发这条未送达的消息（走补发账同一套语义）':c.status==='blocked_quota'?'重发（此前发送条件缺失未送达；条件恢复前仍会失败）':'重发'}>{busy!=='idle'?<Loader2 className="w-3 h-3 animate-spin"/>:<Send className="w-3 h-3"/>}</button>}</div></div>{(()=>{/* zx_20260914 M1-4(维特根斯坦·意义即使用): 渲染判定收进 `messageViewOf`（纯函数，rr 可跑真实现）——
    非文本挂类型图标 + label 作 title（正文仍是 main 一处产出的占位符，屏上不重复显示标签）；文本保留纯文本 + 复制。 */
 /* zx_20260930 M1(维特根斯坦·意义即使用): 先问「这是不是一件」——是件就出**件该有的控件**
    （缩略图 / 播放条 / 件名+大小+打开），不是件才落到旧的占位符渲染。
@@ -952,21 +956,21 @@ export default function IMPage() {
 const md = imMediaOf(c.message_json);if (md)return (<ImMediaBubble key={c.id} media={md} onNotice={(t,ok)=>setSendMsg({ok,text:t})}/>);
 const mv = messageViewOf(c.message_json);
 /* M11: 非文本是简短占位符（[图片] 等），无需折叠，原样渲染以保住类型图标与斜体样式。 */
-if (mv.kind !== 'text') return (<div className="flex items-start gap-1"><p className="flex-1 whitespace-pre-wrap break-words text-gray-500 italic" title={mv.label?`类型：${mv.label}`:undefined}><Paperclip className="inline w-3 h-3 mr-1 -mt-0.5 text-gray-400"/>{mv.text}</p></div>);
+if (mv.kind !== 'text') return (<div className="flex items-start gap-1"><p className="flex-1 whitespace-pre-wrap break-words text-ink-mute italic" title={mv.label?`类型：${mv.label}`:undefined}><Paperclip className="inline w-3 h-3 mr-1 -mt-0.5 text-ink-mute"/>{mv.text}</p></div>);
 /* M11: 文本正文走可收可展（长播报折叠限高 + 展开全文）；复制钮仍在（复制的始终是**全文**，非折叠后的可见部分）。 */
-return (<div className="flex items-start gap-1"><ClampText text={mv.text} className="flex-1" textClassName="text-gray-700"/>{mv.text&&<button onClick={()=>void handleCopy(mv.text)} className="shrink-0 text-gray-300 hover:text-accent" title="复制这条消息"><Copy className="w-3 h-3"/></button>}</div>);})()}</div>);})}</div>));})()}</div>{/* zx_20260911_5 M2-3: 更早记录可达——追加加载(不整体替换) */}{convHasMore&&<div className="mt-2 text-center"><button onClick={()=>void loadMoreConvs()} disabled={convLoadingMore} className="px-3 py-1.5 border rounded-lg text-xs hover:bg-gray-50 disabled:opacity-50">{convLoadingMore?'加载中…':'加载更多'}</button></div>}{/* zx_20260914 M1-4(庄子·得鱼忘筌): 手工回话——收件人**明写**（不猜、不给裸 id 输入口），发送只清输入框。 */}<div className="mt-3 pt-3 border-t border-gray-100">{sendMsg&&<p className={`text-xs mb-2 ${sendMsg.ok?'text-green-700':'text-red-600'}`}>{sendMsg.ok?'✅':'❌'} {sendMsg.text}</p>}<div className="flex items-center justify-between mb-1"><p className="text-xs text-gray-400">发送给 <span title={convPeer?`用户：${convPeer}`:''}>{convPeer?userLabel(convPeer):'（暂无可回话的对象）'}</span>{peerView.selected&&<span className="ml-1 px-1 rounded bg-accent-soft text-accent" title="已选定的回话对象——筛选或新入站都不会改它">已选定</span>}{peerNotice&&<span className="ml-1 text-amber-600">（{peerNotice}）</span>}</p><p className="text-[10px] text-gray-300">Enter 发送 · Shift+Enter 换行</p></div><div className="flex items-end gap-2"><textarea value={sendText} onChange={e=>setSendText(e.target.value)} onKeyDown={handleSendKey} disabled={!convPeer||uiBusy.has('im-send')} rows={2} placeholder={convPeer?'输入要回复的内容…':'本页还没有任何会话记录，收到消息后才能回话'} className="flex-1 px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent disabled:bg-gray-50 resize-none"/><button onClick={()=>void handleSend()} disabled={!convPeer||uiBusy.has('im-send')||!sendText.trim()} className="flex items-center gap-1.5 px-3 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{uiBusy.has('im-send')?<Loader2 className="w-4 h-4 animate-spin"/>:<Send className="w-4 h-4"/>}发送</button>{/* zx_20260930 M1(维特根斯坦·意义即使用): 发件钮——**置灰但仍在**（藏起来就成了"这页什么也没说"）；
+return (<div className="flex items-start gap-1"><ClampText text={mv.text} className="flex-1" textClassName="text-ink-soft"/>{mv.text&&<button aria-label="复制这条消息" onClick={()=>void handleCopy(mv.text)} className="shrink-0 text-ink-mute hover:text-accent" title="复制这条消息"><Copy className="w-3 h-3"/></button>}</div>);})()}</div>);})}</div>));})()}</div>{/* zx_20260911_5 M2-3: 更早记录可达——追加加载(不整体替换) */}{convHasMore&&<div className="mt-2 text-center"><button onClick={()=>void loadMoreConvs()} disabled={convLoadingMore} className="px-3 py-1.5 border rounded-control text-xs hover:bg-paper disabled:opacity-50">{convLoadingMore?'加载中…':'加载更多'}</button></div>}{/* zx_20260914 M1-4(庄子·得鱼忘筌): 手工回话——收件人**明写**（不猜、不给裸 id 输入口），发送只清输入框。 */}<div className="mt-3 pt-3 border-t border-line">{sendMsg&&<p className={`text-xs mb-2 ${sendMsg.ok?'text-ok':'text-bad'}`}>{sendMsg.ok?'✅':'❌'} {sendMsg.text}</p>}<div className="flex items-center justify-between mb-1"><p className="text-xs text-ink-mute">发送给 <span title={convPeer?`用户：${convPeer}`:''}>{convPeer?userLabel(convPeer):'（暂无可回话的对象）'}</span>{peerView.selected&&<span className="ml-1 px-1 rounded bg-accent-soft text-accent" title="已选定的回话对象——筛选或新入站都不会改它">已选定</span>}{peerNotice&&<span className="ml-1 text-warn">（{peerNotice}）</span>}</p><p className="text-micro text-ink-mute">Enter 发送 · Shift+Enter 换行</p></div><div className="flex items-end gap-2"><textarea value={sendText} onChange={e=>setSendText(e.target.value)} onKeyDown={handleSendKey} disabled={!convPeer||uiBusy.has('im-send')} rows={2} placeholder={convPeer?'输入要回复的内容…':'本页还没有任何会话记录，收到消息后才能回话'} className="flex-1 px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent disabled:bg-paper resize-none"/><button onClick={()=>void handleSend()} disabled={!convPeer||uiBusy.has('im-send')||!sendText.trim()} className="flex items-center gap-1.5 px-3 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{uiBusy.has('im-send')?<Loader2 className="w-4 h-4 animate-spin"/>:<Send className="w-4 h-4"/>}发送</button>{/* zx_20260930 M1(维特根斯坦·意义即使用): 发件钮——**置灰但仍在**（藏起来就成了"这页什么也没说"）；
    为什么点不动由能力表的 `note` 作 title 说，源码里不出现第二份同义文案。 */}
-<button onClick={()=>void handlePickMedia()} disabled={!convPeer||uiBusy.has('im-media')||!convCap.media} title={convCap.note} className="flex items-center gap-1.5 px-3 py-2 border rounded-lg text-sm hover:bg-gray-50 disabled:opacity-50">{uiBusy.has('im-media')?<Loader2 className="w-4 h-4 animate-spin"/>:<Paperclip className="w-4 h-4"/>}</button></div>{!convCap.media&&<p className="mt-1 text-[10px] text-amber-600">{convCap.note}</p>}</div></div>}
+<button onClick={()=>void handlePickMedia()} disabled={!convPeer||uiBusy.has('im-media')||!convCap.media} title={convCap.note} className="flex items-center gap-1.5 px-3 py-2 border rounded-control text-sm hover:bg-paper disabled:opacity-50">{uiBusy.has('im-media')?<Loader2 className="w-4 h-4 animate-spin"/>:<Paperclip className="w-4 h-4"/>}</button></div>{!convCap.media&&<p className="mt-1 text-micro text-warn">{convCap.note}</p>}</div></Section>}
 
-      {qrChannel && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={closeQr}><div className="bg-white rounded-xl shadow-lg p-6 text-center" onClick={e=>e.stopPropagation()}><h3 className="font-bold mb-2">{qrChannel.name} — 扫码登录</h3>{qrChannel.img?<img src={qrChannel.img} alt="QR" className="w-64 h-64 mx-auto"/>:qrMsg?<p className={`py-8 px-4 text-sm ${qrMsg.ok?'text-gray-500':'text-red-600'}`}>{qrMsg.text}</p>:<p className="text-gray-400 py-8">加载中...</p>}<button onClick={closeQr} className="mt-4 px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">关闭</button></div></div>}
-      {showCreate && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>{setShowCreate(false);setEditing(null);}}><div className="bg-white rounded-xl shadow-lg p-6 w-full max-w-md max-h-[80vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">{editing?'编辑渠道':'添加 IM 渠道'}</h3><div className="space-y-3"><div><label className="block text-sm font-medium mb-1">渠道类型</label><select value={form.channel_type} disabled={!!editing} onChange={e=>setForm({channel_type:e.target.value,name:form.name})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent disabled:bg-gray-50">{CHANNEL_TYPES.map(t=><option key={t} value={t}>{typeLabel(t)}</option>)}</select></div><div><label className="block text-sm font-medium mb-1">名称</label><input value={form.name} onChange={e=>setForm({...form,name:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder={typeLabel(form.channel_type)}/></div>
+      {qrChannel && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={closeQr}><div className="bg-surface rounded-card shadow-lg p-6 text-center" onClick={e=>e.stopPropagation()}><h3 className="font-bold mb-2">{qrChannel.name} — 扫码登录</h3>{qrChannel.img?<img src={qrChannel.img} alt="QR" className="w-[16rem] h-[16rem] mx-auto"/>:qrMsg?<p className={`py-8 px-4 text-sm ${qrMsg.ok?'text-ink-mute':'text-bad'}`}>{qrMsg.text}</p>:<p className="text-ink-mute py-8">加载中...</p>}<button onClick={closeQr} className="mt-4 px-4 py-2 border rounded-control text-sm hover:bg-paper">关闭</button></div></div>}
+      {showCreate && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>{setShowCreate(false);setEditing(null);}}><div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-md max-h-[80vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">{editing?'编辑渠道':'添加 IM 渠道'}</h3><div className="space-y-3"><div><label className="block text-sm font-medium mb-1">渠道类型</label><select value={form.channel_type} disabled={!!editing} onChange={e=>setForm({channel_type:e.target.value,name:form.name})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent disabled:bg-paper">{CHANNEL_TYPES.map(t=><option key={t} value={t}>{typeLabel(t)}</option>)}</select></div><div><label className="block text-sm font-medium mb-1">名称</label><input value={form.name} onChange={e=>setForm({...form,name:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder={typeLabel(form.channel_type)}/></div>
 {/* 渠道类型特定配置 */}
-	    {form.channel_type==='wechat-personal' && <p className="text-xs text-gray-400 bg-gray-50 p-2 rounded">微信个人号：通过扫码登录，无需额外配置参数</p>}
-{form.channel_type==='qqbot' && <><p className="text-xs text-gray-400 bg-gray-50 p-2 rounded">QQ 开放平台 Bot，通过 Gateway WebSocket 长连接接收消息（免公网 IP）</p><div><label className="block text-sm font-medium mb-1">App ID</label><input value={form.app_id||''} onChange={e=>setForm({...form,app_id:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Client Secret</label><input type="password" value={form.client_secret||''} onChange={e=>setForm({...form,client_secret:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
-{form.channel_type==='dingtalk' && <><p className="text-xs text-gray-400 bg-gray-50 p-2 rounded">钉钉 Stream 长连接模式（免公网 IP）</p><div><label className="block text-sm font-medium mb-1">AppKey（Client ID）</label><input value={form.clientId||''} onChange={e=>setForm({...form,clientId:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">AppSecret（Client Secret）</label><input type="password" value={form.clientSecret||''} onChange={e=>setForm({...form,clientSecret:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Robot Code（可选）</label><input value={form.robotCode||''} onChange={e=>setForm({...form,robotCode:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
-{form.channel_type==='feishu' && <><p className="text-xs text-gray-400 bg-gray-50 p-2 rounded">飞书 WebSocket 长连接模式（免公网 IP，需在开放平台开启长连接）</p><div><label className="block text-sm font-medium mb-1">App ID</label><input value={form.appId||''} onChange={e=>setForm({...form,appId:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">App Secret</label><input type="password" value={form.appSecret||''} onChange={e=>setForm({...form,appSecret:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
-{form.channel_type==='wecom' && <><p className="text-xs text-amber-600 bg-amber-50 p-2 rounded">企业微信：<b>仅可发送</b>；接收用户消息未实现（企业微信无原生 WebSocket/长轮询，桌面端无公网回调服务）。此渠道的对话为单向——工蚁发出的通知能到达，用户的回复不会进入引擎。</p><div><label className="block text-sm font-medium mb-1">Corp ID</label><input value={form.corpId||''} onChange={e=>setForm({...form,corpId:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Corp Secret</label><input type="password" value={form.corpSecret||''} onChange={e=>setForm({...form,corpSecret:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Agent ID</label><input value={form.agentId||''} onChange={e=>setForm({...form,agentId:e.target.value})} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
-</div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>{setShowCreate(false);setEditing(null);}} disabled={uiBusy.has('save')} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50 disabled:opacity-50">取消</button><button onClick={handleSave} disabled={uiBusy.has('save')} className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{uiBusy.has('save')&&<Loader2 className="w-4 h-4 animate-spin"/>}{editing?'保存':'添加'}</button></div></div></div>}
+	    {form.channel_type==='wechat-personal' && <p className="text-xs text-ink-mute bg-paper p-2 rounded">微信个人号：通过扫码登录，无需额外配置参数</p>}
+{form.channel_type==='qqbot' && <><p className="text-xs text-ink-mute bg-paper p-2 rounded">QQ 开放平台 Bot，通过 Gateway WebSocket 长连接接收消息（免公网 IP）</p><div><label className="block text-sm font-medium mb-1">App ID</label><input value={form.app_id||''} onChange={e=>setForm({...form,app_id:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Client Secret</label><input type="password" value={form.client_secret||''} onChange={e=>setForm({...form,client_secret:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
+{form.channel_type==='dingtalk' && <><p className="text-xs text-ink-mute bg-paper p-2 rounded">钉钉 Stream 长连接模式（免公网 IP）</p><div><label className="block text-sm font-medium mb-1">AppKey（Client ID）</label><input value={form.clientId||''} onChange={e=>setForm({...form,clientId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">AppSecret（Client Secret）</label><input type="password" value={form.clientSecret||''} onChange={e=>setForm({...form,clientSecret:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Robot Code（可选）</label><input value={form.robotCode||''} onChange={e=>setForm({...form,robotCode:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
+{form.channel_type==='feishu' && <><p className="text-xs text-ink-mute bg-paper p-2 rounded">飞书 WebSocket 长连接模式（免公网 IP，需在开放平台开启长连接）</p><div><label className="block text-sm font-medium mb-1">App ID</label><input value={form.appId||''} onChange={e=>setForm({...form,appId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">App Secret</label><input type="password" value={form.appSecret||''} onChange={e=>setForm({...form,appSecret:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
+{form.channel_type==='wecom' && <><p className="text-xs text-warn bg-warn-soft p-2 rounded">企业微信：<b>仅可发送</b>；接收用户消息未实现（企业微信无原生 WebSocket/长轮询，桌面端无公网回调服务）。此渠道的对话为单向——工蚁发出的通知能到达，用户的回复不会进入引擎。</p><div><label className="block text-sm font-medium mb-1">Corp ID</label><input value={form.corpId||''} onChange={e=>setForm({...form,corpId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Corp Secret</label><input type="password" value={form.corpSecret||''} onChange={e=>setForm({...form,corpSecret:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div><div><label className="block text-sm font-medium mb-1">Agent ID</label><input value={form.agentId||''} onChange={e=>setForm({...form,agentId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div></>}
+</div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>{setShowCreate(false);setEditing(null);}} disabled={uiBusy.has('save')} className="px-4 py-2 border rounded-control text-sm hover:bg-paper disabled:opacity-50">取消</button><button onClick={handleSave} disabled={uiBusy.has('save')} className="flex items-center gap-2 px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{uiBusy.has('save')&&<Loader2 className="w-4 h-4 animate-spin"/>}{editing?'保存':'添加'}</button></div></div></div>}
     </div>
   );
 }

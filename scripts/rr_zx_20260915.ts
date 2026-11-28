@@ -1322,15 +1322,25 @@ async function main(): Promise<void> {
     // （首写本测试时按"想当然的支路"下断言，被真实现纠正了两次，两次都不是实现有问题而是**断言想当然**）。
     eq((validateReadonlyBashCommand('ls; rm -rf /').payload as { error?: string }).error, '破坏性命令被拦截',
       '★ 顺序未变：`ls; rm -rf /` 先报**破坏性**（破坏性那支早于字符级那支）');
-    eq((validateReadonlyBashCommand('find . -exec rm {} \\;').payload as { error?: string }).error, '命令包含换行/分隔符/命令替换，禁止执行。',
-      '★ 顺序未变：`find … \\;` 先报**字符级**（`;` 早于段循环里的 find 支）');
+    // zx_20261124_3 批5：字符级文案改为**指名具体类别 + 替代出路**（判据未变，只改说法）。
+    //   顺序不变量仍钉住：`find … \;` 先报字符级的 `;`，不是段循环里的 find 支。
+    {
+      const e = String((validateReadonlyBashCommand('find . -exec rm {} \\;').payload as { error?: string }).error ?? '');
+      ok(e.includes('命令分隔符') && e.includes('execute_command'),
+        '★ 顺序未变：`find … \\;` 先报**字符级**（`;` 早于段循环里的 find 支）', e);
+    }
     // 真正到达各支的命令（无被拒字符）——逐支钉文案"一字未动"
     eq((validateReadonlyBashCommand('sed -i "" s/a/b/ f').payload as { error?: string }).error, 'sed -i 禁止，用 write_file 修改文件',
       '★ `sed -i` 支文案一字未动');
     eq((validateReadonlyBashCommand('find . -name "*.py" -delete').payload as { error?: string }).error, 'find -exec/-delete 禁止',
       '★ `find -exec/-delete` 支文案一字未动');
-    eq((validateReadonlyBashCommand('cat a > b').payload as { error?: string }).error, '重定向被禁止，写文件请用 write_file',
-      '★ 重定向支文案一字未动');
+    {
+      // zx_20261124_3 批5：保留「重定向被禁止，写文件请用 write_file」前缀（账目归类靠它兜底），
+      //   后面补**具体替代出路**（write_file / execute_command / bash 管道）——不是放宽，是把出路说清。
+      const e = String((validateReadonlyBashCommand('cat a > b').payload as { error?: string }).error ?? '');
+      ok(e.startsWith('重定向被禁止，写文件请用 write_file') && e.includes('execute_command') && e.includes('bash 管道'),
+        '★ 重定向支文案保留前缀并给出替代出路', e);
+    }
     eq((validateReadonlyBashCommand('bash -c "ls"').payload as { message?: string }).message, '禁止直接执行shell解释器。请使用 ask_user 请求批准，用户批准后 run_privileged 执行。',
       '★ 解释器支文案一字未动');
     eq((validateReadonlyBashCommand('rm -rf /tmp/x').payload as { error?: string }).error, '破坏性命令被拦截',

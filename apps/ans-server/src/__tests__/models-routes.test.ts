@@ -207,6 +207,32 @@ describe('models routes', () => {
     expect(p1.available).toBe(true);
   });
 
+  it('zx_20261124_1: GET /models/endpoints 返回活跃端点快照，且**不泄漏** api_key_ref', async () => {
+    const r = await app.handle(jsonReq('/api/v1/models/endpoints', 'GET'));
+    expect(r.status).toBe(200);
+    const data = (await r.json()) as { data: Array<Record<string, unknown>> };
+    expect(Array.isArray(data.data)).toBe(true);
+    const row = data.data.find((e) => e.id === 'e1');
+    expect(row).toBeTruthy();
+    expect(row!.model_name).toBe('gpt-4o');
+    // 前序用例可能改过 provider.name（同一内存库）——以库内当前值为准，不写死。
+    const pname = (db.prepare('SELECT name FROM ans_ai_providers WHERE id = ?').get('p1') as { name: string }).name;
+    expect(row!.provider_name).toBe(pname);
+    expect('api_key_ref' in row!).toBe(false);
+    expect(row!.priority).toBe(0);
+    expect(row!.weight).toBe(1);
+  });
+
+  it('zx_20261124_1: GET /models/endpoints 不返回 disabled 端点（不是「全部端点」）', async () => {
+    db.prepare(
+      "INSERT INTO ans_model_endpoints (id, model_id, url, api_key_ref, status) VALUES ('e-off', 'm1', 'https://x', 'x', 'disabled')",
+    ).run();
+    const r = await app.handle(jsonReq('/api/v1/models/endpoints', 'GET'));
+    const data = (await r.json()) as { data: Array<{ id: string }> };
+    expect(data.data.some((e) => e.id === 'e-off')).toBe(false);
+    db.prepare("DELETE FROM ans_model_endpoints WHERE id = 'e-off'").run();
+  });
+
   it('C1/C2: GET /models 返回 stats 使用统计 + quality_score（有数据聚合；无数据为 null）', async () => {
     db.prepare(
       "INSERT INTO ans_model_quality_logs (id, model_id, success, token_efficiency, latency_ms) VALUES ('q1', 'm1', 1, 0.8, 500)",
@@ -380,6 +406,7 @@ describe('B6: 币种单源三出口', () => {
       INSERT INTO ans_ai_providers (id, name, base_url, source) VALUES ('openai', 'OpenAI', 'https://api.openai.com/v1', 'system');
       INSERT INTO ans_ai_providers (id, name, base_url, source) VALUES ('uuid-user', '我的自建', 'http://127.0.0.1:11434', 'user');
       INSERT INTO ans_ai_models (id, provider_id, name, capabilities, source) VALUES ('gpt-6-astra', 'openai', 'gpt-6-astra', '["chat"]', 'system');
+      INSERT INTO ans_ai_models (id, provider_id, name, capabilities, source) VALUES ('gpt-6.2-sol', 'openai', 'gpt-6.2-sol', '["chat"]', 'system');
       INSERT INTO ans_ai_models (id, provider_id, name, capabilities, source) VALUES ('my-local', 'uuid-user', 'my-local', '["chat"]', 'user');
     `);
     const enc = encryptApiKey('sk-test');
@@ -401,9 +428,10 @@ describe('B6: 币种单源三出口', () => {
   it('/recommended 的 provider_currency 与逐行 currency 同源于目录 JSON', async () => {
     const r = await b6app.handle(jsonReq('/api/v1/models/recommended', 'GET'));
     const data = (await r.json()) as {
-      data: Array<{ id: string; currency: string | null }>;
+      data: Array<{ id: string; currency: string | null; released_at?: string | null; highlight?: boolean }>;
       provider_currency: Record<string, string>;
       use_cases: unknown[];
+      catalog?: { version?: string | null; updated_at?: string | null; pricing_note?: string | null };
     };
     expect(data.provider_currency.openai).toBe('USD');
     expect(data.provider_currency.deepseek).toBe('CNY');
@@ -411,6 +439,16 @@ describe('B6: 币种单源三出口', () => {
     // use_cases 仍原样回传（场景 bug 修复依赖这个键名）
     expect(Array.isArray(data.use_cases)).toBe(true);
     expect(data.use_cases.length).toBeGreaterThan(0);
+    // zx_20261124_1：目录元数据与逐模型 released_at/highlight 同源于目录 JSON。
+    expect(data.catalog?.version).toBeTruthy();
+    expect(data.catalog?.updated_at).toBe('2026-11-24');
+    const sol = data.data.find((m) => m.id === 'gpt-6.2-sol')!;
+    expect(sol.released_at).toBe('2026-11-17');
+    expect(sol.highlight).toBe(true);
+    // 老模型没有这两项 ⇒ null/false（不猜）。
+    const astra = data.data.find((m) => m.id === 'gpt-6-astra')!;
+    expect(astra.released_at ?? null).toBeNull();
+    expect(astra.highlight ?? false).toBe(false);
   });
 
   it('/optimal 主模型带 provider_id + provider_currency', () => {

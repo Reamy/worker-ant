@@ -23,6 +23,8 @@ import { recordAudit, type AuditDb } from './audit-log.js';
 // zx_20261030_1 M2：读回顺手抄一份进度（内存投影；真源在 ANS）。
 import { recordDispatchProgress } from './node-progress-cache.js';
 import { DEFAULT_NODE_ROLE, canDispatch, isNodeRole, type AnsNodeRequest, type NodeDispatchPolicy, type NodeRequestSubmit, type NodeRequestStatus } from '@worker-ant/shared-types';
+// zx_20261122_3 M2「随」: 本机项目知识随单跨机（唯一挂载点；无卡/未开/档位锁 ⇒ 原载荷不变）。
+import { withDispatchKnowledge, recordDispatchKnowledgeInjections, type DispatchKnowledgeRef } from './cross-node-knowledge.js';
 
 /**
  * 提交 / 读回接口（**消费者处定义**，同 `RequestIo` 于 `node-request-worker.ts` 的范式）。
@@ -56,6 +58,11 @@ export interface DispatchOpts {
   io?: DispatchIo;
   /** 注入事件出口（缺省懒取 `eventBus.emit`）。 */
   emit?: DispatchEventSink;
+  /**
+   * zx_20261122_3 M2：许可判定的注入点（受控回归用；缺省真实时钟/指纹）。
+   * 只为让“随单知识”门闸的回归**不依赖墙钟**（试用期判定）；生产调用点不传。
+   */
+  licenseOpts?: import('./license.js').ResolveLicenseOpts;
 }
 
 /** 派发入参（IPC / rr 共用；**类目级**，承 K-10）。 */
@@ -149,11 +156,23 @@ export async function dispatchNodeRequest(
   const io = await resolveIo(db, opts.io);
   const emit = await resolveEmit(opts.emit);
 
+  // zx_20261122_3 M2「随」：派单前统一挂载“随单知识”——唯一一跳，5 个调用点自动覆盖。
+  //   门闸不过是常态（缺省关）：此时载荷逐字节不变；挂载失败也不拦派单。
+  let preparedPayload = input.payload;
+  let originTaskId = '';
+  let knowledgeRefs: DispatchKnowledgeRef[] = [];
+  try {
+    const prepared = withDispatchKnowledge(db, input.payload, opts.licenseOpts ? { licenseOpts: opts.licenseOpts } : {});
+    preparedPayload = prepared.payload;
+    originTaskId = prepared.originTaskId;
+    knowledgeRefs = prepared.refs;
+  } catch { /* 知识构造失败 ⇒ 这次不带，照常派 */ }
+
   let created: AnsNodeRequest;
   try {
     created = await io.submit({
       category: input.category,
-      ...(input.payload !== undefined ? { payload: input.payload } : {}),
+      ...(preparedPayload !== undefined ? { payload: preparedPayload } : {}),
       ...(input.targetNodeId !== undefined ? { target_node_id: input.targetNodeId } : {}),
       ...(input.requireTarget !== undefined ? { require_target: input.requireTarget } : {}),
       ...(input.policy !== undefined ? { dispatch_policy: input.policy } : {}),
@@ -162,16 +181,19 @@ export async function dispatchNodeRequest(
     return { ok: false, requestId: '', targetNodeId: input.targetNodeId ?? null, status: '', selection: null, note: (e as Error)?.message || String(e) };
   }
 
+  // 真派出去了才记“带出哪几张卡”（唯一键 + INSERT OR IGNORE；重复派单不重复计）。
+  if (knowledgeRefs.length > 0) recordDispatchKnowledgeInjections(db, originTaskId, knowledgeRefs);
+
   // 到场事件——出站台账的左半（`node_dispatch` 聚合）。
   //   ⚠ **带上 `requestPayload`**（真机上＝用户在「派活」卡里填的那份）：台账行若只有 requestId/类目/目标，
   //   用户事后翻账看见的是"派过一单 project_task"却**不知派的是什么**（E2E 实测：摘要读得懂、任务认不出）。
-  //   记的就是**发出去的那份**（`input.payload`），不在台账里另算一个摘要（承"一个值一处"）。
+  //   记的就是**发出去的那份**（`preparedPayload`，含随单知识），不在台账里另算一个摘要（承"一个值一处"）。
   try {
     await emit('node.request_dispatched', {
       requestId: created.id,
       category: created.category,
       targetNodeId: created.target_node_id,
-      requestPayload: input.payload ?? {},
+      requestPayload: preparedPayload ?? {},
       // zx_20261104_3 M2：台账也要答得出"为什么派给它"——原样带 ANS 的择机快照（没有即 `null`）。
       selection: created.selection ?? null,
     });

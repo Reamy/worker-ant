@@ -41,9 +41,9 @@ export default function DeleteProjectDialog({ projectId, projectName, onCancel, 
 
   return (
     <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={onCancel}>
-      <div className="bg-white rounded-xl shadow-lg p-6 w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+      <div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-md" onClick={(e) => e.stopPropagation()}>
         <h3 className="text-lg font-bold mb-3">删除项目</h3>
-        <p className="text-sm text-gray-700">
+        <p className="text-sm text-ink-soft">
           确定删除「<span className="font-medium">{projectName}</span>」？所有任务、对话与记忆将被永久删除。
         </p>
 
@@ -56,18 +56,18 @@ export default function DeleteProjectDialog({ projectId, projectName, onCancel, 
           />
           <span className="text-sm">
             同时删除项目数据目录
-            <span className="block text-xs text-gray-500 mt-0.5 font-mono break-all">
+            <span className="block text-xs text-ink-mute mt-0.5 font-mono break-all">
               {projectsDir ? `${projectsDir}/${projectId}/` : `…/projects/${projectId}/`}
             </span>
-            <span className="block text-xs text-gray-400 mt-0.5">（任务产出物、会话数据；不勾选则只删库、盘上保留）</span>
+            <span className="block text-xs text-ink-mute mt-0.5">（任务产出物、会话数据；不勾选则只删库、盘上保留）</span>
           </span>
         </label>
 
-        <p className="text-xs text-amber-600 mt-3">⚠ 项目工作目录（你的代码仓）不受影响——工蚁只清自有数据目录。</p>
+        <p className="text-xs text-warn mt-3">⚠ 项目工作目录（你的代码仓）不受影响——工蚁只清自有数据目录。</p>
 
         <div className="flex justify-end gap-2 mt-6">
-          <button onClick={onCancel} disabled={busy} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50 disabled:opacity-50">取消</button>
-          <button onClick={confirm} disabled={busy} className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm hover:bg-red-700 disabled:opacity-50">
+          <button onClick={onCancel} disabled={busy} className="px-4 py-2 border rounded-control text-sm hover:bg-paper disabled:opacity-50">取消</button>
+          <button onClick={confirm} disabled={busy} className="px-4 py-2 bg-bad text-paper rounded-control text-sm hover:bg-bad disabled:opacity-50">
             {busy ? '删除中…' : '删除'}
           </button>
         </div>

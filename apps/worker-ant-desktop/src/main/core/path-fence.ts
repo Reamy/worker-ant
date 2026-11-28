@@ -144,3 +144,4 @@ export function readPathGuard(filePath: string, workingDir: string): ReadPathRes
   if (hit) return { ok: false, resolved, error: `沙箱拦截: 禁止访问系统敏感路径 "${hit}"。` };
   return { ok: true, resolved };
 }
+

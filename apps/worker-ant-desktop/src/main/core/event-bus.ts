@@ -26,7 +26,9 @@ export type EventType = 'task.completed' | 'task.failed' | 'task.remote_redispat
   // zx_20261023_5 批四：局域网里**看见**一台 AI 终端（内存待接入列表变了）——同样是瞬态投影，不进事件日志。
   | 'external.lan_changed'
   // zx_20261121_3 M4「见·首」：知识待办的决定（经验/技能/领域包/提案）——瞬态，真相在四张真源表。
-  | 'knowledge.changed';
+  | 'knowledge.changed'
+  // zx_20261124_1「准·常」：模型配置建议变了（扫码/接受/忽略）——瞬态，真相在 `wa_model_advisories`。
+  | 'model.advisor.changed';
 
 export interface AppEvent {
   type: EventType;

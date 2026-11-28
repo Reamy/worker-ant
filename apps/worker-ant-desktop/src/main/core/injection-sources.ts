@@ -19,6 +19,10 @@ export const INJECTION_SOURCES = [
   'position',
   // zx_20261121_1 M6「用·注」：项目经验段（规模/浪费坑/真命令失败），≤120 token。
   'project_experience',
+  // zx_20261122_3 M2「随」：项目知识卡随单跨机（出站一侧逐卡一行；远端注入不记本机账）。
+  'dispatch_knowledge',
+  // zx_20261126_2 B2「账」：用户偏好区——此前直读拼进系统提示却不记账，用户账本的注入数恒 0。
+  'user_preference',
 ] as const;
 
 export type InjectionSource = (typeof INJECTION_SOURCES)[number];
@@ -32,6 +36,8 @@ export const INJECTION_SOURCE = {
   projectProfile: 'project_profile',
   position: 'position',
   projectExperience: 'project_experience',
+  dispatchKnowledge: 'dispatch_knowledge',
+  userPreference: 'user_preference',
 } as const satisfies Record<string, InjectionSource>;
 
 export const INJECTION_SOURCE_LABEL: Record<InjectionSource, string> = {
@@ -42,6 +48,8 @@ export const INJECTION_SOURCE_LABEL: Record<InjectionSource, string> = {
   project_profile: '项目画像',
   position: '岗位',
   project_experience: '项目经验',
+  dispatch_knowledge: '随单知识',
+  user_preference: '用户偏好',
 };
 
 /** 词表外的历史值如实显示原键（不猜、不丢）。 */

@@ -60,12 +60,22 @@ export const SAFE_READONLY_COMMANDS = new Set([
  * `jar cf/uf` 会写盘、`unzip` 不给 `-l` 会解压落盘 ⇒ **不得**把 `jar`/`unzip` 加进上面的集合
  * （那会把写能力一并放行）。只按子命令放行：`jar tf|t|--list`（仅列内容）、
  * `unzip -l…`（仅列出；unzip 语义里带 `-l` 即不落盘）。
+ *
+ * zx_20261124_3 批5「器」：再按**子命令**放行三类只读内省（不把裸命令整条放行）：
+ *   · `java -version` / `--version`（只报版本）；**不**放行 `java -jar`（会执行任意代码）；
+ *   · `mvn -v` / `--version`（只报版本）；**不**放行 `mvn package/test`（构建/测试仍走 execute_command）；
+ *   · `redis-cli ping` / `redis-cli -n <db> ping`（只为看连通性）。
+ * **刻意不**放行 `redis-cli SET/FLUSHALL/KEYS`：写命令不必说；`KEYS *` 扫生产键列表的代价同样不由只读闸背书。
+ * 病根（真标本 2026-11-24）：核验任务要回答 `javap`/ShedLock 类问题、要探 Redis db 连通性，全被白名单挡回。
  */
 export function isReadonlyIntrospectionCommand(segment: string): boolean {
   const s = segment.trim();
   const head = s.split(/\s+/)[0]?.split('/').pop()?.toLowerCase() ?? '';
   if (head === 'jar') return /^jar\s+(?:tf|t|--list)(?:\s|$)/.test(s);
   if (head === 'unzip') return /^unzip\s+-[A-Za-z]*l[A-Za-z]*(?:\s|$)/.test(s);
+  if (head === 'java') return /^java\s+(?:-version|--version)(?:\s|$)/.test(s);
+  if (head === 'mvn') return /^mvn\s+(?:-v|--version)(?:\s|$)/.test(s);
+  if (head === 'redis-cli') return /^redis-cli\s+(?:-n\s+\d+\s+)?ping(?:\s|$)/i.test(s);
   return false;
 }
 
@@ -265,6 +275,43 @@ function displayChar(ch: string): string {
 }
 
 /**
+ * 被拒字符的**类别名**（zx_20261124_3 批5）：把旧文案里笼统的「换行/分隔符/命令替换」
+ * 拆成**具体是哪一种**——模型据此才能一眼看出该换哪种写法，而不是继续试另一个分隔符。
+ */
+export function rejectedCharKind(ch: string): string {
+  if (ch === '\n') return '换行符';
+  if (ch === ';') return '命令分隔符';
+  if (ch === '&') return '后台/连接符';
+  if (ch === '|') return '管道符';
+  if (ch === '`') return '反引号命令替换';
+  if (ch === '$') return '变量/命令替换';
+  return '非法字符';
+}
+
+/**
+ * 该字符的**替代出路**（zx_20261124_3 批5）：指名**真能跑通**的具体写法。
+ * 只改"怎么说"，不碰"允不允许"——放行/拒绝仍归各工具与字符表。
+ */
+export function rejectedCharAlternative(ch: string, tool: ShellTool): string {
+  if (ch === '|') {
+    // zx_20261120_2 M2「通」：真库标本里 `… 2>&1 | tail -40` 被拒后模型反复重试——
+    //   它以为管道是为了看输出，其实本工具**已自动截断**。先撤掉这个动机，再给真出路。
+    return tool === 'execute_command'
+      ? '本工具不支持管道——输出已自动截断，通常无需 `| tail`；确需管道请在 `bash` 里跑单条只读管道（如 `grep x f | head`）。'
+      : '`bash` 支持管道，可直接用（如 `grep x f | head`）。';
+  }
+  if (ch === '`' || ch === '$') {
+    return '不支持命令替换，请直接写出命令本身（读文件用 `read_file`、搜内容用 `search_content`）。';
+  }
+  if (tool === 'bash') {
+    // zx_20261113_2 M9：旧文案只说「拆成多次」，模型会继续用 bash 试——
+    //   点名正确工具（execute_command 支持多段），把"猜规矩"变成"读规矩"。
+    return '`bash` 只做单条只读命令；要串联多步请改用 `execute_command`（可 `cd`，开关 engine.shell_multi_segment 开启时支持 `;`/`&&` 分段）。';
+  }
+  return '请拆成多次单独的 `execute_command` 调用；确需串联多步可在设置里开启 engine.shell_multi_segment 后用 `;`/`&&` 分段。';
+}
+
+/**
  * zx_20260915 M5/P0-7：被拒字符的**话术**（指名 + 给正解 + 撤掉误导）。
  *
  * 旧文案「请拆分命令或使用 run_privileged 执行特权命令」把**字符级**的语法问题说成**权限**问题——
@@ -274,23 +321,9 @@ function displayChar(ch: string): string {
  */
 export function shellRejectAdvice(char: string, tool: ShellTool, cwd: string): string {
   const d = displayChar(char);
-  let how: string;
-  if (tool === 'execute_command' && char === '|') {
-    // zx_20261120_2 M2「通」：真库标本里 `… 2>&1 | tail -40` 被拒后模型反复重试——
-    //   它以为管道是为了看输出，其实本工具**已自动截断**。先撤掉这个动机，再给真出路。
-    how = '本工具不支持管道——输出已自动截断，通常无需 `| tail`；确需管道请在 `bash` 里跑单条只读管道。';
-  } else if (char === '|') {
-    how = '不支持管道。';
-  } else if (char === '`' || char === '$') {
-    how = '不支持命令替换，请直接写命令、不要用替换结果。';
-  } else if (tool === 'bash' && (char === ';' || char === '&' || char === '\n')) {
-    // zx_20261113_2 M9：旧文案只说「拆成多次」，模型会继续用 bash 试——
-    //   点名正确工具（execute_command 支持多段），把"猜规矩"变成"读规矩"。
-    how = '要串联多步请改用 `execute_command`（开关 engine.shell_multi_segment 开启时支持 `;`/`&&` 分段）；`bash` 只做单条只读命令。';
-  } else {
-    how = '请拆成多次单独调用（一次一条命令）。';
-  }
-  return `命令含${tool === 'execute_command' ? '分隔符/替换符' : '换行或分隔符'}「${d}」。${how}`
+  const toolName = tool === 'execute_command' ? '`execute_command`' : '`bash`';
+  return `命令含${rejectedCharKind(char)}「${d}」，${toolName} 不接受该字符。`
+    + rejectedCharAlternative(char, tool)
     + `当前工作目录**已是项目目录** \`${cwd}\`，一般**无需 \`cd\`**；写文件请用 \`write_file\`/\`edit_file\`。`;
 }
 
@@ -367,7 +400,7 @@ export function buildToolConstraintBrief(): string {
   return [
     '## 工具能力与限制（依工具而定，勿混用）',
     `- \`bash\` = **只读**白名单命令（共 ${SAFE_READONLY_COMMANDS.size} 条：${wl}），`
-      + `另按子命令放行 \`jar tf\` / \`unzip -l\`（仅列内容，不解包）；**支持 \`|\` 管道**；`
+      + `另按子命令放行 \`jar tf\` / \`unzip -l\`（仅列内容，不解包）、\`java -version\` / \`mvn -v\` / \`redis-cli ping\`（只读内省：写命令/构建/键列表不放行）；**支持 \`|\` 管道**；`
       + `开关 \`engine.shell_multi_segment\` 开启时**支持只读多段** ${MULTI_SEGMENT_SEPARATORS.map((s) => `「${s}」`).join('/')}（每段逐段检查）；`
       + `单段内按字符不支持 ${SHELL_REJECT_CHARS.bash.filter((c) => c !== ';').map((c) => `「${displayChar(c)}」`).join('、')}；另有命令替换 \`$()\` 与重定向亦不支持。`,
     `- \`execute_command\` = 通用命令（**可 \`cd\`、可写操作**）；**不支持 \`|\` 管道**；`
@@ -399,7 +432,18 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
   // zx_20261113_2 M9：`2>&1`/`1>&2` 只是 fd 合并，不引入第二条命令——校验前去掉，执行仍用原串。
   const check = stripSafeRedirections(command);
   const rejCh = firstRejectedShellChar(check, 'bash');
-  if (rejCh) return { ok: false, payload: { error: '命令包含换行/分隔符/命令替换，禁止执行。', char: displayChar(rejCh), deny_kind: 'illegal_char' } };
+  // zx_20261124_3 批5：指名**具体是哪一种**（换行符/命令分隔符/命令替换…）并给出替代出路；
+  //   判据（哪些字符拒）仍归 `SHELL_REJECT_CHARS`，此处只改说法。
+  if (rejCh) {
+    return {
+      ok: false,
+      payload: {
+        error: `命令含${rejectedCharKind(rejCh)}「${displayChar(rejCh)}」，bash 不支持。${rejectedCharAlternative(rejCh, 'bash')}`,
+        char: displayChar(rejCh),
+        deny_kind: 'illegal_char',
+      },
+    };
+  }
   if (/\$\s*\(/.test(command) || /\$\{/.test(command)) return { ok: false, payload: { error: '命令替换 $()/${} 禁止执行。' } };
   for (const segment of splitShellPipes(command)) {
     const s = segment.trim();
@@ -413,11 +457,23 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
       // zx_20261113_2 M9：`cd` 不是特权命令，是「用错了工具」——点名 execute_command。
       // zx_20261120_2 M2「通」：只点名工具仍不够——真库标本在 `bash` 里 `cd backend && mvn …`，
       //   下一跳要立刻能写出**真能执行**的命令；`mvn -f` 是免 `cd` 的通用正解。
-      return { ok: false, payload: { error: 'bash 不支持 cd；需要进子目录时：改用 execute_command（它可 cd），或 mvn 用 -f <module>/pom.xml 免 cd。', deny_kind: 'not_in_whitelist' } };
+      // zx_20261127_4 B3-d「度」：原文案先给 `mvn -f`（只对 Java 仓成立）与 execute_command，真标本
+      //   `06f9ecf0` 因此白扔一次调用。改为先给**与语言无关**的两条真出路：读文件用 read_file / 列目录用
+      //   list_files（都不占探索配额），确有 shell 需求再走 execute_command。
+      return { ok: false, payload: { error: 'bash 不支持 cd（本工具只做单条只读命令）。看文件用 read_file、列目录用 list_files（都不占探索配额）；确需在子目录跑 shell 命令时改用 execute_command（它可 cd）；mvn 另可用 -f <module>/pom.xml 免 cd。', deny_kind: 'not_in_whitelist' } };
     }
     if (name === 'sed' && s.includes(' -i')) return { ok: false, payload: { error: 'sed -i 禁止，用 write_file 修改文件' } };
     if (name === 'find' && /-exec|-delete/.test(s)) return { ok: false, payload: { error: 'find -exec/-delete 禁止' } };
-    if (/>|>>/.test(sCheck)) return { ok: false, payload: { error: '重定向被禁止，写文件请用 write_file' } };
+    if (/>|>>/.test(sCheck)) {
+      // zx_20261124_3 批5：保留「重定向被禁止」前缀（账目归类按它兜底），后面给出**具体出路**：
+      //   写文件 → write_file；确需 shell 重定向 → execute_command（它允许 `>`/`>>`）；只过滤输出 → bash 管道。
+      return {
+        ok: false,
+        payload: {
+          error: '重定向被禁止，写文件请用 write_file；确需把输出写入文件请在 execute_command 里执行（它允许 `>`/`>>`）；只想过滤输出可用 bash 管道（如 `grep x f | head`）。',
+        },
+      };
+    }
     if (!SAFE_READONLY_COMMANDS.has(name) && !isReadonlyIntrospectionCommand(s)) {
       return { ok: false, payload: { error: `${name} 不在只读白名单。特权命令(安装依赖/启动服务)请用 ask_user→run_privileged。`, deny_kind: 'not_in_whitelist' } };
     }

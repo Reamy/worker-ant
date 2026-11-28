@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import HeaderCountBadge from './HeaderCountBadge';
 import { Inbox, X, AlertCircle, MessageSquareText } from 'lucide-react';
 import { invoke, knowledge as knowledgeApi } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
@@ -119,11 +120,7 @@ export default function ActionNeeded() {
       >
         <Inbox className="w-5 h-5" />
         <span className="hidden md:inline text-xs">需处理</span>
-        {totalCount > 0 && (
-          <span className="min-w-[17px] h-4 px-1 rounded-full bg-cinnabar text-paper text-[10px] leading-4 font-medium text-center tnum">
-            {totalCount > 99 ? '99+' : totalCount}
-          </span>
-        )}
+        <HeaderCountBadge count={totalCount} title={`${totalCount} 件需处理`} />
       </button>
 
       {open && (
@@ -132,7 +129,7 @@ export default function ActionNeeded() {
           <div className="absolute right-0 top-full mt-2 z-50 w-[24rem] max-w-[calc(100vw-18rem)] bg-surface border border-line rounded-card shadow-card flex flex-col overflow-hidden">
             <div className="flex items-center justify-between px-3 py-2 border-b border-line">
               <p className="font-display text-sm font-semibold text-ink">需我处理</p>
-              <button type="button" onClick={() => setOpen(false)} className="p-1 text-ink-mute hover:text-ink rounded hover:bg-paper">
+              <button aria-label="关闭" type="button" onClick={() => setOpen(false)} className="p-1 text-ink-mute hover:text-ink rounded hover:bg-paper">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -158,13 +155,13 @@ export default function ActionNeeded() {
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center justify-between gap-2">
                                 <p className="text-sm font-medium text-ink truncate">{it.title}</p>
-                                <span className="text-[10px] text-ink-mute shrink-0 tnum">{fmtTime(it.updated_at)}</span>
+                                <span className="text-micro text-ink-mute shrink-0 tnum">{fmtTime(it.updated_at)}</span>
                               </div>
                               <div className="flex items-center gap-2 mt-0.5">
-                                <span className={`text-[10px] px-1.5 py-0.5 rounded ${it.kind === 'await_input' ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>
+                                <span className={`text-micro px-1.5 py-0.5 rounded ${it.kind === 'await_input' ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>
                                   {it.kind === 'await_input' ? '等待回复' : '执行失败'}
                                 </span>
-                                {it.project_name && <span className="text-[10px] text-ink-mute truncate">{it.project_name}</span>}
+                                {it.project_name && <span className="text-micro text-ink-mute truncate">{it.project_name}</span>}
                               </div>
                               {it.reason && <p className="text-xs text-ink-mute mt-0.5">{it.reason}</p>}
                             </div>
@@ -172,7 +169,7 @@ export default function ActionNeeded() {
                         </button>
                         {it.kind === 'failed' && (
                           <button type="button" onClick={() => retryTask(it)} title="继续执行（保留对话，task:resume）；如需清空重跑请到任务详情用「重试」"
-                            className="shrink-0 mr-2.5 text-[10px] px-2 py-1 rounded bg-ok-soft text-ok hover:bg-ok-soft/80 font-medium">↻ 继续</button>
+                            className="shrink-0 mr-2.5 text-micro px-2 py-1 rounded bg-ok-soft text-ok hover:bg-ok-soft/80 font-medium">↻ 继续</button>
                         )}
                       </div>
                     </li>

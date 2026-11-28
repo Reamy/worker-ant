@@ -589,8 +589,10 @@ async function groupC(): Promise<void> {
     });
     ok(typeof provider.getState === 'function', 'C-17 Provider 暴露 getState');
     const st = await provider.getState!('dev-1');
-    eq(st, { ok: true, state: { values: { switch_1: true, bright_value: 80 }, online: true } },
-      'C-17b ★设备详情 status 数组摊成 values；online 透传');
+    // zx_20261126_2 C1：online 由 state 内提到**顶层**（落库补丁据此回写 wa_devices.online），
+    //   旧钉按新真源重钉——values 只放数据点，在线态不再冒充设备属性。
+    eq(st, { ok: true, state: { values: { switch_1: true, bright_value: 80 } }, online: true },
+      'C-17b ★设备详情 status 数组摊成 values；online 顶层透传');
     const noOnline = createTuyaProvider(cfg, {
       http: makeHttp({ status: 200, body: JSON.stringify({ success: true, result: { status: { switch_1: false } } }) }),
     });
@@ -1550,8 +1552,10 @@ function groupG(): void {
     ok(/'knowledge:import'/.test(ripc) && /'knowledge:imports'/.test(ripc), 'G-6f 渲染层 IPC 客户端两条通道齐');
     const card = read(KNOWLEDGE_CARD);
     ok(/openFileDialog/.test(card) && /knowledge\.import\(/.test(card), 'G-6g 卡片可选文件并真调导入');
-    ok(/mode === 'replace' && !window\.confirm/.test(card),
-      'G-6h 覆盖模式须二次确认（缺省合并不动已有节）');
+    // zx_20261127_10 UI-5：二次确认由原生 `window.confirm` 换成统一 Dialog 原语；
+    //   判据随之**加强**——不只"有确认"，还要求它是**危险动作**（朱砂 + 覆盖文案）。
+    ok(/mode === 'replace' && !\(await confirmDialog\(/.test(card) && /danger: true/.test(card),
+      'G-6h 覆盖模式须二次确认，且按**危险动作**呈现（缺省合并不动已有节）');
     ok(/await load\(\)/.test(card) && /导入 JSONL/.test(card), 'G-6i 导入后刷新预览（看到的就是导入后的真册）');
 
     const dbs = strip(DB_SRC);

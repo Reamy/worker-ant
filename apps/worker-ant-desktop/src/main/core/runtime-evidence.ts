@@ -95,7 +95,12 @@ export function denyReasonText(reason: unknown, kind?: unknown): string | null {
 }
 
 /** 只 INSERT；写失败返回 null（证据缺失不得拖垮执行）。返回原始行 id（引用时经 `evidenceIdOf`）。 */
-export function recordRuntimeEvidence(db: Database.Database, input: RecordRuntimeEvidenceInput): string | null {
+/** 写证据所需的最小库接口——`background-jobs.ts` 的 `BackgroundDb` 可直接满足，无需强转。 */
+export interface RuntimeEvidenceDb {
+  prepare(sql: string): { run(...args: unknown[]): unknown };
+}
+
+export function recordRuntimeEvidence(db: RuntimeEvidenceDb, input: RecordRuntimeEvidenceInput): string | null {
   try {
     const id = crypto.randomUUID();
     db.prepare(

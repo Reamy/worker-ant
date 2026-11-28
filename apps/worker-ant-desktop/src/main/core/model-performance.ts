@@ -171,6 +171,105 @@ export function collectModelPerformance(db: Database.Database, opts: ModelPerfOp
   };
 }
 
+/** 跨机实绩的一行（按节点汇总远端回传的 `metrics`）。 */
+export interface NodeModelPerfRow {
+  nodeId: string;
+  tasks: number;
+  completed: number;
+  failed: number;
+  /** completed / (completed + failed)；分母 < MIN_SAMPLES ⇒ null。 */
+  successRate: number | null;
+  tokensP50: number | null;
+  tokensP90: number | null;
+  avgCost: number | null;
+  lastUsedAt: string;
+}
+
+export interface NodeModelPerfView {
+  windowDays: number;
+  nodes: NodeModelPerfRow[];
+  samples: { tasks: number; completed: number; failed: number };
+}
+
+/**
+ * zx_20261122_3 M7「实」：**跨机实绩**（按节点）——从发起端任务的
+ * `context_json.assigned_node_id` + `context_json.remote_result.metrics` 派生。
+ *
+ * 纪律与 `collectModelPerformance` 同一把尺：样本 <3 不报成功率；缺 token/成本不补 0；
+ * 只读、无新表；**相关非因果**（不同节点的任务构成不同），不据此自动选点。
+ */
+export function collectNodeModelPerformance(
+  db: Database.Database,
+  opts: { windowDays?: number; now?: number } = {},
+): NodeModelPerfView {
+  const windowDays = Math.max(1, Math.floor(Number(opts.windowDays) || MODEL_PERF_DEFAULT_WINDOW_DAYS));
+  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+  const since = utcSqlText(now - windowDays * 24 * 60 * 60 * 1000);
+  type Row = { node?: unknown; status?: unknown; tokens?: unknown; cost?: unknown; updated_at?: unknown; has?: unknown };
+  let raw: Row[] = [];
+  try {
+    raw = db.prepare(
+      `SELECT json_extract(context_json, '$.assigned_node_id') AS node,
+              status,
+              json_extract(context_json, '$.remote_result.metrics.totalTokens') AS tokens,
+              json_extract(context_json, '$.remote_result.metrics.cost') AS cost,
+              json_type(context_json, '$.remote_result.metrics') AS has,
+              updated_at
+         FROM wa_tasks
+        WHERE context_json LIKE '%"remote_result"%' AND json_valid(context_json) AND updated_at >= ?
+        ORDER BY updated_at DESC
+        LIMIT ?`,
+    ).all(since, MODEL_PERF_MAX_TASKS) as Row[];
+  } catch {
+    return { windowDays, nodes: [], samples: { tasks: 0, completed: 0, failed: 0 } };
+  }
+
+  const groups = new Map<string, {
+    tasks: number; completed: number; failed: number;
+    tokens: number[]; costs: number[]; lastUsedAt: string;
+  }>();
+  let totalCompleted = 0;
+  let totalFailed = 0;
+  let totalTasks = 0;
+  for (const r of raw) {
+    // 没有 metrics 的远端回执（旧对端）⇒ 不冒充“0 token”；整行不计入。
+    if (r.has === null || r.has === undefined) continue;
+    const node = typeof r.node === 'string' ? r.node.trim() : '';
+    if (!node) continue;
+    totalTasks += 1;
+    const g = groups.get(node) ?? { tasks: 0, completed: 0, failed: 0, tokens: [], costs: [], lastUsedAt: '' };
+    g.tasks += 1;
+    const status = String(r.status ?? '');
+    if (status === 'completed') {
+      g.completed += 1; totalCompleted += 1;
+      const tok = finiteNum(r.tokens);
+      if (tok !== null && tok > 0) g.tokens.push(tok);
+      const cost = finiteNum(r.cost);
+      if (cost !== null && cost >= 0) g.costs.push(cost);
+    } else if (status === 'failed') {
+      g.failed += 1; totalFailed += 1;
+    }
+    const at = String(r.updated_at ?? '');
+    if (at > g.lastUsedAt) g.lastUsedAt = at;
+    groups.set(node, g);
+  }
+  const nodes: NodeModelPerfRow[] = [...groups.entries()].map(([nodeId, g]) => {
+    const denom = g.completed + g.failed;
+    return {
+      nodeId,
+      tasks: g.tasks,
+      completed: g.completed,
+      failed: g.failed,
+      successRate: denom >= MODEL_PERF_MIN_SAMPLES ? g.completed / denom : null,
+      tokensP50: percentile(g.tokens, 50),
+      tokensP90: percentile(g.tokens, 90),
+      avgCost: g.costs.length > 0 ? g.costs.reduce((a, b) => a + b, 0) / g.costs.length : null,
+      lastUsedAt: g.lastUsedAt,
+    };
+  }).sort((a, b) => b.tasks - a.tasks || a.nodeId.localeCompare(b.nodeId));
+  return { windowDays, nodes, samples: { tasks: totalTasks, completed: totalCompleted, failed: totalFailed } };
+}
+
 /**
  * 项目内建议（纯函数）：成功率在最高者 5 个百分点内、且均成本低 ≥10% ⇒ 推荐。
  * 任一成本未知 ⇒ **不建议**（不知道就不说）。

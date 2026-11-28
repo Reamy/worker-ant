@@ -11,7 +11,7 @@ import { persistTurnMessage } from './pause-settlement.js';
 //   —— 但**真源仍在 `task-accounting.ts` 一处**，`exec-step.ts` 直接从那里取（不经执行体转手）。
 import { writeMilestoneDone, backfillBoardRemainderToSelf, selfCompleteBan, buildChildContext, resolveAncestorSchemeRef, classifyChildCompletion, childCompletionCheckLabel, milestoneBoardOwner, goalDeviationCapReached, milestoneSubjectVerdict, MAX_TASK_DEPTH, childBreadthRefusal, collectSubtreeIds, taskTreeIds } from './task-accounting.js';
 import { validateReadonlyBashCommand, sanitizeLoneSurrogates, searchPathForPattern, paginateReadFile, shellRejectPayload, shellRejectPayloadForChar, buildToolConstraintBrief } from './tool-guards.js';
-import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, selectProbeDeliverables, disposeProbeDeliverables, readAcceptanceCheck, docNotProbe, findDeliverableByPath } from './deliverable-lifecycle.js';
+import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, selectProbeDeliverables, disposeProbeDeliverables, readAcceptanceCheck, docNotProbe, findDeliverableByPath, isEngineDataArtifact, isRealDeliverableRow } from './deliverable-lifecycle.js';
 // zx_20261116_2 M1「属」：run_close 的 document 类封顶也要把“共享成果”算作有产出物。
 import { taskDeliverableCounts } from './deliverable-attribution.js';
 // zx_20261115_3 M1「归」：finalize_task 出口同样按写作账补登记（与 run_close 出口同一实现）。
@@ -82,13 +82,29 @@ import { proFeatureRefusal } from './pro-gate.js';
 import { makeImageDescriber } from './image-describe.js';
 import { toAcceptanceSummary, acceptanceVerdictOf, goalEvidenceOf, capScoreByAcceptanceVerdict } from './acceptance-check.js';
 import { newRunId } from './run-trace.js';
+// zx_20261124_3 批6：交付物类型按扩展名判（`.java/.py/...` ⇒ code），不再一律 doc。
+import { deliverableTypeForPath } from './deliverable-types.js';
+// zx_20261124_3 批3：只读核验判据抽到独立模块（执行体行数门禁 R-75a < 4000）；
+//   这里 re-export 保持既有消费面（`deps.ts` / rr）不变。
+import { ARTIFACT_WRITE_LIKES, ARTIFACT_WRITE_TOOLS, hasArtifactWrite, shouldAllowReadonlyCompletion } from './readonly-evidence.js';
+export {
+  ARTIFACT_WRITE_TOOLS,
+  readonlyEvidence,
+  countSuccessfulRuntimeEvidence,
+  readRecentToolNames,
+  hasArtifactWrite,
+  goalDeviationExempt,
+} from './readonly-evidence.js';
 import { markCompletedRun } from './postlude.js';
 import { writeSubagentResult } from './subagent-result.js';
 import { formatOptions, formatAwaitingInputMessage, normalizeOptionItems } from './im/options.js';
 import type { MemoryManager, MemoryEntry } from './memory-manager.js';
 import { buildMemoryContext, memoryConfTag, dropMemorySections, keptSectionInjections } from './memory-context.js';
+// zx_20261126_2 B2「账」：用户偏好区的唯一读取口（同时给出注入账所需的 id/字数）。
+import { readUserPreferenceBlock } from './user-preferences.js';
 import { createLogger } from './logger.js';
-import { describeExecutionError, isRateLimitedError } from './exec-error.js';
+import { classifyExecutionFailure, describeExecutionError, isRateLimitedError } from './exec-error.js';
+import { finishBackgroundYield, finishRunTimeout, makeBackgroundYieldController, runTimeoutMsOf } from './exec-stop-branches.js';
 // zx_20261018_1 批七「账」：七源分账 / 上下文预算 / `execution_metrics` 唯一写口。
 import { ledgerFromChars, withSourceChars, type TokenLedger, type TokenChars } from './token-ledger.js';
 import { writeExecutionMetrics, type TokenBreakdownRecord } from './exec-metrics.js';
@@ -104,6 +120,7 @@ import { hydrateExploreLedger, createExploreLedgerPersistingStepHandler, writeEx
 import { WORLD_MUTATING_TOOLS, mutationGateVerdict, readonlyDenyToolsOf } from './tools/mutation-gate.js';
 import type { ToolDeps } from './tools/deps.js';
 import { readonlyTools } from './tools/readonly.js';
+import { stripBrowserToolsIfDisabled } from './tools/browser.js';
 import { mediaTools } from './tools/media.js';
 import { writeTools, EDIT_FILE_READ_FIRST } from './tools/write.js';
 import { controlTools } from './tools/control.js';
@@ -135,6 +152,9 @@ import { generateTensionContext, generateContradictionContext, getTensions } fro
 import { createSafeProvider } from './ai-provider.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+// zx_20261127_4 B1「属」：归属两件小事（既有文件标记 / 覆盖确认闸）+ 补登记根围栏——判据在零依赖模块。
+import { isPreexistingFileForTask, makeForeignOverwriteApprover } from './foreign-overwrite.js';
+import { withinDeliverableRoots } from './real-path.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 // zx_20260916_2 M1: execSync 已从本文件清除——工具执行改走异步外壳（否则命令跑多久、主进程事件循环就被占多久）
@@ -306,10 +326,8 @@ export function syncQualityColumn(db: Database.Database, taskId: string): void {
  * ② `file.*` 是 `emit` 而非落表，emit 失败被 `.catch(()=>{})` 吞——以它为判据＝以"事件恰好没丢"为判据；
  * ③ 工具名取自**结果行**（`[write_file] {"ok":true,…}`），比"准备写"更强。
  */
-export const ARTIFACT_WRITE_TOOLS: readonly string[] = ['write_file', 'edit_file', 'register_deliverable'];
-
-/** 由上式拼出的 LIKE 链——`realOutputEvidence` 与同源判定共用，不手抄第二份 */
-const ARTIFACT_WRITE_LIKES = ARTIFACT_WRITE_TOOLS.map((t) => `content LIKE '%${t}%'`).join(' OR ');
+// zx_20261124_3：`ARTIFACT_WRITE_TOOLS` / `ARTIFACT_WRITE_LIKES` 已移至 `readonly-evidence.ts`
+//   （与只读核验判据同处，执行体只留 import + re-export）。
 
 /**
  * zx_20260924_1 M9-a（循名责实）: 「产出性写入按**文件名**认得的那几类」——**唯一一份**扩展名名单。
@@ -450,14 +468,6 @@ export function realDeliverables(
   } catch { return []; }
 }
 
-function isRealDeliverableRow(r: RegisteredDeliverable): boolean {
-  if (r.type === 'doc') return !!(r.file_path && fs.existsSync(r.file_path));
-  if (['mcp', 'a2a', 'daemon', 'ui'].includes(r.type)) {
-    return ['running', 'registered', 'stopped', 'completed'].includes(r.status);
-  }
-  return false;
-}
-
 /**
  * **「登记一个 doc 产出物」的唯一写口**（zx_20260917 M4·§6.1-4）。
  *
@@ -506,9 +516,16 @@ export function ensureDocDeliverable(
     return { id: existing.id, created: false, ownerTaskId: existing.task_id ?? null };
   }
   const id = crypto.randomUUID();
-  db.prepare("INSERT INTO wa_deliverables (id, project_id, task_id, type, name, description, file_path, status) VALUES (?, ?, ?, 'doc', ?, ?, ?, 'draft')")
-    .run(id, o.projectId, o.taskId, o.displayPath.replace(/\.\w+$/, ''), `文件: ${o.displayPath}`, o.absPath);
-  setDeliverableStatus(db, id, 'draft', o.via, { forceEmit: true });
+  // zx_20261124_3 批6：按扩展名判型——代码/配置登记为 `code`，`draft` 只留给 doc 生命周期；
+  //   代码文件落盘即视为已交付（既有 code 行全是 completed），故 status 直接 completed。
+  const type = deliverableTypeForPath(o.absPath);
+  const status = type === 'doc' ? 'draft' : 'completed';
+  // zx_20261127_4 B1-c「属」：开工前就存在的文件只加一句人话前缀（归属/状态/验收一概不动）。
+  const preexisting = isPreexistingFileForTask(db, o.taskId, o.absPath);
+  const descBase = `文件: ${o.displayPath}`;
+  db.prepare('INSERT INTO wa_deliverables (id, project_id, task_id, type, name, description, file_path, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, o.projectId, o.taskId, type, o.displayPath.replace(/\.\w+$/, ''), preexisting ? `${descBase}（既有文件：开工前已在盘上，非本任务新建）` : descBase, o.absPath, status);
+  setDeliverableStatus(db, id, status, o.via, { forceEmit: true });
   return { id, created: true, ownerTaskId: o.taskId };
 }
 
@@ -533,12 +550,17 @@ export async function flushTaskCommandWrites(
   queue: CommandWriteQueue,
   taskId: string,
   scan?: WorkingDirScan | null,
+  dataDir?: string,
 ): Promise<void> {
   try {
     await queue.flush({
       limit: SHELL_WRITTEN_REGISTER_LIMIT,
       scan,
       register: (absPath: string, via: string, win: CommandWriteWindow) => {
+        // zx_20261126_3「洁」：归因窗口不区分写者——引擎自写的 DB/WAL/reasoning-probe/快照/日志不是任务成果（真标本 12 条里 5 条）。
+        if (dataDir && isEngineDataArtifact(absPath, dataDir)) return;
+        // zx_20261127_4 B1-d：本条补登记路原本没有根围栏（真标本 `/tmp/*.mjs` 被建成成果并盖了验收章）。
+        if (!withinDeliverableRoots(win.workingDir, dataDir, absPath)) return;
         ensureDocDeliverable(db, {
           projectId: win.projectId, taskId, absPath,
           displayPath: path.relative(win.workingDir, absPath) || absPath, via,
@@ -595,6 +617,9 @@ export function realOutputEvidence(db: Database.Database, taskId: string): boole
   } catch { return false; }
 }
 
+// zx_20261124_3 批3：`readonlyEvidence` / `countSuccessfulRuntimeEvidence` / 写类工具计数
+//   已移至 `readonly-evidence.ts`（本文件只留 import + re-export）。
+
 /**
  * zx_20260915 M4/P0-6(e): 最近 N 次**工具调用**的工具名。
  *
@@ -607,51 +632,11 @@ export function realOutputEvidence(db: Database.Database, taskId: string): boole
  *
  * 排序用 `rowid`（真实插入序）——`created_at` 仅秒级，分辨不了同秒多行。
  */
-export function readRecentToolNames(db: Database.Database, taskId: string, limit = 5): string[] {
-  try {
-    const rows = db.prepare(
-      "SELECT content FROM wa_task_conversations WHERE task_id = ? AND role = 'tool' ORDER BY rowid DESC LIMIT ?",
-    ).all(taskId, limit) as Array<{ content?: string | null }>;
-    const out: string[] = [];
-    for (const r of rows) {
-      const m = /^\[([a-z_][a-z0-9_]*)\]/.exec((r.content || '').trim());
-      if (m) out.push(m[1]!);
-    }
-    return out;
-  } catch { return []; }
-}
+// zx_20261124_3：`readRecentToolNames` / `hasArtifactWrite` 已移至 `readonly-evidence.ts`
+//   （与产出证据判据同处；执行体行数门禁 R-75a < 4000）。
 
-/** 窗口内是否有产出性写入（写豁免判据，读同一份 `ARTIFACT_WRITE_TOOLS`） */
-export function hasArtifactWrite(toolNames: readonly string[]): boolean {
-  return toolNames.some((n) => ARTIFACT_WRITE_TOOLS.includes(n));
-}
-
-/**
- * 这次"目标偏离"是否**免于上报**（zx_20260917 M5b·病根⑤）——纯函数，供 rr 直跑真实现。
- *
- * 病根：判定器**不认得"活已经干完了"**。输入面是「最近 3 条 assistant 消息 + 最近 5 次工具名」，
- * 目标一旦达成并提交，其后所有**自证动作**（跑测试、回填、提交、复核）在这个输入面上都必然读作"偏离"
- * ——第二只标本交付并提交后即被两条误报送进硬停（§1.4-Ⅱ）。
- *
- * 两条豁免，各有其理：
- *  - **窗口**（`hasArtifactWrite`，近 5 次工具调用内有产出性写入）：zx_20260915 的既有行为，属**时刻性**豁免
- *    ——窗口一滑过去就失效，故"越认真收口越容易被判偏离"（收尾尾迹天然长于 5 次调用：第二只标本的
- *    `edit_file` 恰是第 6 位）；
- *  - **终身**（`hasRealDeliverable`，交出过真产出物）：本批新增。已经交出过东西的任务，不应被判为"什么都没干"。
- *    ⚠ **只此一支**——`realOutputEvidence` 的另一半（曾调用写出工具）**不采信**：它在全量历史上恒真，
- *    采信它等于把豁免面放大到 91.1%（§1.4-Ⅲ 的实测收窄，勿按旧裁定用 `realOutputEvidence` 全量）。
- *
- * ⚠ `fullDeviationInput`（回退开关 `engine.deviation_full_input`）为假时一律**不豁免**——开关关即逐字回到
- * 本轮前行为（只喂 goal、3×200、无写豁免），这是回退方案的一部分，不是又一个放水口。
- */
-export function goalDeviationExempt(input: {
-  fullDeviationInput: boolean;
-  recentToolNames: readonly string[];
-  hasRealDeliverable: boolean;
-}): boolean {
-  if (!input.fullDeviationInput) return false;
-  return hasArtifactWrite(input.recentToolNames) || input.hasRealDeliverable;
-}
+// zx_20261124_3：`goalDeviationExempt` 已移至 `readonly-evidence.ts`（与写豁免判据同处；
+//   原注释随函数迁移，避免执行体行数门禁 R-75a 之后再破 4000）。
 
 
 /**
@@ -677,7 +662,14 @@ export function goalDeviationExempt(input: {
 export function blockNoOutputCompletion(
   db: Database.Database,
   taskId: string,
-  opts: { archetype: string; runMutations?: number },
+  opts: {
+    archetype: string;
+    runMutations?: number;
+    /** 本 run 终稿字数（只读核验判据之一）；不传 ⇒ 0，旧调用点行为逐字不变。 */
+    finalContentChars?: number;
+    /** 任务史上写类工具调用次数；不传 ⇒ 按 `wa_task_conversations` 现查（与 `realOutputEvidence` 同源）。 */
+    writeToolCalls?: number;
+  },
 ): boolean {
   let childCount = 0;
   try {
@@ -685,7 +677,13 @@ export function blockNoOutputCompletion(
     if (opts.archetype === 'conversation') return false;
     childCount = (db.prepare('SELECT COUNT(*) c FROM wa_tasks WHERE parent_task_id = ?').get(taskId) as { c: number }).c;
     if (childCount > 0) return false;
-    if (realOutputEvidence(db, taskId)) return false;
+    if (realOutputEvidence(db, taskId) || acceptanceBackedVerificationEvidence(db, taskId)) return false; // B10 验证类豁免
+    // zx_20261124_3 批3「证」：只读核验任务以「报告 + 工具证据」计产出（判据在 `readonly-evidence.ts`）。
+    if (shouldAllowReadonlyCompletion(db, taskId, {
+      runMutations: opts.runMutations,
+      writeToolCalls: opts.writeToolCalls,
+      finalContentChars: opts.finalContentChars,
+    })) return false;
   } catch {
     // 判据自身读不出（库异常）时放行：闸门不得因自身故障把正常收口变成暂停
     return false;
@@ -923,7 +921,7 @@ export function buildTools(
   taskId: string,
   projectId: string,
   workingDir: string,
-  extra?: { commandWriteQueue?: CommandWriteQueue; sufficiencyBreaker?: SufficiencyBreaker },
+  extra?: { commandWriteQueue?: CommandWriteQueue; sufficiencyBreaker?: SufficiencyBreaker; requestBackgroundYield?: (jobId: string, label?: string) => void },
 ) {
   const { db } = ctx;
 
@@ -992,6 +990,9 @@ export function buildTools(
     return { allowed: false, reason: '等待用户批准写入路径', response };
   };
 
+  // zx_20261127_4 B1-a：覆盖他人文档的确认闸（判据与文案在 `foreign-overwrite.ts`，此处只装配）。
+  const approveForeignOverwrite = makeForeignOverwriteApprover({ db, taskId, projectId, pauseForDecision });
+
   // zx_20260914 M3-1: 技能懒加载抽为**一处**（`skill` 与 `list_skills` 共用）——漏调的一方会看到空清单，
   //   而"清单为空"与"确实没技能"在返回值上不可区分；`db`/`workingDir` 已在本作用域，故用闭包不带形参。
   // zx_20260929 M1: 记账归 `skill-registry`——**按 workingDir**（不是进程级布尔），**失败不置位**。
@@ -1019,7 +1020,8 @@ export function buildTools(
   const truncatedReads = new Set<string>();
   const deps: ToolDeps = {
     ctx, db, taskId, projectId, workingDir, readFiles, truncatedReads,
-    pauseForDecision, pauseTask, approvePathWrite, ensureSkillsLoaded,
+    pauseForDecision, pauseTask, approvePathWrite, approveForeignOverwrite, ensureSkillsLoaded,
+    requestBackgroundYield: extra?.requestBackgroundYield,
     ensureDocDeliverable, checkAcceptanceCriteria, mergePlanModeContext, syncQualityColumn,
     commandWriteQueue: extra?.commandWriteQueue ?? new CommandWriteQueue(),
     sufficiencyBreaker: extra?.sufficiencyBreaker ?? { tripped: false },
@@ -1202,7 +1204,7 @@ export async function executeTask(
   taskId: string,
   userMessage?: string,
   options?: { maxSteps?: number; temperature?: number; preferredModel?: string },
-): Promise<{ content: string; steps: number; goalDeviationRestart?: boolean; sdkFailed?: boolean; sdkFatal?: boolean; sdkExhausted?: boolean; concurrencyFull?: boolean; concurrencyScope?: 'project' | 'machine' }> {
+): Promise<{ content: string; steps: number; goalDeviationRestart?: boolean; sdkFailed?: boolean; sdkFatal?: boolean; sdkExhausted?: boolean; runTimedOut?: boolean; backgroundYield?: boolean; concurrencyFull?: boolean; concurrencyScope?: 'project' | 'machine' }> {
   const { db } = ctx;
   // zx_20260921 M8（重构·只动形不动义）: 入口三段（认领 / 确认门禁 / 执行前快照）已整段搬至 `core/exec-claim.ts`。
   //   行为、返回形状、事件载荷与 SQL 逐字未改；此处只剩"调它、按它的结果早退"这一层接线。
@@ -1412,18 +1414,10 @@ export async function executeTask(
     let ctxTokenLedger: TokenLedger | null = null;
     let ctxTokenTrim: { trimmedChars: TokenChars; budgetTokens: number; overBudget: boolean } | null = null;
 
-    // 2. 读取用户偏好（从 wa_memories）
-    let userPrefs = '';
-    try {
-      const proj = db.prepare('SELECT owner_id FROM wa_projects WHERE id = ?').get(projectId) as { owner_id: string } | undefined;
-      const uid = proj?.owner_id || '';
-      if (uid) {
-        const prefs = db.prepare("SELECT content FROM wa_memories WHERE user_id = ? AND memory_type = 'semantic' AND source IN ('user_instruction','user_onboarding','user_manual') ORDER BY importance DESC LIMIT 10").all(uid) as Array<{ content: string }>;
-        if (prefs.length > 0) {
-          userPrefs = '\n## 用户偏好\n' + prefs.map((p, i) => `${i + 1}. ${p.content}`).join('\n');
-        }
-      }
-    } catch {}
+    // 2. 读取用户偏好（唯一读口 `user-preferences.ts`）——同一次读取带回 id/字数，供注入账使用。
+    const userPrefBlock = readUserPreferenceBlock(db, projectId);
+    const userPrefs = userPrefBlock.text;
+    const userPrefInjections = userPrefBlock.injections;
 
     // Phase B (2026-08-27 zx_2) 任务立志：供执行循环做目标偏离检测（省察克治）
     let taskGoal: { goal: string; success_criteria: string; investigate: string[] } | null = null;
@@ -1795,7 +1789,8 @@ export async function executeTask(
     // 3. 构建工具集
     // zx_20260914 M3-3: 前移至此——水位要落**工具 schema 的体积分项**（toolsChars/toolsCount），
     //   而它原本在下面几步之后才构造。本函数构造期无副作用（仅闭包定义 + return 字面量），故前移不改行为。
-    const tools = buildTools(ctx, taskId, projectId, workingDir, { commandWriteQueue, sufficiencyBreaker });
+    const backgroundYield = makeBackgroundYieldController((err) => { try { controller.abort(err); } catch { /* 已中止 */ } });
+    const tools = buildTools(ctx, taskId, projectId, workingDir, { commandWriteQueue, sufficiencyBreaker, requestBackgroundYield: backgroundYield.request }); stripBrowserToolsIfDisabled(tools as unknown as Record<string, unknown>, db); // zx_20261127_1 主开关关 ⇒ 浏览器工具整组移除
 
     // zx_20260920_1 M2（管子·度量衡）: 本档工具面（**纯计算**，真删在下面 `toolMap` 处）。
     //   放这里而非水位 try 块内，是因为它同时要被"水位计量"和"装配点删除"两处用。
@@ -1933,6 +1928,8 @@ export async function executeTask(
             cards: cardRows,
             positions: positionRows.map((p) => ({ ref_id: p.refId, chars: p.chars })),
             experiences: experienceRows,
+            // zx_20261126_2 B2：偏好区固定进系统提示（不参与裁剪）⇒ 读完即记，不另做回读判定。
+            preferences: userPrefInjections,
           });
           // 任务详情复水用：条目级快照（按 refId 去重、cap 20，读改写保兄弟键）。
           if (positionRows.length > 0) {
@@ -2170,7 +2167,7 @@ export async function executeTask(
       // zx_20261119_1 「循」——完成留迹 + 模板块循意 + 父子不重工 + 工具不撞墙。**只改这一处**。
       // zx_20261119_2 「核」——派生修复有名有据 + 开局改动跨仓有账 + 父收口机检 + 子仓路径可认 + 工具少空转 + 同仓构建有序。**只改这一处**。
       const prefixFp = fingerprintMessages(messages, stablePrefixEnd);
-      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261122_1',
+      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261128_3',
         archetype_source: decision.source,
         ctx_prefix_hash: prefixFp.hash, ctx_prefix_chars: prefixFp.chars, ctx_prefix_end: prefixFp.end };
       // zx_20260916_1 M5 (#6): 读**恢复账总数**（用户介入 + 系统自动），不再单读 `resume_count`——
@@ -2268,6 +2265,9 @@ export async function executeTask(
     } catch { projectFileCount = 0; estSteps = 0; stepBudgetBonus = 0; }
     const sizeMultiplier = projectFileCount >= 200 ? 1.5 : projectFileCount >= 50 ? 1.25 : 1.0;
     const maxSteps = resolveMaxSteps(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus);
+    // zx_20261125_2 B1「时」：本地时限可配 + code 形态 ×3（全量构建/测试常超过 600s）。
+    const runTimeoutMs = runTimeoutMsOf(db, archetype, maxSteps);
+    const timeoutTimer = setTimeout(() => controller.abort(new Error('任务执行超时')), runTimeoutMs);
     let finalContent = '';
     // zx_20261030_2 M5：逐步行已写入的正文（收口行只写增量，杜绝同一段话说两遍）。
     let textWritten = '';
@@ -2374,10 +2374,6 @@ export async function executeTask(
         overBudget: ctxTokenTrim.overBudget,
       };
     };
-
-    // Phase 3.1: 中断控制器在认领后即已登记（zx_20261023_3 批一前移）；此处只管超时——
-    //   超时与 interrupt 走**同一**控制器，中止因由由 catch 侧按关键字分派。
-    const timeoutTimer = setTimeout(() => controller.abort(new Error('任务执行超时')), maxSteps <= 5 ? 120_000 : 600_000);
 
     // zx_20261110_2 B1（知止不殆 / 事故 339ef167）：**无进展看门狗**——绝对 600s 超时量不出
     //   "还在动"与"已经死了"的区别：那次 abort 到点发出，`streamText` 不兑现，执行体永不返回，
@@ -2603,10 +2599,13 @@ export async function executeTask(
 
       finalContent = await result.text;
     } catch (aiErr) {
+      // zx_20261125_2 B1：本地单轮时限先与 AI SDK 故障分家（不写 sdk_failed、不消耗 SDK 重试）。
+      if (classifyExecutionFailure(aiErr, controller.signal) === 'run_timeout') return finishRunTimeout(db, taskId, runTimeoutMs, stepCount, logger);
       // 硬暂停/中断（已置 paused 并 abort）→ 标记暂停而非失败/完成
       if (controller.signal.aborted) {
         const abortReason = (controller.signal as unknown as { reason?: unknown }).reason;
         const reasonMsg = abortReason instanceof Error ? abortReason.message : '';
+        if (reasonMsg === 'background_yield') return finishBackgroundYield(db, taskId, stepCount, backgroundYield.take(), logger);
         // Phase F (2026-08-28 zx_4): finalize 成功 → 正常完成（功成身退，不走 failed）
         if (reasonMsg.includes('finalize_completed')) {
           // zx_20261021_2 D1（知止）：库已到终态（归档/失败/他人完成）⇒ **不得**再写 `completed`。
@@ -2934,7 +2933,7 @@ export async function executeTask(
     // zx_20261109_1 B2：命令窗口写入**合并成一次**盘点（旧实现每条命令后各扫一遍，怡寿里 188–217ms/条）。
     //   复用上面同一份扫描；补登记须在质量评估与收口（读产出物）**之前**完成，否则本轮新增的 doc 不计入。
     try {
-      await flushTaskCommandWrites(db, commandWriteQueue, taskId, await auditScan);
+      await flushTaskCommandWrites(db, commandWriteQueue, taskId, await auditScan, ctx.dataDir);
     } catch { /* 补登记 best-effort */ }
 
     // 6. 完成质量评估（产出物大小 + 过早finalize检测）+ 成本估算
@@ -3182,6 +3181,7 @@ export async function executeTask(
       (e) => { runWorldAudit?.(); throw e; },
     );
   } catch (err) {
+    if (classifyExecutionFailure(err, controller.signal) === 'run_timeout') return finishRunTimeout(db, taskId, null, 0, logger);
     // zx_20261028_1 M4：失败文案说人话（`fetch failed` ⇒ "先去启动 ANS"）；原文仍以子串在场。
     const errorMsg = describeExecutionError(err);
     // zx_20261116_1 M5「溯」：瞬时限流（ANS 429）不是任务内容失败——落 paused(ai_sdk_unavailable)，
@@ -3211,7 +3211,7 @@ export async function executeTask(
     //   不补这一步就会"命令写了文件却没登记"（旧实现在每个工具调用处当场登记，从不漏）。
     //   顺序：先补登记（会被 `assessCompletionQuality` 类判卷读到的账须尽早齐），再触发审计。
     try {
-      await flushTaskCommandWrites(db, commandWriteQueue, taskId);
+      await flushTaskCommandWrites(db, commandWriteQueue, taskId, undefined, ctx.dataDir);
     } catch { /* 补登记 best-effort：不改变任何返回值 */ }
     if (!closePathTaken) runWorldAudit?.();
     // zx_20260929 M3（用完就收）：无论走哪个出口（达标收尾 / 三个早退口 / 抛错），
@@ -3288,7 +3288,7 @@ export function closeTextDelta(written: string, final: string): { delta: string;
 }
 // zx_20261109_1 B6（R-75a 执行体行数闸）：验收判卷原样搬至 `exec-acceptance.ts`；
 //   此处保留同名再导出——旧调用点（`tools/*`、`exec-close.ts`、受控回归脚本）不裂。
-import { proposeAcceptanceForTask, checkAcceptanceCriteria } from "./exec-acceptance.js";
+import { proposeAcceptanceForTask, checkAcceptanceCriteria, acceptanceBackedVerificationEvidence } from "./exec-acceptance.js";
 export { proposeAcceptanceForTask, checkAcceptanceCriteria } from "./exec-acceptance.js";
 
 /**
@@ -3719,7 +3719,7 @@ export function completionCapFloors(
   //   ⚠ 旧名 `hasCodeEdits` 被 `scripts/rr_zx_20260915.ts:1126` 的一行注释按名字+行号点名（那条注释的
   //     用意是"此处与 `realOutputEvidence` 刻意不同尺、勿合并"，与本次改名无关）⇒ 照旧名搜不到时，
   //     本处即它要找的那一点；下次谁动那条注释，按**符号**改，别照抄行号。
-  if ((archetype === 'research' || archetype === 'document' || archetype === 'analysis') && !hasDeliverables) {
+  if ((archetype === 'research' || archetype === 'document' || archetype === 'analysis') && !hasDeliverables && !acceptanceBackedVerificationEvidence(db, taskId)) {
     let hasArtifactEdits = false;
     try {
       const trows = db.prepare("SELECT content FROM wa_task_conversations WHERE task_id = ? AND role = 'tool' AND (content LIKE '%write_file%' OR content LIKE '%edit_file%') ORDER BY id DESC LIMIT 40").all(taskId) as Array<{ content: string }>;
@@ -3736,7 +3736,7 @@ export function completionCapFloors(
   //  都不得仅靠"对话+步数"自证达成目标(score≥60)。根治假通过——实证 T1 子任务 产出0 却记 good/60 + goal_achieved=true；
   //  以及 auto_completed_without_output 任务记 completed 却带高分 的自相矛盾（真实产出证据=deliverable 落盘或 write/edit/register 工具记录）。
   //  conversation 型以对话本身为交付物，不受此压降；完全无产出无对话的上面已返回 score:10 硬规则。
-  if (archetype !== 'conversation' && !realOutputEvidence(db, taskId)) {
+  if (archetype !== 'conversation' && !realOutputEvidence(db, taskId) && !acceptanceBackedVerificationEvidence(db, taskId)) {
     cap = Math.min(cap, 45);
     if (!typeNote) typeNote = ' [无真实产出证据，评分压降<60]';
   }
@@ -3745,7 +3745,7 @@ export function completionCapFloors(
   //   做了什么。真库标本 `0efa0c0e`：2 步、本轮 0 交付，靠旧对话照拿 ≥60。判据只认本 run 计数，
   //   由收口段传入（`runStartedAtMs` 起算的新交付物 + 本 run 文件改写数）；不传则该出口维持原判。
   //   conversation 原型豁免：对话本身就是交付物（空回话由 M1 的 `hasRunOutput` 另判）。
-  if (runArtifacts && archetype !== 'conversation' && runArtifacts.mutations === 0 && runArtifacts.newDeliverables === 0) {
+  if (runArtifacts && archetype !== 'conversation' && runArtifacts.mutations === 0 && runArtifacts.newDeliverables === 0 && !acceptanceBackedVerificationEvidence(db, taskId)) {
     cap = Math.min(cap, 45);
     typeNote += ' [本轮无新增产出，评分压降<60]';
   }

@@ -26,7 +26,7 @@ const exe = engineSrc();
 const acc = rd('apps/worker-ant-desktop/src/main/core/task-accounting.ts');
 const ipc = rd('apps/worker-ant-desktop/src/main/ipc/project.ipc.ts');
 const adm = rd('apps/worker-ant-desktop/src/main/ipc/admin.ipc.ts');
-const tdp = rd('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
+const tdp = rd('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskAcceptance.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskMilestones.tsx') + rd('apps/worker-ant-desktop/renderer/src/hooks/useMilestoneBoard.ts');
 
 console.log('模型·子任务继承 scheme_ref.plan_task_id(实施锚父→M 子任务)');
 const dbm = new DatabaseSync(':memory:') as any;

@@ -553,7 +553,8 @@ async function main(): Promise<void> {
     const NV = CODE(`${A}/renderer/src/lib/node-view.ts`);
     ok(/export function orchestrationLabel/.test(NV) && /export const REMOTE_RESULT_CAVEAT/.test(NV),
       'F-3 词表具名导出在 `node-view.ts`（与 `isNodeOnline`/`canRemovePeer` 同处的第二落点）');
-    const TDP = CODE(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+    // 2026-11-28 zx_20261128_1 片 8：子任务下钻块已搬进 TaskChildrenCard ⇒ 页面 + 组件合计判
+    const TDP = CODE(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + CODE(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
     ok(/orchestrationLabel\(c\.remote, c\.status, remoteNameOf\)/.test(TDP),
       'F-4 ★接线：任务详情子任务行渲染徽标经 `orchestrationLabel`（判据一处，非页面内联拼串）');
     // zx_20261030_1 M4：屏上的边界话由 `remoteResultNote(回执)` 三态派生，仍是同一处真源。
@@ -561,7 +562,7 @@ async function main(): Promise<void> {
       'F-5 ★下钻块**真用** `remoteResultNote` 出边界话 ∧ 显示远端摘要（命名即契约：写在屏上的就是断言的那句）');
     ok(/remoteReceiptOf\(c\.remote\.result\)/.test(TDP),
       'F-5b ★三态着色同源：下钻块按 `remoteReceiptOf` 的回执结论上色（页面不自判 verdict）');
-    ok(/import \{[^}]*remoteReceiptOf[^}]*remoteResultNote[^}]*\} from '\.\.\/lib\/node-view'/.test(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`))
+    ok(/import \{[^}]*remoteReceiptOf[^}]*remoteResultNote[^}]*\} from '(?:\.\.\/)+lib\/node-view'/.test(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + RD(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`))
       && /if \(!receipt\) return REMOTE_RESULT_CAVEAT;/.test(NV),
       'F-6 词表经 import 自 `node-view`（页面不重抄）：历史行无回执 ⇒ `remoteResultNote` 回落到 N5 原句');
 

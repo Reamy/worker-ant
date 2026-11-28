@@ -244,6 +244,8 @@ export function createHaRestProvider(config: HaRestConfig, deps: HaProviderDeps 
         const attributes = row.attributes && typeof row.attributes === 'object' && !Array.isArray(row.attributes)
           ? (row.attributes as Record<string, unknown>)
           : {};
+        // zx_20261126_2 C1「真」：HA 只有 `unavailable` 是**明确的离线**；`unknown` 是"状态未知"，
+        //   设备可能仍在线 ⇒ 不给 online（未知 ≠ 离线，与 `deviceControlVerdict` 的纪律同款）。
         return {
           ok: true,
           state: {
@@ -251,6 +253,7 @@ export function createHaRestProvider(config: HaRestConfig, deps: HaProviderDeps 
             attributes,
             last_changed: typeof row.last_changed === 'string' ? row.last_changed : null,
           },
+          ...(row.state === 'unavailable' ? { online: false } : {}),
         };
       } catch (e) {
         return { ok: false, error: `Home Assistant 状态查询失败：${(e as Error)?.message || String(e)}` };

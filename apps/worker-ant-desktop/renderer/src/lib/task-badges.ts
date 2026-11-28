@@ -35,24 +35,48 @@ export function isAwaitingReplyTask(t: TaskBadgeView): boolean {
   return !!(c.awaiting_input || c.pending_approval);
 }
 
+/**
+ * zx_20261127_4 B4-c「洁」：这件任务**已经等了多久**（等不到就不说）。
+ *
+ * 病根：列表只告诉你"已暂停/待回复"，不告诉你"从什么时候开始等"。真标本 `079b84af`
+ * 从 15:43 一直等到用户想起来——时间本身是决策信息（等 10 分钟 vs 等 6 小时，处置完全不同）。
+ *
+ * 只读 `context_json.awaiting_input.asked_at`（`pauseForDecision` 落的同源时刻）；读不到 ⇒ null，
+ * **不拿 updated_at 顶替**（那是任意写操作都会变的），也不编。
+ * `now` 可注入 ⇒ 受控回归不依赖墙钟。
+ */
+export function awaitingAgeOf(t: TaskBadgeView, now: number = Date.now()): string | null {
+  if (t.status !== 'paused') return null;
+  const c = ctxOf(t);
+  const askedAt = String((c.awaiting_input as { asked_at?: unknown } | undefined)?.asked_at ?? '').trim();
+  if (!askedAt) return null;
+  const ms = Date.parse(askedAt);
+  if (!Number.isFinite(ms)) return null;
+  const mins = Math.floor((now - ms) / 60_000);
+  if (!Number.isFinite(mins) || mins < 10) return null;
+  if (mins < 60) return `已等 ${mins} 分钟`;
+  const hours = Math.floor(mins / 60);
+  return hours < 48 ? `已等 ${hours} 小时` : `已等 ${Math.floor(hours / 24)} 天`;
+}
+
 /** 一行一个账徽标；没有该说的账就返回 null（不贴空徽标）。 */
 export function accountBadgeTask(t: TaskBadgeView): BadgeSpec | null {
   const total = Number(t.acc_total) || 0;
   const passed = Number(t.acc_passed) || 0;
   if (t.status === 'completed' && !(total > 0)) {
-    return { text: '未设验收', cls: 'bg-gray-100 text-gray-500', title: '创建时未设验收标准——「已完成」不等于「已验收」' };
+    return { text: '未设验收', cls: 'bg-paper text-ink-mute', title: '创建时未设验收标准——「已完成」不等于「已验收」' };
   }
   if (t.status === 'completed' && passed < total) {
-    return { text: `验收 ${passed}/${total}`, cls: 'bg-red-100 text-red-600', title: '账上验收有判据未达成——「已完成」不等于「已验收」，详见详情页' };
+    return { text: `验收 ${passed}/${total}`, cls: 'bg-bad-soft text-bad', title: '账上验收有判据未达成——「已完成」不等于「已验收」，详见详情页' };
   }
   if (isAwaitingReplyTask(t)) {
-    return { text: '待你回复', cls: 'bg-orange-100 text-orange-700', title: '任务在等你回复/审批后才会继续' };
+    return { text: '待你回复', cls: 'bg-warn-soft text-warn', title: '任务在等你回复/审批后才会继续' };
   }
   if (ctxOf(t).verification_fix) {
     const ofTitle = String(ctxOf(t).verification_fix_of_title || '').trim();
     return {
       text: '自动派生',
-      cls: 'bg-cyan-50 text-cyan-700',
+      cls: 'bg-accent-soft text-accent',
       title: ofTitle
         ? `引擎验收发现问题后自动立项的修复任务（修复自：${ofTitle}）`
         : '引擎验收发现问题后自动立项的修复任务',

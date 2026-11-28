@@ -255,8 +255,10 @@ function sectionJ(): void {
   const q30 = deriveShellExploreQuota(30, 'configuration');
   const q48 = deriveShellExploreQuota(48, 'configuration');
   eq([q30.soft, q30.hard], [9, 15], 'J6 maxSteps=30 派生 9/15');
-  eq([q48.soft, q48.hard], [12, 20], 'J6b maxSteps=48 派生 12/20');
-  ok(q30.softMsg.includes('硬线 15') && q48.softMsg.includes('硬线 20'), 'J7 软告警写明硬线');
+  // zx_20261124_3 批5：configuration 在 ≥40 步的硬线上限提到 30（code/configuration 同档）；
+  //   旧断言「一律 12/20」已按新分档重钉，不是放宽——仍钉住到顶有界且文案带派生值。
+  eq([q48.soft, q48.hard], [12, 24], 'J6b maxSteps=48 configuration 派生 12/24（48×0.5，新分档）');
+  ok(q30.softMsg.includes('硬线 15') && q48.softMsg.includes('硬线 24'), 'J7 软告警写明派生硬线');
   const step = codeOf(`${A}/src/main/core/exec-step.ts`);
   ok(step.includes('deriveShellExploreQuota(d.maxSteps, d.archetype).hard'), 'J8 D3 阈值由同一派生口给出');
   ok(!step.includes('CONVERGE_CMD_HARD'), 'J8b 反证：D3 不再引用手写常量');
@@ -335,7 +337,7 @@ function sectionX(): void {
   ok(!pausedBannerHint(PAUSE_REASON_AWAITING_INPUT).includes('验收未通过'), 'X2b 反证：等待输入不说验收未通过');
   eq(pausedBannerHeadline({ reason: PAUSE_REASON_NO_OUTPUT }), '未达交付（无产出证据）', 'X3 无产出横幅');
   eq(pausedBannerHeadline({ reason: '', reasonLabel: '' }), '已暂停（因未记录）', 'X4 未记录因由如实说');
-  const page = codeOf(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  const page = codeOf(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + codeOf(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + codeOf(`${A}/renderer/src/components/task/TaskMilestones.tsx`);
   ok(page.includes('pausedBannerHeadline(') && page.includes('pausedBannerHint('), 'X5 任务详情接横幅分型');
   ok(page.includes('id="acceptance-check"') && page.includes('查看验收块'), 'X5b 验收块锚点与跳转按钮在屏');
 

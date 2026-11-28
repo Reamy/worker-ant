@@ -34,12 +34,13 @@ import { parseDepIds, resolveIndexDeps } from './dep-graph.js';
 import { MAX_TASK_DEPTH, MAX_CHILD_BREADTH, childBreadthRefusalFor, countActiveChildren, decomposePriority, alreadyDecomposed, inheritedConstraintContext, milestoneRefsIn, milestoneTitledRefsIn, type AccountingDb } from './task-accounting.js';
 import { relayTreeRefusal } from './relay-tree.js';
 import { readBoolSetting, type BoolSettingDb } from './settings-bool.js';
+import { acceptancePreflight, formatAcceptanceFactsForPrompt, readAcceptanceFacts } from './acceptance-preflight.js';
 // zx_20261016_3 M32: 完成分带阈值取**一处真源**（`quality-gate.ts` 零 import，可安全直引）——低分族的降权判据不在本文件另写一份。
 import { QUALITY_BANDS } from './quality-gate.js';
 // zx_20261016_3 M33-b: 目的因的**判据**取一处真源（`four-causes.ts` 零 import）——解析口与提示词同引，不各写一份。
 import { hasFinalCause } from './four-causes.js';
 // zx_20261120_3 M1「职·全」：模板拆解子任务继承父岗位并落来源（与其它建单路径同一把尺）。
-import { deriveTaskPosition, positionContextFields } from './positions.js';
+import { chooseAutoMatchPosition, chooseFormFallbackPosition, resolveDispatchPosition, positionContextFields, suggestPositionsForTask, type PositionSuggestion } from './positions.js';
 import { auxModelRequest } from './model-request.js';
 import { ansSignedRequest, ansFailureNote, type AnsCreds } from './ans-signed-request.js';
 import { extractExpectedOutputPaths, normalizeOutputPath } from './output-paths.js';
@@ -114,10 +115,57 @@ export interface InferredDep {
  *   ② 后者文本含「定稿/归档/评审确认/终版」且模型没给任何前置 ⇒ 依赖它前面最近的一条非定稿任务。
  * 推断结果如实回传（调用方可落 `context_json`），不冒充模型声明。
  */
+/** 无具体文件名的方案类子任务共用的**哨兵产出**——只用于拆解期串行推断，不落盘、不冒充真实路径。 */
+export const UNNAMED_PLAN_OUTPUT = 'plans/__unnamed_plan__.md';
+
+/** `plans/…​.md` 宽提取：不要求产出动词（本处只用于“谁和谁在动同一份方案”，不用于“产出未落盘”闸）。 */
+const PLAN_PATH_ANY_RE = /(plans\/[^\s，。；、:：!！?？「」『』【】()（）`'"<>]*?\.(?:md|txt))/g;
+
+/** 泛称方案产出：`plans/`、方案文件、方案文档。 */
+const GENERIC_PLAN_ARTIFACT_RE = /plans\/|方案文件|方案文档/;
+
+function uniq(xs: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const x of xs) {
+    if (!x || seen.has(x)) continue;
+    seen.add(x);
+    out.push(x);
+  }
+  return out;
+}
+
+/**
+ * zx_20261125_4 批四「序」：一批子任务的“可能产出路径”。
+ *
+ * 病根（真标本：怡寿里任务树 `4cfb120b`）：四个兄弟子任务都写“plans/ 方案文件”，但只有一条
+ *   描述里出现了具体文件名；`extractExpectedOutputPaths` 要求“产出动词 + 扩展名”，于是
+ *   **三条都提取为空**，`same_output` 推断看不见共享产出，四个兄弟同秒开跑、三只手同改一份文件。
+ *
+ * 口径（只影响拆解期依赖，**不**改执行器 `expectedOutputMiss` 的严判）：
+ *   ① 先取显式 `plans/*.md`（宽匹配，不要求动词）；
+ *   ② 若整批**只有一个**显式方案路径，则泛称“plans/ 方案文件”的子任务都归到它；
+ *   ③ 否则泛称子任务归到哨兵 `plans/__unnamed_plan__.md`，彼此串行、不与显式路径混。
+ *   这样至少保证“写同一份无名方案”的兄弟不会并发；显式不同文件仍按各自的路径比较。
+ */
+export function planOutputsOfBatch(templates: readonly DecompositionTemplate[]): string[][] {
+  const texts = templates.map((t) => `${t.title}\n${t.description}`);
+  const explicit = texts.map((text) => uniq([...text.matchAll(PLAN_PATH_ANY_RE)].map((m) => normalizeOutputPath(m[1] ?? ''))));
+  const explicitUnion = uniq(explicit.flat());
+  const canonical = explicitUnion.length === 1 ? explicitUnion[0]! : '';
+  return texts.map((text, i) => {
+    const strict = extractExpectedOutputPaths(text).map(normalizeOutputPath);
+    if (strict.length > 0) return strict;
+    if (explicit[i]!.length > 0) return explicit[i]!;
+    if (GENERIC_PLAN_ARTIFACT_RE.test(text)) return [canonical || UNNAMED_PLAN_OUTPUT];
+    return [];
+  });
+}
+
 export function inferSubtaskDeps(templates: readonly DecompositionTemplate[]): { templates: DecompositionTemplate[]; inferred: InferredDep[] } {
   const out = templates.map((t) => ({ ...t, ...(t.dependsOn ? { dependsOn: [...t.dependsOn] } : {}) }));
   const inferred: InferredDep[] = [];
-  const outputs = out.map((t) => extractExpectedOutputPaths(`${t.title}\n${t.description}`).map(normalizeOutputPath));
+  const outputs = planOutputsOfBatch(out);
   const deps = out.map((t) => new Set<number>(
     (t.dependsOn ?? []).filter((n) => Number.isInteger(n) && n >= 1 && n <= out.length),
   ));
@@ -142,6 +190,15 @@ export function inferSubtaskDeps(templates: readonly DecompositionTemplate[]): {
 
 /** 「这一步是在收口/定稿，而不是在产出」的判词。只收明确动词，避免把「评审会材料」这类产出误判。 */
 const FINALIZE_PHASE_RE = /定稿|归档|评审确认|最终确认|终版|签字确认/;
+
+/**
+ * zx_20261127_4 B5-d「位」：**"这个子任务产出的是汇总件"** 的判词（父任务恢复时用）。
+ *
+ * 与 `FINALIZE_PHASE_RE` **不同问法**：那个问"这一步是不是定稿动作"（用于依赖推断，收得很窄），
+ * 这个问"这一步交回来的是不是一份汇总/总方案"（用于父任务决定"要不要自己再写一遍"）。
+ * 刻意分成两个常量而不是把它合并加宽：加宽会让依赖推断把更多子任务串成一条链。
+ */
+export const AGGREGATE_CHILD_RE = /总方案|汇总方案|最终方案|总结方案|定稿|终版/;
 
 /** ANS 选出的一个可用端点 */
 export interface DecomposeEndpoint {
@@ -212,7 +269,7 @@ export const DECOMPOSE_MODEL_REQUEST: Record<string, unknown> = auxModelRequest(
  *   而这条硬规则必须**仅在边界段存在时**追加（否则会凭空要求一个没被告知过的仓库清单）。
  *   空串/未传 ⇒ 本段一个字都不加——既有夹具的提示词逐字节不变。
  */
-export function buildDecomposePrompt(taskDescription: string, decompositionPatterns?: string, milestoneHint?: string, parentAcceptance?: string, projectBriefText?: string, repoBoundaryText?: string): string {
+export function buildDecomposePrompt(taskDescription: string, decompositionPatterns?: string, milestoneHint?: string, parentAcceptance?: string, projectBriefText?: string, repoBoundaryText?: string, acceptanceFactsText?: string): string {
   const patternHint = decompositionPatterns
     ? `\n\n历史拆解模式参考（同类任务的典型子任务数，供参考而非强制）：\n${decompositionPatterns}`
     : '';
@@ -232,9 +289,19 @@ export function buildDecomposePrompt(taskDescription: string, decompositionPatte
   const repoBoundaryRule = repoBoundaryText
     ? `\n\n${repoBoundaryText}\n\n**硬规则**：若子任务要求「提交 / commit / git add / push」，其涉及的文件必须落在上述受控仓库内；否则不要生成该子任务，或把验收写成「不涉及提交」。`
     : '';
+  // zx_20261125_2 B4「界」：项目验收事实非空才追加——空时提示词与旧版**逐字节一致**（保既有夹具）。
+  const acceptanceFactsRule = acceptanceFactsText ? `\n\n${acceptanceFactsText}` : '';
+  // zx_20261127_4 B2-a「闸」：目标文本点名了**日期命名规则**时，把"今天是哪天"交给拆解器。
+  //   病根（真标本 `5816c0c7`）：父任务写明"命名规则 zx_4位年2位月2位日_当日方案序号"，模型却按
+  //   上一轮遗留的 `zx_20261126_*` 起名（当天是 11-27），四个子任务的产出路径全部落在**昨天**的编号段，
+  //   与本仓既有轮次文档撞名。提示词里此前**没有任何日期基准**。
+  //   ⚠ 只在点名命名规则时才追加：未点名的任务提示词**逐字节不变**（保既有夹具）。
+  const dateRule = /命名规则|命名规范|命名格式|zx_\d{8}/.test(taskDescription)
+    ? `\n\n**日期基准**：今天是 ${localDateStamp()}（本地时区）。产出文件名若按日期编号，必须用这个日期；且**不得与已有文件重名**（同名即覆盖别人的文档）。`
+    : '';
   return `你是一个任务拆解专家。请将以下任务拆解为${DECOMPOSE_MIN_SUBTASKS}-${DECOMPOSE_MAX_SUBTASKS}个子任务，每个子任务应该是独立可执行的。
 
-任务描述：${taskDescription}${patternHint}${milestoneRule}${parentRule}${briefRule}${repoBoundaryRule}
+任务描述：${taskDescription}${patternHint}${milestoneRule}${parentRule}${briefRule}${repoBoundaryRule}${acceptanceFactsRule}${dateRule}
 
 请以JSON数组格式返回，每个元素包含：
 - title: 子任务标题（简洁，10字以内）
@@ -252,8 +319,9 @@ export function buildDecomposePrompt(taskDescription: string, decompositionPatte
 5. 若某子任务必须在另一个子任务完成后才能开始（流水线：先克隆再安装再启动），**必须**用 dependsOn 声明其前置序号；彼此独立的子任务则不要声明，以允许并行
 6. 每个子任务**必须**写 purpose，且须落在父目标之内（写清"做完它对父目标贡献了什么"）；**缺 purpose 的子任务不会被创建**
 7. **不得虚构**原始任务未提及的外部角色、组织、评审、签字或审批。每个子任务都必须能由你**独立执行**完成；需要人拍板时应在执行中调用 ask_user，而不是拆出一个"找人评审/等外部确认"的子任务
-8. 若两个子任务会写入**同一个产出文件**，后者必须用 dependsOn 声明前者；定稿/归档类子任务必须声明其前序
+8. 若两个子任务会写入**同一个产出文件**，后者必须用 dependsOn 声明前者；定稿/归档类子任务必须声明其前序。**方案/文档类子任务必须在 description 里写出唯一产出文件路径**（如 \`plans/xxx.md\`）；只写“plans/ 方案文件”而不写文件名的，视为不合格——没有唯一路径就必然出现多个子任务并发改同一份文件（真事故 2026-11-25）
 9. description 与 acceptance_criteria 要写到**别人拿着它就能核对**：description 缺"改哪里/产出在哪"，或 acceptance 只有"完成即可/已实现"这类无法判定的空话，均视为不合格——子任务建出来就得能被执行与验收，不能靠事后返工补全
+10. 总量断言（所有/全部/均/逐项/每一项）必须给出**可执行命令与期望计数**（如 grep -c "✅" <文件> = <N>）；没有计数的总量断言视为不可机检，不得写入 acceptance_criteria
 
 只返回JSON数组，不要其他文字。`;
 }
@@ -399,9 +467,9 @@ export function acceptanceSourcesNotice(derived: number, missing: number): strin
  */
 export async function decomposeTask(
   taskDescription: string,
-  opts: { deps: DecomposeDeps; patterns?: string; milestoneHint?: string; parentAcceptance?: string; projectBriefText?: string; repoBoundaryText?: string; onFailure?: (reason: string) => void },
+  opts: { deps: DecomposeDeps; patterns?: string; milestoneHint?: string; parentAcceptance?: string; projectBriefText?: string; repoBoundaryText?: string; acceptanceFactsText?: string; onFailure?: (reason: string) => void },
 ): Promise<DecompositionTemplate[]> {
-  const prompt = buildDecomposePrompt(taskDescription, opts.patterns, opts.milestoneHint, opts.parentAcceptance, opts.projectBriefText, opts.repoBoundaryText);
+  const prompt = buildDecomposePrompt(taskDescription, opts.patterns, opts.milestoneHint, opts.parentAcceptance, opts.projectBriefText, opts.repoBoundaryText, opts.acceptanceFactsText);
   const failed = (reason: string): DecompositionTemplate[] => {
     // 留痕失败不影响拆解结论（回调是旁路，不是判据）。
     try { opts.onFailure?.(reason); } catch { /* ignore */ }
@@ -575,6 +643,10 @@ export interface PlanSubtasksResult {
   inferredDeps: InferredDep[];
   /** zx_20261107_1 B5：预检结论（未预检时为 `null`）；非 `ok` 时 `created===0` 且 `refusal` 即其理由。 */
   preflight: DispatchPreflightRecord | null;
+  /** zx_20261125_1 批1：按内容自动配岗的条数。 */
+  autoMatched: number;
+  /** zx_20261125_1 批1：逐子匹配证据（`index` 为模板 1 基序号）——只列**自动匹配成功**的，不替未匹配项编数。 */
+  positionMatches: Array<{ index: number; positionId: string; name: string; score: number; matched: string[] }>;
 }
 
 /** savepoint 名——事务边界只此一处（拆解落行要么全成、要么零残留）。 */
@@ -600,9 +672,181 @@ const PLAN_SAVEPOINT = 'plan_subtasks';
  *
  * ⚠ 广度预判必须在生成 id 之前（否则"已备 id 但建不出"的 id 会参与依赖解析 ⇒ 悬空前置）。
  */
+/** zx_20261127_4 B2：本地日期戳 `YYYYMMDD`（拆解命名与"今天"同源；不取 UTC，与用户看到的日历一致）。 */
+export function localDateStamp(d: Date = new Date()): string {
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
+
+/** 一次"路径被占用 ⇒ 改名"的事实（写进父任务 `context_json.decompose_path_renamed`）。 */
+export interface PathRename { from: string; to: string }
+
+/**
+ * zx_20261127_4 B2-b「闸」：**落行前查路径占用**。
+ *
+ * 病根（真标本 `5816c0c7` → 子任务 `9a15ffa4`）：拆解器给子任务分配的产出路径
+ * `plans/improve/zx_20261126_1.md` **在仓库里已经存在**（上一轮「更·源·签·验」的实施计划），
+ * 而 `planOutputsOfBatch` 只比较**兄弟之间**是否同产出，从不看盘上已有什么 ⇒ 子任务照写，
+ * 225 行的历史文档被整篇换成分号报告。
+ *
+ * 口径（只做最小的那次改名，不猜模型意图）：
+ *   · 只认文本里**显式点名的 `plans/*.md|txt`**（宽匹配，与 `planOutputsOfBatch` 同一族正则）；
+ *   · 盘上已存在 ⇒ 改名：`zx_YYYYMMDD_N.md` 形 ⇒ 换到**当天日期**并顺延到该日最大序号 +1；
+ *     其它文档 ⇒ 追加 `-2`/`-3` 直到空位；
+ *   · 描述与判据里的旧路径**同步替换**（否则判据还指着被改掉的名字，收口必红）。
+ * 纯 IO 可注入：`exists` / `listNames` 缺省走真实文件系统，受控回归可给假实现。
+ */
+export function renameOccupiedOutputs<T extends { title: string; description: string; acceptance_criteria?: string }>(
+  t: T,
+  opts: RenameOccupiedOpts,
+): { template: T; renames: PathRename[] } {
+  const r = renameOccupiedOutputsBatch([t], opts);
+  return { template: r.templates[0]!, renames: r.renames[0]?.renames ?? [] };
+}
+
+export interface RenameOccupiedOpts {
+  workingDir: string;
+  today: string;
+  exists?: (abs: string) => boolean;
+  listNames?: (dir: string) => string[];
+}
+
+const OCCUPIED_PATH_REFS = (t: { title: string; description: string; acceptance_criteria?: string }): string[] =>
+  uniq([...`${t.title}\n${t.description}\n${t.acceptance_criteria ?? ''}`.matchAll(PLAN_PATH_ANY_RE)]
+    .map((m) => normalizeOutputPath(m[1] ?? '')));
+
+/**
+ * zx_20261127_4 B2-b（**整批版**，2026-11-27 当日回归修复）：把"盘上已被占用的产出路径"改名，
+ * 且**同批内彼此避让**。
+ *
+ * 病根（真标本 `56224de3` 树）：旧实现逐子任务调用、计数器只看盘上有没有 ⇒ 四个子任务原本各写
+ * `zx_…_1..4.md`（都被历史轮次占用），被**全部改到同一个** `zx_…_5.md`——四个子任务并发写一份文件，
+ * 其中两个当场撞上覆盖闸，一个用 `edit_file` 追加进了别人的正文。
+ *
+ * 避让集 = **盘上已存在** ∪ **本批其它子任务请求但盘上不存在的名字** ∪ **本批已分配出去的改名结果**。
+ * 这样"本来就该写同一份文件"的子任务（多个模板请求同一个空闲名）**保持同名**，交由
+ * `inferSubtaskDeps` 的 `same_output` 串行；而"各写各的"的子任务一定拿到互不相同的名字。
+ */
+export function renameOccupiedOutputsBatch<T extends { title: string; description: string; acceptance_criteria?: string }>(
+  templates: readonly T[],
+  opts: RenameOccupiedOpts,
+): { templates: T[]; renames: Array<{ index: number; renames: PathRename[] }> } {
+  const workingDir = String(opts.workingDir ?? '').trim();
+  if (!workingDir || templates.length === 0) return { templates: [...templates], renames: [] };
+  const exists = opts.exists ?? ((abs: string): boolean => { try { return fs.existsSync(abs); } catch { return false; } });
+  const listNames = opts.listNames ?? ((dir: string): string[] => { try { return fs.readdirSync(dir); } catch { return []; } });
+  const absOf = (rel: string): string => (path.isAbsolute(rel) ? rel : path.join(workingDir, rel));
+  const relOf = (abs: string): string => {
+    const r = path.isAbsolute(abs) ? (path.relative(workingDir, abs) || abs) : abs;
+    return r.replace(/\\/g, '/');
+  };
+  const allRefs = templates.map(OCCUPIED_PATH_REFS);
+  // 本批请求、且盘上还不存在的名字：改名时必须绕开（否则会把两个子任务挤到同一个新名字上）。
+  const requestedFree = new Set<string>();
+  for (const refs of allRefs) for (const r of refs) { const a = absOf(r); if (!exists(a)) requestedFree.add(a); }
+  const used = new Set<string>();
+  /**
+   * **同一个原路径 ⇒ 同一个新名字**（跨子任务一致）。
+   *
+   * 病根（真标本 `2bc104a4` 树，2026-11-27 当日第二次实测）：改名"各自为政"时，兄弟 A 的产出
+   * `_1.md` 被改成 `_6`，而汇总任务里"基于 `_1.md`"这句**引用**被改成 `_9` —— 汇总去读 `_9`，
+   * 那份文件不存在、也没人会创建它。同一份文件在同一批里必须只有一个新名字。
+   */
+  const map = new Map<string, string>();
+  templates.forEach((_, i) => {
+    for (const ref of allRefs[i]!) {
+      const abs = absOf(ref);
+      if (!exists(abs)) { used.add(abs); continue; }
+      if (map.has(abs)) continue; // 同一原路径复用首次分配的改名
+      const nextAbs = nextFreePath(abs, opts.today, (x) => exists(x) || requestedFree.has(x) || used.has(x), listNames);
+      used.add(nextAbs);
+      map.set(abs, nextAbs);
+    }
+  });
+  const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const out: T[] = [];
+  const renames: Array<{ index: number; renames: PathRename[] }> = [];
+  templates.forEach((t, i) => {
+    // 逐模板收集要替换的映射：**含全路径** 或 **含裸文件名** 两种写法都算（真标本里汇总只写裸名）。
+    const text = `${t.title}\n${t.description}\n${t.acceptance_criteria ?? ''}`;
+    const list: PathRename[] = [];
+    for (const [abs, nextAbs] of map) {
+      const from = relOf(abs);
+      const to = relOf(nextAbs);
+      const bare = path.basename(from);
+      if (!text.includes(from) && !text.includes(bare)) continue;
+      if (!list.some((x) => x.from === from)) list.push({ from, to });
+    }
+    if (list.length === 0) { out.push(t); return; }
+    /**
+     * 替换**两种写法**：全路径（`plans/improve/x.md`）与**裸文件名**（`x.md`）。
+     * 真标本里汇总任务写的是「基于 `_1.md`、`_2.md`、`_3.md`」——只有第一个带目录前缀；
+     * 只替全路径会留下指向**历史轮次**的裸文件名，汇总就会去读上一轮的文档。
+     */
+    const repl = (s: string | undefined): string => {
+      let r2 = String(s ?? '');
+      for (const x of list) {
+        r2 = r2.split(x.from).join(x.to);
+        const fb = path.basename(x.from);
+        const tb = path.basename(x.to);
+        if (fb !== tb) r2 = r2.replace(new RegExp(`(?<![/\\w-])${esc(fb)}`, 'g'), tb);
+      }
+      return r2;
+    };
+    out.push({
+      ...t,
+      description: repl(t.description),
+      ...(t.acceptance_criteria !== undefined ? { acceptance_criteria: repl(t.acceptance_criteria) } : {}),
+    });
+    renames.push({ index: i + 1, renames: list });
+  });
+  return { templates: out, renames };
+}
+
+/** 被占用的绝对路径 ⇒ 一个空位（`zx_YYYYMMDD_N` 走当日编号；其它走 `-2`/`-3` 后缀）。 */
+function nextFreePath(
+  abs: string,
+  today: string,
+  exists: (abs: string) => boolean,
+  listNames: (dir: string) => string[],
+): string {
+  const dir = path.dirname(abs);
+  const base = path.basename(abs);
+  const m = /^zx_(\d{8})_(\d+)\.md$/.exec(base);
+  if (m) {
+    const re = new RegExp(`^zx_${today}_(\\d+)\\.md$`);
+    let maxN = 0;
+    for (const n of listNames(dir)) {
+      const mm = re.exec(n);
+      if (mm) maxN = Math.max(maxN, Number(mm[1]));
+    }
+    let n = maxN + 1;
+    let cand = path.join(dir, `zx_${today}_${n}.md`);
+    while (exists(cand)) { n++; cand = path.join(dir, `zx_${today}_${n}.md`); }
+    return cand;
+  }
+  const ext = path.extname(base);
+  const stem = base.slice(0, base.length - ext.length);
+  let i = 2;
+  let cand = path.join(dir, `${stem}-${i}${ext}`);
+  while (exists(cand)) { i++; cand = path.join(dir, `${stem}-${i}${ext}`); }
+  return cand;
+}
+
 export function planSubtasksFromTemplate(db: AccountingDb, opts: PlanSubtasksOptions): PlanSubtasksResult {
+  // zx_20261127_4 B2-b（回归修复，2026-11-27 当日发现）：**先按整批改名，再推断依赖**。
+  //   原实现逐子任务改名、且计数器不看同批已分配的名单 ⇒ 四个原本各不相同的目标名
+  //   （`zx_…_1..4.md` 都被历史轮次占用）被**全部改成同一个** `zx_…_5.md`，
+  //   于是四个子任务并发写同一份文件（真标本 `56224de3` 树：两个子任务当场撞上覆盖闸）。
+  //   现在：整批一次算完、改名目标避开「盘上已存在 ∪ 本批其它子任务请求的名字」；
+  //   改完再跑 `inferSubtaskDeps`，让"确实同写一份文件"的子任务按 `same_output` 串行。
+  const pathsWorkingDir = (() => {
+    try { return readProjectWorkingDir(db, opts.projectId); } catch { return ''; }
+  })();
+  const occupancy = renameOccupiedOutputsBatch(opts.template, { workingDir: pathsWorkingDir, today: localDateStamp() });
+  const pathRenames = occupancy.renames;
   // zx_20261021_4 批一: 先补「模型没说但不许并行」的边，再走既有的序号解析/环检测（同一把尺，不另起一套）。
-  const inferred = inferSubtaskDeps(opts.template);
+  const inferred = inferSubtaskDeps(occupancy.templates);
   const template = inferred.templates;
   const planned = template.length;
   const childDepth = opts.depth + 1;
@@ -621,8 +865,8 @@ export function planSubtasksFromTemplate(db: AccountingDb, opts: PlanSubtasksOpt
     parentCtx = JSON.parse(prow?.context_json || '{}') as Record<string, unknown>;
   } catch { parentCtx = {}; }
   // zx_20261120_3 M1：父岗位停用/未绑定 ⇒ none（不“带病继承”）；来源随子任务落库。
-  const derivedPosition = deriveTaskPosition(db, { projectId: opts.projectId, parentTaskId: opts.parentTaskId });
-  const empty = { created: 0, planned, childIds: [] as string[], noDepCount: 0, droppedDeps: 0, droppedDepNotes: [] as string[], inferredDeps: inferred.inferred, preflight: null as DispatchPreflightRecord | null };
+  const derivedPosition = resolveDispatchPosition(db, { projectId: opts.projectId, parentTaskId: opts.parentTaskId });
+  const empty = { created: 0, planned, childIds: [] as string[], noDepCount: 0, droppedDeps: 0, droppedDepNotes: [] as string[], inferredDeps: inferred.inferred, preflight: null as DispatchPreflightRecord | null, autoMatched: 0, positionMatches: [] as Array<{ index: number; positionId: string; name: string; score: number; matched: string[] }> };
   if (childDepth > MAX_TASK_DEPTH) {
     return { ...empty, refusal: `子任务嵌套深度 ${childDepth} 超过上限 ${MAX_TASK_DEPTH}（父任务已在第 ${opts.depth} 层）` };
   }
@@ -705,10 +949,76 @@ export function planSubtasksFromTemplate(db: AccountingDb, opts: PlanSubtasksOpt
   }
 
   // ④ 单事务落行：要么全成，要么零残留。
+  // zx_20261125_1 批1：拆解时逐子按内容匹配岗位——高置信才覆盖父/默认；低置信逐字回旧行为。
+  const autoMatchOn = (() => {
+    try { return readBoolSetting(db, 'position.auto_match_on'); } catch { return true; }
+  })();
+  const positionMatches: Array<{ index: number; positionId: string; name: string; score: number; matched: string[] }> = [];
+  // zx_20261125_2 B4「界」：项目验收事实读一次，逐子任务跑预检；只写提示，不改验收原文。
+  const acceptanceFacts = readAcceptanceFacts(db, opts.projectId);
   db.prepare(`SAVEPOINT ${PLAN_SAVEPOINT}`).run();
   try {
     for (let i = 0; i < creatable; i++) {
-      const requirements = requirementsForTemplate(template[i]!);
+      // 改已在函数开头**按整批**做完（见 `renameOccupiedOutputsBatch`）；此处直接用最终模板。
+      const t = template[i]!;
+      const requirements = requirementsForTemplate(t);
+      const accPre = acceptancePreflight({ acceptance: t.acceptance_criteria || '', facts: acceptanceFacts });
+      const accPreCtx = accPre.level === 'warn'
+        ? { acceptance_preflight: { ...accPre, acceptance: t.acceptance_criteria || '', checkedAt: new Date().toISOString() } }
+        : {};
+      // zx_20261127_10 DSP-1 第三步：**建议与采纳分离**，统一走 `resolveDispatchPosition`。
+      //   `position.auto_match_on` 关 ⇒ 不算建议（逐字回旧行为）；
+      //   `position.auto_apply_top` 关（**缺省**）⇒ 只写建议面，`position_id` 仍是继承/默认岗位。
+      const resolvedPos = autoMatchOn
+        ? resolveDispatchPosition(db, {
+            projectId: opts.projectId,
+            parentTaskId: opts.parentTaskId,
+            text: `${t.title} ${t.description}`,
+          })
+        : derivedPosition;
+      const childPosition = resolvedPos;
+      if (resolvedPos.applied && resolvedPos.suggested) {
+        positionMatches.push({ index: i + 1, positionId: resolvedPos.suggested.positionId, name: resolvedPos.suggested.name, score: resolvedPos.suggested.score, matched: resolvedPos.suggested.matched });
+      }
+      // zx_20261127_10 DSP-7：**子岗 ≠ 父岗**是有规矩的常态，不是异常——
+      //   以子任务自身文本为准（上面已按 title+description 派生），不一致**不阻断**，
+      //   但要在账上留下"与父不同"的证据（`parent_diff` + 父岗 id），供复盘。
+      // zx_20261128_2 B4：`auto_apply_top` 缺省关时 `positionId` 仍继承父岗 ⇒ 旧写法下 `parent_diff` 恒 false，
+      //   DSP-7 在默认配置里等于不存在。现分两态：
+      //     · `parent_diff`：**建议**与父岗不同（含待采纳）——默认就能落账；
+      //     · `parent_diff_applied`：实际岗位已与父岗不同（采纳/开闸后为 true）。
+      const actualParentDiff = !!resolvedPos.positionId && !!derivedPosition.positionId && resolvedPos.positionId !== derivedPosition.positionId;
+      const suggestedParentDiff = !!resolvedPos.suggested && !!derivedPosition.positionId && resolvedPos.suggested.positionId !== derivedPosition.positionId;
+      const parentDiff = actualParentDiff || suggestedParentDiff;
+      const parentDiffCtx = parentDiff
+        ? {
+            parent_diff: true,
+            parent_position_id: derivedPosition.positionId,
+            parent_diff_applied: actualParentDiff,
+            ...(suggestedParentDiff && !actualParentDiff ? { parent_suggested_position_id: resolvedPos.suggested!.positionId } : {}),
+          }
+        : {};
+      const positionMatchCtx = resolvedPos.suggested
+        ? {
+            position_match: {
+              ...parentDiffCtx,
+              ...(resolvedPos.applied ? {} : {
+                applied: false,
+                suggested: resolvedPos.suggested.positionId,
+                // DSP-3：有建议但没采纳，也要写「为什么」——否则界面只能说"未采纳"却说不出原因。
+                ...(resolvedPos.fallback ? { reason: resolvedPos.fallback.reason } : {}),
+              }),
+              source: resolvedPos.suggested.from === 'form' ? 'form_fallback' : 'keyword',
+              score: resolvedPos.suggested.score,
+              matched: resolvedPos.suggested.matched.slice(0, 5),
+              // zx_20261128_2 B2：DSP-2 判据②——可靠性随任务账落库，事后可复盘「为什么是它」。
+              ...(resolvedPos.suggested.reliability ? { reliability: resolvedPos.suggested.reliability } : {}),
+            },
+          }
+        // DSP-3「落因由」：**没采纳就写为什么**——回落父岗位/项目默认也要留下可读的一句。
+        : resolvedPos.fallback
+          ? { position_match: { ...parentDiffCtx, source: resolvedPos.fallback.source, reason: resolvedPos.fallback.reason } }
+          : (parentDiff ? { position_match: { ...parentDiffCtx, source: 'parent' } } : {});
       const ctx = withAcceptanceSource({
         depth: childDepth,
         auto_decomposed: true,
@@ -723,20 +1033,29 @@ export function planSubtasksFromTemplate(db: AccountingDb, opts: PlanSubtasksOpt
         // zx_20261115_1 M6：父任务不可交互 ⇒ 子任务同样不可交互。
         // zx_20261115_2 M2：再随树带上 node_archetype / dispatch_position / relay_tree（显式 contextExtra 仍可覆盖）。
         ...inheritedConstraintContext(parentCtx),
-        ...positionContextFields(derivedPosition),
+        ...positionContextFields(childPosition),
+        ...positionMatchCtx,
+        ...accPreCtx,
         ...(opts.contextExtra ?? {}),
-      }, template[i]!.acceptance_source);
+      }, t.acceptance_source);
       db.prepare(
         'INSERT INTO wa_tasks (id, project_id, title, description, status, priority, context_json, parent_task_id, source, acceptance_criteria, depends_on, position_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
-        childIds[i]!, opts.projectId, template[i]!.title, template[i]!.description,
+        childIds[i]!, opts.projectId, t.title, t.description,
         // zx_20260924_1 M3-a（J-6）：priority 这一格装的是**拆解序号**（模板序），不是紧要度——
         //   写 `decomposePriority(planned, i)`（3 个子任务 ⇒ 3/2/1），与 `ORDER BY priority DESC` 的两处读点
         //   （`task-scheduler.getReadyTasks` / `control.exit_plan_mode`）同一口径 ⇒ 模板第 1 个最先起跑。
         //   改前写裸 `i` ⇒ 同批无前置子任务里**最后一个反而最先起跑**。换算只此一处（勿在别处重写算式）。
         'pending', decomposePriority(planned, i), JSON.stringify(ctx), opts.parentTaskId, opts.source,
-        template[i]!.acceptance_criteria || '', depsById[i]!, derivedPosition.positionId,
+        t.acceptance_criteria || '', depsById[i]!, childPosition.positionId,
       );
+      if (accPre.level === 'warn') {
+        try {
+          db.prepare(
+            "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",
+          ).run(randomUUID(), childIds[i]!, `[验收预检] ${accPre.reason}`);
+        } catch { /* 会话表缺失不阻断建子任务 */ }
+      }
     }
     db.prepare(`RELEASE ${PLAN_SAVEPOINT}`).run();
   } catch (err) {
@@ -745,9 +1064,23 @@ export function planSubtasksFromTemplate(db: AccountingDb, opts: PlanSubtasksOpt
     return { ...empty, droppedDeps, droppedDepNotes, refusal: `建子任务事务失败，已回滚：${(err as Error).message}`, preflight: preflightRecord };
   }
 
+  // zx_20261127_4 B2-b：改名事实记进父任务上下文（`json_set` 只补一格，不整份覆写兄弟键）+ 一行会话留痕。
+  //   失败不阻断拆解：改名本身已经生效在子任务行上，这条只是"为什么不是模型给的那个名字"的底账。
+  if (pathRenames.length > 0) {
+    try {
+      db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.decompose_path_renamed', json(?)) WHERE id = ?")
+        .run(JSON.stringify(pathRenames), opts.parentTaskId);
+      const lines = pathRenames.map((r) => `「${template[r.index - 1]?.title ?? `#${r.index}`}」${r.renames.map((x) => `${x.from} → ${x.to}`).join('；')}`);
+      db.prepare(
+        "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",
+      ).run(randomUUID(), opts.parentTaskId, `[智能拆解] 产出路径与仓库既有文件重名，已改名避免覆盖：${lines.join(' / ')}`);
+      logger.info({ parent: opts.parentTaskId.slice(0, 8), renamed: pathRenames.length }, '拆解产出路径与既有文件重名，已改名');
+    } catch { /* 留痕失败不阻断 */ }
+  }
+
   // 截断真因与 `childBreadthRefusal` 同一句（填满后 active = MAX_CHILD_BREADTH）。
   const refusal = creatable < planned ? childBreadthRefusalFor(MAX_CHILD_BREADTH) : null;
-  return { created: childIds.length, planned, childIds, noDepCount, refusal, droppedDeps, droppedDepNotes, inferredDeps: inferred.inferred, preflight: preflightRecord };
+  return { created: childIds.length, planned, childIds, noDepCount, refusal, droppedDeps, droppedDepNotes, inferredDeps: inferred.inferred, preflight: preflightRecord, autoMatched: positionMatches.length, positionMatches };
 }
 
 /**
@@ -1287,6 +1620,7 @@ export async function autoDecomposeForTask(opts: AutoDecomposeOptions): Promise<
       logger.warn({ projectId: opts.projectId, err: boundaryFacts.probeError }, '版本控制边界探测不完整（提示词按已探到的事实注入）');
     }
     const repoBoundaryText = formatRepoBoundary(boundaryFacts);
+    const acceptanceFactsText = formatAcceptanceFactsForPrompt(readAcceptanceFacts(opts.db, opts.projectId));
     const template = await decomposeTask(opts.goal, {
       deps,
       ...(opts.patterns ? { patterns: opts.patterns } : {}),
@@ -1294,6 +1628,7 @@ export async function autoDecomposeForTask(opts: AutoDecomposeOptions): Promise<
       ...(parentAcceptance ? { parentAcceptance } : {}),
       ...(projectBriefText ? { projectBriefText } : {}),
       ...(repoBoundaryText ? { repoBoundaryText } : {}),
+      ...(acceptanceFactsText ? { acceptanceFactsText } : {}),
       // zx_20261018_3 批二: 真失败要留痕（会话行 0→1）——此前拆解失败**无声**，用户只看到"任务没拆"，
       //   无从分辨是"任务本来就简单"还是"模型端点不通"。回调只画"失败"这一格，正常空答不画。
       onFailure: (reason) => {

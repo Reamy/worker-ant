@@ -779,8 +779,11 @@ async function main(): Promise<void> {
     ok(j >= 0 && daemonBlk.includes("status IN ('running', 'stale', 'completed')"),
       "★ R-2 `autoStartDaemons` 的挑选集**仍是** ('running','stale','completed')（本轮治的是「看不见」，不是「多拉起」）");
     ok(!daemonBlk.includes('draft'), '★ R-2 反证：该函数体内**不含 `draft`**');
-    const k = exe.indexOf('function isRealDeliverableRow');
-    const realBlk = exe.slice(k, exe.indexOf('\n}\n', k));
+    // zx_20261127_4：判据随 `isRealDeliverableRow` 搬进 `deliverable-lifecycle.ts`（执行体 4000 行闸），
+    //   断言**重定向到新载体**、语义逐字不变（仍钉 daemon 白名单一字未改）。
+    const dlc = strip(path.join(MAIN, 'core/deliverable-lifecycle.ts'));
+    const k = dlc.indexOf('function isRealDeliverableRow');
+    const realBlk = dlc.slice(k, dlc.indexOf('\n}\n', k));
     ok(realBlk.includes("['running', 'registered', 'stopped', 'completed']"),
       '★ R-2 `isRealDeliverableRow` 的 daemon 白名单**一字未改**');
 

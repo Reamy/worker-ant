@@ -20,6 +20,8 @@
  */
 
 import { boolSetting } from './settings-bool.js';
+// zx_20261127_2 B4：「未豁免判据」的唯一判据（人工收口闸与父任务放行同取）。
+import { unwaivedFailedCriteria } from './acceptance-waiver.js';
 
 /** 只需 prepare().get()/.all() 的最小库接口（同 settings-bool 范式：可脱 better-sqlite3 跑真实现） */
 export interface ChildrenGateDb {
@@ -85,6 +87,83 @@ export function countFailedChildrenStrict(db: ChildrenGateDb, parentId: string):
 /** 失败子标题串（系统会话行 / 通知理由共用同一拼法，避免两处各拼一遍） */
 export function childNames(rows: ChildRow[]): string {
   return rows.map((c) => c.title).join('; ');
+}
+
+/**
+ * zx_20261124_3 批4「收」：**已完成但验收未达**的子任务。
+ *
+ * 病根（怡寿里 2026-11-24 真标本 `9abf3fc8`）：子任务 `status='completed'`，但
+ * `goal_achieved=0` / `completion_quality.goal_evidence='acceptance_failed'`；
+ * 主任务收口时 `blockFailedChildrenCompletion` 只查 `failed`，于是父任务照常 completed，
+ * `finalize_checks` 只打一行 `[PASS] 已完成 4（其中未达目标 1 个）`。
+ *
+ * 判据：
+ *   · 只认**显式** `goal_achieved=0/false`（或 `completion_quality.goal_achieved=false`）；
+ *     老数据没有该键 ⇒ 不拦（避免把历史 completed 全部翻红）。
+ *   · 已 `acceptance_passed` / `acceptance_passed_with_waivers` ⇒ 不拦。
+ *   · `acceptance_check.failed[]` 中仍有**未被豁免**（`waived!==true` 且不在
+ *     `acceptance_waiver.items[]`）的条目 ⇒ 拦；failed 为空但 goal=false ⇒ 也拦（交给人工核验）。
+ *   · 读库失败按“无未达子”论（返回空），不因一次读失败把父永久扣住。
+ *
+ * 与 `failedChildren` 互补：那个答“到了头但结果失败”，本函数答“到了头但验收没达成”。
+ */
+export function unmetCompletedChildren(db: ChildrenGateDb, parentId: string): ChildRow[] {
+  try {
+    const rows = db.prepare(
+      "SELECT id, title, context_json FROM wa_tasks WHERE parent_task_id = ? AND status = 'completed' ORDER BY created_at ASC",
+    ).all(parentId) as Array<{ id?: unknown; title?: unknown; context_json?: unknown }>;
+    return rows
+      .filter((r) => isUnmetCompleted(r.context_json))
+      .map((r) => ({ id: String(r.id ?? ''), title: String(r.title ?? '') }))
+      .filter((r) => r.id);
+  } catch {
+    return [];
+  }
+}
+
+/** 单行判定（纯函数，rr 可直测）：`true` = 已完成但验收未达且仍有未豁免项。 */
+export function isUnmetCompleted(rawContext: unknown): boolean {
+  let ctx: Record<string, unknown>;
+  try {
+    ctx = typeof rawContext === 'string'
+      ? JSON.parse(rawContext || '{}') as Record<string, unknown>
+      : (rawContext && typeof rawContext === 'object' ? rawContext as Record<string, unknown> : {});
+  } catch {
+    return false;
+  }
+  // 先取局部再判型：避免 `completion_quality ===` 被 C-3 的“赋值点”正则误读成写入（比较不是写账）。
+  const cq = ctx.completion_quality;
+  const quality = (cq && typeof cq === 'object') ? cq as Record<string, unknown> : {};
+  const goal = ctx.goal_achieved;
+  const goalFalse = goal === 0 || goal === false || quality.goal_achieved === false;
+  if (!goalFalse) return false;
+  // zx_20261125_4 批三「题」：**没有题目**不等于**没通过**。
+  //   真标本：`[Sub] 代跑 git status`（2aee102d）无验收标准，`acceptance_check.reason='no_criteria'`、
+  //   `criteria_total=0`、`failed=[]`、`goal_achieved=false` ⇒ 本函数判“验收未达”，父任务
+  //   `aad0b67e` 被 `children_unmet` 永久卡住；而 `writeAcceptanceWaiver` 对空 failed 回 `NO_CRITERIA`，
+  //   GUI 对已完成子任务也没有豁免入口——形成**没有任何出路的死锁**。
+  //   这与 `pause-reason.ts` 自己写的口径矛盾（`no_criteria` 那一类不暂停）。故：显式“无题”一律不罚；
+  //   有题未判成（`unjudged`）与判了未过（`acceptance_failed`）仍照旧拦。
+  const accRaw = (ctx.acceptance_check && typeof ctx.acceptance_check === 'object')
+    ? ctx.acceptance_check as { reason?: unknown; criteria_total?: unknown; checked_at?: unknown }
+    : undefined;
+  const accReason = String(accRaw?.reason ?? '');
+  const accTotal = Number(accRaw?.criteria_total);
+  const noQuestion = !!accRaw && !!accRaw.checked_at && (
+    accReason === 'no_criteria'
+    || accReason === 'no_user_criteria'
+    || (Number.isFinite(accTotal) && accTotal === 0)
+  );
+  if (noQuestion) return false;
+  const evidence = String(quality.goal_evidence ?? '');
+  if (evidence === 'acceptance_passed' || evidence === 'acceptance_passed_with_waivers') return false;
+  const check = (ctx.acceptance_check && typeof ctx.acceptance_check === 'object')
+    ? ctx.acceptance_check as { failed?: unknown }
+    : {};
+  const failed = Array.isArray(check.failed) ? check.failed as Array<Record<string, unknown>> : [];
+  if (failed.length === 0) return true; // 显式 goal=false 但没留 failed 明细：交给人工核验
+  // zx_20261127_2 B4：未豁免判据的唯一判据在 `acceptance-waiver.ts`——人工收口闸同取，不再各抄一份。
+  return unwaivedFailedCriteria(ctx).length > 0;
 }
 
 /**

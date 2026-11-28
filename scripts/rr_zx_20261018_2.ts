@@ -1035,8 +1035,9 @@ async function main(): Promise<void> {
     // zx_20261018_3 批七：新增 `audit_export` ⇒ 6→7；zx_20261022_3 批八新增 `project_profile_share` ⇒ 7→8；
     //   zx_20261029_2 M6：`device_discovery` 移出本表（归 Pro）⇒ 8→7；
     //   zx_20261101_1 M1：新增 `approval_inbox`（IM 授权台）⇒ 7→8；逐成员枚举仍不放宽。
-    eq([...TEAM_FEATURES], ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox'],
-      'T-1b Team 能力恰八项（与 team-gate 词表同集同序；发现归 Pro）');
+    //   zx_20261122_3 M1：新增 `cross_node_knowledge`（项目知识随任务跨机）⇒ 8→9。
+    eq([...TEAM_FEATURES], ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox', 'cross_node_knowledge'],
+      'T-1b Team 能力恰九项（与 team-gate 词表同集同序；发现归 Pro）');
     const cat = tierCatalog();
     eq(cat.tiers.map((t) => t.tier), [...LICENSE_TIERS], 'T-1c 对照行与 `LICENSE_TIERS` 同集同序');
     const expected = [...PRO_FEATURES, ...TEAM_FEATURES];

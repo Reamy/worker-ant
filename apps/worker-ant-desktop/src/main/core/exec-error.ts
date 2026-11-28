@@ -35,6 +35,48 @@ export function isRateLimitedError(err: unknown): boolean {
   return /\b429\b|rate[\s_-]?limit|too many requests|RATE_LIMITED|retry[\s-]?after/i.test(raw);
 }
 
+/**
+ * zx_20261125_2 B1「时」：一次执行失败的**归因类别**——零依赖纯函数，rr 可直跑真实现。
+ *
+ * 病根（真标本 `6ed1e6f5`，2026-11-25）：`agent-executor.ts` 的 600s 本地时限用
+ * `controller.abort(new Error('任务执行超时'))` 中止，catch 侧只看 `isAccountFatalError` /
+ * `hasOpenSdkIncident`，于是**本地时限**被记成 `ai_sdk_unavailable`，消耗了唯一的 SDK 重试额度，
+ * 用户看到的是「AI 引擎连续失败」。归因必须先分家，再决定暂停因与是否重试。
+ *
+ * 判据只认**明确的本地时限信号**（错误原文或 abort reason 恰为「任务执行超时」）；
+ * 429/限流、传输失败、账户级故障各归各，互不冒充。
+ */
+export type ExecutionFailureKind = 'run_timeout' | 'rate_limited' | 'account_fatal' | 'transport' | 'unknown';
+
+export function classifyExecutionFailure(
+  err: unknown,
+  signal?: { aborted?: boolean; reason?: unknown } | null,
+): ExecutionFailureKind {
+  const raw = rawMessageOf(err);
+  const reasonRaw = signal?.reason === undefined ? '' : rawMessageOf(signal.reason);
+  if (raw === '任务执行超时' || reasonRaw === '任务执行超时') return 'run_timeout';
+  if (isRateLimitedError(err)) return 'rate_limited';
+  const lower = raw.toLowerCase();
+  if (/econnrefused|fetch failed|socket hang up|enotfound|econnreset|eai_again/.test(lower)) return 'transport';
+  if (/\b401\b|\b402\b|\b403\b|insufficient balance|insufficient_quota|invalid api key|invalid_api_key|authentication|unauthorized|forbidden|access denied|quota exceeded|credit balance|余额不足|账户余额|鉴权失败/i.test(raw)) {
+    return 'account_fatal';
+  }
+  return 'unknown';
+}
+
+/**
+ * zx_20261125_2 B1「时」：单轮执行时限（毫秒）的唯一解析处。
+ *
+ * `code` 形态 ×3：代码任务常含全量构建/测试（怡寿里标本 `mvn test` 实测 10:29），
+ * 比默认 600s 还长；但简单任务仍由调用方保留 120s 分支，本函数只管「非简单」这一档。
+ * 配置非法/≤0 一律回落 600_000；上限 24h，防手滑把单轮挂成一天。
+ */
+export function resolveRunTimeoutMs(archetype: string | null | undefined, configuredMs: number): number {
+  const base = Number.isFinite(configuredMs) && configuredMs > 0 ? Math.floor(configuredMs) : 600_000;
+  const multiplied = archetype === 'code' ? base * 3 : base;
+  return Math.min(multiplied, 24 * 60 * 60 * 1000);
+}
+
 export function describeExecutionError(err: unknown): string {
   const raw = rawMessageOf(err);
   const lower = raw.toLowerCase();

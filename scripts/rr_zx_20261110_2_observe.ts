@@ -149,7 +149,7 @@ async function main(): Promise<void> {
     eq(execBadgeVisible('idle') || execBadgeVisible('terminal'), false, 'R-1b 空闲/已结束不出徽标（不挂灰章）');
     eq(execBadge(null), null, 'R-1c 取不到执行态 ⇒ 不画（"不知道"不画成"空闲"）');
     eq(execBadge('ghost')?.label, EXEC_STATE_LABEL.ghost, 'R-1d 徽标文案取词表真源');
-    ok(/red/.test(execBadge('ghost')?.tone ?? ''), 'R-1e 幽灵态用告警色（与"正常排队"区分得开）');
+    ok(/bad/.test(execBadge('ghost')?.tone ?? ''), 'R-1e 幽灵态用告警色（与"正常排队"区分得开）');
 
     const now = Date.UTC(2026, 10, 11, 5, 0, 0);
     eq(execStateLine({ state: 'live', lastProgressAt: new Date(now - 12_000).toISOString(), nowMs: now }),
@@ -203,13 +203,15 @@ async function main(): Promise<void> {
     ok(/lastProgressAt\?: string \| null/.test(client) && /pendingJobAgeMs\?: number \| null/.test(client),
       'W-2c `tasks.get` 返回类型带派生键（参数/返回不漏项）');
 
-    const page = CODE(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+    // zx_20261128_1 §14 第1步：执行态派生已收进 useExecutionView —— 判据按**两处合计**。
+    const page = CODE(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + CODE(`${A}/renderer/src/hooks/useExecutionView.ts`);
     ok(page.includes("from '../lib/exec-view'"), 'W-2d 详情页引渲染层词表真源（不手抄一份）');
     ok(page.includes('execBadge(execState?.state)'), 'W-2e 徽标由执行态派生');
     ok(page.includes('execStateLine({ state: execState?.state'), 'W-2f "最后进展/已卡多久"一行话同源');
     ok(page.includes('execState?.state === \'ghost\' &&'), 'W-2g 只有幽灵态才给「释放并重排」按钮');
     ok(page.includes('handleReleaseAndRequeue(task.id)'), 'W-2h 按钮真调那个动作（不是只画个样子）');
-    ok(/confirm\(/.test(page.slice(page.indexOf('async function handleReleaseAndRequeue'), page.indexOf('async function handleReleaseAndRequeue') + 800)),
+    // zx_20261127_10 UI-5：原生 confirm 已换成统一 Dialog 原语——判据同名重定向到 `confirmDialog(`。
+    ok(/confirmDialog\(/.test(page.slice(page.indexOf('async function handleReleaseAndRequeue'), page.indexOf('async function handleReleaseAndRequeue') + 800)),
       'W-2i 二次确认（释放会中断执行，不给一键误触）');
     ok(page.includes('tasks.releaseAndRequeue(taskId)'), 'W-2j 动作走客户端方法（不经第二套通道）');
     ok(/r\.released/.test(page) && page.includes('r.aborted'),

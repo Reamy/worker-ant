@@ -138,6 +138,54 @@ export const IMAGE_PREVIEW_MIME: Readonly<Record<string, string>> = {
  */
 export const IMAGE_PREVIEW_MAX_BYTES = IMAGE_MAX_BYTES;
 
+/**
+ * zx_20261124_3 批6（道德经·知不知上）：「这份文件登记成 doc 还是 code」——**唯一判据**。
+ *
+ * 病根：`.java` 等源码/脚本此前一律登记为 `doc`，于是代码的验收口径被文档口径占位
+ * （`.java` 写成 doc，验收按文档判）。判据只看**扩展名**（大小写不敏感），不猜内容。
+ *
+ * 口径：脚本/配置类扩展名 ⇒ `code`；其余（`.md/.txt/.csv`、无扩展名、以及未列出的后缀）⇒ `doc`。
+ * 「其余一律 doc」是**刻意**的：历史行全是 doc，未知后缀跟着 doc 走不改变既有现实；
+ * 只有明确列出的代码/配置后缀才换成 code。仅在**新建行**时使用，不回填历史行（历史由用户裁定）。
+ */
+const CODE_EXTENSIONS = new Set([
+  '.java', '.py', '.sh', '.ts', '.js', '.sql', '.xml', '.yml', '.yaml', '.json',
+]);
+
+export function deliverableTypeForPath(filePath: unknown): 'doc' | 'code' {
+  const p = String(filePath ?? '').replace(/\\/g, '/').toLowerCase();
+  const base = p.slice(p.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  // 无扩展名（-1）或以点开头的隐藏名（0，如 `.env`）⇒ doc。
+  if (dot <= 0) return 'doc';
+  return CODE_EXTENSIONS.has(base.slice(dot)) ? 'code' : 'doc';
+}
+
+/**
+ * zx_20261124_3 批6：「版本快照要不要截断、截成什么」——**唯一真源**。
+ *
+ * 病根：旧实现把 `content.length < 50_000` 当**写快照的门**，超过 50KB 的方案文件从此版本断档
+ * （值 50KB 的 `wa_deliverable_versions` 上限散在 `write.ts` 两处，一处改一处忘）。
+ *
+ * 口径：≤50KB 原样；>50KB 存「前 30KB + 尾 10KB + 省略标记」，**保留开头与结尾**——
+ *   版本对比要看到的往往是文件头（标题/定义）与文件尾（最近改动），中间最不重要。
+ * ⚠ `text.length` 是**快照**长度，不是全文长度；调用方写 `wa_deliverable_versions.size`
+ *   时仍须落**全文** `content.length`（否则"截断"在库里无从判断）。
+ */
+export const VERSION_SNAPSHOT_LIMIT = 50_000;
+const VERSION_SNAPSHOT_HEAD = 30_000;
+const VERSION_SNAPSHOT_TAIL = 10_000;
+
+export function snapshotForVersion(content: string): { text: string; truncated: boolean } {
+  const s = String(content ?? '');
+  if (s.length <= VERSION_SNAPSHOT_LIMIT) return { text: s, truncated: false };
+  const omitted = s.length - VERSION_SNAPSHOT_HEAD - VERSION_SNAPSHOT_TAIL;
+  return {
+    text: s.slice(0, VERSION_SNAPSHOT_HEAD) + `\n…[truncated ${omitted} chars]…\n` + s.slice(-VERSION_SNAPSHOT_TAIL),
+    truncated: true,
+  };
+}
+
 /** JS 侧读点唯一判据（与 SQL 侧 `typeIn('', ACCEPTANCE_TYPES)` 同源）。 */
 export function isAcceptanceType(t: unknown): boolean {
   return (ACCEPTANCE_TYPES as readonly string[]).includes(String(t ?? ''));

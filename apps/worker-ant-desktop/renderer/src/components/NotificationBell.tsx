@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import HeaderCountBadge from './HeaderCountBadge';
 import { Bell, CheckCheck, ChevronDown, ChevronRight, X, Trash2 } from 'lucide-react';
+import { confirmDialog } from '../lib/dialog';
 import { invoke } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
 import { parseDbTime } from '../lib/deliverable-view';
@@ -164,7 +166,7 @@ export default function NotificationBell() {
   };
 
   const clearRead = async () => {
-    if (!window.confirm('确定清除已读通知历史？未读保留。')) return;
+    if (!(await confirmDialog({ title: '清除已读通知', body: '只清「已读」，未读保留。' }))) return;
     setItems((prev) => prev.filter((it) => !it.read_at));
     try { const r = await invoke<{ unread: number }>('notifications:clearRead'); if (typeof r?.unread === 'number') setUnread(r.unread); } catch { /* ignore */ }
   };
@@ -206,14 +208,14 @@ export default function NotificationBell() {
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <p className="text-sm font-medium text-ink truncate">{it.title}</p>
-              <span className="text-[10px] text-ink-mute shrink-0 tnum">{fmtTime(it.created_at)}</span>
+              <span className="text-micro text-ink-mute shrink-0 tnum">{fmtTime(it.created_at)}</span>
             </div>
             {it.body && <p className="text-xs text-ink-mute mt-0.5 line-clamp-2">{it.body}</p>}
           </div>
         </div>
         {canRetry && (
           <div className="flex justify-end mt-1 -mb-0.5">
-            <button type="button" onClick={(e) => { e.stopPropagation(); retryFailed(it); }} title="继续执行（保留对话，task:resume）；如需清空重跑请到任务详情用「重试」" className="text-[10px] px-2 py-0.5 rounded bg-ok-soft text-ok hover:bg-ok-soft/80 font-medium">↻ 继续</button>
+            <button type="button" onClick={(e) => { e.stopPropagation(); retryFailed(it); }} title="继续执行（保留对话，task:resume）；如需清空重跑请到任务详情用「重试」" className="text-micro px-2 py-0.5 rounded bg-ok-soft text-ok hover:bg-ok-soft/80 font-medium">↻ 继续</button>
           </div>
         )}
       </div>
@@ -224,7 +226,7 @@ export default function NotificationBell() {
     <div className="relative">
       <button type="button" onClick={toggle} aria-label="通知中心" title="通知中心" className="relative p-2 rounded-control text-ink-soft hover:bg-paper hover:text-ink transition-colors">
         <Bell className="w-5 h-5" />
-        {unread > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-4 px-1 rounded-full bg-cinnabar text-paper text-[10px] leading-4 font-medium text-center tnum">{unread > 99 ? '99+' : unread}</span>}
+        <HeaderCountBadge count={unread} className="absolute -top-0.5 -right-0.5" title={`${unread} 条未读通知`} />
       </button>
 
       {open && (
@@ -244,24 +246,24 @@ export default function NotificationBell() {
                     <Trash2 className="w-3 h-3" />清空已读
                   </button>
                 )}
-                <button type="button" onClick={() => setOpen(false)} className="p-1 text-ink-mute hover:text-ink rounded hover:bg-paper"><X className="w-4 h-4" /></button>
+                <button aria-label="关闭" type="button" onClick={() => setOpen(false)} className="p-1 text-ink-mute hover:text-ink rounded hover:bg-paper"><X className="w-4 h-4" /></button>
               </div>
             </div>
 
             {/* C2 (2026-09-04_2 整改): 项目过滤（通知按 project_id 分组查看） */}
             {projectOpts.length > 0 && (
               <div className="flex items-center gap-2 px-3 py-1.5 border-b border-line/70">
-                <span className="text-[10px] text-ink-mute shrink-0">项目</span>
+                <span className="text-micro text-ink-mute shrink-0">项目</span>
                 <select value={projFilter} onChange={(e) => applyProjectFilter(e.target.value)} className="flex-1 min-w-0 px-2 py-1 border border-line rounded text-xs bg-surface text-ink-soft" aria-label="按项目过滤通知">
                   <option value="">全部项目</option>
                   {projectOpts.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
-                {projFilter && <button type="button" onClick={() => applyProjectFilter('')} className="shrink-0 text-[10px] text-ink-mute hover:text-ink">清除</button>}
+                {projFilter && <button type="button" onClick={() => applyProjectFilter('')} className="shrink-0 text-micro text-ink-mute hover:text-ink">清除</button>}
               </div>
             )}
 
             {/* C2 (2026-09-04_2): 家族相似过滤 chips（含未读角标） */}
-            <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-line/70 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-line/70 text-mini">
               <button type="button" onClick={() => setFamilyFilter('')} className={`px-2 py-0.5 rounded-full font-medium ${familyFilter === '' ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line/50'}`}>全部 {items.length}</button>
               {(['failed', 'await', 'done'] as FamilyKey[]).map((f) => famCounts[f].n > 0 ? (
                 <button key={f} type="button" onClick={() => setFamilyFilter(familyFilter === f ? '' : f)} className={`px-2 py-0.5 rounded-full font-medium flex items-center gap-1 ${familyFilter === f ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line/50'}`}>
@@ -286,19 +288,19 @@ export default function NotificationBell() {
                     return (
                       <li key={g.key}>
                         <div className="flex items-center px-2">
-                          <button type="button" onClick={() => setExpanded((p) => { const s = new Set(p); if (s.has(g.key)) s.delete(g.key); else s.add(g.key); return s; })} className="shrink-0 p-1 text-line-strong hover:text-ink-soft">
+                          <button aria-label="展开" type="button" onClick={() => setExpanded((p) => { const s = new Set(p); if (s.has(g.key)) s.delete(g.key); else s.add(g.key); return s; })} className="shrink-0 p-1 text-line-strong hover:text-ink-soft">
                             {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                           </button>
                           <button type="button" onClick={() => openTask(first)} className={`flex-1 min-w-0 text-left px-1 py-2.5 hover:bg-paper transition-colors ${unreadGrp ? 'bg-accent-soft/40' : ''}`}>
                             <div className="flex items-center gap-2">
                               <span className={`w-2 h-2 shrink-0 rounded-full ${unreadGrp ? FAMILY_META[g.family].dot : 'bg-transparent border border-line'}`} />
                               <p className="flex-1 min-w-0 text-sm font-medium text-ink truncate">{first.title}</p>
-                              <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-soft text-warn font-medium tnum">×{count}</span>
-                              <span className="text-[10px] text-ink-mute shrink-0 tnum">{fmtTime(g.items[g.items.length - 1]?.created_at)}</span>
+                              <span className="shrink-0 text-micro px-1.5 py-0.5 rounded-full bg-warn-soft text-warn font-medium tnum">×{count}</span>
+                              <span className="text-micro text-ink-mute shrink-0 tnum">{fmtTime(g.items[g.items.length - 1]?.created_at)}</span>
                             </div>
                           </button>
                           {unreadGrp && (
-                            <button type="button" onClick={() => markTaskRead(g.task_id)} title="本任务已读" className="shrink-0 p-1 text-accent/70 hover:text-accent"><CheckCheck className="w-3.5 h-3.5" /></button>
+                            <button aria-label="本任务已读" type="button" onClick={() => markTaskRead(g.task_id)} title="本任务已读" className="shrink-0 p-1 text-accent/70 hover:text-accent"><CheckCheck className="w-3.5 h-3.5" /></button>
                           )}
                         </div>
                         {isOpen && (

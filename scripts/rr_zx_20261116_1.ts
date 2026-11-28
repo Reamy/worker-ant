@@ -504,17 +504,21 @@ async function groupF(): Promise<void> {
   }
 
   {
-    // F3/F4/F5：同父在途兄弟进前置；pending 不纳入；无在途只含报告任务
+    // F3/F4/F5：同父在途兄弟进前置；**同批 pending 也纳入**（zx_20261124_3 批5 新口径）；
+    //   窗口外的陈旧 pending 仍不纳入。旧断言「pending 一律不纳入」是窄版，已按新真源重钉
+    //   （不是放宽：新断言同时保留「窗口外不串」的负标本）。
     const db = mkdb();
     addTask(db, 'f-plan', 'paused');
     addTask(db, 'f-report', 'executing', 'f-plan');
     addTask(db, 'f-sib', 'executing', 'f-plan');
     addTask(db, 'f-pend', 'pending', 'f-plan');
+    addTask(db, 'f-pend-old', 'pending', 'f-plan');
+    db.prepare("UPDATE wa_tasks SET created_at = '2020-01-01 00:00:00' WHERE id = 'f-pend-old'").run();
     const extra = inFlightSiblingIds(db, 'f-report');
-    eq(extra, ['f-sib'], 'F3 在途兄弟恰 1 个（pending 不纳入）');
+    eq(extra, ['f-sib', 'f-pend'], 'F3 在途兄弟 + 同批 pending 恰 2 个（窗口外 pending 不纳入）');
     const fix = createVerificationFixTask({ db, taskId: 'f-report', projectId: 'p', issues: ['未落地 A'], extraDependsOn: extra });
     const row = db.prepare('SELECT depends_on, parent_task_id, status FROM wa_tasks WHERE id = ?').get(fix.id) as { depends_on: string; parent_task_id: string | null; status: string };
-    eq(row.depends_on, 'f-report,f-sib', 'F3 修复任务前置 = 报告任务 + 在途兄弟');
+    eq(row.depends_on, 'f-report,f-sib,f-pend', 'F3 修复任务前置 = 报告任务 + 在途兄弟 + 同批 pending');
     eq([row.parent_task_id, row.status], [null, 'pending'], 'F5 仍是根任务 + pending');
     const jobs = (db.prepare("SELECT COUNT(*) c FROM wa_jobs WHERE json_extract(payload,'$.taskId') = ?").get(fix.id) as { c: number }).c;
     eq(jobs, 0, 'F5 不立即入队（wa_jobs 0 行）');
@@ -523,15 +527,25 @@ async function groupF(): Promise<void> {
     addTask(db2, 'f-plan2', 'paused');
     addTask(db2, 'f-report2', 'executing', 'f-plan2');
     addTask(db2, 'f-pend2', 'pending', 'f-plan2');
-    eq(inFlightSiblingIds(db2, 'f-report2'), [], 'F4 只有 pending 兄弟 ⇒ 不串（窄版）');
+    eq(inFlightSiblingIds(db2, 'f-report2'), ['f-pend2'], 'F4 只有同批 pending 兄弟 ⇒ 仍串（新口径）');
     const fix2 = createVerificationFixTask({ db: db2, taskId: 'f-report2', projectId: 'p', issues: ['未落地 B'] });
     const row2 = db2.prepare('SELECT depends_on FROM wa_tasks WHERE id = ?').get(fix2.id) as { depends_on: string };
     eq(row2.depends_on, 'f-report2', 'F4 无额外前置时逐字回旧行为（只含报告任务）');
+
+    const db3 = mkdb();
+    addTask(db3, 'f-plan3', 'paused');
+    addTask(db3, 'f-report3', 'executing', 'f-plan3');
+    addTask(db3, 'f-pend3', 'pending', 'f-plan3');
+    db3.prepare("UPDATE wa_tasks SET created_at = '2020-01-01 00:00:00' WHERE id = 'f-pend3'").run();
+    eq(inFlightSiblingIds(db3, 'f-report3'), [], 'F4b 窗口外 pending 不串（窄版的负标本保留）');
   }
 
   {
     const src = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/tools/write.ts'), 'utf8')).join('\n');
-    ok(src.includes('isInsideRoot(realOrResolved(fp), root)'), 'F2 静态：围栏只在 register_deliverable 的落库前（isInsideRoot）');
+    ok(src.includes('export function deliverablePathVerdict') && src.includes('isInsideRoot(realOrResolved(filePath), root)'),
+      'F2 静态：根围栏收在唯一 helper（isInsideRoot），两个 agent 写口共用');
+    ok((src.match(/deliverablePathVerdict\(workingDir, ctx\.dataDir, fp\)/g) ?? []).length >= 2,
+      'F2 静态：register_deliverable 与 create_deliverable 都过同一 helper（不再各写一份）');
     ok(src.includes('ctx.dataDir'), 'F2 静态：根包含数据目录（附件根）');
     const ipc = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/ipc/project.ipc.ts'), 'utf8')).join('\n');
     const createIdx = ipc.indexOf("ipcMain.handle('deliverable:create'");

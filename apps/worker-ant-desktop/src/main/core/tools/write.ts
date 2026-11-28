@@ -5,6 +5,7 @@
  * 依赖面（9 项）由 `ToolDeps` 声明式给出，不再依赖隐式闭包。
  */
 import type { ToolDeps } from './deps.js';
+import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -18,6 +19,12 @@ import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, s
 import { isInsideAnyRoot, isInsideRoot } from '../path-fence.js';
 // zx_20261118_2 M3：同一个围栏管**自动登记**（write_file/edit_file）——`/tmp` 临时件不再成为成果。
 import { realOrResolved } from '../real-path.js';
+// zx_20261124_3 批6（道德经·知不知上）：版本快照的截断口径（≤50KB 原样、>50KB 前 30KB+尾 10KB）。
+//   真源在零依赖的 `deliverable-types`（与扩展名判型同处），write_file/edit_file 共用这一份，不再各写一个 50_000。
+import { snapshotForVersion } from '../deliverable-types.js';
+// zx_20261125_4 批一「替」：精确替换的**唯一实现**——不得再用 `content.replace(old, new)` 的替换串语义
+//   （`$&`/`` $` ``/`$'`/`$$`/`$n` 会把 new_string 当指令展开，真标本整份文档被复制成 5 份）。
+import { applyExactReplace } from './edit-replace.js';
 
 /**
  * zx_20261002 M17-①（管子·度量衡 / 维特根斯坦「意义即用法」）: 「先读后改」的**一处真源**。
@@ -43,6 +50,64 @@ function deliverableRoots(workingDir: string, dataDir: string | undefined): stri
   return [workingDir, dataDir]
     .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
     .map(realOrResolved);
+}
+
+/**
+ * zx_20261125_2 B5「根」：**agent 侧交付物写口的唯一根围栏**。
+ *
+ * 病根：`register_deliverable` 早已判根（zx_20261116_1 M6），但 `create_deliverable` 没有——
+ * 模型换一个工具名就能把 `/tmp/probe...` 登记成成果（真库标本：子任务 `cb5c6602` 的 3 条 `/tmp` 交付物）。
+ * 本函数把「根 = 项目工作目录 + 数据目录」收成一处，两个工具共用；GUI 手工 `deliverable:create` 不走这里
+ * （用户手工登记属另一条口径，本轮不动）。
+ */
+export type DeliverablePathVerdict = { ok: true } | { ok: false; error: string };
+export function deliverablePathVerdict(
+  workingDir: string,
+  dataDir: string | undefined,
+  filePath: string,
+): DeliverablePathVerdict {
+  const roots = deliverableRoots(workingDir, dataDir);
+  if (roots.length === 0 || !roots.some((root) => isInsideRoot(realOrResolved(filePath), root))) {
+    return {
+      ok: false,
+      error: `产出物路径越出项目工作目录与数据目录（已拒绝登记）：${filePath}；请写到项目内，或先挂为附件`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * zx_20261127_4 B1-a：文档的一级标题（`# xxx` 首个命中）。无标题 ⇒ `''`（不当作"丢标题"处理）。
+ * 导出供受控回归直接断言，免得在夹具里复刻一份正则。
+ */
+export function firstHeadingOf(text: string): string {
+  const m = /^#[ \t]+(.+?)[ \t]*$/m.exec(String(text ?? ''));
+  return m ? m[1]!.trim() : '';
+}
+
+/**
+ * zx_20261127_4 B1-a：**"这份文件不是本任务造的"**——本任务文件账与成果账都没有它。
+ *
+ * 只回答归属，不回答"该不该拦"：拦不拦由 `lostHeading || shrunk` 那两条形状判据决定。
+ * 两本账任一命中即"有主"（`recordTaskFile` 在 write/edit 成功后写，成果由 `ensureDocDeliverable` 写）。
+ */
+export function isForeignDocPath(
+  db: Database.Database,
+  taskId: string,
+  absPath: string,
+): boolean {
+  try {
+    const own = db.prepare(
+      `SELECT 1 AS hit FROM wa_task_files WHERE task_id = ? AND path = ?
+       UNION ALL
+       SELECT 1 AS hit FROM wa_deliverables WHERE task_id = ? AND file_path = ?
+       LIMIT 1`,
+    ).get(taskId, absPath, taskId, absPath);
+    return !own;
+  } catch {
+    // 老库缺表 ⇒ 判不了归属 ⇒ **不拦**（宁可漏一次闸，也不让写文件因为账读不到而失败）
+    return false;
+  }
 }
 
 export function writeTools(deps: ToolDeps) {
@@ -94,11 +159,42 @@ export function writeTools(deps: ToolDeps) {
         if (existedBefore) {
           try {
             prevContent = await fsp.readFile(fp, 'utf-8');
-            if (prevContent.length < 50_000 && prevContent !== args.content) {
+            // zx_20261124_3 批6：「超 50KB 就不写快照」是版本断档的病灶——改为**始终**写快照，
+            //   由 `snapshotForVersion` 决定截断；≤50KB 时它原样返回，行为逐字节不变。
+            if (prevContent !== args.content) {
               // 交付物版本快照仍仅针对文档类文件，避免过度落盘；diff 对所有文本文件生效
               isUpdate = fp.endsWith('.md') || fp.endsWith('.txt') || fp.endsWith('.py');
             }
           } catch {}
+        }
+        // zx_20261127_4 B1-a「属」（毛选·没有调查没有发言权）：
+        //   病根（真标本 `9a15ffa4`）：`plans/improve/zx_20261126_1.md`（上一轮 225 行实施计划）被一条子任务
+        //   整篇换成分号缺陷报告，工具只回 `updated:true`、零确认——历史轮次文档就此从盘上消失。
+        //   `isUpdate` 只决定"要不要存旧版快照"，从不决定"要不要问人"。
+        //
+        // 判据只抓**真的在换掉另一份文档**，不抓正常增量修改（否则每改一次文档都要人点一下）：
+        //   · 只对 `.md` / `.txt`（代码文件按既有流程走，不加闸）；
+        //   · 只对**不在本任务产出账内**的文件（`wa_task_files` ∪ `wa_deliverables` 本任务行都没有）；
+        //   · 且满足其一：旧文档的一级标题不见了（整篇换稿的典型形状）／新内容缩到旧文 40% 以下（丢正文）。
+        // 命中 ⇒ 经 `pauseForDecision` 置停等人工（与路径审批同一咽喉、同一持久化表）。
+        if (existedBefore && prevContent !== null && deps.approveForeignOverwrite) {
+          const ext = path.extname(fp).toLowerCase();
+          if ((ext === '.md' || ext === '.txt') && isForeignDocPath(db, taskId, fp)) {
+            const oldHeading = firstHeadingOf(prevContent);
+            const lostHeading = oldHeading !== '' && !args.content.includes(oldHeading);
+            const shrunk = prevContent.length >= 400 && args.content.length < prevContent.length * 0.4;
+            if (lostHeading || shrunk) {
+              const ap = await deps.approveForeignOverwrite(fp, {
+                displayPath: args.filePath,
+                oldHeading,
+                oldSize: prevContent.length,
+                newSize: args.content.length,
+              });
+              if (!ap.allowed) {
+                return ap.response ?? JSON.stringify({ error: '该文件不在本任务产出账内，整篇覆盖需人工确认' });
+              }
+            }
+          }
         }
         await fsp.writeFile(fp, args.content, 'utf-8');
         // zx_20261002 M17-①「先读后改」的**放行与留痕**：模型自己写的文件，内容本就已知 ⇒ 入册、
@@ -128,8 +224,10 @@ export function writeTools(deps: ToolDeps) {
             deliverableOwner = ensured.ownerTaskId ?? '';
             if (isUpdate && prevContent !== null) {
               const versionCount = (db.prepare('SELECT COUNT(*) as c FROM wa_deliverable_versions WHERE deliverable_id = ?').get(deliverableId) as { c: number }).c;
+              // zx_20261124_3 批6：存**截断后的快照**，`size` 仍落全文长度（截断与否由 `size > text.length` 判）。
+              const snap = snapshotForVersion(prevContent);
               db.prepare('INSERT INTO wa_deliverable_versions (id, deliverable_id, file_path, content_snapshot, size, version, changed_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                .run(crypto.randomUUID(), deliverableId, fp, prevContent, prevContent.length, versionCount + 1, taskId);
+                .run(crypto.randomUUID(), deliverableId, fp, snap.text, prevContent.length, versionCount + 1, taskId);
             } else if (!existedBefore && deliverableId) {
               // zx_20260907 M2(B1): 版本"起点基线"——write_file 新建 doc 文件(.md/.txt/.py)且此前无任何版本快照时，
               // 落 v1 基线(内容=首次写入)，补"覆盖已有/edit_file 才快照"留下的第0版缺口(维特根斯坦:可判定事实须有可回溯起点)。
@@ -139,8 +237,10 @@ export function writeTools(deps: ToolDeps) {
                 if (boolSetting(cfgV1?.value) && (fp.endsWith('.md') || fp.endsWith('.txt') || fp.endsWith('.py'))) {
                   const vc = (db.prepare('SELECT COUNT(*) as c FROM wa_deliverable_versions WHERE deliverable_id = ?').get(deliverableId) as { c: number }).c;
                   if (vc === 0) {
+                    // zx_20261124_3 批6：v1 基线同样走截断口径（≤50KB 原样），size 落全文长度。
+                    const v1 = snapshotForVersion(args.content);
                     db.prepare('INSERT INTO wa_deliverable_versions (id, deliverable_id, file_path, content_snapshot, size, version, changed_by) VALUES (?, ?, ?, ?, ?, 1, ?)')
-                      .run(crypto.randomUUID(), deliverableId, fp, args.content, args.content.length, taskId);
+                      .run(crypto.randomUUID(), deliverableId, fp, v1.text, args.content.length, taskId);
                   }
                 }
               } catch { /* v1 基线 best-effort */ }
@@ -222,10 +322,15 @@ export function writeTools(deps: ToolDeps) {
         if (!deps.readFiles.has(fkey)) {
           return JSON.stringify({ error: EDIT_FILE_READ_FIRST, hint: `请先 read_file("${args.filePath}")，再重试本次 edit_file` });
         }
-        const count = content.split(args.old_string).length - 1;
-        if (count === 0) return JSON.stringify({ error: 'old_string未在文件中找到', hint: '请用 read_file 确认文件内容后重试' });
-        if (count > 1) return JSON.stringify({ error: `old_string匹配了${count}处，不唯一`, hint: '请扩大old_string包含更多上下文使其唯一' });
-        const newContent = content.replace(args.old_string, args.new_string);
+        // zx_20261125_4 批一「替」：替换走纯函数 `applyExactReplace`（切片拼接，不经 `String.replace` 的
+        //   `$` 替换语言）。回话文案逐字保留——既有调用方/回归按这两句钉着。
+        const replaced = applyExactReplace(content, args.old_string, args.new_string);
+        if (!replaced.ok) {
+          return replaced.error === 'not_found'
+            ? JSON.stringify({ error: 'old_string未在文件中找到', hint: '请用 read_file 确认文件内容后重试' })
+            : JSON.stringify({ error: `old_string匹配了${replaced.count}处，不唯一`, hint: '请扩大old_string包含更多上下文使其唯一' });
+        }
+        const newContent = replaced.content;
         // zx_20260917 M4·§6.1-4 写面②（第二只标本 §1.4-Ⅱ 补上的第二个入口）: `edit_file` 此前**不新建登记**——
         //   对**已登记**的文件只做版本快照，对**未登记**的文件什么都不做 ⇒ 活标本 `4870dd0b` 名下
         //   `wa_deliverables` 只有 1 行（`write_file` 产生的探针），而**真交付物 `alert_dashboard.py`
@@ -238,19 +343,23 @@ export function writeTools(deps: ToolDeps) {
         //   版本快照挂在成果行上（`exDeliv.id`）：根外若照跑这一支，轻则白查一行，重则命中一条历史脏行、
         //   把本轮内容写进一条不属于本轮的成果版本表；登记与快照是同一条因果链，故整块一起跳过。
         //   `recordTaskFile` 在下方照记（提交闸/验收证据需要"本任务动过这个文件"，与"算不算成果"无关）。
+        let editedDeliverableId: string | undefined;
         if (isInsideAnyRoot(realOrResolved(fp), deliverableRoots(workingDir, ctx.dataDir))) {
           try {
-            ensureDocDeliverable(db, { projectId, taskId, absPath: fp, displayPath: args.filePath, via: 'edit_file' });
+            editedDeliverableId = ensureDocDeliverable(db, { projectId, taskId, absPath: fp, displayPath: args.filePath, via: 'edit_file' }).id;
           } catch { /* 登记失败不影响编辑主流程 */ }
-          // 2026-09-07: edit_file 版本快照——与 write_file 对齐：编辑已注册文档类交付物(.md/.txt/.py、<50KB、内容确有变化)时
+          // 2026-09-07: edit_file 版本快照——与 write_file 对齐：编辑已注册文档类交付物(.md/.txt/.py、内容确有变化)时
           // 把修改前全文写入 wa_deliverable_versions(版本号递增)，并 bump updated_at 如实"最近变更"(原两者皆缺→"多次编辑却无版本历史")
-          if (content.length < 50_000 && newContent !== content && (fp.endsWith('.md') || fp.endsWith('.txt') || fp.endsWith('.py'))) {
+          // zx_20261124_3 批6：去掉 `<50KB` 写入门，改由 `snapshotForVersion` 截断（≤50KB 逐字节不变）；
+          //   `size` 仍落修改前全文长度，GUI 据此判「快照已截断」。
+          if (newContent !== content && (fp.endsWith('.md') || fp.endsWith('.txt') || fp.endsWith('.py'))) {
             try {
               const exDeliv = db.prepare('SELECT id FROM wa_deliverables WHERE project_id = ? AND file_path = ? LIMIT 1').get(projectId, fp) as { id: string } | undefined;
               if (exDeliv) {
                 const vc = (db.prepare('SELECT COUNT(*) as c FROM wa_deliverable_versions WHERE deliverable_id = ?').get(exDeliv.id) as { c: number }).c;
+                const snap = snapshotForVersion(content);
                 db.prepare('INSERT INTO wa_deliverable_versions (id, deliverable_id, file_path, content_snapshot, size, version, changed_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                  .run(crypto.randomUUID(), exDeliv.id, fp, content, content.length, vc + 1, taskId);
+                  .run(crypto.randomUUID(), exDeliv.id, fp, snap.text, content.length, vc + 1, taskId);
                 db.prepare("UPDATE wa_deliverables SET updated_at = datetime('now') WHERE id = ?").run(exDeliv.id);
               }
             } catch { /* 快照失败不影响编辑主流程 */ }
@@ -262,7 +371,7 @@ export function writeTools(deps: ToolDeps) {
         // 实时文件变更事件（Phase 1）：局部编辑 → file.edited（带 diff）
         try {
           const diff = computeDiff(content, newContent);
-          eventBus.emit('file.edited', { taskId, task_id: taskId, projectId, filePath: fp, action: 'edited', size: newContent.length, hunks: diff.hunks, additions: diff.additions, deletions: diff.deletions, truncated: diff.truncated }).catch(() => {});
+          eventBus.emit('file.edited', { taskId, task_id: taskId, projectId, filePath: fp, action: 'edited', size: newContent.length, hunks: diff.hunks, additions: diff.additions, deletions: diff.deletions, truncated: diff.truncated, deliverableId: editedDeliverableId }).catch(() => {});
         } catch { /* 事件失败不影响编辑主流程 */ }
         return JSON.stringify({ ok: true, path: fp, replaced: 1, size: newContent.length });
       },
@@ -427,6 +536,10 @@ export function writeTools(deps: ToolDeps) {
         if (args.filePath) {
           fp = path.isAbsolute(args.filePath) ? args.filePath : path.join(workingDir, args.filePath);
           if (!fs.existsSync(fp)) fp = '';
+          if (fp) {
+            const verdict = deliverablePathVerdict(workingDir, ctx.dataDir, fp);
+            if (!verdict.ok) return JSON.stringify({ error: verdict.error });
+          }
         }
         // `pathLabel` 传**模型给的原串**：报错文案引用它（与归一前的旧文案逐字相同），
         // 且即便文件不存在（`fp` 已归零）也照旧按原串判型——`notes.md` 标 mcp 一律拦下。
@@ -474,12 +587,8 @@ export function writeTools(deps: ToolDeps) {
         //   GUI 手工登记（`deliverable:create`）不在此围栏内。`..` 已在 `write_file` 侧拒绝；此处再按
         //   realpath 判根（防符号链接指向根外）。
         {
-          const roots = deliverableRoots(workingDir, ctx.dataDir);
-          if (roots.length === 0 || !roots.some((root) => isInsideRoot(realOrResolved(fp), root))) {
-            return JSON.stringify({
-              error: `产出物路径越出项目工作目录与数据目录（已拒绝登记）：${fp}；请写到项目内，或先挂为附件`,
-            });
-          }
+          const verdict = deliverablePathVerdict(workingDir, ctx.dataDir, fp);
+          if (!verdict.ok) return JSON.stringify({ error: verdict.error });
         }
         // 去重：原为 **task 级**（`WHERE task_id = ? AND file_path = ?`），改为**工程级**共用语句
         //   （zx_20260928 M3）——同一工程下同一 file_path 至多一行产出物。跨任务命中**只返回既有行、

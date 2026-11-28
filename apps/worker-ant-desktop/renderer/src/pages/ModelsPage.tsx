@@ -1,5 +1,11 @@
+import { PageHeader } from '../components/ui';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
 import { useState, useEffect, type ReactNode } from 'react';
+import { confirmDialog } from '../lib/dialog';
 import { ansProxy, invoke, projects as projectsApi } from '../lib/ipc';
+// zx_20261124_1「准·常」：模型配置建议——事件驱动刷新（扫码/接受/忽略后即刷）。
+import { useLiveQuery } from '../lib/useLiveQuery';
 import { parseCapabilities } from '../lib/model-caps';
 // zx_20261107_1 B9: 成本/token 展示与全站同尺（币种真源仍待 B6 从推荐目录取）
 import { formatMoney, formatTokens } from '../lib/format';
@@ -18,7 +24,7 @@ import { deriveModelAvailability } from '../../../src/main/core/model-availabili
 import { describeModelAvailability } from '../lib/model-availability';
 import { endpointTestLine } from '../lib/probe-models';
 // zx_20261122_1 M2「省·实」：模型实绩的形状取 main 真源（仅类型，打包期擦除）。
-import type { ModelPerfView } from '../../../src/main/core/model-performance.js';
+import type { ModelPerfView, NodeModelPerfView } from '../../../src/main/core/model-performance.js';
 
 interface ModelStats { call_count?: number; success_rate?: number | null; avg_latency_ms?: number | null; total_cost?: number; total_tokens?: number; }
 interface Model { id: string; name: string; provider_id?: string; provider_name?: string; capabilities?: string; context_window?: number; max_output_tokens?: number; input_price_per_1k?: number; output_price_per_1k?: number; enabled?: number; status?: string; description?: string; source?: string; has_endpoint?: boolean; available?: boolean; endpoint_count?: number; stats?: ModelStats; quality_score?: number | null; }
@@ -28,6 +34,44 @@ interface EpTestResult { success: boolean; latency_ms: number; error: string | n
 /** zx_20261107_1 B6: ANS `/models/recommended` 的**真实信封**——元数据是 `data` 的兄弟键，故经 `getRaw` 取。 */
 interface RecUseCase { scenario: string; primary: string; fallback?: string; note?: string; }
 interface RecEnvelope { data?: Array<Record<string, unknown>>; use_cases?: RecUseCase[]; provider_currency?: Record<string, string>; }
+/** zx_20261125_1 批4「域」：建议范围页签——与 main `MODEL_ADVISOR_SCOPES` 同值、同次序。 */
+type AdvisorScopeTab = 'all' | 'cn' | 'global' | 'local';
+const ADVISOR_SCOPE_TABS: Array<{ id: AdvisorScopeTab; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'cn', label: '中国' },
+  { id: 'global', label: '全球' },
+  { id: 'local', label: '本地' },
+];
+const ADVISOR_SETTING_SCOPE = 'model.advisor_scope';
+/** zx_20261124_1：模型配置建议（main 台账的渲染形状；类型只用于本页，擦除）。 */
+interface AdviceItem {
+  id: string;
+  kind: 'add_endpoint' | 'set_priority' | 'set_weight' | 'enable_model' | 'enable_provider' | 'info';
+  provider_id: string;
+  /** 批4：main 读台账时按 provider_id 重算后下发（四值，含 unknown）。旧数据可能缺 ⇒ 视作 unknown。 */
+  provider_scope?: 'cn' | 'global' | 'local' | 'unknown';
+  model_id: string;
+  endpoint_id: string;
+  current: Record<string, unknown>;
+  proposed: Record<string, unknown>;
+  reason: string;
+  apply_mode: 'auto' | 'needs_key' | 'info';
+  status: string;
+}
+interface AdviceSnapshot { items: AdviceItem[]; lastScan: string; lastError: string; enabled: boolean; }
+const ADVICE_KIND_LABEL: Record<AdviceItem['kind'], string> = {
+  add_endpoint: '建议加端点',
+  set_priority: '调整优先级',
+  set_weight: '调整权重',
+  enable_model: '建议启用',
+  enable_provider: '建议启用供应商',
+  info: '说明',
+};
+function fmtAdviceValue(v: Record<string, unknown>): string {
+  const keys = Object.keys(v);
+  if (keys.length === 0) return '—';
+  return keys.map((k) => `${k}=${String(v[k])}`).join(' · ');
+}
 
 // ── 词表**单源**（zx_20260929 M6-3）────────────────────────────────────────────
 // 本页此前**手抄三份**镜像（`CAPABILITIES` / `PROVIDER_CAP_HINTS` / `MODEL_NAME_HINTS`），
@@ -94,9 +138,9 @@ function availabilityOf(m: Model, providers: Provider[], opts?: { requireChat?: 
 }
 /** C2: 供应商可用性状态徽标——已禁用/无可用模型/可用 */
 function providerStatusBadge(p: Provider): { label: string; cls: string } {
-  if (p.enabled === 0) return { label: '已禁用', cls: 'bg-gray-100 text-gray-500' };
-  if (!p.available_models || p.available_models === 0) return { label: '无可用模型', cls: 'bg-orange-100 text-orange-700' };
-  return { label: '可用', cls: 'bg-green-100 text-green-700' };
+  if (p.enabled === 0) return { label: '已禁用', cls: 'bg-paper text-ink-mute' };
+  if (!p.available_models || p.available_models === 0) return { label: '无可用模型', cls: 'bg-warn-soft text-warn' };
+  return { label: '可用', cls: 'bg-ok-soft text-ok' };
 }
 /**
  * C1: 使用统计展示文案（无数据返回空串则 UI 不显示）。
@@ -115,7 +159,7 @@ function fmtStats(s?: ModelStats, currency?: string | null): string {
 /** C2: 模型质量分徽标（0-100 色阶；null 无使用数据不显示） */
 function qualityBadge(q?: number | null): { label: string; cls: string } | null {
   if (q == null) return null;
-  const cls = q >= 80 ? 'bg-green-100 text-green-700' : q >= 60 ? 'bg-emerald-50 text-emerald-700' : q >= 40 ? 'bg-amber-50 text-amber-700' : 'bg-red-100 text-red-600';
+  const cls = q >= 80 ? 'bg-ok-soft text-ok' : q >= 60 ? 'bg-ok-soft text-ok' : q >= 40 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad';
   return { label: `质量分 ${q}`, cls };
 }
 
@@ -140,8 +184,23 @@ export default function ModelsPage() {
   const [perf, setPerf] = useState<ModelPerfView | null>(null);
   const [perfLoading, setPerfLoading] = useState(false);
   const [perfErr, setPerfErr] = useState('');
+  // zx_20261122_3 M7「实」：跨机实绩（按节点；只读，无远端 metrics 就如实空态）。
+  const [nodePerf, setNodePerf] = useState<NodeModelPerfView | null>(null);
+  const [nodePerfErr, setNodePerfErr] = useState('');
   const [perfProjectId, setPerfProjectId] = useState('');
   const [projList, setProjList] = useState<Array<{ id: string; name: string }>>([]);
+  // zx_20261124_1「准·常」：模型配置建议（只读台账；接受后才改 ANS）。
+  const adviceQ = useLiveQuery<AdviceSnapshot>(
+    () => invoke<AdviceSnapshot>('models:advice'),
+    [],
+    { liveTypes: ['model.advisor.changed'], staleAfterMs: 120_000 },
+  );
+  const [adviceBusy, setAdviceBusy] = useState('');
+  // 批4：默认**收起**（折叠态只在本页，不持久化）；范围页签持久化到 DB。
+  const [advisorOpen, setAdvisorOpen] = useState(false);
+  const [advisorScope, setAdvisorScope] = useState<AdvisorScopeTab>('all');
+  const [adviceKeyFor, setAdviceKeyFor] = useState('');
+  const [adviceKey, setAdviceKey] = useState('');
   const [providerGuides, setProviderGuides] = useState<Record<string, Record<string, unknown>>>({});
   const [expandedGuide, setExpandedGuide] = useState<string | null>(null);
   // DataTable 排序
@@ -184,6 +243,11 @@ export default function ModelsPage() {
   }
   useEffect(() => { void loadPerf(); }, [perfProjectId]);
   useEffect(() => {
+    void invoke<NodeModelPerfView>('models:nodePerformance')
+      .then((d) => { setNodePerf(d); setNodePerfErr(''); })
+      .catch((e) => { setNodePerf(null); setNodePerfErr((e as Error)?.message || String(e)); });
+  }, []);
+  useEffect(() => {
     projectsApi.list()
       .then((rows) => setProjList(rows.map((r) => ({ id: String(r.id ?? ''), name: String(r.name ?? r.id ?? '') })).filter((x) => x.id)))
       .catch(() => { /* 项目列表读不到 ⇒ 只显示全部；不影响实绩 */ });
@@ -205,8 +269,48 @@ export default function ModelsPage() {
       fb.ok(name ? `默认模型已设为「${name}」` : '已清除默认模型（回落自动选型）');
     } catch (e) { fb.fail('「默认模型」未保存', e); }
   }
+  // zx_20261124_1「准·常」：手动复盘 / 接受 / 忽略 / 开关。
+  //   接受才落地；缺 Key 的加端点先展开输入框，空 Key 由 main 如实拒绝。
+  async function scanAdvice(): Promise<void> {
+    setAdviceBusy('scan');
+    try {
+      await invoke('models:adviceScan');
+      await adviceQ.reload();
+      fb.ok('复盘完成');
+    } catch (e) { fb.fail('复盘失败', e); }
+    finally { setAdviceBusy(''); }
+  }
+  async function decideAdvice(item: AdviceItem, decision: 'accept' | 'dismiss'): Promise<void> {
+    setAdviceBusy(item.id);
+    try {
+      await invoke('models:adviceDecide', { id: item.id, decision, apiKey: adviceKey });
+      setAdviceKeyFor('');
+      setAdviceKey('');
+      await adviceQ.reload();
+      fb.ok(decision === 'accept' ? '已按建议落地' : '已忽略');
+    } catch (e) { fb.fail(decision === 'accept' ? '落地失败' : '忽略失败', e); }
+    finally { setAdviceBusy(''); }
+  }
+  async function toggleAdvisor(on: boolean): Promise<void> {
+    try {
+      await invoke('settings:set', 'model.advisor_on', on ? 'true' : 'false');
+      await adviceQ.reload();
+    } catch (e) { fb.fail('「每日复盘」开关未保存', e); }
+  }
+  // 批4：范围选择写 DB（刷新/重开后保留）；折叠态**不**持久化。
+  useEffect(() => {
+    void invoke<string | null>('settings:get', ADVISOR_SETTING_SCOPE)
+      .then((v) => { if (v && ADVISOR_SCOPE_TABS.some((t) => t.id === v)) setAdvisorScope(v as AdvisorScopeTab); })
+      .catch(() => { /* 读不到 ⇒ 用「全部」，不拦页面 */ });
+  }, []);
+  async function setAdvisorScopeTo(s: AdvisorScopeTab): Promise<void> {
+    setAdvisorScope(s);
+    try { await invoke('settings:set', ADVISOR_SETTING_SCOPE, s); }
+    catch (e) { fb.fail('「建议范围」未保存', e); }
+  }
+
   async function handleDelete(type: string, id: string) {
-    if (!confirm('确定删除？')) return;
+    if (!(await confirmDialog({ title: '确定删除？' }))) return;
     try { await ansProxy.delete(`/api/v1/${type}/${id}`); loadData(); }
     catch (e) { fb.fail(type === 'providers' ? '「供应商」删除失败' : '「模型」删除失败', e); }
   }
@@ -229,7 +333,7 @@ export default function ModelsPage() {
     catch (e) { fb.fail('「端点列表」刷新失败', e); }
   }
   async function handleDeleteEp(id: string) {
-    if (!confirm('确定删除此端点？')) return;
+    if (!(await confirmDialog({ title: '确定删除此端点？' }))) return;
     try { await ansProxy.delete(`/api/v1/models/endpoints/${id}`); invalidateNeedsSetup(); setEps(prev => prev.filter(e => e.id !== id)); }
     catch (e) { fb.fail('「端点」删除失败', e); }
   }
@@ -345,37 +449,193 @@ export default function ModelsPage() {
   function handleModelNextAction(aid: NextActionId): void {
     if (aid === 'open_models') { setShowAdd(true); setEditItem(null); }
   }
+  // 批4：范围筛与 main `filterAdvicesByScope` 同判据（系统级 info `provider_id=''` 在所有范围保留）。
+  //   renderer 不直引该函数：`model-advisor.ts` 顶层 import `node:crypto`，浏览器构建不可用。
+  const adviceTotal = adviceQ.data?.items.length ?? 0;
+  const adviceShown = (adviceQ.data?.items ?? []).filter(
+    (it) => advisorScope === 'all' || it.provider_id === '' || it.provider_scope === advisorScope,
+  );
   return (
     <div>
       {/* zx_20261108_1 B5：动作失败在此如实上屏（含原因） */}
       <ActionFeedback note={fb.note} onClose={() => fb.setNote(null)} />
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h2 className="text-xl font-bold">AI 模型管理</h2>
-          <p className="text-xs text-gray-500 mt-1">
+          <PageHeader eyebrow="资源" title="AI 模型管理" claim="工蚁干活的那只手：端点、价格、能力都在这配；选型按这里的实绩来。" />
+          <p className="text-xs text-ink-mute mt-1">
             全局默认模型：{defaultModel
-              ? <span className="font-medium text-gray-700">{defaultModel}</span>
-              : <span className="text-gray-400">未指定（按任务自动选型）</span>}
+              ? <span className="font-medium text-ink-soft">{defaultModel}</span>
+              : <span className="text-ink-mute">未指定（按任务自动选型）</span>}
             {defaultModel && <button onClick={() => setDefaultModelTo(null)} className="ml-2 text-accent hover:underline">取消默认</button>}
-            {perf && <span className="text-gray-400"> · 近 {perf.windowDays} 天 <span className="tnum">{perf.samples.tasks}</span> 单有模型实绩</span>}
+            {perf && <span className="text-ink-mute"> · 近 {perf.windowDays} 天 <span className="tnum">{perf.samples.tasks}</span> 单有模型实绩</span>}
           </p>
         </div>
         <div className="flex items-center gap-2">
           {tab === 'models' && (
-            <select value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)} className="px-2 py-1.5 border rounded-lg text-sm bg-white">
+            <select value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)} className="px-2 py-1.5 border rounded-control text-sm bg-surface">
               <option value="name">按名称</option>
               <option value="price">按价格</option>
               <option value="context">按上下文窗口</option>
               <option value="status">按状态</option>
             </select>
           )}
-          <button onClick={() => setSortAsc(!sortAsc)} className="px-2 py-1.5 border rounded-lg text-sm bg-white hover:bg-gray-50" title="切换升降序">{sortAsc ? '↑升序' : '↓降序'}</button>
-          <button onClick={loadData} className="p-2 hover:bg-gray-100 rounded-lg" title="刷新"><RefreshCw className="w-4 h-4" /></button>
-          <button onClick={() => { setShowAdd(true); setEditItem(null); }} className="flex items-center gap-1 px-3 py-1.5 bg-accent text-white rounded-lg text-sm hover:bg-accent/90"><Plus className="w-3.5 h-3.5" />添加{tab === 'providers' ? '供应商' : '模型'}</button>
+          <button onClick={() => setSortAsc(!sortAsc)} className="px-2 py-1.5 border rounded-control text-sm bg-surface hover:bg-paper" title="切换升降序">{sortAsc ? '↑升序' : '↓降序'}</button>
+          <button aria-label="刷新" onClick={loadData} className="p-2 hover:bg-paper rounded-control" title="刷新"><RefreshCw className="w-4 h-4" /></button>
+          <button onClick={() => { setShowAdd(true); setEditItem(null); }} className="flex items-center gap-1 px-3 py-1.5 bg-accent text-paper rounded-control text-sm hover:bg-accent/90"><Plus className="w-3.5 h-3.5" />添加{tab === 'providers' ? '供应商' : '模型'}</button>
         </div>
       </div>
       {/* zx_20261111_3「显」：第一行——此刻是什么 / 凭什么 / 下一步点哪个 */}
       <div className="mb-3"><NextActionBar action={modelNextAction} onAction={handleModelNextAction} /></div>
+
+      {/* zx_20261124_1「准·常」：模型配置建议——只产 pending；接受后才改 ANS。 */}
+      <div className="mb-5 rounded-card border border-line bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+          <h3 className="font-display text-sm font-semibold text-ink">
+            模型配置建议
+            {adviceTotal > 0 && (
+              <span className="ml-2 text-micro px-1.5 py-0.5 rounded-full bg-accent text-paper">{adviceTotal} 条待处理</span>
+            )}
+          </h3>
+          <div className="flex items-center gap-2">
+            {/* 批4：默认收起；折叠态只在本页，不持久化。 */}
+            <button
+              onClick={() => setAdvisorOpen((v) => !v)}
+              className="flex items-center gap-1 px-2 py-1 rounded-control border border-line-strong text-xs text-ink-soft hover:bg-surface-2"
+              title={advisorOpen ? '收起建议' : '展开建议'}
+            >
+              {advisorOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              {advisorOpen ? '收起' : '展开'}
+            </button>
+            <label className="flex items-center gap-1 text-xs text-ink-soft cursor-pointer">
+              <input
+                type="checkbox"
+                checked={adviceQ.data?.enabled ?? true}
+                onChange={(e) => void toggleAdvisor(e.target.checked)}
+              />
+              每日复盘
+            </label>
+            <button
+              onClick={() => void scanAdvice()}
+              disabled={adviceBusy === 'scan'}
+              className="flex items-center gap-1 px-2 py-1 rounded-control border border-line-strong text-xs text-ink-soft hover:bg-surface-2 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${adviceBusy === 'scan' ? 'animate-spin' : ''}`} />
+              立即复盘
+            </button>
+          </div>
+        </div>
+        {advisorOpen && (
+          <>
+        <p className="text-mini text-ink-mute mb-2">
+          最近复盘：{adviceQ.data?.lastScan || '尚未运行'} · 只给建议，接受后才改 ANS；priority 决定选谁，weight 只在 balanced 策略下生效。
+          复盘只在桌面运行期间发生（启动 12s 后首跑，此后每 24h）。
+        </p>
+        {/* 批4：范围页签——写 DB `model.advisor_scope`；系统级提示在任何范围都保留。 */}
+        <div className="flex flex-wrap items-center gap-1 mb-3">
+          {ADVISOR_SCOPE_TABS.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => void setAdvisorScopeTo(t.id)}
+              className={`px-2 py-1 rounded-control text-xs border ${
+                advisorScope === t.id
+                  ? 'bg-accent text-paper border-accent'
+                  : 'border-line-strong text-ink-soft hover:bg-surface-2'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        {adviceQ.error ? (
+          <p className="text-xs text-bad">读取建议失败：{adviceQ.error}</p>
+        ) : adviceQ.data?.lastError ? (
+          <p className="text-xs text-warn">上次复盘失败：{adviceQ.data.lastError}（本轮不产建议）</p>
+        ) : null}
+        {adviceQ.loading && !adviceQ.data ? (
+          <p className="text-xs text-ink-mute">读取中…</p>
+        ) : adviceShown.length === 0 ? (
+          <p className="text-sm text-ink-mute">
+            {adviceTotal > 0 ? '该范围内没有建议；切到「全部」查看其余待处理项。' : '没有需要调整的；样本不足时不会硬给建议。'}
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {adviceShown.map((it) => {
+              const modelLabel = String(it.proposed.model_name ?? it.model_id ?? '—');
+              const providerLabel = providers.find((p) => p.id === it.provider_id)?.name || it.provider_id || '—';
+              return (
+                <div key={it.id} className="rounded-control border border-line p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-micro px-1.5 py-0.5 rounded-full bg-surface-2 text-ink-soft">
+                          {ADVICE_KIND_LABEL[it.kind] ?? it.kind}
+                        </span>
+                        <span className="text-sm font-medium text-ink">{providerLabel} / {modelLabel}</span>
+                        {it.apply_mode === 'needs_key' && (
+                          <span className="text-micro px-1.5 py-0.5 rounded-full bg-warn-soft text-warn">需 API Key</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-ink-soft mt-1">{it.reason}</p>
+                      {it.kind !== 'info' && (
+                        <p className="text-mini text-ink-mute mt-1 font-mono break-all">
+                          现值：{fmtAdviceValue(it.current)} → 建议：{fmtAdviceValue(it.proposed)}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      {it.kind !== 'info' && (
+                        <button
+                          onClick={() => {
+                            if (it.kind === 'add_endpoint') { setAdviceKeyFor(it.id); setAdviceKey(''); }
+                            else void decideAdvice(it, 'accept');
+                          }}
+                          disabled={adviceBusy === it.id}
+                          className="px-2 py-1 text-xs rounded-control bg-accent text-paper hover:bg-accent/90 disabled:opacity-50"
+                        >
+                          {adviceBusy === it.id ? '处理中…' : '接受'}
+                        </button>
+                      )}
+                      <button
+                        onClick={() => void decideAdvice(it, 'dismiss')}
+                        disabled={adviceBusy === it.id}
+                        className="px-2 py-1 text-xs rounded-control border border-line-strong text-ink-soft hover:bg-surface-2 disabled:opacity-50"
+                      >
+                        {it.kind === 'info' ? '知道了' : '忽略'}
+                      </button>
+                    </div>
+                  </div>
+                  {it.kind === 'add_endpoint' && adviceKeyFor === it.id && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        value={adviceKey}
+                        onChange={(e) => setAdviceKey(e.target.value)}
+                        placeholder="API Key（必填；获取步骤见供应商行的「配置指南」）"
+                        className="flex-1 min-w-[240px] px-2 py-1.5 border border-line-strong rounded-control text-xs bg-surface text-ink"
+                      />
+                      <button
+                        onClick={() => void decideAdvice(it, 'accept')}
+                        disabled={adviceBusy === it.id}
+                        className="px-2 py-1.5 text-xs rounded-control bg-accent text-paper hover:bg-accent/90 disabled:opacity-50"
+                      >
+                        添加端点
+                      </button>
+                      <button
+                        onClick={() => { setAdviceKeyFor(''); setAdviceKey(''); }}
+                        className="px-2 py-1.5 text-xs rounded-control border border-line-strong text-ink-soft"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+          </>
+        )}
+      </div>
 
       {/* zx_20261122_1 M2「省·实」：本机模型实绩——只报四件；相关非因果；不自动改默认。 */}
       <div className="mb-5 rounded-card border border-line bg-surface p-4">
@@ -389,7 +649,7 @@ export default function ModelsPage() {
             {projList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </div>
-        <p className="text-[11px] text-ink-mute mb-2">
+        <p className="text-mini text-ink-mute mb-2">
           从每次执行记下的真实模型与执行账派生；成功率分母不足 3 单、或没有 token/成本时显示「—」。建议只表示相关，不承诺因果。
         </p>
         {perfErr ? (
@@ -416,7 +676,7 @@ export default function ModelsPage() {
               <tbody>
                 {perf.rows.map((r) => (
                   <tr key={r.model} className="border-b border-line/70 last:border-0">
-                    <td className="py-1.5 pr-3 font-mono text-[11px] text-ink">{r.model}</td>
+                    <td className="py-1.5 pr-3 font-mono text-mini text-ink">{r.model}</td>
                     <td className="py-1.5 pr-3 tnum text-ink-soft">{r.tasks}</td>
                     <td className="py-1.5 pr-3 tnum text-ink-soft">{r.successRate === null ? '—（样本不足）' : `${Math.round(r.successRate * 100)}%`}</td>
                     <td className="py-1.5 pr-3 tnum text-ink-soft">{r.tokensP50 === null ? '—' : formatTokens(r.tokensP50)}</td>
@@ -450,15 +710,59 @@ export default function ModelsPage() {
         )}
       </div>
 
+      {/* zx_20261122_3 M7「实」：跨机实绩（按节点）——只报已发生；样本不足与缺数如实说。 */}
+      <details className="mb-5 rounded-card border border-line bg-surface p-4">
+        <summary className="cursor-pointer select-none text-sm font-semibold text-ink">
+          跨机实绩（按节点 · 近 {nodePerf?.windowDays ?? 90} 天）
+        </summary>
+        <p className="text-mini text-ink-mute mt-2 mb-2">
+          从跨机任务的回传指标派生（对端没回传指标就不计入）；样本不足 3 单不报成功率，缺 token/成本显示「—」。相关非因果，不据此自动派单。
+        </p>
+        {nodePerfErr ? (
+          <p className="text-xs text-bad">读取失败：{nodePerfErr}（不当作「没有跨机实绩」）</p>
+        ) : !nodePerf || nodePerf.nodes.length === 0 ? (
+          <p className="text-xs text-ink-mute">还没有带指标的跨机回执（需要先把任务派给其他工蚁）。</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-ink-mute border-b border-line">
+                  <th className="py-1.5 pr-3 font-medium">节点</th>
+                  <th className="py-1.5 pr-3 font-medium tnum">任务</th>
+                  <th className="py-1.5 pr-3 font-medium tnum">成功率</th>
+                  <th className="py-1.5 pr-3 font-medium tnum">p50 token</th>
+                  <th className="py-1.5 pr-3 font-medium tnum">p90 token</th>
+                  <th className="py-1.5 pr-3 font-medium tnum">均成本</th>
+                  <th className="py-1.5 font-medium">最近</th>
+                </tr>
+              </thead>
+              <tbody>
+                {nodePerf.nodes.map((r) => (
+                  <tr key={r.nodeId} className="border-b border-line/70 last:border-0">
+                    <td className="py-1.5 pr-3 font-mono text-mini text-ink">{r.nodeId.slice(0, 8)}</td>
+                    <td className="py-1.5 pr-3 tnum text-ink-soft">{r.tasks}</td>
+                    <td className="py-1.5 pr-3 tnum text-ink-soft">{r.successRate === null ? '—（样本不足）' : `${Math.round(r.successRate * 100)}%`}</td>
+                    <td className="py-1.5 pr-3 tnum text-ink-soft">{r.tokensP50 === null ? '—' : formatTokens(r.tokensP50)}</td>
+                    <td className="py-1.5 pr-3 tnum text-ink-soft">{r.tokensP90 === null ? '—' : formatTokens(r.tokensP90)}</td>
+                    <td className="py-1.5 pr-3 tnum text-ink-soft">{r.avgCost === null ? '—' : formatMoney(r.avgCost, { digits: 4 })}</td>
+                    <td className="py-1.5 text-ink-mute">{r.lastUsedAt ? r.lastUsedAt.slice(5, 16) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </details>
+
       <div className="flex gap-2 mb-4">
         {(['providers', 'models'] as const).map(t => (
-          <button key={t} onClick={() => setTab(t)} className={`px-4 py-1.5 rounded-lg text-sm font-medium ${tab === t ? 'bg-accent text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{t === 'providers' ? '供应商' : '模型列表'}</button>
+          <button key={t} onClick={() => setTab(t)} className={`px-4 py-1.5 rounded-control text-sm font-medium ${tab === t ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line'}`}>{t === 'providers' ? '供应商' : '模型列表'}</button>
         ))}
       </div>
 
       {/* C3: 供应商/模型筛选栏（条件可组合） */}
-      <div className="flex flex-wrap gap-2 mb-4 items-center bg-gray-50 border rounded-lg px-3 py-2">
-        <select value={filter.status} onChange={e => setFilter(f => ({ ...f, status: e.target.value }))} className="px-2 py-1.5 border rounded-lg text-sm bg-white" title="状态筛选">
+      <div className="flex flex-wrap gap-2 mb-4 items-center bg-paper border rounded-control px-3 py-2">
+        <select value={filter.status} onChange={e => setFilter(f => ({ ...f, status: e.target.value }))} className="px-2 py-1.5 border rounded-control text-sm bg-surface" title="状态筛选">
           <option value="all">全部状态</option>
           {tab === 'models' ? (
             <>
@@ -477,39 +781,39 @@ export default function ModelsPage() {
         </select>
         {tab === 'models' && (
           <>
-            <select value={filter.provider} onChange={e => setFilter(f => ({ ...f, provider: e.target.value }))} className="px-2 py-1.5 border rounded-lg text-sm bg-white" title="按供应商筛选">
+            <select value={filter.provider} onChange={e => setFilter(f => ({ ...f, provider: e.target.value }))} className="px-2 py-1.5 border rounded-control text-sm bg-surface" title="按供应商筛选">
               <option value="">全部供应商</option>
               {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <select value={filter.cap} onChange={e => setFilter(f => ({ ...f, cap: e.target.value }))} className="px-2 py-1.5 border rounded-lg text-sm bg-white" title="按能力筛选">
+            <select value={filter.cap} onChange={e => setFilter(f => ({ ...f, cap: e.target.value }))} className="px-2 py-1.5 border rounded-control text-sm bg-surface" title="按能力筛选">
               <option value="">全部能力</option>
               {CAPABILITIES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
             </select>
-            <select value={filter.hasEp} onChange={e => setFilter(f => ({ ...f, hasEp: e.target.value }))} className="px-2 py-1.5 border rounded-lg text-sm bg-white" title="按端点筛选">
+            <select value={filter.hasEp} onChange={e => setFilter(f => ({ ...f, hasEp: e.target.value }))} className="px-2 py-1.5 border rounded-control text-sm bg-surface" title="按端点筛选">
               <option value="all">全部端点</option>
               <option value="yes">有端点</option>
               <option value="no">无端点</option>
             </select>
           </>
         )}
-        {isFiltering && <button onClick={resetFilter} className="text-xs px-2 py-1.5 text-accent hover:bg-accent-soft rounded-lg">清除筛选</button>}
-        <span className="text-xs text-gray-400 ml-auto">共 {(tab === 'models' ? filteredModels : filteredProviders).length} 个{isFiltering && `（过滤）`}</span>
+        {isFiltering && <button onClick={resetFilter} className="text-xs px-2 py-1.5 text-accent hover:bg-accent-soft rounded-control">清除筛选</button>}
+        <span className="text-xs text-ink-mute ml-auto">共 {(tab === 'models' ? filteredModels : filteredProviders).length} 个{isFiltering && `（过滤）`}</span>
       </div>
-      {error && <p className="text-red-500 text-sm mb-4">错误: {error}</p>}
+      {error && <p className="text-bad text-sm mb-4">错误: {error}</p>}
 
       {/* 使用场景速查——zx_20261107_1 B6: 按 ANS 真实信封的 `use_cases` 渲染（此前读的是不存在的 `recommended.recommended` ⇒ 永不显示）。 */}
       {tab === 'models' && (recommended?.use_cases?.length ?? 0) > 0 && (
-        <details className="mb-4 bg-white rounded-lg border">
-          <summary className="px-4 py-2 text-sm font-medium text-gray-700 cursor-pointer hover:bg-gray-50 select-none">使用场景速查（推荐目录，共 {recommended!.use_cases!.length} 项）</summary>
+        <details className="mb-4 bg-surface rounded-control border">
+          <summary className="px-4 py-2 text-sm font-medium text-ink-soft cursor-pointer hover:bg-paper select-none">使用场景速查（推荐目录，共 {recommended!.use_cases!.length} 项）</summary>
           <div className="px-4 pb-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {recommended!.use_cases!.map((uc, i) => (
-              <div key={i} className="border rounded-lg p-3 text-sm">
-                <p className="font-medium text-gray-800">{uc.scenario}</p>
-                <p className="text-xs text-gray-500 mt-1">
+              <div key={i} className="border rounded-control p-3 text-sm">
+                <p className="font-medium text-ink">{uc.scenario}</p>
+                <p className="text-xs text-ink-mute mt-1">
                   <span className="text-accent font-medium">首选：{uc.primary}</span>
-                  {uc.fallback ? <><span className="mx-1">|</span><span className="text-gray-400">备选：{uc.fallback}</span></> : null}
+                  {uc.fallback ? <><span className="mx-1">|</span><span className="text-ink-mute">备选：{uc.fallback}</span></> : null}
                 </p>
-                {uc.note ? <p className="text-[11px] text-gray-400 mt-1">{uc.note}</p> : null}
+                {uc.note ? <p className="text-mini text-ink-mute mt-1">{uc.note}</p> : null}
               </div>
             ))}
           </div>
@@ -518,22 +822,22 @@ export default function ModelsPage() {
 
       {tab === 'providers' ? (
         <div className="space-y-2">
-          {filteredProviders.length === 0 && <p className="text-gray-400 text-center py-8">{providers.length === 0 ? '暂无供应商' : '无匹配供应商'}</p>}
+          {filteredProviders.length === 0 && <p className="text-ink-mute text-center py-8">{providers.length === 0 ? '暂无供应商' : '无匹配供应商'}</p>}
           {filteredProviders.map(p => (
-            <div key={p.id} className="bg-white rounded-lg border p-4 flex items-center justify-between">
+            <Section padded={false} className="p-4 flex items-center justify-between">
               <div>
                 <h3 className="font-medium">{p.name}</h3>
-                <p className="text-xs text-gray-400 font-mono mt-0.5">{p.base_url || '—'}</p>
-                {fmtStats(p.stats, p.currency) ? <p className="text-[11px] text-gray-500 mt-0.5" title="基于该供应商全部模型的真实使用日志">{fmtStats(p.stats, p.currency)}</p> : null}
+                <p className="text-xs text-ink-mute font-mono mt-0.5">{p.base_url || '—'}</p>
+                {fmtStats(p.stats, p.currency) ? <p className="text-mini text-ink-mute mt-0.5" title="基于该供应商全部模型的真实使用日志">{fmtStats(p.stats, p.currency)}</p> : null}
               </div>
               <div className="flex items-center gap-2">
                 {(() => { const b = providerStatusBadge(p); return <span className={`text-xs px-2 py-0.5 rounded-full ${b.cls}`}>{b.label}</span>; })()}
-                <span className="text-xs text-gray-400" title="可用模型数">{p.available_models ?? 0} 可用</span>
-                <button onClick={() => handleToggleProvider(p.id, p.enabled !== 1)} className="text-xs px-2 py-0.5 rounded bg-gray-100 hover:bg-gray-200">{p.enabled === 1 ? '禁用' : '启用'}</button>
-                <button onClick={() => { setEditItem(p); setShowAdd(true); }} className="p-1 hover:bg-accent-soft rounded" title="编辑"><Pencil className="w-3.5 h-3.5 text-accent" /></button>
-                <button onClick={() => handleDelete('models/providers', p.id)} className="p-1 hover:bg-red-50 rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-red-400" /></button>
+                <span className="text-xs text-ink-mute" title="可用模型数">{p.available_models ?? 0} 可用</span>
+                <button onClick={() => handleToggleProvider(p.id, p.enabled !== 1)} className="text-xs px-2 py-0.5 rounded bg-paper hover:bg-line">{p.enabled === 1 ? '禁用' : '启用'}</button>
+                <button aria-label="编辑" onClick={() => { setEditItem(p); setShowAdd(true); }} className="p-1 hover:bg-accent-soft rounded" title="编辑"><Pencil className="w-3.5 h-3.5 text-accent" /></button>
+                <button aria-label="删除" onClick={() => handleDelete('models/providers', p.id)} className="p-1 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-bad" /></button>
               </div>
-            </div>
+            </Section>
           ))}
         </div>
       ) : (
@@ -543,29 +847,29 @@ export default function ModelsPage() {
             const sel = models.filter(x => compareSel.includes(x.id));
             if (sel.length < 2) return null;
             const row = (label: string, render: (m: Model) => ReactNode) => (
-              <div className="grid py-1.5 border-b border-gray-100 items-start gap-2" style={{ gridTemplateColumns: `110px repeat(${sel.length}, 1fr)` }}>
-                <span className="text-[11px] text-gray-400 font-medium pt-0.5">{label}</span>
+              <div className="grid py-1.5 border-b border-line items-start gap-2" style={{ gridTemplateColumns: `110px repeat(${sel.length}, 1fr)` }}>
+                <span className="text-mini text-ink-mute font-medium pt-0.5">{label}</span>
                 {sel.map(m => <div key={m.id} className="text-xs break-words min-w-0">{render(m)}</div>)}
               </div>
             );
             return (
-              <div className="bg-white rounded-lg border border-accent/30 p-3 overflow-x-auto">
+              <Section padded={false} className="border-accent/30 p-3 overflow-x-auto">
                 <div className="flex items-center justify-between mb-2">
-                  <p className="text-sm font-medium text-gray-700 flex items-center gap-1"><Scale className="w-4 h-4 text-accent" />模型对比（{sel.length} 个）</p>
+                  <p className="text-sm font-medium text-ink-soft flex items-center gap-1"><Scale className="w-4 h-4 text-accent" />模型对比（{sel.length} 个）</p>
                   <button onClick={() => setCompareSel([])} className="text-xs text-accent hover:text-accent flex items-center gap-0.5"><X className="w-3 h-3" />清除对比</button>
                 </div>
                 {row('模型', m => <span className="font-medium">{m.description || m.name}</span>)}
                 {row('供应商', m => m.provider_name || m.provider_id || '—')}
-                {row('状态', m => { const b = availabilityOf(m, providers); return <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${b.cls}`} title={b.title}>{b.label}</span>; })}
+                {row('状态', m => { const b = availabilityOf(m, providers); return <span className={`text-micro px-1.5 py-0.5 rounded-full ${b.cls}`} title={b.title}>{b.label}</span>; })}
                 {row('能力', m => { const c = parseCapabilities(m.capabilities); return c.length > 0 ? c.join(', ') : '—'; })}
                 {row('上下文', m => formatContext(m.context_window))}
                 {row('价格/1K', m => priceCell(m))}
                 {row('质量分', m => m.quality_score != null ? String(m.quality_score) : '—')}
                 {row('使用统计', m => fmtStats(m.stats, currencyOf(m.provider_id)) || '暂无数据')}
-              </div>
+              </Section>
             );
           })()}
-          {filteredModels.length === 0 && <p className="text-gray-400 text-center py-8">{models.length === 0 ? '暂无模型' : '无匹配模型'}</p>}
+          {filteredModels.length === 0 && <p className="text-ink-mute text-center py-8">{models.length === 0 ? '暂无模型' : '无匹配模型'}</p>}
           {filteredModels.map(m => {
             const caps = parseCapabilities(m.capabilities);
             const isExpanded = epsModelId === m.id;
@@ -573,59 +877,59 @@ export default function ModelsPage() {
             const guide = providerGuides[m.provider_id || ''];
             const isGuideExpanded = expandedGuide === m.id;
             return (
-              <div key={m.id} className={`bg-white rounded-lg border p-4 ${isRecommended ? 'bg-accent-soft/50' : ''} ${compareSel.includes(m.id) ? 'ring-2 ring-accent/40' : ''}`}>
+              <div key={m.id} className={`bg-surface rounded-control border p-4 ${isRecommended ? 'bg-accent-soft/50' : ''} ${compareSel.includes(m.id) ? 'ring-2 ring-accent/40' : ''}`}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3 flex-1">
-                    <button onClick={() => loadEndpoints(m.id)} className="hover:text-accent"><Cpu className="w-5 h-5 text-accent" /></button>
+                    <button aria-label="查看端点" onClick={() => loadEndpoints(m.id)} className="hover:text-accent"><Cpu className="w-5 h-5 text-accent" /></button>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-medium">{m.description || m.name}</h3>
-                        {isRecommended && <span className="text-[10px] px-1.5 py-0.5 bg-accent text-white rounded-full">推荐</span>}
+                        {isRecommended && <span className="text-micro px-1.5 py-0.5 bg-accent text-paper rounded-full">推荐</span>}
                         {/* C5: 端点数量角标 */}
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${(m.endpoint_count ?? 0) > 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-gray-100 text-gray-400'}`} title="端点数量">{m.endpoint_count ?? 0} 端点</span>
+                        <span className={`text-micro px-1.5 py-0.5 rounded-full ${(m.endpoint_count ?? 0) > 0 ? 'bg-ok-soft text-ok border border-ok/30' : 'bg-paper text-ink-mute'}`} title="端点数量">{m.endpoint_count ?? 0} 端点</span>
                       </div>
-                      <p className="text-xs text-gray-400">{m.provider_name || m.provider_id || '—'} · {caps.length > 0 ? caps.map(c => <span key={c} className="inline-block text-[10px] px-1 py-0.5 bg-gray-200 rounded mr-0.5">{c}</span>) : '—'} · <span title={caps.length === 1 && caps[0] === 'embedding' ? '嵌入模型：上下文/最大输出不参与对话选型，以模型实际能力为准' : undefined}>{formatContext(m.context_window)}</span></p>
+                      <p className="text-xs text-ink-mute">{m.provider_name || m.provider_id || '—'} · {caps.length > 0 ? caps.map(c => <span key={c} className="inline-block text-micro px-1 py-0.5 bg-line rounded mr-0.5">{c}</span>) : '—'} · <span title={caps.length === 1 && caps[0] === 'embedding' ? '嵌入模型：上下文/最大输出不参与对话选型，以模型实际能力为准' : undefined}>{formatContext(m.context_window)}</span></p>
                       {/* C1/C2: 使用统计 + 质量分（源自真实 quality_logs/billing_records 聚合） */}
                       <div className="flex items-center gap-2 flex-wrap mt-1">
-                        {(() => { const q = qualityBadge(m.quality_score); return q ? <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${q.cls}`} title="综合成功率/延迟/token效率的质量分">{q.label}</span> : null; })()}
-                        {fmtStats(m.stats, currencyOf(m.provider_id)) ? <span className="text-[11px] text-gray-500" title="基于 ANS 记账与质量账的统计（本机直连与网关调用都计入）">{fmtStats(m.stats, currencyOf(m.provider_id))}</span> : <span className="text-[11px] text-gray-300" title="没有找到经 ANS 记账的调用；不等于没被用过（旧账或未上报的调用不在内）">暂无经 ANS 记账的调用</span>}
+                        {(() => { const q = qualityBadge(m.quality_score); return q ? <span className={`text-micro px-1.5 py-0.5 rounded-full ${q.cls}`} title="综合成功率/延迟/token效率的质量分">{q.label}</span> : null; })()}
+                        {fmtStats(m.stats, currencyOf(m.provider_id)) ? <span className="text-mini text-ink-mute" title="基于 ANS 记账与质量账的统计（本机直连与网关调用都计入）">{fmtStats(m.stats, currencyOf(m.provider_id))}</span> : <span className="text-mini text-ink-mute" title="没有找到经 ANS 记账的调用；不等于没被用过（旧账或未上报的调用不在内）">暂无经 ANS 记账的调用</span>}
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
-                    <p className="text-xs text-gray-500">{priceCell(m)} /1K</p>
+                    <p className="text-xs text-ink-mute">{priceCell(m)} /1K</p>
                     {/* zx_20261104_1 M6: 两侧单价均缺 ⇒ 费用无法计量，任务侧费用闸不生效。只提示，不替用户填价。 */}
                     {Number(m.input_price_per_1k || 0) === 0 && Number(m.output_price_per_1k || 0) === 0 && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200" title="input/output_price_per_1k 均为 0：费用无法计量，使用该模型的任务费用闸不生效（仅 Token 闸）">缺单价·费用闸不生效</span>
+                      <span className="text-micro px-1.5 py-0.5 rounded-full bg-warn-soft text-warn border border-warn/30" title="input/output_price_per_1k 均为 0：费用无法计量，使用该模型的任务费用闸不生效（仅 Token 闸）">缺单价·费用闸不生效</span>
                     )}
-                    <button onClick={() => loadEndpoints(m.id)} className="p-1 hover:bg-accent-soft rounded" title="端点">{isExpanded ? <ChevronDown className="w-4 h-4 text-accent" /> : <ChevronRight className="w-4 h-4 text-accent" />}</button>
+                    <button aria-label="端点" onClick={() => loadEndpoints(m.id)} className="p-1 hover:bg-accent-soft rounded" title="端点">{isExpanded ? <ChevronDown className="w-4 h-4 text-accent" /> : <ChevronRight className="w-4 h-4 text-accent" />}</button>
                     {(() => { const b = availabilityOf(m, providers); return <span className={`text-xs px-2 py-0.5 rounded-full ${b.cls}`} title={b.title}>{b.label}</span>; })()}
                     {(() => {
                       const r = modelTest[m.id];
                       if (!r) return null;
                       const line = endpointTestLine(r);
-                      return <span className={`text-[10px] px-1.5 py-0.5 rounded-full max-w-[220px] truncate ${line.ok ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`} title={`${line.text}${r.at ? ` @ ${r.at}` : ''}`}>{line.text}</span>;
+                      return <span className={`text-micro px-1.5 py-0.5 rounded-full max-w-[220px] truncate ${line.ok ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad'}`} title={`${line.text}${r.at ? ` @ ${r.at}` : ''}`}>{line.text}</span>;
                     })()}
                     {/* zx_20261107_1 B6: 全局默认模型入口（键与 `model-preference.ts` 逐字一致） */}
                     {m.name === defaultModel
-                      ? <span className="text-[10px] px-1.5 py-0.5 bg-accent-soft text-accent rounded-full" title="全局默认模型：未指定项目级覆盖时优先用它">默认</span>
+                      ? <span className="text-micro px-1.5 py-0.5 bg-accent-soft text-accent rounded-full" title="全局默认模型：未指定项目级覆盖时优先用它">默认</span>
                       : <button onClick={() => setDefaultModelTo(m.name)} className="text-xs px-2 py-0.5 rounded bg-accent-soft text-accent hover:bg-accent-soft" title={`把 ${m.name} 设为全局默认模型`}>设为默认</button>}
-                    <button onClick={() => toggleCompare(m.id)} className={`text-xs px-2 py-0.5 rounded flex items-center gap-1 ${compareSel.includes(m.id) ? 'bg-accent text-white' : 'bg-gray-100 hover:bg-gray-200'}`} title={compareSel.includes(m.id) ? '取消对比' : '加入对比（最多 4 个）'}><Scale className="w-3 h-3" />{compareSel.includes(m.id) ? '已选' : '对比'}</button>
+                    <button onClick={() => toggleCompare(m.id)} className={`text-xs px-2 py-0.5 rounded flex items-center gap-1 ${compareSel.includes(m.id) ? 'bg-accent text-paper' : 'bg-paper hover:bg-line'}`} title={compareSel.includes(m.id) ? '取消对比' : '加入对比（最多 4 个）'}><Scale className="w-3 h-3" />{compareSel.includes(m.id) ? '已选' : '对比'}</button>
                     <button onClick={() => testModel(m)} disabled={testingModel === m.id} className="text-xs px-2 py-0.5 rounded bg-accent-soft text-accent hover:bg-accent-soft disabled:opacity-50" title="测试首选端点连通性（结果显示在右侧）">{testingModel === m.id ? '测试中...' : '测试连接'}</button>
-                    <button onClick={() => handleToggleModel(m.id, m.enabled !== 1)} className="text-xs px-2 py-0.5 rounded bg-gray-100 hover:bg-gray-200">{m.enabled === 1 ? '禁用' : '启用'}</button>
-                    <button onClick={() => { setEditItem(m); setShowAdd(true); }} className="p-1 hover:bg-accent-soft rounded" title="编辑"><Pencil className="w-3.5 h-3.5 text-accent" /></button>
-                    <button onClick={() => handleDelete('models', m.id)} className="p-1 hover:bg-red-50 rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-red-400" /></button>
+                    <button onClick={() => handleToggleModel(m.id, m.enabled !== 1)} className="text-xs px-2 py-0.5 rounded bg-paper hover:bg-line">{m.enabled === 1 ? '禁用' : '启用'}</button>
+                    <button aria-label="编辑" onClick={() => { setEditItem(m); setShowAdd(true); }} className="p-1 hover:bg-accent-soft rounded" title="编辑"><Pencil className="w-3.5 h-3.5 text-accent" /></button>
+                    <button aria-label="删除" onClick={() => handleDelete('models', m.id)} className="p-1 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-bad" /></button>
                   </div>
                 </div>
                 {/* 端点列表 */}
                 {isExpanded && (
                   <div className="mt-3 pt-3 border-t">
                     <div className="flex items-center justify-between mb-2">
-                      <p className="text-xs text-gray-400">端点 ({eps.length}){(() => { const hs = eps.filter(e => e.health_status === 'ok').length; const hf = eps.filter(e => e.health_status === 'fail').length; if (hs + hf === 0) return null; return <span className="ml-2 font-medium"><span className="text-emerald-600">健康 {hs}</span><span className={hf > 0 ? 'text-red-500 ml-1' : 'text-gray-400 ml-1'}>{hf > 0 ? `异常 ${hf}` : ''}</span></span>; })()}</p>
-                      <button onClick={() => { setShowEpForm(true); setEditEp(null); }} className="text-xs px-2 py-0.5 bg-accent text-white rounded hover:bg-accent/90"><Plus className="w-3 h-3 inline" /> 添加端点</button>
+                      <p className="text-xs text-ink-mute">端点 ({eps.length}){(() => { const hs = eps.filter(e => e.health_status === 'ok').length; const hf = eps.filter(e => e.health_status === 'fail').length; if (hs + hf === 0) return null; return <span className="ml-2 font-medium"><span className="text-ok">健康 {hs}</span><span className={hf > 0 ? 'text-bad ml-1' : 'text-ink-mute ml-1'}>{hf > 0 ? `异常 ${hf}` : ''}</span></span>; })()}</p>
+                      <button onClick={() => { setShowEpForm(true); setEditEp(null); }} className="text-xs px-2 py-0.5 bg-accent text-paper rounded hover:bg-accent/90"><Plus className="w-3 h-3 inline" /> 添加端点</button>
                     </div>
                     {eps.length === 0 ? (
-                      <div className="text-xs text-orange-500 flex items-center gap-2 flex-wrap">
+                      <div className="text-xs text-warn flex items-center gap-2 flex-wrap">
                         待配置端点
                         {isRecommended && (
                           <button className="text-accent hover:text-accent underline" onClick={(e) => {
@@ -639,25 +943,25 @@ export default function ModelsPage() {
                     ) : (
                       <div className="space-y-1">
                         {eps.map(e => (
-                          <div key={e.id} className="flex items-center justify-between text-xs py-1.5 px-2 bg-gray-50 rounded">
+                          <div key={e.id} className="flex items-center justify-between text-xs py-1.5 px-2 bg-paper rounded">
                             <div className="flex items-center gap-2 flex-1 min-w-0">
-                              <span className="font-mono text-gray-500 truncate">{e.url || '—'}</span>
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] ${e.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>{e.status || 'active'}</span>
+                              <span className="font-mono text-ink-mute truncate">{e.url || '—'}</span>
+                              <span className={`px-1.5 py-0.5 rounded text-micro ${e.status === 'active' ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>{e.status || 'active'}</span>
                               {e.health_status && (
-                                <span className={`px-1.5 py-0.5 rounded text-[10px] ${e.health_status === 'ok' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-600'}`}>
+                                <span className={`px-1.5 py-0.5 rounded text-micro ${e.health_status === 'ok' ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad'}`}>
                                   {e.health_status === 'ok' ? `健康 ${e.last_latency_ms ?? '—'}ms` : '异常'}
                                 </span>
                               )}
-                              {e.health_check_at && <span className="text-gray-400 flex-shrink-0" title="上次检测">@ {e.health_check_at}</span>}
+                              {e.health_check_at && <span className="text-ink-mute flex-shrink-0" title="上次检测">@ {e.health_check_at}</span>}
                             </div>
                             {epTest[e.id] && (() => {
                               const line = endpointTestLine(epTest[e.id]);
-                              return <span className={`flex-shrink-0 mx-1 ${line.ok ? 'text-green-600' : 'text-red-500'}`}>{line.text}</span>;
+                              return <span className={`flex-shrink-0 mx-1 ${line.ok ? 'text-ok' : 'text-bad'}`}>{line.text}</span>;
                             })()}
                             <button onClick={() => handleTestEp(e.id!, epsModelId ?? undefined)} disabled={testingEp === e.id} className="px-1.5 py-0.5 rounded bg-accent-soft text-accent hover:bg-accent-soft disabled:opacity-50 flex-shrink-0">{testingEp === e.id ? '测试中...' : '测试'}</button>
-                            <span className="text-gray-400 mx-2 flex-shrink-0">P{e.priority ?? 0} W{e.weight ?? 1}</span>
-                            <button onClick={() => { setEditEp(e); setShowEpForm(true); }} className="p-0.5 hover:bg-accent-soft rounded"><Pencil className="w-3 h-3 text-accent" /></button>
-                            <button onClick={() => handleDeleteEp(e.id!)} className="p-0.5 hover:bg-red-50 rounded"><Trash2 className="w-3 h-3 text-red-400" /></button>
+                            <span className="text-ink-mute mx-2 flex-shrink-0">P{e.priority ?? 0} W{e.weight ?? 1}</span>
+                            <button aria-label="编辑" onClick={() => { setEditEp(e); setShowEpForm(true); }} className="p-0.5 hover:bg-accent-soft rounded"><Pencil className="w-3 h-3 text-accent" /></button>
+                            <button aria-label="删除" onClick={() => handleDeleteEp(e.id!)} className="p-0.5 hover:bg-bad-soft rounded"><Trash2 className="w-3 h-3 text-bad" /></button>
                           </div>
                         ))}
                       </div>
@@ -670,7 +974,7 @@ export default function ModelsPage() {
                         return (
                           <div className="mt-2 p-3 bg-accent-soft border border-accent/25 rounded text-xs">
                             <p className="font-medium text-accent mb-1">{(apiGuide?.title as string) || 'API Key获取指引'}</p>
-                            {steps && <ol className="list-decimal list-inside space-y-0.5 text-gray-600">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
+                            {steps && <ol className="list-decimal list-inside space-y-0.5 text-ink-soft">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
                             {docsUrl && <a href={docsUrl} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline mt-1 inline-block">官方文档 →</a>}
                           </div>
                         );
@@ -698,10 +1002,10 @@ export default function ModelsPage() {
 function Modal({ onClose, title, children }: { onClose: () => void; title: string; children: React.ReactNode }) {
   return (
     <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-lg p-6 w-full max-w-md max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+      <div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-md max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-lg font-bold">{title}</h3>
-          <button onClick={onClose} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4" /></button>
+          <button aria-label="关闭" onClick={onClose} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4" /></button>
         </div>
         {children}
       </div>
@@ -735,19 +1039,19 @@ function ProviderDialog({ provider, onClose, onSuccess }: { provider?: Provider;
   return (
     <Modal onClose={onClose} title={isEdit ? '编辑供应商' : '添加供应商'}>
       <div className="space-y-3">
-        <div><label className="block text-sm font-medium mb-1">名称 *</label><input value={name} onChange={e => setName(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="如 openai" /></div>
-        <div><label className="block text-sm font-medium mb-1">Base URL</label><input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="https://api.openai.com" /></div>
+        <div><label className="block text-sm font-medium mb-1">名称 *</label><input value={name} onChange={e => setName(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="如 openai" /></div>
+        <div><label className="block text-sm font-medium mb-1">Base URL</label><input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="https://api.openai.com" /></div>
         {isEdit && (
-          <label className="flex items-center gap-2 text-sm text-gray-700">
+          <label className="flex items-center gap-2 text-sm text-ink-soft">
             <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} className="w-4 h-4 accent-[var(--color-accent)]" />
             启用（关闭后该供应商模型不参与匹配）
           </label>
         )}
-        {err && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1 mt-3 whitespace-pre-wrap break-words">{err}</p>}
+        {err && <p className="text-xs text-bad bg-bad-soft border border-bad/30 rounded px-2 py-1 mt-3 whitespace-pre-wrap break-words">{err}</p>}
       </div>
       <div className="flex justify-end gap-2 mt-6">
-        <button onClick={onClose} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button>
-        <button onClick={submit} disabled={!name || saving} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '保存中...' : '保存'}</button>
+        <button onClick={onClose} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
+        <button onClick={submit} disabled={!name || saving} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '保存中...' : '保存'}</button>
       </div>
     </Modal>
   );
@@ -820,13 +1124,13 @@ function ModelDialog({ model, providers, onClose, onSuccess }: { model?: Model; 
     <Modal onClose={onClose} title={isEdit ? '编辑模型' : '添加模型'}>
       <div className="space-y-3">
         <div><label className="block text-sm font-medium mb-1">供应商 *</label>
-          <select value={pid} onChange={e => setPid(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent bg-white">
+          <select value={pid} onChange={e => setPid(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent bg-surface">
             <option value="">选择供应商...</option>
             {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </div>
-        <div><label className="block text-sm font-medium mb-1">模型名称 *</label><input value={name} onChange={e => setName(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="如 gpt-4o" /></div>
-        <div><label className="block text-sm font-medium mb-1">描述</label><input value={desc} onChange={e => setDesc(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="模型说明" /></div>
+        <div><label className="block text-sm font-medium mb-1">模型名称 *</label><input value={name} onChange={e => setName(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="如 gpt-4o" /></div>
+        <div><label className="block text-sm font-medium mb-1">描述</label><input value={desc} onChange={e => setDesc(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="模型说明" /></div>
         <div>
           <label className="block text-sm font-medium mb-1">能力</label>
           <div className="flex flex-wrap gap-1">
@@ -835,36 +1139,36 @@ function ModelDialog({ model, providers, onClose, onSuccess }: { model?: Model; 
               const selected = caps.includes(c.value);
               return (
                 <button key={c.value} type="button" onClick={() => toggleCap(c.value)} title={c.desc}
-                  className={`px-2 py-0.5 rounded text-xs border ${selected ? 'bg-accent-soft border-accent/30 text-accent font-medium' : suggested ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-white border-gray-200 text-gray-400 hover:border-gray-300'}`}>
+                  className={`px-2 py-0.5 rounded text-xs border ${selected ? 'bg-accent-soft border-accent/30 text-accent font-medium' : suggested ? 'bg-warn-soft border-warn/30 text-warn' : 'bg-surface border-line text-ink-mute hover:border-line-strong'}`}>
                   {c.label}{suggested && !selected ? ' *' : ''}
                 </button>
               );
             })}
           </div>
-          {modelHint && <p className="text-xs mt-1 flex items-center gap-1 text-amber-700 bg-amber-50 px-2 py-1 rounded"><Lightbulb className="w-3 h-3" />{modelHint.tip}（*建议能力）</p>}
+          {modelHint && <p className="text-xs mt-1 flex items-center gap-1 text-warn bg-warn-soft px-2 py-1 rounded"><Lightbulb className="w-3 h-3" />{modelHint.tip}（*建议能力）</p>}
           {caps.length > 0 && caps.every(c => c === 'embedding') && (
-            <p className="text-xs mt-1 text-sky-700 bg-sky-50 px-2 py-1 rounded">
+            <p className="text-xs mt-1 text-accent bg-accent-soft px-2 py-1 rounded">
               嵌入模型：只用于向量/记忆检索，不参与对话选型；上下文/最大输出上限对它不生效，可留空。
             </p>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div><label className="block text-sm font-medium mb-1">上下文窗口</label><input value={context} onChange={e => setContext(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置（如 128K）" /></div>
-          <div><label className="block text-sm font-medium mb-1">最大输出tokens</label><input value={maxTokens} onChange={e => setMaxTokens(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置（如 4K）" /></div>
-          <div><label className="block text-sm font-medium mb-1">输入价格/1K tokens</label><input type="number" step="0.0001" value={inp} onChange={e => setInp(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置" /></div>
-          <div><label className="block text-sm font-medium mb-1">输出价格/1K tokens</label><input type="number" step="0.0001" value={out} onChange={e => setOut(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置" /></div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div><label className="block text-sm font-medium mb-1">上下文窗口</label><input value={context} onChange={e => setContext(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置（如 128K）" /></div>
+          <div><label className="block text-sm font-medium mb-1">最大输出tokens</label><input value={maxTokens} onChange={e => setMaxTokens(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置（如 4K）" /></div>
+          <div><label className="block text-sm font-medium mb-1">输入价格/1K tokens</label><input type="number" step="0.0001" value={inp} onChange={e => setInp(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置" /></div>
+          <div><label className="block text-sm font-medium mb-1">输出价格/1K tokens</label><input type="number" step="0.0001" value={out} onChange={e => setOut(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="未设置" /></div>
         </div>
         {isEdit && (
-          <label className="flex items-center gap-2 text-sm text-gray-700">
+          <label className="flex items-center gap-2 text-sm text-ink-soft">
             <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} className="w-4 h-4 accent-[var(--color-accent)]" />
             启用（关闭后该模型不参与匹配）
           </label>
         )}
       </div>
-      {err && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1 mt-3 whitespace-pre-wrap break-words">{err}</p>}
+      {err && <p className="text-xs text-bad bg-bad-soft border border-bad/30 rounded px-2 py-1 mt-3 whitespace-pre-wrap break-words">{err}</p>}
       <div className="flex justify-end gap-2 mt-6">
-        <button onClick={onClose} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button>
-        <button onClick={submit} disabled={!pid || !name || saving} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '保存中...' : '保存'}</button>
+        <button onClick={onClose} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
+        <button onClick={submit} disabled={!pid || !name || saving} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '保存中...' : '保存'}</button>
       </div>
     </Modal>
   );
@@ -902,17 +1206,17 @@ function EndpointDialog({ modelId, endpoint, providerUrl, onClose, onSuccess }: 
     <Modal onClose={onClose} title={isEdit ? '编辑端点' : '添加端点'}>
       {!isEdit && providerUrl && <p className="text-xs text-accent bg-accent-soft px-3 py-2 rounded mb-3">已自动填入供应商Base URL</p>}
       <div className="space-y-3">
-        <div><label className="block text-sm font-medium mb-1">端点URL *</label><input value={url} onChange={e => setUrl(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono" placeholder="https://api.openai.com/v1" /></div>
-        <div><label className="block text-sm font-medium mb-1">API Key {!isEdit && '*'}</label><input type="password" value={key} onChange={e => setKey(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder={isEdit ? '留空则不修改' : 'sk-...'} /></div>
-        <div className="grid grid-cols-2 gap-3">
-          <div><label className="block text-sm font-medium mb-1">优先级</label><input type="number" value={priority} onChange={e => setPriority(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" /></div>
-          <div><label className="block text-sm font-medium mb-1">权重</label><input type="number" step="0.1" value={weight} onChange={e => setWeight(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" /></div>
+        <div><label className="block text-sm font-medium mb-1">端点URL *</label><input value={url} onChange={e => setUrl(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono" placeholder="https://api.openai.com/v1" /></div>
+        <div><label className="block text-sm font-medium mb-1">API Key {!isEdit && '*'}</label><input type="password" value={key} onChange={e => setKey(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder={isEdit ? '留空则不修改' : 'sk-...'} /></div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div><label className="block text-sm font-medium mb-1">优先级</label><input type="number" value={priority} onChange={e => setPriority(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" /></div>
+          <div><label className="block text-sm font-medium mb-1">权重</label><input type="number" step="0.1" value={weight} onChange={e => setWeight(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" /></div>
         </div>
       </div>
-      {err && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1 mt-3 whitespace-pre-wrap break-words">{err}</p>}
+      {err && <p className="text-xs text-bad bg-bad-soft border border-bad/30 rounded px-2 py-1 mt-3 whitespace-pre-wrap break-words">{err}</p>}
       <div className="flex justify-end gap-2 mt-6">
-        <button onClick={onClose} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button>
-        <button onClick={submit} disabled={!url || saving} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '保存中...' : '保存'}</button>
+        <button onClick={onClose} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
+        <button onClick={submit} disabled={!url || saving} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '保存中...' : '保存'}</button>
       </div>
     </Modal>
   );

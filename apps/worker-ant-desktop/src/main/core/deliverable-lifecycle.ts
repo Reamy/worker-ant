@@ -369,7 +369,11 @@ export function docNotProbe(alias = ''): string {
   //   真库标本：`reports/tools/probe-withdraw-60.py`（文件头自述"临时探针"）被登记为 completed 成果。
   //   刻意**只管 tools/ 目录**（工具脚本的落脚处），`reports/probe-xxx.md` 之类仍按现状（宁漏不误）。
   const toolsProbe = `${c} NOT LIKE '%/tools/probe-%' AND ${c} NOT LIKE '%/tools/probe\\_%' ESCAPE '\\'`;
-  return `(${esc('verify')} AND ${esc('probe')} AND ${esc('tmp')} AND ${numeric('verify')} AND ${numeric('probe')} AND ${numeric('tmp')} AND ${toolsProbe})`;
+  // zx_20261126_3「洁」：引擎自己的**推理探针**目录 `data/reasoning-probe/<taskId>.jsonl` 不是任务成果。
+  //   真标本（2026-11-26）：`bf08d6f0` 任务树 12 条成果里 2 条是 reasoning-probe trace，且被标 completed + 验收✓。
+  //   与 JS 侧 `isProbePath` 的 reasoningProbe 逐字同义（同一批标本对拍）。
+  const reasoningProbe = `${c} NOT LIKE '%/reasoning-probe/%'`;
+  return `(${esc('verify')} AND ${esc('probe')} AND ${esc('tmp')} AND ${numeric('verify')} AND ${numeric('probe')} AND ${numeric('tmp')} AND ${toolsProbe} AND ${reasoningProbe})`;
 }
 
 /**
@@ -391,7 +395,44 @@ export function isProbePath(p: string): boolean {
   const numeric = /\/[0-9]_(verify|probe|tmp)/.test(s) || /\/[0-9][0-9]_(verify|probe|tmp)/.test(s);
   // zx_20261119_1 M5：与上方 `docNotProbe` 的 toolsProbe 逐字同义（只认 `tools/` 下的 probe-* / probe_*）。
   const toolsProbe = /\/tools\/probe[-_]/i.test(s);
-  return esc || numeric || toolsProbe;
+  // zx_20261126_3「洁」：与上方 `docNotProbe` 的 reasoningProbe 逐字同义。
+  const reasoningProbe = /\/reasoning-probe\//i.test(s);
+  return esc || numeric || toolsProbe || reasoningProbe;
+}
+
+/**
+ * zx_20261126_3「洁」：**引擎自有数据文件**不是任务成果（命令写盘窗口的排除尺）。
+ *
+ * 病根（真标本 2026-11-26，`bf08d6f0` 任务树）：dev 下 dataDir 落在工作树内（仓库根 `data/`），
+ * 命令写盘归因窗口（`agent-executor.flushTaskCommandWrites` → `world-snapshot.listFilesWrittenSince`）
+ * 只按 `mtime >= 命令启动时刻` 取数，**不区分写者**；引擎自己每步写 `worker-ant-server.db(-wal/-shm)`、
+ * ANS 写 `ans-server.db-wal`、executor 写 `data/reasoning-probe/<taskId>.jsonl` ⇒ 全被算成"本命令写的"，
+ * 登记成 completed 成果并被 `markDocAcceptanceVerified` 打✓（12 条成果里 5 条是垃圾）。
+ *
+ * 判据只认**数据目录内**的引擎自有落盘，且按**文件名形态**收窄（不整目录排除）：
+ * `*.db` / `*.db-wal` / `*.db-shm`、`reasoning-probe/*.jsonl`、`world-snapshot-diffs/*.json`、`logs/*.log`。
+ * `data/projects/**`、`data/attachments/**` 等业务文件**不在此列**——宁漏不误：漏登可人工补，
+ * 误判会把真产出从成果页抹掉。
+ */
+export function isEngineDataArtifact(absPath: string, dataDir: string): boolean {
+  const p = String(absPath ?? '').trim();
+  const root = String(dataDir ?? '').trim();
+  if (!p || !root) return false;
+  let rel = '';
+  try {
+    rel = path.relative(path.resolve(root), path.resolve(p));
+  } catch {
+    return false;
+  }
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const segs = rel.split(path.sep);
+  const first = segs[0] ?? '';
+  const base = segs[segs.length - 1] ?? '';
+  if (/\.db(?:-wal|-shm)?$/i.test(base)) return true;
+  if (first === 'reasoning-probe' && /\.jsonl$/i.test(base)) return true;
+  if (first === 'world-snapshot-diffs' && /\.json$/i.test(base)) return true;
+  if (first === 'logs' && /\.log$/i.test(base)) return true;
+  return false;
 }
 
 /**
@@ -952,4 +993,19 @@ export function disposeProbeDeliverables(
     }
   }
   return { retired, kept: 0, moved, alreadyGone, failed };
+}
+
+/**
+ * zx_20261127_4：**"这一行是不是真产出"**——从执行体搬来（R-75a 执行体行数闸），语义逐字不变。
+ *
+ * doc/code 以"盘上确实存在"为真（`code` 那条见 zx_20261124_3 批6：按扩展名改判后，写类任务
+ * 不会突然"没有真产出物"）；运行类只看状态词；其余一律不算。
+ */
+export function isRealDeliverableRow(r: { type: string; status?: string | null; file_path?: string | null }): boolean {
+  if (r.type === 'doc') return !!(r.file_path && fs.existsSync(r.file_path));
+  if (r.type === 'code') return !!(r.file_path && fs.existsSync(r.file_path));
+  if (['mcp', 'a2a', 'daemon', 'ui'].includes(r.type)) {
+    return ['running', 'registered', 'stopped', 'completed'].includes(String(r.status ?? ''));
+  }
+  return false;
 }

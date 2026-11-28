@@ -58,6 +58,11 @@ export interface ProviderStateResult {
   ok: boolean;
   /** 设备自述状态（原样透传，不加工）；`ok:false` 时无此键。 */
   state?: Record<string, unknown>;
+  /**
+   * zx_20261126_2 C1「真」：平台**明确**给出的在线态（涂鸦 `online`；HA 仅 `state='unavailable'` 为 false）。
+   *   缺省 = 平台没说（**不是**"离线"）——落库写口据此只写明确值，查询失败/不支持一律不写。
+   */
+  online?: boolean;
   unsupported?: boolean;
   error?: string;
 }

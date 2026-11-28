@@ -62,19 +62,23 @@ pnpm --filter @worker-ant/desktop pack
 
 # 3. 生成 macOS 安装包（走签名 + 公证）
 cd apps/worker-ant-desktop && APPLE_KEYCHAIN_PROFILE=worker-ant pnpm dist:mac
-# 输出: release/工蚁-<version>-mac-arm64.dmg / .zip
+# 输出: release/worker-ant-<version>-mac-arm64.dmg / .zip / .zip.blockmap / latest-mac.yml
 
 # 4. 生成 Windows 安装包（x64 NSIS，未签名）
 pnpm dist:win
-# 输出: release/工蚁-<version>-win-x64.exe
+# 输出: release/worker-ant-<version>-win-x64.exe / .exe.blockmap / latest.yml
 
 # 5. 生成 Linux 安装包（x64 AppImage + deb，未签名）
 pnpm dist:linux
-# 输出: release/工蚁-<version>-linux-x86_64.AppImage / 工蚁-<version>-linux-amd64.deb
+# 输出: release/worker-ant-<version>-linux-x86_64.AppImage / .blockmap / latest-linux.yml
+#       release/worker-ant-<version>-linux-amd64.deb
 
-# 上传前复制为 ASCII 文件名（如 worker-ant-0.9.0-mac-arm64.dmg），并生成 SHA256SUMS.txt
-#   → apps/worker-ant-desktop/release/github-assets/
+# 另生成 SHA256SUMS.txt（发布说明用）
 ```
+
+> 产物名自 zx_20261126_1 起统一为 ASCII `worker-ant-<version>-<os>-<arch>`：electron-updater 的
+> GitHubProvider 按 `latest*.yml` 里的 `files[].url` **逐字**找同名 release 资产，中文名会错位。
+> 不再需要“复制成 ASCII 再上传”的手工步骤。
 
 > 跨平台构建需要下载目标平台的 Electron 与 electron-builder 工具件；国内网络下若超时，可加
 > `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`。
@@ -106,17 +110,31 @@ bash scripts/rebuild-ans-native.sh
 ### 发布到 GitHub Releases
 
 ```bash
-# 产物文件名用 ASCII（避免上传/下载链路的编码问题）
-gh release create v0.9.0 \
-  release/github-assets/worker-ant-0.9.0-mac-arm64.dmg \
-  release/github-assets/worker-ant-0.9.0-mac-arm64.zip \
-  release/github-assets/worker-ant-0.9.0-win-x64.exe \
-  release/github-assets/worker-ant-0.9.0-linux-x86_64.AppImage \
-  release/github-assets/worker-ant-0.9.0-linux-amd64.deb \
-  release/github-assets/SHA256SUMS.txt \
+# 自动更新清单（latest*.yml）与 *.blockmap 必须与安装包放进**同一个** release；
+# release 不能是草稿/预发布，否则 electron-updater 只看得到上一版。
+# 注意：macOS 的 dmg/zip 与 Windows 的 exe 各有独立 *.blockmap；
+# Linux AppImage 的块映射内嵌在文件里（latest-linux.yml 记 blockMapSize），**不单独产出**
+# AppImage.blockmap——不要往 gh release create 里写一个不存在的文件。
+gh release create v0.10.0 \
+  release/worker-ant-0.10.0-mac-arm64.dmg \
+  release/worker-ant-0.10.0-mac-arm64.dmg.blockmap \
+  release/worker-ant-0.10.0-mac-arm64.zip \
+  release/worker-ant-0.10.0-mac-arm64.zip.blockmap \
+  release/latest-mac.yml \
+  release/worker-ant-0.10.0-win-x64.exe \
+  release/worker-ant-0.10.0-win-x64.exe.blockmap \
+  release/latest.yml \
+  release/worker-ant-0.10.0-linux-x86_64.AppImage \
+  release/latest-linux.yml \
+  release/worker-ant-0.10.0-linux-amd64.deb \
+  release/SHA256SUMS.txt \
   --repo Reamy/worker-ant \
-  --title "工蚁 v0.9.0 — 模型有实绩、系统会自省、夜里也看得清" \
+  --title "工蚁 v0.10.0 — <一句话主题>" \
   --notes-file <发布说明.md>
+
+# 发布后核对：清单资产确实在最新 release 里
+gh release view v0.10.0 --repo Reamy/worker-ant --json assets \
+  --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 
 > ⚠ **发布件一律取本机构建**。`.github/workflows/build.yml` 只上传 Actions artifacts，
@@ -125,10 +143,69 @@ gh release create v0.9.0 \
 
 - 发布说明须列出 **SHA-256 校验值**与系统要求（macOS 13+ / arm64、Windows 10/11 x64、Linux x86_64），并如实写明
   Windows / Linux 安装包**未做代码签名**。
-- 自动更新尚未启用（`publish.provider: github` 保持注释），升级暂时靠手动下载新版本。
 - 公开仓源码由 `scripts/publish-oss.ts` 从 `git archive HEAD` 导出后生成**快照提交**，与本地提交历史不一一对应。
   日常发版用 `--append`（把本次导出树叠在远端 `main` 之上，提交正文自动列出自上一枚公开提交 `Local-Head`
   以来的变更），tag 须打在**这一枚公开提交**上；`--push --force` 只在需要整体替换时用（会孤儿化历史）。
+
+### 自动更新（GitHub Releases 更新源，zx_20261126_1 起）
+
+**分工**：官网（Cloudflare Pages，`workerant.cn`）只做落地页与下载入口；自动更新的 feed
+（`latest*.yml`）、安装包与 `*.blockmap` 都放在同一个 GitHub Release 里。
+（2026-11-26 决策：Cloudflare 账号尚未启用 R2 且开通需现场绑卡，先用零成本的 GitHub 打通；
+R2 作为后续备选保留，见本节末尾。）
+
+配置真源是 `apps/worker-ant-desktop/electron-builder.yml` 的：
+
+```yaml
+publish:
+  provider: github
+  owner: Reamy
+  repo: worker-ant
+```
+
+electron-builder 把它写进包内 `Contents/Resources/app-update.yml`；客户端门禁
+（`src/main/core/update-feed.ts`）只在**包内存在该清单**时才发起检查。运行期
+electron-updater 的 GitHubProvider 走 `releases.atom` 与 `releases/latest` 取最新**正式**
+release（不消耗 GitHub API 配额），再按 `latest*.yml` 里的文件名下载资产。由此有三条硬约束：
+
+1. **资产名必须与 yml 里的 `files[].url` 逐字一致**（故产物名统一 ASCII `worker-ant-<version>-…`，见打包一节）。
+2. 清单与安装包必须在**同一个 release**，且 release **不能是草稿/预发布**（`/releases/latest` 会跳过它们）。
+3. tag 用默认的 `v<version>`（`v0.10.0`），与 yml 的 `version` 对应。
+
+**每次发版**：按上一节命令把 `latest*.yml` 与 `*.blockmap` 一并交给 `gh release create`
+（示例已包含），发布后核对：
+
+```bash
+gh release view v0.10.0 --repo Reamy/worker-ant --json assets \
+  --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
+```
+
+**如实边界**：
+
+- macOS 更新用 **zip**（不是 dmg），并依赖已有的 Developer ID 签名 + 公证；zip 未签名/未公证时
+  Squirrel 会拒绝安装。
+- Windows 安装包未签名：自动更新仍可执行，但 SmartScreen 可能提示未知发布者。
+- Linux 仅 **AppImage** 可自动更新；`deb` 装的用户只能手动下载新版。
+- 中国大陆访问 `github.com` / release 资产可能慢或不可达，只能实测，不能承诺；这也是后续
+  迁移 R2 的主要动机。
+- **存量 0.9.0 收不到更新**：它的包内没有 `app-update.yml`（配置在其后启用）。自动更新从下一个
+  用本配置构建的版本（0.10.0 起）才生效。对外不得说“老用户已可自动升级”。
+- 只有**真正发布过含清单的 release** 后才可对外称“自动更新已启用”；release 缺 `latest*.yml`
+  时客户端只会报“找不到更新信息”（门禁只保证“不刷假故障”，不保证“源可用”）。
+
+#### 备选：Cloudflare R2（脚本已备，未启用）
+
+`scripts/publish-updates-r2.mjs`（根脚本 `pnpm release:updates`）可把 generic feed 发到
+R2 自定义域，默认桶 `worker-ant-releases`、前缀 `desktop/stable/`、`dl.workerant.cn`；
+默认 dry-run，`--upload` 才外发，`--verify` 回读。启用前提：
+
+1. Cloudflare 控制台开通 R2（需添加付款方式）；
+2. 改 `electron-builder.yml` 的 `publish` 为 `{ provider: generic, url: https://dl.workerant.cn/desktop/stable/ }`；
+3. 新版本发布后才会切换到 R2——**旧版本永远只认 GitHub 的 latest release**，若还要服务旧版本，
+   必须继续在 GitHub 双发，或明确放弃旧版本的自动更新。
+
+> 官网 Pages 单文件上限 25 MiB（0.9.0 安装件 110–145 MB，见 `data/baseline_zx_20261126_1.json`），
+> 所以无论用 GitHub 还是 R2，安装包都不放 Pages。
 
 ## 默认账户
 

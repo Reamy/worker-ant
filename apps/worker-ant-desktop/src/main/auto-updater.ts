@@ -1,19 +1,22 @@
 import pkg from 'electron-updater';
 const { autoUpdater } = pkg;
-import fs from 'node:fs';
-import path from 'node:path';
 import { app, BrowserWindow, dialog } from 'electron';
+import { updateFeedPresent } from './core/update-feed.js';
 
 let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
 
 /**
  * 是否配置了**真实的更新通道**。
- * electron-builder 只在配置了 `publish` 时才把 `app-update.yml` 打进包（本仓当前未配置，
- * 见 electron-builder.yml 的 TODO(M4/M20)）。无此文件时 `checkForUpdates()` 必以 ENOENT 失败，
- * 每次启动都刷一条"更新失败"——那是不存在的故障。故无通道时**不发起检查**，如实说明原因。
+ * electron-builder 只在配置了 `publish` 时才把 `app-update.yml` 打进包（本仓自
+ * zx_20261126_1 起配了 generic + R2，见 electron-builder.yml）。无此文件时
+ * `checkForUpdates()` 必以 ENOENT 失败，每次启动都刷一条"更新失败"——那是不存在的故障。
+ * 故无通道时**不发起检查**，如实说明原因。判据本体在 core/update-feed.ts（可被 rr 直接试）。
  */
 function hasUpdateFeed(): boolean {
-  return app.isPackaged && fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+  return updateFeedPresent({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+  });
 }
 
 export function initAutoUpdater(): void {

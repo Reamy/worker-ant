@@ -46,7 +46,10 @@ import {
   PROFILE_INJECT_MAX_TOKENS,
 } from '../core/project-profile.js';
 // zx_20261027_3 M6a: 知识卡 + 结局账的唯一组装处（本文件只做壳）。
-import { distillKnowledgeCards, listKnowledgeCardsWithUsage } from '../core/knowledge-cards.js';
+import { distillKnowledgeCards, listKnowledgeCardsWithUsage, KNOWLEDGE_CARD_KIND_LABEL } from '../core/knowledge-cards.js';
+// zx_20261122_3 M5「账」：项目知识旅行账（只读）+ 待派任务「将带出什么」预览（与真发同一函数）。
+import { describeKnowledgeTravel } from '../core/knowledge-travel.js';
+import { previewDispatchKnowledge } from '../core/cross-node-knowledge.js';
 import type {
   ProjectProfile,
   ProjectProfileInjectionStats,
@@ -224,6 +227,34 @@ export function initKnowledgeIpc(db: Database.Database, dataDir: string): void {
       const projectId = projectIdOf(input);
       if (!projectId) return { error: { code: 'INVALID_REQUEST', message: '缺少项目 id' } } satisfies IpcFailure;
       return { data: listKnowledgeCardsWithUsage(db as never, projectId) };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
+  // zx_20261122_3 M5「账·见」：知识旅行账（只读；两块各自可失败，读不到 ≠ 0）。
+  ipcMain.handle('knowledge:travel', async (_event, input?: { projectId?: unknown }) => {
+    try {
+      const projectId = projectIdOf(input);
+      if (!projectId) return { error: { code: 'INVALID_REQUEST', message: '缺少项目 id' } } satisfies IpcFailure;
+      return { data: describeKnowledgeTravel(db as never, projectId) };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
+  // zx_20261122_3 M5：待派任务「将带出什么」预览——与真发共用 `previewDispatchKnowledge`（同一函数）。
+  ipcMain.handle('knowledge:dispatchPreview', async (_event, input?: { taskId?: unknown }) => {
+    try {
+      const taskId = String(input?.taskId ?? '').trim();
+      if (!taskId) return { error: { code: 'INVALID_REQUEST', message: '缺少任务 id' } } satisfies IpcFailure;
+      const view = previewDispatchKnowledge(db as never, taskId);
+      return {
+        data: {
+          gate: view.gate,
+          cards: view.cards.map((c) => ({ kind: c.kind, kindLabel: KNOWLEDGE_CARD_KIND_LABEL[c.kind], text: c.text })),
+        },
+      };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
     }

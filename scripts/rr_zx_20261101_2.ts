@@ -1266,7 +1266,8 @@ async function main(): Promise<void> {
     // zx_20261104_3 M2：同一 meta 对象里再钉一份择机快照（比旧「只含 category」更紧：两键必须在同一对象）
     ok(/\{\s*category,\s*selection:\s*result\.selection\s*\}/.test(collabSrc2),
       'K36 首派把类目与择机快照一并写进尝试账（改派据此选人、详情有据可查）');
-    const detailSrc = CODE('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
+    // 2026-11-28 zx_20261128_1 片 8：子任务下钻块已搬进 TaskChildrenCard ⇒ 页面 + 组件合计判
+    const detailSrc = CODE('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx') + CODE('apps/worker-ant-desktop/renderer/src/components/task/TaskChildrenCard.tsx');
     ok(detailSrc.includes('remoteAttemptsLabel(c.remote.attempts, remoteNameOf)'), 'K37 任务详情下钻真显示外派记录');
   }
 

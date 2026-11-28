@@ -101,10 +101,10 @@ function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'wa-rr-finalize-'));
 }
 
-/** 一份能过 document 快检、又足够长的文档正文。 */
+/** 一份能过 document 快检、又足够长且结构完整的文档正文（B3 大文档结构校验用）。 */
 function docBody(chars: number): string {
   const para = '这是用于受控复跑的正文段落，逐句铺陈以撑到达标长度。';
-  return `# 大文档\n\n${para.repeat(Math.ceil(chars / para.length))}\n\n## 结论\n正文合规，结论如上。\n`;
+  return `# 大文档\n\n## 背景\n${para.repeat(Math.ceil(chars / para.length))}\n\n## 方法\n${para}\n\n## 结论\n正文合规，结论如上，且各段结构完整可核。\n`;
 }
 
 function fakeAns(counter: { calls: number }) {
@@ -137,11 +137,11 @@ async function main(): Promise<void> {
     fs.writeFileSync(big, body, 'utf-8');
     const counter = { calls: 0 };
     const r = await validateOutput(fakeAns(counter), big, 'document');
-    ok(r.status !== 'insufficient', 'F-1a 不判"内容不足"（"没问"≠"不足"）', String(r.status));
-    eq(r.status, 'unknown', 'F-1b 如实记"未核"');
+    ok(r.status !== 'insufficient', 'F-1a 结构完整的大文档不判"内容不足"', String(r.status));
+    eq(r.status, 'ok', 'F-1b 结构校验通过记 ok（B3 新口径）');
     eq(r.sufficient, true, 'F-1c 不因此拦下收口');
-    eq(r.llmCheck?.reasonCode, 'skipped_large_doc', 'F-1d 原因码单列 `skipped_large_doc`');
-    ok(String(r.llmCheck?.reason ?? '').includes('未逐条问'), 'F-1e 文案说清"没问"，不是"问过且不足"');
+    eq(r.llmCheck?.unavailable, false, 'F-1d 结构校验不是"未核"（unavailable=false）');
+    ok(String(r.llmCheck?.reason ?? '').includes('未逐段 LLM'), 'F-1e 文案说清"未逐段 LLM"，不冒充全文问过');
     ok(body.length > LARGE_DOC_SKIP_CHARS, 'F-1f 标本确实超过跳过阈值（判据在作用域内）');
     eq(counter.calls, 1, 'F-1g 选型仍走了一次（跳过发生在快检之后，不是"整条腿关掉"）');
     ok(LARGE_DOC_SKIP_CHARS > SUFFICIENCY_WINDOW_DEFAULTS.headChars + SUFFICIENCY_WINDOW_DEFAULTS.tailChars,
@@ -155,6 +155,12 @@ async function main(): Promise<void> {
     const r2 = await validateOutput(fakeAns(counter2), small, 'document', { deadlineAt: Date.now() + LLM_VALIDATION_TIMEOUT_MS });
     ok(r2.llmCheck?.reasonCode !== 'skipped_large_doc', 'F-1i 反证：小文档不走跳过支', String(r2.llmCheck?.reasonCode));
     eq(counter2.calls, 1, 'F-1j 反证：小文档确实发起了问（真联网会被端口 9 立刻拒，故必为 `http_error` 一路）');
+
+    // zx_20261125_3 B3：结构不完整的大文档必须如实 insufficient（不能继续冒 unknown 放行）。
+    const bad = path.join(dir, 'large-empty.md');
+    fs.writeFileSync(bad, `# 大文档\n\n## 背景\n${'这是用于受控复跑的正文段落，逐句铺陈以撑到达标长度。'.repeat(1600)}\n\n## 方法\n\n## 结论\n正文合规。\n`, 'utf-8');
+    const r3 = await validateOutput(fakeAns({ calls: 0 }), bad, 'document');
+    eq([r3.status, r3.sufficient], ['insufficient', false], 'F-1k 结构不完整的大文档 => insufficient');
     fs.rmSync(dir, { recursive: true, force: true });
   }
 

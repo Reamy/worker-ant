@@ -208,7 +208,9 @@ function sectionD(): void {
   eq(providerCurrencyOf(catalog, null), null, 'D5 无 id ⇒ null');
 
   const models = CODE('apps/ans-server/src/routes/models.ts');
-  ok(models.includes("import { getRecommendedConfig, providerCurrencyOf } from '../services/recommended-config.js'"),
+  // zx_20261124_1：同一读取器新增 `catalogMetaOf`（目录版本/更新日），断言按**符号集合**钉，
+  //   不再钉某一轮的花括号字面量（否则每次给同一模块加导出都要改断言）。
+  ok(/import \{[^}]*getRecommendedConfig[^}]*providerCurrencyOf[^}]*\} from '\.\.\/services\/recommended-config\.js'/.test(models),
     'D6 /providers 与 /recommended 同引一处读取器');
   eq((models.match(/providerCurrencyOf\(/g) ?? []).length, 2, 'D7 两个出口各带一次币种（providers 行 / recommended 行）');
   ok(models.includes('provider_currency: config.provider_currency ?? {}'),
@@ -262,7 +264,9 @@ function sectionE(): void {
     'E11 来源词表跨 root 引同一份');
   ok(!/const PIN_SOURCE_LABEL: Record/.test(projectPage), 'E12 ★页面内无第二份来源词表');
 
-  const taskPage = CODE('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
+  // zx_20261128_1 片6：「为什么选它」段已搬到 components/task/TaskCloseMeta.tsx —— 判据按两处合计。
+  const taskPage = CODE('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx')
+    + '\n' + CODE('apps/worker-ant-desktop/renderer/src/components/task/TaskCloseMeta.tsx');
   ok(taskPage.includes('为什么选它'), 'E13 任务详情有「为什么选它」入口');
   ok(taskPage.includes('modelSelection.reason'), 'E14 抽屉显示同一句理由（不另拼）');
   ok(!taskPage.includes('model_selection'), 'E15 ★页面不解析 context_json 的 model_selection（只读 IPC）');

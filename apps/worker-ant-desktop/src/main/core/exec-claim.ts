@@ -33,6 +33,7 @@ import { captureWorldSnapshot, persistWorldSnapshot } from './world-snapshot.js'
 import { pauseTask } from './pause-task.js';
 import { isNoInteraction } from './no-interaction.js';
 import { PAUSE_REASON_PENDING_CONFIRMATION } from './pause-reason.js';
+import { applyAcceptancePreflight } from './acceptance-preflight.js';
 import { formatOptions, formatAwaitingInputMessage } from './im/options.js';
 import { persistAwaitingInput, detectPendingConfirmations, type AgentContext } from './agent-executor.js';
 import {
@@ -179,6 +180,8 @@ export function claimTaskForExecution(
   const title = (task.title as string) || 'untitled';
   const description = (task.description as string) || '';
 
+  // zx_20261125_2 B4「界」：开工前验收预检（只提示，不阻断；函数内部已 catch）。
+  applyAcceptancePreflight(db, String(taskId), projectId);
   return { claimed: true, task, projectId, project, workingDir, title, description };
 }
 

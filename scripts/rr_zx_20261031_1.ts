@@ -121,9 +121,10 @@ function main(): void {
     // A-8 反证：document 仍删 shell 三件——本轮**没有**放宽 document 类目。
     const all: Record<string, unknown> = Object.fromEntries(availableToolNames('code').map((n) => [n, {}]));
     const docFace = narrowToolFace('document', all);
-    ok(['execute_command', 'bash', 'git_clone'].every((n) => docFace.removed.includes(n)),
-      'M2-5 ★document 工具面仍删 shell 三件（A-8 红线未动）',
-      docFace.removed.filter((n) => ['execute_command', 'bash', 'git_clone'].includes(n)).join(',') || '未删');
+    // zx_20261124_3 批5：document 保留只读 bash，但仍删 execute_command/git_clone/run_privileged。
+    ok(['execute_command', 'git_clone', 'run_privileged'].every((n) => docFace.removed.includes(n)) && !docFace.removed.includes('bash'),
+      'M2-5 ★document 工具面删可写/特权 shell、保留只读 bash',
+      docFace.removed.filter((n) => ['execute_command', 'bash', 'git_clone', 'run_privileged'].includes(n)).join(',') || '未删');
 
     // 反向顺序标本：聚合词在前、git 事实词在后，同样命中。
     eq(classifyArchetype('整理本周 git 提交，按模块分组'), 'analysis',

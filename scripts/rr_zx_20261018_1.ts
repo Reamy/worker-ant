@@ -2688,7 +2688,8 @@ async function main(): Promise<void> {
   // ═══ R-65｜TaskDetail 七源分账与裁剪数上屏（renderer 是词表第二落点）════════════════
   console.log('\n【R-65】TaskDetail 七源标签 + 知识包统计上屏（中文串）');
   {
-    const td = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+    // zx_20261128_1 片5：七源分账已搬到 TaskMetaStrip.tsx —— 判据按两处合计。
+    const td = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskMetaStrip.tsx`);
     const labels = ['Token 分账', '系统', '记忆', '知识', '历史', '工具', '用户', '产出', '合计', '预算', '已裁剪', '裁剪后仍超预算'];
     eq(labels.filter((s) => !td.includes(s)), [], 'R-65a ★十二个用户可见标签逐个在场（中文串，不是标识符）');
     ok(td.includes('execution_metrics?.token_breakdown') && td.includes('context_watermark') && td.includes('tokenBreakdown'),
@@ -2883,8 +2884,9 @@ async function main(): Promise<void> {
     //   新成员须同时在 `TEAM_FEATURE_LABEL` 补人话名并穷举接线（`audit:export` 第一跳）。
     // zx_20261029_2 M6：`device_discovery` 移出（归 Pro）⇒ 8→7；
     //   zx_20261101_1 M1：新增 `approval_inbox`（IM 授权台）⇒ 7→8；逐成员枚举仍不放宽。
+    //   zx_20261122_3 M1：新增 `cross_node_knowledge`（项目知识随任务跨机）⇒ 8→9。
     eq([...TEAM_FEATURES],
-      ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox'],
+      ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox', 'cross_node_knowledge'],
       'R-70a ★TEAM_FEATURES 逐项枚举（M6 起发现归 Pro，本表只管控制面；不顺手加枚举）');
     const label = TEAM_FEATURE_LABEL.external_terminal;
     ok(label.startsWith('外部终端接入') && label.includes('意图接入') && label.includes('显式勾选'),

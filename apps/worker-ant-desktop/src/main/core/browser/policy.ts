@@ -1,0 +1,143 @@
+/**
+ * zx_20261127_1「代」：浏览器代发的**纯判据**（零 electron / 零网络，rr 可直引）。
+ *
+ * 三条不可越的线：
+ *   ① 只连本机 127.0.0.1 的 CDP（端口缺省 9222）——连接本身由 `cdp.ts` 负责；
+ *   ② 只操作**白名单域名**（缺省 知乎 / 掘金 / 即刻），https only；
+ *   ③ 遇到验证码/滑块/实名/登录墙 ⇒ 停手交回用户（`detectBrowserBlocker`）。
+ *
+ * 「发布类动作」另有一道词表闸：只有显式打开 `publish.browser_publish` 才允许点击/提交。
+ * 词表是**纵深防御**，不是授权本身——授权在设置开关（用户显式打开）。
+ */
+
+/** CDP 缺省端口（Chrome `--remote-debugging-port`）。 */
+export const BROWSER_DEFAULT_PORT = 9222;
+
+/** 缺省白名单：只做本轮方案里的三个内容渠道。 */
+export const BROWSER_DEFAULT_ORIGINS: readonly string[] = ['zhihu.com', 'juejin.cn', 'okjike.com'];
+
+/** 浏览器代发工具名（主开关关时从工具面整体移除，零 token）。 */
+export const BROWSER_TOOL_NAMES: readonly string[] = [
+  'browser_status',
+  'browser_launch',
+  'browser_open',
+  'browser_read',
+  'browser_screenshot',
+  'browser_act',
+];
+
+/** 端口：env `WA_BROWSER_PORT`（1024–65535），非法即回落缺省。 */
+export function browserPort(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(String(env.WA_BROWSER_PORT ?? '').trim());
+  return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : BROWSER_DEFAULT_PORT;
+}
+
+/**
+ * 白名单：env `WA_BROWSER_ORIGINS`（逗号分隔，允许写 `https://a.com/` 或 `*.a.com`），
+ * 统一归一为**小写裸域名**；空/非法项丢弃；去重。全空 ⇒ 回落缺省。
+ */
+export function browserOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
+  const raw = String(env.WA_BROWSER_ORIGINS ?? '').trim();
+  const list = (raw ? raw.split(',') : [...BROWSER_DEFAULT_ORIGINS])
+    .map((s) => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').replace(/^\*\./, ''))
+    .filter((s) => /^[a-z0-9.-]+$/.test(s) && s.includes('.'));
+  const uniq = [...new Set(list)];
+  return uniq.length > 0 ? uniq : [...BROWSER_DEFAULT_ORIGINS];
+}
+
+export type UrlVerdict = { ok: true; url: URL } | { ok: false; reason: string };
+
+/**
+ * URL 白名单判据：**https only**；host 精确等于白名单项，或是其子域（`www.zhihu.com` vs `zhihu.com`）。
+ * 刻意不接受 `http:`（发布站均 https；降级 http 意味着可被中间人改写页面）。
+ */
+export function isAllowedBrowserUrl(raw: string, origins: readonly string[] = browserOrigins()): UrlVerdict {
+  let u: URL;
+  try {
+    u = new URL(String(raw ?? '').trim());
+  } catch {
+    return { ok: false, reason: '不是合法 URL' };
+  }
+  if (u.protocol !== 'https:') return { ok: false, reason: `只允许 https（当前 ${u.protocol}）` };
+  const host = u.hostname.toLowerCase();
+  const hit = origins.some((o) => host === o || host.endsWith(`.${o}`));
+  if (!hit) return { ok: false, reason: `域名不在白名单：${host}（白名单：${origins.join(', ')}）` };
+  return { ok: true, url: u };
+}
+
+/** 发布/提交类动作词表（元素可见文本或 selector 命中即算）。 */
+export const PUBLISH_VERBS_RE = /(发布|发表|提交|发送|回答问题|写回答|发帖|更新|保存|publish|submit|post|send)/i;
+
+/**
+ * 这段可见文本是否像「发布/提交」。
+ * 先剥掉「发布于 / 发表于」这类**时间戳**词形，避免把「发布于 2026-11-26」误判成按钮。
+ */
+export function looksLikePublish(text: string): boolean {
+  const t = String(text ?? '').replace(/(发布于|发表于)/g, '').replace(/\s+/g, ' ').trim();
+  if (!t || t.length > 120) return false;
+  return PUBLISH_VERBS_RE.test(t);
+}
+
+/** 允许上传的图片扩展名（配图用；不含可执行/压缩包/文档，避免把任意本地文件送出）。 */
+export const UPLOAD_IMAGE_EXTS: readonly string[] = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
+
+/** 上传单文件上限（20 MiB）——与平台常见限制同量级；超出直接拒，不试。 */
+export const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+export function isAllowedUploadExt(filePath: string): boolean {
+  const p = String(filePath ?? '').toLowerCase();
+  return UPLOAD_IMAGE_EXTS.some((ext) => p.endsWith(ext));
+}
+
+/** 平台侧"上传被拒"的页面提示（用于如实回报，不当作成功）。 */
+export function detectUploadError(text: string): string | null {
+  const m = String(text ?? '').match(/(上传失败|文件过大|不支持(该|此)?格式|格式不正确|无法上传|upload failed|file too large|unsupported format)/i);
+  return m ? `页面提示：${m[0]}` : null;
+}
+
+/** 填写形态：普通表单（value） vs 富文本（contenteditable）。纯判据，rr 可直引。 */
+export type FillMode = 'value' | 'contenteditable' | 'unknown';
+
+export function fillModeFor(
+  el: { tagName?: string; isContentEditable?: boolean; role?: string; type?: string } | null | undefined,
+): FillMode {
+  if (!el) return 'unknown';
+  const tag = String(el.tagName ?? '').toLowerCase();
+  const type = String(el.type ?? '').toLowerCase();
+  const role = String(el.role ?? '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea') return 'value';
+  if (el.isContentEditable === true) return 'contenteditable';
+  if (role === 'textbox') return 'contenteditable';
+  if (type === 'text' || type === 'search' || type === 'url') return 'value';
+  return 'unknown';
+}
+
+export type BrowserBlocker = { kind: 'captcha' | 'realname' | 'login'; reason: string };
+
+const CAPTCHA_MARKERS: Array<[RegExp, string]> = [
+  [/滑块/, '出现滑块验证'],
+  [/验证码/, '出现验证码'],
+  [/人机验证|安全验证|请完成验证|拖动.{0,6}完成/, '出现人机/安全验证'],
+  [/captcha/i, '出现 captcha'],
+];
+const REALNAME_MARKERS: Array<[RegExp, string]> = [
+  [/实名认证|身份认证|身份验证/, '要求实名/身份验证'],
+  [/绑定手机/, '要求绑定手机'],
+];
+const LOGIN_MARKERS: Array<[RegExp, string]> = [
+  [/扫码登录/, '登录墙：扫码登录'],
+  [/请登录|登录后(继续|查看|参与|回答)/, '登录墙：需要登录'],
+];
+
+/**
+ * 页面文本里的**停手信号**。顺序：验证类 → 实名 → 登录墙（验证类最不可绕，先报）。
+ * 只看正文文本（`document.body.innerText`）；不读 HTML，避免把脚本里的词当信号。
+ */
+export function detectBrowserBlocker(text: string): BrowserBlocker | null {
+  const t = String(text ?? '');
+  if (!t.trim()) return null;
+  for (const [re, reason] of CAPTCHA_MARKERS) if (re.test(t)) return { kind: 'captcha', reason };
+  for (const [re, reason] of REALNAME_MARKERS) if (re.test(t)) return { kind: 'realname', reason };
+  for (const [re, reason] of LOGIN_MARKERS) if (re.test(t)) return { kind: 'login', reason };
+  return null;
+}

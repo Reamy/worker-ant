@@ -1,0 +1,37 @@
+/* zx_20261128_3 P3：暗色 token（独立文件——Tailwind 处理 index.css 时会丢掉大段 html.wa-dark 块）。 */
+html.wa-dark {
+  color-scheme: dark;
+  /* 纸与墨：暖墨底、冷纸字。
+   * 选择器用 `:root.wa-dark`（0,2,0）：高于 Tailwind theme 块的 `:root`（0,1,0），
+   * 故无论产物里谁先谁后，暗色值都稳定生效；不再依赖 `!important`。 */
+  --color-paper: #14130f;
+  --color-surface: #1c1a15;
+  --color-sidebar: #0e0d0a;
+  --color-sidebar-ink: #f2eee4;
+  --color-ink: #f2eee4;
+  --color-ink-soft: #c9c2b3;
+  --color-ink-mute: #948e80;
+  --color-line: #2e2b24;
+  --color-line-strong: #4a463c;
+
+  /* 主色 = 可行动（暗底提亮一档，保对比） */
+  --color-accent: #8fb3c7;
+  --color-accent-soft: #1e2c33;
+
+  /* 朱砂 = 危险 / 最高优先 */
+  --color-cinnabar: #d9775e;
+  --color-cinnabar-soft: #3a211b;
+
+  /* 结果语义：ok / warn / bad（暗底浅一档，配深底 -soft） */
+  --color-ok: #93b89b;
+  --color-ok-soft: #1e2a20;
+  --color-warn: #d6a96b;
+  --color-warn-soft: #2e2619;
+  --color-bad: #e08a78;
+  --color-bad-soft: #331f1b;
+  --color-plum: #cf9fbe;
+  --color-plum-soft: #2f2030;
+
+  /* 阴影改暗底版本：靠边线+极淡黑晕，不靠高光 */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.32);
+}

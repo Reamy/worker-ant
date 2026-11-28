@@ -132,7 +132,8 @@ console.log('\n【G】B2 命令窗口合并（run 级一次盘点）与完成路
 
   // ── G7 静态接线：完成路径上"先补登记、后判卷与收口；审计延后" ──
   const code = stripKeepingLines(fs.readFileSync(EXEC, 'utf-8')).join('\n');
-  const iFlush = code.indexOf('await flushTaskCommandWrites(db, commandWriteQueue, taskId, await auditScan)');
+  // zx_20261126_3：主路 flush 增传 `ctx.dataDir`（引擎自有文件排除）——钉新形状，顺带把 dataDir 接线一并钉住。
+  const iFlush = code.indexOf('await flushTaskCommandWrites(db, commandWriteQueue, taskId, await auditScan, ctx.dataDir)');
   const iAssess = code.indexOf('let qualityScore = assessCompletionQuality(');
   const iClose = code.indexOf('const closePromise = runCloseSection(');
   ok(iFlush > 0 && iAssess > iFlush && iClose > iAssess,
@@ -234,7 +235,7 @@ async function sectionB3(): Promise<void> {
   const exec = stripKeepingLines(fs.readFileSync(EXEC, 'utf-8')).join('\n');
   ok((exec.match(/const sufficiencyBreaker: SufficiencyBreaker = \{ tripped: false \};/g) || []).length === 1,
     'H8 熔断器恰一处新建（run 级局部变量——不跨 run/跨任务串味）');
-  ok(exec.includes('{ commandWriteQueue, sufficiencyBreaker }'),
+  ok(/buildTools\([\s\S]{0,220}commandWriteQueue,\s*sufficiencyBreaker/.test(exec),
     'H9 finalize 工具面收到**同一份**熔断器（经 buildTools 的 run 级入参，不另建第二份）');
   ok(exec.includes('sideAtFirstPersist, goalDefined, ctxJson, runStartedAtMs, sufficiencyBreaker,'),
     'H10 收口段收到**同一份**熔断器（finalize 门用过就熔断的话，收口段不再各等一轮）');

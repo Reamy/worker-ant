@@ -221,6 +221,8 @@ export const BENEFIT_COVERAGE: Record<LicenseTier, BenefitCoverageEntry[]> = {
     { benefit: '团队共享库（模板 / 记忆 / 成果 / 领域包 / 项目画像）', target: { kind: 'capability', keys: ['team_library'] } },
     // zx_20261022_3 批八：画像**搬运**另立一项能力（本机生成/注入常开，不在此闸）。
     { benefit: '项目画像共享（跨节点带项目画像）', target: { kind: 'capability', keys: ['project_profile_share'] } },
+    // zx_20261122_3 M6「档」：项目知识随任务跨机（真闸 `cross_node_knowledge`；默认关、回流待批）。
+    { benefit: TEAM_FEATURE_LABEL.cross_node_knowledge, target: { kind: 'capability', keys: ['cross_node_knowledge'] } },
     // zx_20261030_1 M5「限」：容量维度有真闸（`tier-capacity.ts` + 动作点），卖点指回派生上限。
     { benefit: `每项目知识卡（最多 ${TIER_LIMITS.team.maxKnowledgeCardsPerProject} 张）`, target: { kind: 'quota', field: 'maxKnowledgeCardsPerProject', rule: 'positive' } },
     // zx_20261101_1 M4「授」：团队档两维为 0（不限）——`rule: 'unlimited'` 与 `TIER_LIMITS` 双向校验。

@@ -18,6 +18,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { isInsideAnyRoot } from './path-fence.js';
 
 export function realOrResolved(p: string): string {
   const abs = path.resolve(p);
@@ -30,4 +31,19 @@ export function realOrResolved(p: string): string {
     rest.unshift(path.basename(cur));
     try { return path.join(fs.realpathSync(parent), ...rest); } catch { cur = parent; }
   }
+}
+
+/**
+ * zx_20261127_4 B1-d：**产出物登记的根围栏**——`absPath` 是否落在「项目工作目录 ∪ 数据目录」之内。
+ *
+ * 三个写口（`write_file` / 命令窗口补登记 / `register_deliverable`）此前各写一遍根集合，
+ * 漏一处就是"某条路能把 `/tmp` 建成成果"（真标本 `/tmp/verify-lesson-sep.mjs`、`/tmp/wa_q_627_6.mjs`）。
+ * 收成一处；本函数住在 `real-path.ts` 是因为 `path-fence.ts` 按设计**不引 `node:fs`**，
+ * 而两侧都要过 `realOrResolved`。根为空 ⇒ `false`（没有授权目录 ≠ 处处可写）。
+ */
+export function withinDeliverableRoots(workingDir: string, dataDir: string | undefined, absPath: string): boolean {
+  const roots = [workingDir, dataDir]
+    .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+    .map(realOrResolved);
+  return roots.length > 0 && isInsideAnyRoot(realOrResolved(absPath), roots);
 }

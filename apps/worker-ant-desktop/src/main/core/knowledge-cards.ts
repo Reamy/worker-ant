@@ -103,8 +103,11 @@ function oneLine(s: unknown): string {
   return String(s ?? '').replace(/\s+/g, ' ').trim();
 }
 
-/** 单卡有界：超 60 token 即截断并附省略号（截后仍 ≤60——按同一分度算）。 */
-function clampCardText(raw: string): { text: string; tokens: number } {
+/**
+ * 单卡有界：超 60 token 即截断并附省略号（截后仍 ≤60——按同一分度算）。
+ * zx_20261122_3 M1：导出供跨机随单哨兵复用（接收端清洗同一把尺，不另写截断）。
+ */
+export function clampCardText(raw: string): { text: string; tokens: number } {
   const text = oneLine(raw);
   if (estimateTokensFromChars(text.length) <= CARD_MAX_TOKENS) {
     return { text, tokens: estimateTokensFromChars(text.length) };

@@ -222,7 +222,9 @@ ok(/skip: 'explicit_subtasks' \| 'planning_intent' \| 'repair_intent' \| null/.t
   && /setTestSkip\(r\.skip\)/.test(rendererPage)
   && /'repair_intent'/.test(rendererPage),
   'B-5 `skip` 一路回传到界面且三态齐全（`repair_intent` 在类型与页面文案两处都在场）');
-const detail = fs.readFileSync(path.join(RENDERER, 'pages/TaskDetailPage.tsx'), 'utf-8');
+// zx_20261128_1 片5：模板匹配依据已搬到 components/task/TaskMetaStrip.tsx —— 判据按两处合计。
+const detail = fs.readFileSync(path.join(RENDERER, 'pages/TaskDetailPage.tsx'), 'utf-8')
+  + '\n' + fs.readFileSync(path.join(RENDERER, 'components/task/TaskMetaStrip.tsx'), 'utf-8');
 ok(/c\.matched_field as 'title' \| 'description' \| undefined/.test(detail) && /命中\{matchedInfo\.field/.test(detail),
   'B-6 任务详情页透出「命中标题/命中描述」（描述现在能独立命中，用户须看得见是命中在哪一侧）');
 

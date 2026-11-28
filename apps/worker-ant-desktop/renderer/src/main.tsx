@@ -5,8 +5,12 @@ import App from './App';
 import { ActivityProvider } from './lib/activity';
 import ToastProvider from './lib/toast';
 import ErrorBoundary from './components/ErrorBoundary';
+// zx_20261127_10 UI-5：统一 Dialog 的宿主（与 Toast 并列，只挂一次）。
+import { DialogHost } from './lib/dialog';
 import { initTheme } from './lib/theme';
 import './index.css';
+// zx_20261128_3 P3：暗色 token 独立引入（见该文件头注释）。
+import './dark.css';
 
 // zx_20261122_1 M5「夜·度」：渲染前先定主题（同步读 localStorage；DB 校正异步，不阻塞首屏）。
 initTheme();
@@ -30,6 +34,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <ToastProvider>
           <ErrorBoundary>
             <App />
+            <DialogHost />
           </ErrorBoundary>
         </ToastProvider>
       </ActivityProvider>

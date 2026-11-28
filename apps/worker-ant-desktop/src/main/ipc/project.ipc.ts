@@ -10,8 +10,12 @@ import { eventBus } from '../core/event-bus.js';
 // zx_20261018_2 批六「见新」：交付物运行态的**瞬态**变更通知（GUI 不再等 10s 轮询才见绿点/红点）。
 import { emitDeliverableRuntimeChanged } from '../core/refresh-events.js';
 import { isDuplicatePauseResponse, settlePause, grantGoalDeviationQuota } from '../core/pause-settlement.js';
+// zx_20261127_4 B2-c：同批同题的答复扇出（零 Electron 依赖的核心件，受控回归直跑真判据）。
+import { fanoutSameQuestionReply } from '../core/sibling-question.js';
 // zx_20260917 M1: 「置暂停」的唯一写入口——状态/因/事件一次写全（本文件两处暂停点均经它）
-import { PAUSE_REASON_USER_INTERRUPT } from '../core/pause-reason.js';
+import { PAUSE_REASON_USER_INTERRUPT, PAUSE_REASON_ACCEPTANCE_FAILED, PAUSE_REASON_AWAITING_INPUT } from '../core/pause-reason.js';
+// zx_20261124_3 批3「豁」: 用户**聊天回复**里的跳过词也要落成豁免（与 GUI 按钮同一落库实现）。
+import { parseWaiverReply, waiverCriteriaForReply } from '../core/acceptance-waiver.js';
 // zx_20261110_2 B3「恒」: 「此刻到底在不在跑」的取数口（判据在 `core/exec-state.ts` 纯函数一处）。
 //   GUI 显示与引擎裁决共用这一把尺——否则同一个 `running` 在界面上是"在跑"、在引擎里是"空词"。
 import { readExecState } from '../core/exec-state-read.js';
@@ -98,7 +102,11 @@ import { teamFeatureRefusal } from '../core/team-gate.js';
 import { resolveLicenseTier, type LicenseSettingDb } from '../core/license.js';
 import { routeCategoryForTask } from '../core/task-routing.js';
 // zx_20261112_1 B2「任」: 人工收口也沉淀候选经验（与引擎两出口同一判据）。
-import { applyTaskPositionChange, deriveTaskPosition, generatePositionLessonCandidate, positionContextFields, resolveTaskPosition, taskPositionSourceOf } from '../core/positions.js';
+import { applyTaskPositionChange, resolveDispatchPosition, generatePositionLessonCandidate, positionContextFields, resolveTaskPosition, suggestPositionsForTask, taskPositionSourceOf, type PositionSuggestion } from '../core/positions.js';
+import { mergeTaskContext } from '../core/context-merge.js';
+// zx_20261122_3 M3「随」：任务详情显示“随单知识”（渲染层不手抄 context 键名）。
+import { DISPATCH_KNOWLEDGE_CONTEXT_KEY, DISPATCH_KNOWLEDGE_FROM_KEY, sanitizeDispatchKnowledge, resolveKnowledgeTravel, readProjectTravelEnabled } from '../core/cross-node-knowledge.js';
+import { KNOWLEDGE_CARD_KIND_LABEL } from '../core/knowledge-cards.js';
 // zx_20261115_4 M1「岗」：补派/改派岗位要留痕（复用既有审计写口，不新造动词前缀）。
 import { recordAudit } from '../core/audit-log.js';
 // zx_20261121_1 M5「数·见」：项目经验账（零 LLM、按项目收窄）与预算采纳的唯一读/写口。
@@ -110,6 +118,8 @@ import { adoptProjectBudget } from '../core/project-budget.js';
 import { afterTaskTerminalStatus } from '../core/task-terminal-release.js';
 // zx_20261012_2 批二: 「归档（放弃）」的**唯一写手**——GUI 的 `task:archive` 与 `task:updateStatus('archived')` 同一实现。
 import { archiveTask, archivedSnapshotOf, archivedReasonOf } from '../core/task-archive.js';
+// zx_20261127_2 B4「豁」：人工「标记完成」前先问未豁免验收（纯判据），确认后才写状态。
+import { humanCompleteGate } from '../core/human-complete-gate.js';
 // zx_20261120_2 M1「明」：撞顶暂停「会不会自己续跑」的投影——判据复用 `core/step-budget.ts`，本层不手抄。
 import { autoResumeViewOf } from '../core/auto-resume-view.js';
 // zx_20261105_1 M6: 任务详情「运行证据」只读面——与本任务判卷引用的是**同一本账**（一条读口，不另立形状）。
@@ -206,6 +216,143 @@ function enqueueResumeJob(
   db.prepare("INSERT INTO wa_jobs (id, type, payload, status) VALUES (?, 'resume-ai-task', ?, 'pending')").run(
     crypto.randomUUID(), JSON.stringify(payload),
   );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// zx_20261124_3 批3「豁」：用户豁免落库的**唯一实现**（GUI 按钮 + 聊天回复两条入口共用）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 当前未豁免的未达判据（只读 `acceptance_check.failed`；已 `waived` 的跳过）。 */
+function unwaivedFailedCriteria(ctx: Record<string, unknown> | null | undefined): string[] {
+  const acc = (ctx ?? {}).acceptance_check as { failed?: unknown } | undefined;
+  if (!acc || !Array.isArray(acc.failed)) return [];
+  const out: string[] = [];
+  for (const f of acc.failed) {
+    if (!f || typeof f !== 'object') continue;
+    const o = f as { criterion?: unknown; waived?: unknown };
+    if (o.waived === true) continue;
+    const c = typeof o.criterion === 'string' ? o.criterion.trim() : '';
+    if (c) out.push(c);
+  }
+  return out;
+}
+
+/**
+ * 最后一条 `ask_user` 问题原文。
+ * 真库格式是 `role='system'` 的 `[工具调用] ask_user({...})`（落库时整行截断到 500 字）；
+ * `[等待用户输入] …` 行会在 `settlePause(clear=true)` 被删，故以工具调用行为准。
+ */
+function readLastAskUserQuestion(db: Database.Database, taskId: string): string {
+  try {
+    const row = db.prepare(
+      "SELECT content FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content LIKE '[工具调用] ask_user%' ORDER BY rowid DESC LIMIT 1",
+    ).get(taskId) as { content?: string } | undefined;
+    return String(row?.content ?? '').trim();
+  } catch { return ''; }
+}
+
+type AcceptanceWaiverWrite =
+  | { ok: true; data: { waived: string[]; waivedTotal: number; at: string } }
+  | { ok: false; code: string; message: string };
+
+/**
+ * 把用户豁免写进账：`acceptance_check.failed[].waived=true`（**不改 passed**）、
+ * `acceptance_waiver.items[]`（`by='user'`，理由保留用户原话）、已有完成账 `goal_achieved=true`、
+ * `[人工豁免]` 系统行 + 事件。**不**改任务状态——是否接着收口仍由用户点「标记完成」。
+ *
+ * ⚠ 本函数自己**重读** `context_json`（不接内存对象）——调用方若刚 `settlePause` 写过一次，
+ *   拿旧对象整体覆写会把 `pause_response` 等兄弟键抹掉。
+ */
+export function writeAcceptanceWaiver(
+  db: Database.Database, taskId: string, criteria: string[], rawReason: string, via: string,
+): AcceptanceWaiverWrite {
+  const task = db.prepare('SELECT id, project_id, context_json FROM wa_tasks WHERE id = ?').get(taskId) as
+    { id: string; project_id: string; context_json?: string } | undefined;
+  if (!task) return { ok: false, code: 'NOT_FOUND', message: '任务不存在' };
+  const ctx = JSON.parse(task.context_json || '{}') as Record<string, unknown>;
+  const acc = ctx.acceptance_check as { failed?: Array<{ criterion?: string; waived?: boolean }> } | undefined;
+  const failed = Array.isArray(acc?.failed) ? acc!.failed! : [];
+  const want = Array.from(new Set((criteria || []).map((c) => String(c || '').trim()).filter(Boolean)));
+  if (want.length === 0) return { ok: false, code: 'NO_CRITERIA', message: '请选择要豁免的未达项' };
+  const activeFailed = failed.filter((f) => f.waived !== true).map((f) => String(f.criterion ?? '').trim());
+  const notFailed = want.filter((c) => !activeFailed.includes(c));
+  if (notFailed.length > 0) {
+    return { ok: false, code: 'NOT_FAILED', message: `以下判据不在未达项中：${notFailed.join('、')}` };
+  }
+  const reasonText = String(rawReason || '').trim();
+  if (!reasonText) return { ok: false, code: 'REASON_REQUIRED', message: '豁免必须填写理由' };
+  const at = new Date().toISOString();
+  // ① 只加 `waived` 标记，`passed`/`passed_total` 一字不改（不伪造通过）。
+  const updatedFailed = failed.map((f) => (want.includes(String(f.criterion ?? '').trim()) ? { ...f, waived: true } : f));
+  const waivedTotal = updatedFailed.filter((f) => f.waived === true).length;
+  ctx.acceptance_check = {
+    ...(acc as Record<string, unknown>),
+    failed: updatedFailed,
+    ...(waivedTotal > 0 ? { waived_total: waivedTotal } : {}),
+  };
+  // ② 已有完成账：终态可由用户裁定，但**分值不动**；只把 goal_achieved 置 true 并把凭据名改成「含豁免」。
+  const existing = ctx.completion_quality as
+    { score?: unknown; via?: unknown; feedback?: unknown; premature?: unknown } | undefined;
+  if (existing && typeof existing.score === 'number') {
+    ctx.completion_quality = buildCompletionAccount({
+      score: existing.score,
+      goalAchieved: true,
+      via: typeof existing.via === 'string' ? existing.via : via,
+      feedback: typeof existing.feedback === 'string' ? existing.feedback : undefined,
+      evidence: 'acceptance_passed_with_waivers',
+      ...(existing.premature === true ? { premature: true as const } : {}),
+    });
+    syncGoalAchievedFromAccount(ctx);
+  }
+  // ③ 豁免清单：同一条判据以最后一次理由为准，不重复堆积。
+  const prev = (ctx.acceptance_waiver as { items?: Array<{ criterion: string; reason: string; by: 'user'; at: string }> } | undefined)?.items ?? [];
+  const merged = [
+    ...prev.filter((p) => !want.includes(p.criterion)),
+    ...want.map((c) => ({ criterion: c, reason: reasonText, by: 'user' as const, at })),
+  ];
+  ctx.acceptance_waiver = { items: merged, at, by: 'user' };
+  db.prepare("UPDATE wa_tasks SET context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(ctx), taskId);
+  // ④ 留痕：系统会话行 + 事件（活动时间线可查）。
+  db.prepare(
+    "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",
+  ).run(crypto.randomUUID(), taskId, `[人工豁免] ${want.length} 条验收：${want.join('；')}（理由：${reasonText}）`);
+  eventBus.emit('task.acceptance_waived', { taskId, task_id: taskId, projectId: task.project_id, criteria: want, reason: reasonText, at }).catch(() => {});
+  return { ok: true, data: { waived: want, waivedTotal, at } };
+}
+
+/**
+ * 从本次恢复/应答的文本（及上一次 `pause_response.value`）里找**明确的跳过语**，
+ * 并用最后一条 `ask_user` 问题把跳过范围收窄到具体未达判据。
+ *
+ * 返回 null ⇒ 不是豁免回复 / 当前不是验收类暂停 / 没有未豁免项 / 问题匹配不到任何判据（保守，不猜）。
+ */
+export function resolveReplyWaiver(input: {
+  db: Database.Database;
+  taskId: string;
+  ctx: Record<string, unknown>;
+  replies: Array<string | undefined>;
+}): { reason: string; criteria: string[] } | null {
+  const failed = unwaivedFailedCriteria(input.ctx);
+  if (failed.length === 0) return null;
+  const reason = typeof input.ctx.pause_reason === 'string' ? input.ctx.pause_reason : '';
+  // 只在「验收未通过 / 等待用户输入」两类暂停上认跳过——别的暂停（如无产出）不拿聊天回复改验收账。
+  if (reason !== PAUSE_REASON_ACCEPTANCE_FAILED && reason !== PAUSE_REASON_AWAITING_INPUT) return null;
+  const candidates = input.replies.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
+  const prev = (input.ctx.pause_response as { value?: unknown } | undefined)?.value;
+  if (typeof prev === 'string' && prev.trim()) candidates.push(prev);
+  let waiverReason: string | null = null;
+  for (const candidate of candidates) {
+    const parsed = parseWaiverReply(candidate);
+    if (parsed.waive) { waiverReason = parsed.reason; break; }
+  }
+  if (!waiverReason) return null;
+  const criteria = waiverCriteriaForReply({
+    reply: waiverReason,
+    lastQuestion: readLastAskUserQuestion(input.db, input.taskId),
+    failed,
+  });
+  if (criteria.length === 0) return null;
+  return { reason: waiverReason, criteria };
 }
 
 // zx_20261108_1 B6: `statSizeBytes` 已上提到 `core/deliverable-size.ts`——列表查询与 CSV 导出
@@ -338,6 +485,27 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
     }
   });
 
+  // zx_20261122_3 M5「档」：项目知识随任务跨机开关。
+  //   **开**要过 Team 闸（软闸拒因原样上屏）；**关永远允许**（撤销不挂闸——用户必须随时能收手）。
+  ipcMain.handle('project:setKnowledgeTravel', async (_event, { id, enabled }: { id: string; enabled: boolean }) => {
+    try {
+      const exists = projects.getById(id);
+      if (!exists) return { error: { code: 'NOT_FOUND', message: '项目不存在' } };
+      if (typeof enabled !== 'boolean') return { error: { code: 'INVALID_REQUEST', message: '缺少开关值' } };
+      if (enabled) {
+        const gate = resolveKnowledgeTravel(db as never, id);
+        if (!gate.teamUnlocked) {
+          return { error: { code: 'TEAM_REQUIRED', message: gate.teamReason ?? '「项目知识随任务跨机」属于团队版能力' } };
+        }
+      }
+      db.prepare("UPDATE wa_projects SET knowledge_travel = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(enabled ? 1 : 0, id);
+      return { data: readProjectTravelEnabled(db as never, id) };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
   ipcMain.handle('project:update', async (_event, { id, body }: {
     id: string; body: {
       name?: string; description?: string; cron_schedule?: string; working_dir?: string;
@@ -347,6 +515,8 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       cron_create_task?: { title?: string; description?: string };
       cron_run_command?: string;
       backlog?: string[];
+      /** zx_20261125_2 B4「界」：项目验收基线事实（落 context_json.acceptance_facts） */
+      acceptance_facts?: { baselineRed?: boolean; blockers?: string[]; testEnv?: string } | null;
     }
   }) => {
     try {
@@ -367,7 +537,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       }
 
       // context_json 合并：budget + rhythm + cron_create_task + cron_run_command + backlog
-      if (body.budget || body.rhythm || body.cron_create_task !== undefined || body.cron_run_command !== undefined || body.backlog !== undefined) {
+      if (body.budget || body.rhythm || body.cron_create_task !== undefined || body.cron_run_command !== undefined || body.backlog !== undefined || body.acceptance_facts !== undefined) {
         const row = db.prepare('SELECT context_json FROM wa_projects WHERE id = ?').get(id) as { context_json: string } | undefined;
         const ctx = JSON.parse(row?.context_json || '{}');
         if (body.budget) ctx.budget = { ...(ctx.budget || {}), ...body.budget };
@@ -383,6 +553,22 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         if (body.backlog !== undefined) {
           if (body.backlog && body.backlog.length > 0) ctx.backlog = body.backlog;
           else delete ctx.backlog;
+        }
+        // zx_20261125_2 B4「界」：项目验收基线事实（只影响拆解提示与预检提示，不改验收原文）
+        if (body.acceptance_facts !== undefined) {
+          if (body.acceptance_facts) {
+            const af = body.acceptance_facts;
+            const blockers = Array.isArray(af.blockers)
+              ? af.blockers.filter((b): b is string => typeof b === 'string' && b.trim().length > 0).map((b) => b.trim())
+              : [];
+            ctx.acceptance_facts = {
+              baselineRed: af.baselineRed === true || blockers.length > 0,
+              blockers,
+              ...(typeof af.testEnv === 'string' && af.testEnv.trim() ? { testEnv: af.testEnv.trim() } : {}),
+            };
+          } else {
+            delete ctx.acceptance_facts;
+          }
         }
         db.prepare("UPDATE wa_projects SET context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(ctx), id);
       }
@@ -821,6 +1007,12 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
           };
         }
       } catch { dispatchDecision = null; }
+      // zx_20261122_3 M3「随」：随单知识由 main 清洗后回传（渲染层不手抄键名/不二次解析）。
+      const dispatchKnowledge = sanitizeDispatchKnowledge(ctxObj ? ctxObj[DISPATCH_KNOWLEDGE_CONTEXT_KEY] : undefined)
+        .map((c) => ({ kind: c.kind, kindLabel: KNOWLEDGE_CARD_KIND_LABEL[c.kind], text: c.text }));
+      const dispatchKnowledgeFrom = ctxObj && typeof ctxObj[DISPATCH_KNOWLEDGE_FROM_KEY] === 'string'
+        ? String(ctxObj[DISPATCH_KNOWLEDGE_FROM_KEY])
+        : '';
       const suggestedCriteria = String(taskRow.acceptance_criteria ?? '').trim()
         ? []
         : [...new Set([
@@ -941,6 +1133,9 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         // zx_20261120_3 M2：无岗位也带来源（none/legacy/remote），界面据此说“未指派”而不是“读不到”。
         positionSource,
         dispatchDecision,
+        // zx_20261122_3 M3「随」：跨机任务详情可见“随单知识 N 张（来自对端）”。
+        dispatchKnowledge,
+        dispatchKnowledgeFrom: dispatchKnowledgeFrom || null,
         execState,
         lastProgressAt: progress.lastProgressAt,
         stuckMs: progress.stuckMs,
@@ -1103,7 +1298,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       // zx_20261120_3 M1「职·全」：**所有建单路径的唯一派生**——显式 > 父继承 > 项目默认 > 无。
       //   `explicitNone` = 用户显式选了“不指派”；`invalidExplicit` 必须拒绝（不降级成父/默认）。
       //   注：窗口内**不写类型标注**——`rr_zx_20260914_1` 会把本段就地取出用 `new Function` 执行。
-      const derivedPosition = deriveTaskPosition(db, {
+      const derivedPosition = resolveDispatchPosition(db, {
         projectId,
         explicitPositionId: positionId,
         parentTaskId: parent_task_id,
@@ -1144,6 +1339,19 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         try { schemePlanId = resolveAncestorSchemeRef(db, parent_task_id)?.plan_task_id ?? null; } catch { /* 继承失败不阻断 */ }
       }
       if (schemePlanId) db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.scheme_ref', json(?)) WHERE id = ?").run(JSON.stringify({ plan_task_id: String(schemePlanId) }), id);
+      // zx_20261124_2「岗·单」（维特根斯坦·意义即用法）：无岗位时给**建议**——只读派生，
+      //   绝不写 `position_id`；采纳仍由用户在界面点选（走显式指派）。开关缺省开。
+      //   放在 `let schemePlanId` 之后：该段不在 `rr_zx_20260914_1` 的 new Function 切片内。
+      let positionSuggestion: PositionSuggestion | null = null;
+      if (!wantedPositionId && readBoolSetting(db, 'position.suggest_on')) {
+        try {
+          const s = suggestPositionsForTask(db, { projectId, title: String(title ?? ''), description: String(description ?? '') });
+          if (s.length > 0) {
+            positionSuggestion = s[0];
+            mergeTaskContext(db, id, { position_suggested: positionSuggestion });
+          }
+        } catch { /* 建议失败不阻断建单 */ }
+      }
       // zx_20261013_1 批二(K7): GUI 挂件——本地选的文件与 IM 入站走**同一条链**（落盘真源 `im-media` /
       //   形状真源 `attachmentEntry` / 写者 `appendTaskAttachments`），故装配链与批一的能力把关对这里**天然生效**。
       //   位置在 INSERT 之后、≈10s 自动动工**之前**：件必须先于执行进上下文，否则开局就看不见它。
@@ -1335,6 +1543,8 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         task.positionSource = derivedPosition.source;
         if (derivedPosition.parentTaskId) task.position_inherited_from = derivedPosition.parentTaskId;
         if (!derivedPosition.positionId) task.positionHint = '未指派岗位——这单不会沉淀岗位经验；可在任务详情补派后重跑收口。';
+        // zx_20261124_2「岗·单」：无岗位时的候选（只读建议，不改变指派）。
+        if (positionSuggestion) task.positionSuggestion = positionSuggestion;
         // zx_20261117_1 M5「接」：父任务已完成 ⇒ 如实回执"后补子任务不会触发父重判"，界面 toast 提示。
         if (parent_task_id && parentStatus === 'completed') {
           task.parentCompleted = true;
@@ -1366,7 +1576,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
     }
   });
 
-  ipcMain.handle('task:updateStatus', async (_event, { id, status, reason }: { id: string; status: string; reason?: string }) => {
+  ipcMain.handle('task:updateStatus', async (_event, { id, status, reason, confirmUnmet }: { id: string; status: string; reason?: string; confirmUnmet?: boolean }) => {
     try {
       const task = db.prepare('SELECT id, status, project_id FROM wa_tasks WHERE id = ?').get(id) as { id: string; status: string; project_id: string } | undefined;
       if (!task) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
@@ -1404,6 +1614,17 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         }
         // `aborted` 三态：true＝真断了 / false＝置了暂停但没有可断的执行体 / null＝该状态词本就不是"在跑"（未走中断路）
         return { data: { id, status: 'paused', aborted: pauseAborted } };
+      }
+      // zx_20261127_2 B4「豁」：人工「标记完成」前先问未豁免验收——**必须在任何状态写入之前**。
+      //   `confirmUnmet:true` 只表示人已确认，不放宽账本；后续 finalizeTaskByHuman 仍按 acceptance_check
+      //   如实落 acceptance_failed，父任务不会因此误收口。ctx 读不到 ⇒ fail-open（不阻断人工收口）。
+      if (status === 'completed') {
+        try {
+          const ctxRow = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(id) as { context_json?: string | null } | undefined;
+          const ctx = ctxRow?.context_json ? (JSON.parse(ctxRow.context_json) as Record<string, unknown>) : null;
+          const gate = humanCompleteGate(ctx, { confirmUnmet });
+          if (!gate.allow) return { error: { code: gate.code, message: gate.message, failures: gate.failures } };
+        } catch { /* 读不到 ctx：不阻断人工收口（fail-open） */ }
       }
       // zx_20261012_2 批二: 「归档」走**唯一写手** `archiveTask`（状态 + 因 `archive_reason` + 翻账页 + 发事件
       //   一次写全）；此前这里对 `archived` 也走下面那条裸 UPDATE——因不落、账页不翻（与 `pauseTask` 收口前的旧病同形）。
@@ -1519,59 +1740,11 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
   //   是否接着收口仍由用户在 GUI 点「标记完成」（与既有收口路同一条）。
   ipcMain.handle('task:waiveAcceptance', async (_event, { id, criteria, reason }: { id: string; criteria: string[]; reason: string }) => {
     try {
-      const task = db.prepare('SELECT id, project_id, context_json FROM wa_tasks WHERE id = ?').get(id) as
-        { id: string; project_id: string; context_json?: string } | undefined;
-      if (!task) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
-      const ctx = JSON.parse(task.context_json || '{}') as Record<string, unknown>;
-      const acc = ctx.acceptance_check as { failed?: Array<{ criterion?: string; waived?: boolean }> } | undefined;
-      const failed = Array.isArray(acc?.failed) ? acc!.failed! : [];
-      const want = Array.from(new Set((criteria || []).map((c) => String(c || '').trim()).filter(Boolean)));
-      if (want.length === 0) return { error: { code: 'NO_CRITERIA', message: '请选择要豁免的未达项' } };
-      const activeFailed = failed.filter((f) => f.waived !== true).map((f) => String(f.criterion ?? '').trim());
-      const notFailed = want.filter((c) => !activeFailed.includes(c));
-      if (notFailed.length > 0) {
-        return { error: { code: 'NOT_FAILED', message: `以下判据不在未达项中：${notFailed.join('、')}` } };
-      }
-      const reasonText = String(reason || '').trim();
-      if (!reasonText) return { error: { code: 'REASON_REQUIRED', message: '豁免必须填写理由' } };
-      const at = new Date().toISOString();
-      // ① acceptance_check：只加 `waived` 标记，`passed`/`passed_total` 一字不改（不伪造通过）。
-      const updatedFailed = failed.map((f) => (want.includes(String(f.criterion ?? '').trim()) ? { ...f, waived: true } : f));
-      const waivedTotal = updatedFailed.filter((f) => f.waived === true).length;
-      ctx.acceptance_check = {
-        ...(acc as Record<string, unknown>),
-        failed: updatedFailed,
-        ...(waivedTotal > 0 ? { waived_total: waivedTotal } : {}),
-      };
-      // ② 已有完成账：终态可由用户裁定，但**分值不动**（引擎对工作质量的判断不被豁免改写）；
-      //   只把 goal_achieved 置 true 并把凭据名改成「含豁免」。
-      const existing = ctx.completion_quality as
-        { score?: unknown; via?: unknown; feedback?: unknown; premature?: unknown } | undefined;
-      if (existing && typeof existing.score === 'number') {
-        ctx.completion_quality = buildCompletionAccount({
-          score: existing.score,
-          goalAchieved: true,
-          via: typeof existing.via === 'string' ? existing.via : 'task:waiveAcceptance',
-          feedback: typeof existing.feedback === 'string' ? existing.feedback : undefined,
-          evidence: 'acceptance_passed_with_waivers',
-          ...(existing.premature === true ? { premature: true as const } : {}),
-        });
-        syncGoalAchievedFromAccount(ctx);
-      }
-      // ③ 豁免清单：同一条判据以最后一次理由为准，不重复堆积。
-      const prev = (ctx.acceptance_waiver as { items?: Array<{ criterion: string; reason: string; by: 'user'; at: string }> } | undefined)?.items ?? [];
-      const merged = [
-        ...prev.filter((p) => !want.includes(p.criterion)),
-        ...want.map((c) => ({ criterion: c, reason: reasonText, by: 'user' as const, at })),
-      ];
-      ctx.acceptance_waiver = { items: merged, at, by: 'user' };
-      db.prepare("UPDATE wa_tasks SET context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(ctx), id);
-      // ④ 留痕：系统会话行 + 事件（活动时间线可查）。
-      db.prepare(
-        "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",
-      ).run(crypto.randomUUID(), id, `[人工豁免] ${want.length} 条验收：${want.join('；')}（理由：${reasonText}）`);
-      eventBus.emit('task.acceptance_waived', { taskId: id, task_id: id, projectId: task.project_id, criteria: want, reason: reasonText, at }).catch(() => {});
-      return { data: { id, waived: want, waivedTotal, at } };
+      // zx_20261124_3 批3「豁」：落库逻辑收归 `writeAcceptanceWaiver` 一处——GUI 按钮与本文件的
+      //   聊天回复豁免（task:resume/task:respond）共用同一实现，不新造第二套语义。
+      const out = writeAcceptanceWaiver(db, id, criteria, reason, 'task:waiveAcceptance');
+      if (!out.ok) return { error: { code: out.code, message: out.message } };
+      return { data: { id, ...out.data } };
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };
     }
@@ -1593,6 +1766,8 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         t.parent_task_id, t.position_id, p.name AS position_name,
         json_extract(t.context_json, '$.completion_quality.score') AS score,
         json_extract(t.context_json, '$.acceptance_source') AS acceptance_source,
+        json_extract(t.context_json, '$.goal_achieved') AS goal_achieved,
+        json_extract(t.context_json, '$.completion_quality.goal_evidence') AS goal_evidence,
         COALESCE((SELECT SUM(c.token_count) FROM wa_task_conversations c WHERE c.task_id = t.id), 0) AS tokens
         FROM wa_tasks t LEFT JOIN wa_positions p ON p.id = t.position_id
         WHERE t.parent_task_id = ? ORDER BY t.created_at ASC`);
@@ -1614,6 +1789,20 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         //   无理由如实 null，由渲染层写「未填写理由」，此处不编造。
         out.archiveReason = archivedReasonOf(ctxJson) || null;
         out.archivedAt = archivedSnapshotOf(ctxJson)?.archived_at ?? null;
+        // zx_20261124_3 批4：族验收卡要能区分「已完成」与「已完成但验收未达」——只投影，不解析 ctx。
+        out.goalAchieved = r.goal_achieved ?? null;
+        out.goalEvidence = r.goal_evidence ?? null;
+        // zx_20261128_2 B4：父任务视图要能一眼看出「这个孩子走的是另一条岗位线」——
+        //   只投影 `position_match.parent_diff*`，不在渲染层解析 context_json。
+        try {
+          const pm = (JSON.parse(ctxJson || '{}') as { position_match?: { parent_diff?: unknown; parent_diff_applied?: unknown; parent_suggested_position_id?: unknown } }).position_match;
+          out.positionDiff = pm?.parent_diff === true
+            ? {
+                applied: pm.parent_diff_applied === true,
+                suggestedPositionId: typeof pm.parent_suggested_position_id === 'string' ? pm.parent_suggested_position_id : null,
+              }
+            : null;
+        } catch { out.positionDiff = null; }
         return remote ? { ...out, remote } : out;
       });
       return { data: { children } };
@@ -1762,6 +1951,11 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       }
       let ctx: Record<string, unknown> = {};
       try { ctx = JSON.parse(task.context_json || '{}'); } catch { /* ignore */ }
+      // zx_20261127_4 B2-c：settlePause 会就地删掉 `awaiting_input`，问题与时刻必须**先**取出来。
+      const leadAwait = (() => {
+        const a = (ctx as { awaiting_input?: { question?: unknown; asked_at?: unknown } }).awaiting_input;
+        return { question: String(a?.question ?? ''), askedAt: String(a?.asked_at ?? '') };
+      })();
       // zx_20260910_1 M4: 同一次暂停的重复提交直接幂等返回（判据见 isDuplicatePauseResponse；置状态守卫之后，不动既有语义）
       if (isDuplicatePauseResponse(ctx, 'resume', reply)) {
         return { error: { code: 'ALREADY_RESPONDED', message: '该回复刚刚已提交，无需重复操作' } };
@@ -1771,6 +1965,13 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
           "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))"
         ).run(crypto.randomUUID(), id, reply);
       }
+      // zx_20261124_3 批3「豁」（知行合一）：恢复前先在**旧** ctx 上判「这次回复是不是跳过」。
+      //   必须在 `settlePause` **之前**读：它会用本次回复整体覆写 `pause_response`，上一句「跳过…」就没了。
+      //   只对 `status='paused'` 的任务生效；命中后于 `settlePause` 落账**之后**写豁免（那儿读的是新鲜 ctx，
+      //   不会把 settlePause 刚写的 `pause_response`/`awaiting_input` 清理覆写回去）。
+      const waiverHit = task.status === 'paused'
+        ? resolveReplyWaiver({ db, taskId: id, ctx, replies: [reply] })
+        : null;
       // A2 变体(zx_20260909 Q2 修): 不再"已有待执行作业就静默 skip"。用户显式恢复时，先作废该任务
       // 残留的 pending|running 执行作业(历史遗留/并发残留的幽灵——正是曾让"回复并恢复"点了没反应、
       // 任务永远停在 paused 的死锁根源：旧逻辑命中即返回，不置 pending 也不入队)，再置 pending + 入队新作业。
@@ -1790,8 +1991,31 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       // zx_20260910_1 M2/M4: 恢复即处置（清本次等待的会话标记 + ctxJson.awaiting_input）+ 应答落账（供判重）
       // zx_20260915 P0-5(b): 显式标答复面 = 'gui'（本条即 GUI 侧答复真源；落账/发事件在 settlePause 内一处完成）
       settlePause(db, id, ctx, 'resume', reply, true, 'gui');
+      // zx_20261124_3 批3「豁」：用户回复「跳过（接受结构证据…）」⇒ 当场写进 `acceptance_waiver` 账，
+      //   而不是只停在对话里（真标本 `9abf3fc8` 两次说跳过仍被判未达）。写口复用 GUI 按钮的同一实现；
+      //   找不到具体判据时 `resolveReplyWaiver` 已返回 null（保守，不乱豁免）。
+      if (waiverHit) {
+        // 豁免写账失败**不得**把恢复也弄失败（此刻任务已 settle 为待执行，抛错会让它停在半路）。
+        try {
+          const written = writeAcceptanceWaiver(db, id, waiverHit.criteria, waiverHit.reason, 'task:resume:waiver_reply');
+          if (written.ok) {
+            logger.info({ taskId: id.slice(0, 8), waived: written.data.waived.length }, '用户回复跳过，已按回复写入验收豁免账');
+          }
+        } catch (err) {
+          logger.warn({ taskId: id.slice(0, 8), err: (err as Error).message }, '按用户回复写验收豁免失败（不阻断恢复）');
+        }
+      }
       // 保留对话历史，用 resume-ai-task 继续（实机修：enqueue 即时执行，非裸插等重启）
       enqueueResumeJob(db, id, task.project_id, reply, fromCompleted);
+      // zx_20261127_4 B2-c「闸」：同批兄弟问的是**同一个问题**、用户已在这里答了 ⇒ 把这句答复一并送到那边。
+      //   病根（真标本 `5816c0f0`/`079b84af`）：两个子任务各问一遍"产出路径与历史文档重名"，用户只答了一个，
+      //   另一个至今挂在 awaiting_input。只认**问题原文逐字相同 + 同父 + 十分钟窗口**，不猜相邻。
+      if (reply && task.status === 'paused') {
+        fanoutSameQuestionReply(db, { id, project_id: task.project_id, ...leadAwait }, reply, {
+          enqueue: (tid, pid, msg) => enqueueResumeJob(db, tid, pid, msg),
+          emit: (tid, pid) => { eventBus.emit('task.status_changed', { taskId: tid, task_id: tid, projectId: pid, newStatus: 'pending', new_status: 'pending' }).catch(() => {}); },
+        });
+      }
       // zx_20260908 D2: 恢复即广播(处置即已读·防陈旧铃/角标)
       eventBus.emit('task.status_changed', { taskId: id, task_id: id, projectId: task.project_id, newStatus: 'pending', new_status: 'pending' }).catch(() => {});
       // zx_20261110_2 B3: 回执带上**动之前**看到的执行态（`state='ghost'` 时界面可如实说"接管的是一次空转"）；
@@ -1811,6 +2035,11 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
 
       let ctx: Record<string, unknown> = {};
       try { ctx = JSON.parse(task.context_json || '{}'); } catch { /* ignore */ }
+      // zx_20261127_4 B2-c：settlePause 会就地删掉 `awaiting_input`，问题与时刻必须**先**取出来。
+      const leadAwait = (() => {
+        const a = (ctx as { awaiting_input?: { question?: unknown; asked_at?: unknown } }).awaiting_input;
+        return { question: String(a?.question ?? ''), askedAt: String(a?.asked_at ?? '') };
+      })();
       // zx_20260910_1 M4: 同一次暂停的重复提交幂等返回。连续拒绝保持暂停(status 仍 paused → 过守卫)时，
       // 后续重复点击此前每次都会再写一行相同的用户回复；判据见 isDuplicatePauseResponse。
       if (isDuplicatePauseResponse(ctx, decision, value)) {
@@ -1820,6 +2049,11 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
 
       // 1. 构造回复文本
       let reply = value || (decision === 'allow' ? '是' : decision === 'deny' ? '否' : '');
+      // zx_20261124_3 批3「豁」：结构化应答里也可能是「跳过」选项——与 task:resume 同一判据、同一写口。
+      //   `deny` 不算跳过（那是"不同意当前动作"，不是"接受结构证据"）。
+      const waiverHit = decision === 'deny'
+        ? null
+        : resolveReplyWaiver({ db, taskId: id, ctx, replies: [value, reply] });
 
       // 2. allow：写持久化批准（路径/命令指纹，二次免询问）
       if (decision === 'allow' && pending) {
@@ -1827,6 +2061,10 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
           db.prepare("INSERT OR IGNORE INTO wa_approvals (id, project_id, command_fingerprint, kind) VALUES (?, ?, ?, 'path')").run(crypto.randomUUID(), task.project_id, pending.fingerprint);
         } else if (pending.type === 'privilege' && pending.fingerprint) {
           db.prepare("INSERT OR IGNORE INTO wa_approvals (id, project_id, command_fingerprint, kind) VALUES (?, ?, ?, 'command')").run(crypto.randomUUID(), task.project_id, pending.fingerprint);
+        } else if (pending.type === 'overwrite' && pending.fingerprint) {
+          // zx_20261127_4 B1-a：整篇覆盖既有文档的批准——指纹是**文件绝对路径**（不是目录）。
+          //   缺这一支 ⇒ 用户点了「允许」也不会落账，模型重试时又撞同一道闸，变成死循环。
+          db.prepare("INSERT OR IGNORE INTO wa_approvals (id, project_id, command_fingerprint, kind) VALUES (?, ?, ?, 'overwrite')").run(crypto.randomUUID(), task.project_id, pending.fingerprint);
         }
         if (ctx.rejection_count) delete ctx.rejection_count;
       }
@@ -1850,11 +2088,29 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       // zx_20260910_3 M2d-a: 人工应答恢复 → 返还目标偏离额度（同上，搭 settlePause 的同一次写）
       grantGoalDeviationQuota(ctx);
       settlePause(db, id, ctx, decision, value, true, 'gui');
+      // zx_20261124_3 批3「豁」：应答里的跳过语同样落成验收豁免（读的是 settlePause 之后的新鲜 ctx）。
+      if (waiverHit) {
+        try {
+          const written = writeAcceptanceWaiver(db, id, waiverHit.criteria, waiverHit.reason, 'task:respond:waiver_reply');
+          if (written.ok) {
+            logger.info({ taskId: id.slice(0, 8), waived: written.data.waived.length }, '结构化应答含跳过语，已写入验收豁免账');
+          }
+        } catch (err) {
+          logger.warn({ taskId: id.slice(0, 8), err: (err as Error).message }, '按应答写验收豁免失败（不阻断恢复）');
+        }
+      }
       db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))")
         .run(crypto.randomUUID(), id, reply);
       db.prepare("UPDATE wa_tasks SET status = 'pending', updated_at = datetime('now') WHERE id = ?").run(id);
       // 实机修：respond 恢复入队即时执行
       enqueueResumeJob(db, id, task.project_id, reply);
+      // zx_20261127_4 B2-c：拒绝不代答（"不同意当前动作"对兄弟同样成立，但也可能各有各的处置），只代答同意/选项。
+      if (decision !== 'deny' && leadAwait.question) {
+        fanoutSameQuestionReply(db, { id, project_id: task.project_id, ...leadAwait }, reply, {
+          enqueue: (tid, pid, msg) => enqueueResumeJob(db, tid, pid, msg),
+          emit: (tid, pid) => { eventBus.emit('task.status_changed', { taskId: tid, task_id: tid, projectId: pid, newStatus: 'pending', new_status: 'pending' }).catch(() => {}); },
+        });
+      }
       // zx_20260908 D2: respond 恢复即广播(处置即已读·防陈旧铃/角标)
       eventBus.emit('task.status_changed', { taskId: id, task_id: id, projectId: task.project_id, newStatus: 'pending', new_status: 'pending' }).catch(() => {});
       return { data: { id, status: 'pending', resumed: true } };

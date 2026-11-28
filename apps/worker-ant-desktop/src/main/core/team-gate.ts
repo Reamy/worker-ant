@@ -28,7 +28,7 @@ import { resolveLicenseState, type LicenseSettingDb, type LicenseState, type Res
  * `audit_export`（zx_20261018_3 批七）一处接线：`ipc/audit.ipc.ts` 的 `audit:export` 第一跳
  *   （`core/audit-log.ts` 的 `exportAuditCsvGated` 先闸后读）；面板：`renderer/src/pages/AuditPage.tsx`。
  */
-export const TEAM_FEATURES = ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox'] as const;
+export const TEAM_FEATURES = ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox', 'cross_node_knowledge'] as const;
 export type TeamFeature = (typeof TEAM_FEATURES)[number];
 
 /** 人话能力名（界面/拒因直接上屏用；键类型取 `TeamFeature` ⇒ 漏一项是编译期错）。 */
@@ -55,6 +55,9 @@ export const TEAM_FEATURE_LABEL: Record<TeamFeature, string> = {
   // zx_20261104_3 M3「联」: 同一张台子又收了**终端接入审批**——人话名写全三类待办，
   //   价目表/对照表/文档同取这一处（改这一行即全处跟）。
   approval_inbox: 'IM 授权台（设备授权 / 跨机问答 / 终端接入）',
+  // zx_20261122_3 M1「随」: 项目知识随任务跨机（出站 ≤5 张 / 回流只产待批）。
+  //   闸只落在“带出去/收回流”两个搬运动作；已带出/已回流不回收（与知识卡同一把尺）。
+  cross_node_knowledge: '项目知识随任务跨机（带出≤5张 / 回流待批）',
 };
 
 /** 软闸裁定（界面直接上屏 `detail`；`unlocked` 供动作层放手/拦下）。 */

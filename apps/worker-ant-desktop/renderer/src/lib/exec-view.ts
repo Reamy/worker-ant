@@ -25,11 +25,11 @@ export const EXEC_STATE_LABEL: Record<ExecState, string> = {
 
 /** 徽标色调（Tailwind 片段；与仓库其它徽标同风格——浅底 + 深字 + 细边）。 */
 export const EXEC_STATE_TONE: Record<ExecState, string> = {
-  live: 'bg-green-50 text-green-700 border-green-200',
+  live: 'bg-ok-soft text-ok border-ok/30',
   queued: 'bg-accent-soft text-accent border-accent/25',
-  ghost: 'bg-red-50 text-red-700 border-red-200',
-  idle: 'bg-gray-50 text-gray-600 border-gray-200',
-  terminal: 'bg-gray-50 text-gray-500 border-gray-200',
+  ghost: 'bg-bad-soft text-bad border-bad/30',
+  idle: 'bg-paper text-ink-soft border-line',
+  terminal: 'bg-paper text-ink-mute border-line',
 };
 
 /** 哪些态值得在标题旁显示（`idle`/`terminal` 不出徽标，避免每页都挂一个灰章）。 */

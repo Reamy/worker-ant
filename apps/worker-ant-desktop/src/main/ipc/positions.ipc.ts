@@ -54,7 +54,9 @@ import {
   positionBlockDetail,
   positionProfile,
   promotePositionLesson,
+  promotePositionLessons,
   selectPositionLessonsForInjection,
+  suggestPositionsForTask,
   retireLesson,
   setLessonApplies,
   setPositionEnabled,
@@ -66,8 +68,7 @@ import {
   updatePosition,
   verifyLesson,
   updatePositionLessonContent,
-  type PositionInput,
-} from '../core/positions.js';
+  type PositionInput, adoptPositionSuggestion } from '../core/positions.js';
 
 type IpcFailure = { error: { code: string; message: string } };
 
@@ -100,6 +101,15 @@ export function initPositionsIpc(db: Database.Database): void {
       detail,
     });
   };
+
+  // zx_20261127_10 DSP-6：把一条岗位**建议**落成任务岗位（人工采纳）。只动该任务，不动历史。
+  ipcMain.handle('positions:adoptSuggestion', async (_event, input?: { taskId?: unknown; positionId?: unknown }) => {
+    try {
+      const r = adoptPositionSuggestion(db, { taskId: String(input?.taskId ?? ''), positionId: String(input?.positionId ?? '') });
+      if (!r.ok) return { error: { code: 'INVALID_REQUEST', message: r.reason } };
+      return { data: { ok: true } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
 
   ipcMain.handle('positions:list', async () => {
     try {
@@ -285,6 +295,19 @@ export function initPositionsIpc(db: Database.Database): void {
     }
   });
 
+  // zx_20261124_2「岗·单」：任务文本 → 岗位候选（只读；不写库、不自动派岗）。
+  ipcMain.handle('positions:suggest', async (_event, input?: { projectId?: unknown; title?: unknown; description?: unknown }) => {
+    try {
+      const projectId = typeof input?.projectId === 'string' ? input.projectId.trim() : '';
+      if (!projectId) return { error: { code: 'INVALID_REQUEST', message: '缺少项目 id' } } satisfies IpcFailure;
+      const title = typeof input?.title === 'string' ? input.title : '';
+      const description = typeof input?.description === 'string' ? input.description : '';
+      return { data: { suggestions: suggestPositionsForTask(db, { projectId, title, description }) } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
   // zx_20261113_1 B1「联」: 项目详情「岗位」卡——含未启用项与任务/待审计数，renderer 不自行遍历。
   ipcMain.handle('positions:projectBoard', async (_event, input?: { projectId?: unknown }) => {
     try {
@@ -320,6 +343,33 @@ export function initPositionsIpc(db: Database.Database): void {
       if (!r.ok) return { error: { code: r.code, message: r.message } } satisfies IpcFailure;
       writeAudit('position.lesson_promote', r.position.id, { lessonId: id, target: input.target });
       return { data: { position: r.position, lesson: r.lesson } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
+  // zx_20261126_2 B1「升」: **批量晋升**——逐条复用同一条晋升口（四种拒因、去重、≤200 字、段满全部继承），
+  //   每条独立事务；部分成功如实汇总，不整体回滚、不因一条失败吞掉其余。
+  //   `ids` 上限 50：队列是工作面，不是批量导入口。
+  ipcMain.handle('positions:promoteLessons', async (_event, input?: { ids?: unknown; target?: unknown }) => {
+    try {
+      const raw = Array.isArray(input?.ids) ? input.ids : [];
+      const ids = [...new Set(
+        raw.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter(Boolean),
+      )];
+      if (ids.length === 0) return { error: { code: 'INVALID_REQUEST', message: '缺少经验 id' } } satisfies IpcFailure;
+      if (ids.length > 50) return { error: { code: 'INVALID_REQUEST', message: '一次最多晋升 50 条' } } satisfies IpcFailure;
+      if (!isPositionLessonPromoteTarget(input?.target)) {
+        return { error: { code: 'INVALID_REQUEST', message: 'target 只能是 rules / skills / knowledge' } } satisfies IpcFailure;
+      }
+      const target = input.target;
+      // 判据与逐条事务在 core（`promotePositionLessons`）——IPC 只做参数收窄、审计与回包。
+      const r = promotePositionLessons(db, ids, target);
+      for (const item of r.results) {
+        if (!item.ok || !item.positionId) continue;
+        writeAudit('position.lesson_promote', item.positionId, { lessonId: item.id, target, batch: true });
+      }
+      return { data: { results: r.results, promoted: r.promoted, skipped: r.skipped, position: r.position } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
     }

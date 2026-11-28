@@ -221,7 +221,8 @@ async function sectionA(): Promise<void> {
   ok(projSrc.includes('persistDispatchDecision(db, id, dispatchOutcome)'), 'A-32 建单路径落派发结局');
   ok(projSrc.includes('dispatchDecision,') && projSrc.includes('CREATE_DISPATCH_REASON_LABEL'),
     'A-33 task:get 解析并回传 dispatchDecision（含人话 label）');
-  const tdSrc = codeOf(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // zx_20261128_1 片7：派发结局已搬到 TaskDispatchMeta.tsx —— 判据按两处合计。
+  const tdSrc = codeOf(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + codeOf(`${A}/renderer/src/components/task/TaskDispatchMeta.tsx`);
   ok(tdSrc.includes('派发结局') && tdSrc.includes('dispatchDecision'),
     'A-34 任务详情上屏派发结局（已派/未派/外派未成）');
   ok(tdSrc.includes('留在本机：') && tdSrc.includes('外派未成：'), 'A-35 未派与外派失败分别说清');
@@ -417,7 +418,8 @@ function sectionF(): void {
     'F-01 首屏一条「进度 + 风险 + 待办」摘要（阻塞数可直达里程碑）');
   ok(src.includes('更多操作（状态）') && src.includes('<details'),
     'F-02 状态操作收进「更多操作」折叠（主操作不再三处并列）');
-  ok(src.includes("window.confirm('确定把项目标记为「完成」吗"),
+  // zx_20261127_10 UI-5：同一判据改钉 Dialog 原语，并保留"不可逆"这句后果说明（更强，不是放宽）。
+  ok(/confirmDialog\(\{ title: '把项目标记为「完成」'/.test(src) && src.includes('完成后不可退回进行中'),
     'F-03 「完成」是不可逆动作，先确认再执行');
   ok(src.includes('qualityError') && src.includes('headerError') && src.includes('ctxError')
     && src.includes('质量数据读取失败') && src.includes('项目头部刷新失败'),

@@ -17,8 +17,13 @@
  *   - 本模块零 electron 依赖、可整库注入时钟/探活/ps（同 `settings-bool` / `pause-settlement` 范式），
  *     使受控回归能跑真实现。
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+// zx_20261127_2 B1「证」：后台作业到终态也要留下可引用的运行证据（与前台同一本账）。
+import { recordRuntimeEvidence } from './runtime-evidence.js';
 
 /** 表 DDL 唯一真源：`database.ts` 与 rr 夹具同引这一份（夹具比生产宽松或乱序，断言就只是自我印证）。 */
 export const BACKGROUND_JOBS_DDL = `
@@ -35,6 +40,10 @@ CREATE TABLE IF NOT EXISTS wa_background_jobs (
   ended_at TEXT,
   exit_code INTEGER,
   status TEXT DEFAULT 'running',
+  -- zx_20261127_2 B1：作业到终态时写入的运行证据原始 id（引用时拼 run:<id>）。
+  run_id TEXT,
+  -- 日志绝对路径：settle/stop 时按它读尾部写证据；旧行可为 NULL。
+  log_path TEXT,
   leftover_probe_at TEXT,
   stopped_at TEXT,
   stop_signal TEXT
@@ -59,6 +68,10 @@ export interface BackgroundJobRow {
   ended_at: string | null;
   exit_code: number | null;
   status: BackgroundJobStatus;
+  /** zx_20261127_2 B1：终态后写入的运行证据原始 id（引用时 `run:<id>`）；未到终态/写失败为 null。 */
+  run_id: string | null;
+  /** 作业日志绝对路径（settle 时读尾部写证据）；旧行/无日志为 null。 */
+  log_path: string | null;
   leftover_probe_at: string | null;
   stopped_at: string | null;
   stop_signal: string | null;
@@ -145,6 +158,8 @@ function viewRow(raw: Record<string, unknown>): BackgroundJobRow {
     ended_at: raw.ended_at == null ? null : String(raw.ended_at),
     exit_code: toInt(raw.exit_code),
     status: (raw.status as BackgroundJobStatus) ?? 'running',
+    run_id: raw.run_id == null ? null : String(raw.run_id),
+    log_path: raw.log_path == null ? null : String(raw.log_path),
     leftover_probe_at: raw.leftover_probe_at == null ? null : String(raw.leftover_probe_at),
     stopped_at: raw.stopped_at == null ? null : String(raw.stopped_at),
     stop_signal: raw.stop_signal == null ? null : String(raw.stop_signal),
@@ -163,12 +178,14 @@ export function registerBackgroundJob(
     cwd?: string;
     pid?: number | null;
     pgid?: number | null;
+    /** zx_20261127_2 B1：日志绝对路径；settle/stop 时读尾部写运行证据。 */
+    logPath?: string;
   },
 ): string {
   const id = job.id || randomUUID();
   db.prepare(
-    `INSERT INTO wa_background_jobs (id, project_id, task_id, tool, command, cwd, pgid, pid, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+    `INSERT INTO wa_background_jobs (id, project_id, task_id, tool, command, cwd, pgid, pid, status, log_path)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
   ).run(
     id,
     job.projectId ?? '',
@@ -178,6 +195,7 @@ export function registerBackgroundJob(
     job.cwd ?? '',
     job.pgid ?? null,
     job.pid ?? null,
+    job.logPath ?? null,
   );
   return id;
 }
@@ -189,10 +207,51 @@ export function attachBackgroundPid(db: BackgroundDb, id: string, pid: number | 
 }
 
 /**
+ * zx_20261127_2 B1「证」：把后台作业终态写成一条**可引用的运行证据**。
+ *
+ * 病根（真标本 `39827145`）：`mvn test` 五类 30 例在后台作业 `73079965` 跑通（exit 0），
+ * 但 `wa_task_runtime_evidence` 里没有它 —— 验收器只认执行类 `run:<id>`，于是
+ * 「后台跑过」被判成「没跑过」，模型只能反复前台重试直到 `run_timeout`。
+ *
+ * 纪律：
+ *   - 幂等：行上已有 `run_id` 直接返回，不重复记账（`wait` 可被多次调用）。
+ *   - 表不存在/写失败 ⇒ 返回 null（旧 rr 夹具只建 `wa_background_jobs`，不能因此弄红）。
+ *   - `stopped` / `unsupported` 如实 ok=false 并带 `deny_kind`；**绝不**把没跑起来写成成功。
+ *
+ * 返回**原始证据 id**；引用时由调用方拼 `run:<id>`（与 `evidenceIdOf` 同形）。
+ */
+export function recordBackgroundJobEvidence(
+  db: BackgroundDb,
+  row: BackgroundJobRow,
+  finalStatus: BackgroundJobStatus,
+  exitCode: number | null,
+): string | null {
+  if (row.run_id) return row.run_id;
+  const stopped = finalStatus === 'stopped';
+  const unsupported = finalStatus === 'unsupported';
+  const tail = row.log_path ? readBackgroundLogTail(row.log_path) : '';
+  return recordRuntimeEvidence(db, {
+    taskId: row.task_id,
+    tool: row.tool,
+    command: row.command,
+    ok: !stopped && !unsupported && exitCode === 0,
+    exitCode,
+    timedOut: false,
+    ...(stopped ? { denyReason: '后台作业被停止', denyKind: 'background_stopped' } : {}),
+    ...(unsupported ? { denyReason: '后台作业未启动成功', denyKind: 'background_unsupported' } : {}),
+    ...(row.log_path ? { outputPath: row.log_path } : {}),
+    ...(tail ? { outputTail: tail } : {}),
+  });
+}
+
+/**
  * 命令落幕：判进程组是否仍在。
  *   - 组已散 ⇒ `exited`；
  *   - 组仍活 ⇒ `leftover`（这正是"命令返回了、后台还活着"的病态，用户此前看不见）；
  *   - 没拿到 pid（spawn 失败）⇒ `unsupported`，如实登记"没跑起来"。
+ *
+ * zx_20261127_2 B1：四个出口收敛为「先判终态 → 先写证据 → 一次 UPDATE（status/exit/run_id）」。
+ * 顺序是判据的一部分：`waitBackgroundJob` 看到终态时，`run_id` 必须已经在行上。
  */
 export function settleBackgroundJob(
   db: BackgroundDb,
@@ -200,35 +259,150 @@ export function settleBackgroundJob(
   result: { exitCode: number | null },
   deps: GroupAliveDeps = {},
 ): void {
-  const row = db.prepare('SELECT * FROM wa_background_jobs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  if (!row) return;
-  const status = (row.status as BackgroundJobStatus) ?? 'running';
-  if (status !== 'running') return;
+  const raw = db.prepare('SELECT * FROM wa_background_jobs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!raw) return;
+  const row = viewRow(raw);
+  if (row.status !== 'running') return;
   const pgid = toInt(row.pgid);
   const pid = toInt(row.pid);
-  if (pid == null) {
-    db.prepare(
-      `UPDATE wa_background_jobs SET status = 'unsupported', ended_at = datetime('now'), exit_code = ? WHERE id = ?`,
-    ).run(result.exitCode, id);
-    return;
+  // 没拿到 pid（spawn 失败）⇒ unsupported；Windows 无进程组语义 ⇒ exited；组活 ⇒ leftover；否则 exited。
+  const finalStatus: BackgroundJobStatus = pid == null
+    ? 'unsupported'
+    : pgid == null
+      ? 'exited'
+      : ((deps.isAlive ?? defaultIsAlive)(pgid) ? 'leftover' : 'exited');
+  const runId = recordBackgroundJobEvidence(db, row, finalStatus, result.exitCode);
+  db.prepare(
+    `UPDATE wa_background_jobs SET status = ?, ended_at = datetime('now'), exit_code = ?,
+       run_id = COALESCE(run_id, ?),
+       leftover_probe_at = CASE WHEN ? = 'leftover' THEN datetime('now') ELSE leftover_probe_at END
+     WHERE id = ?`,
+  ).run(finalStatus, result.exitCode, runId, finalStatus, id);
+}
+
+/**
+ * zx_20261125_2 B2「等」：后台作业的**日志路径**——一处约定，工具/等待/人工排查共用。
+ * `dataDir` 缺省时落系统临时目录；文件名带 taskId 与 jobId，避免同机并发串档。
+ */
+export function backgroundLogPath(dataDir: string | undefined, taskId: string, jobId: string): string {
+  const base = dataDir && dataDir.trim() ? dataDir : os.tmpdir();
+  return path.join(base, 'background_jobs', `${taskId || 'task'}-${jobId}.log`);
+}
+
+/** 读日志尾部（有界；不整文件读入，防 77MB 的 mvn 日志把主进程读炸）。 */
+export function readBackgroundLogTail(logPath: string, maxChars = 8000): string {
+  try {
+    const st = fs.statSync(logPath);
+    if (st.size <= 0) return '';
+    const bytes = Math.min(st.size, Math.max(1024, maxChars * 4));
+    const buf = Buffer.alloc(bytes);
+    const fd = fs.openSync(logPath, 'r');
+    try { fs.readSync(fd, buf, 0, bytes, st.size - bytes); } finally { fs.closeSync(fd); }
+    return buf.toString('utf-8').slice(-maxChars);
+  } catch { return ''; }
+}
+
+/** 按 id 读一行（工具层 `wait_background_job` 用；读不到返回 null，不编）。 */
+export function getBackgroundJob(db: BackgroundDb, id: string): BackgroundJobRow | null {
+  const raw = db.prepare('SELECT * FROM wa_background_jobs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return raw ? viewRow(raw) : null;
+}
+
+/**
+ * zx_20261125_2 B2「等」：**起一个后台作业**（不等待）。
+ *
+ * 与 `runShellCommand` 的区别：那条命令 30s 必返；本函数 `spawn(detached)` + `unref()`，
+ * 立即把 `jobId/logPath` 回给模型，退出时由 `settleBackgroundJob` 落账。
+ * 登记失败 **fail closed**（不启未入账的进程）；spawn 失败落 `unsupported`，如实说没跑起来。
+ */
+export interface StartBackgroundInput {
+  projectId: string;
+  taskId: string;
+  tool: string;
+  command: string;
+  cwd: string;
+  dataDir?: string;
+  /** 日志目录覆盖（受控回归用；生产走 `backgroundLogPath`）。 */
+  logDir?: string;
+  onSettle?: (exitCode: number | null) => void;
+}
+
+export type StartBackgroundResult =
+  | { ok: true; jobId: string; pid: number | null; logPath: string }
+  | { ok: false; error: string };
+
+export function startBackgroundCommand(db: BackgroundDb, input: StartBackgroundInput): StartBackgroundResult {
+  const jobId = randomUUID();
+  const logPath = input.logDir
+    ? path.join(input.logDir, `${input.taskId || 'task'}-${jobId}.log`)
+    : backgroundLogPath(input.dataDir, input.taskId, jobId);
+  let fd: number | null = null;
+  try {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    fd = fs.openSync(logPath, 'a');
+  } catch (e) {
+    return { ok: false, error: `后台作业日志无法创建：${(e as Error).message}` };
   }
-  if (pgid == null) {
-    // Windows：无进程组语义 ⇒ 只能如实说"子进程已退出"，不冒充已核对遗留
-    db.prepare(
-      `UPDATE wa_background_jobs SET status = 'exited', ended_at = datetime('now'), exit_code = ? WHERE id = ?`,
-    ).run(result.exitCode, id);
-    return;
+  try {
+    registerBackgroundJob(db, {
+      id: jobId, projectId: input.projectId, taskId: input.taskId,
+      tool: input.tool, command: input.command, cwd: input.cwd, logPath,
+    });
+  } catch (e) {
+    try { fs.closeSync(fd); } catch { /* 已关 */ }
+    return { ok: false, error: `后台作业登记失败（不启未入账进程）：${(e as Error).message}` };
   }
-  const alive = (deps.isAlive ?? defaultIsAlive)(pgid);
-  if (alive) {
-    db.prepare(
-      `UPDATE wa_background_jobs SET status = 'leftover', ended_at = datetime('now'), exit_code = ?,
-         leftover_probe_at = datetime('now') WHERE id = ?`,
-    ).run(result.exitCode, id);
-  } else {
-    db.prepare(
-      `UPDATE wa_background_jobs SET status = 'exited', ended_at = datetime('now'), exit_code = ? WHERE id = ?`,
-    ).run(result.exitCode, id);
+  let child: ReturnType<typeof spawn>;
+  const outFd = fd as number;
+  try {
+    child = spawn(input.command, {
+      cwd: input.cwd,
+      shell: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', outFd, outFd],
+    });
+  } catch (e) {
+    try { settleBackgroundJob(db, jobId, { exitCode: null }); } catch { /* 已终态 */ }
+    try { fs.closeSync(fd); } catch { /* 已关 */ }
+    return { ok: false, error: `后台作业启动失败：${(e as Error).message}` };
+  }
+  child.unref();
+  let closed = false;
+  const finish = (exitCode: number | null): void => {
+    if (closed) return;
+    closed = true;
+    try { settleBackgroundJob(db, jobId, { exitCode }); } catch { /* 不阻断 */ }
+    try { input.onSettle?.(exitCode); } catch { /* 不阻断 */ }
+    try { if (fd != null) fs.closeSync(fd); } catch { /* 已关 */ }
+  };
+  child.on('spawn', () => { try { attachBackgroundPid(db, jobId, child.pid ?? undefined); } catch { /* 不阻断 */ } });
+  child.on('close', (code) => finish(code));
+  child.on('error', () => finish(null));
+  return { ok: true, jobId, pid: child.pid ?? null, logPath };
+}
+
+const BACKGROUND_TERMINAL = new Set<BackgroundJobStatus>(['exited', 'stopped', 'unsupported', 'leftover']);
+
+/**
+ * zx_20261125_2 B2「等」：等一个后台作业到终态（有界）。
+ *
+ * `leftover`（命令已落幕、组仍活）也算终态：命令的退出码已经可读，不能无限等它把孙进程收完。
+ * 到时限仍未终态 ⇒ 返回当前行（`status='running'`），由调用方如实回 `waiting`，可再等或让出。
+ */
+export async function waitBackgroundJob(
+  db: BackgroundDb,
+  id: string,
+  timeoutMs: number,
+  deps: { sleep?: (ms: number) => Promise<void> } = {},
+): Promise<BackgroundJobRow | null> {
+  const sleep = deps.sleep ?? realSleep;
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  for (;;) {
+    const row = getBackgroundJob(db, id);
+    if (!row) return null;
+    if (BACKGROUND_TERMINAL.has(row.status)) return row;
+    if (Date.now() >= deadline) return row;
+    await sleep(250);
   }
 }
 
@@ -338,7 +512,8 @@ export async function stopBackgroundJob(
   const sleep = deps.sleep ?? realSleep;
   const graceMs = deps.graceMs ?? 2000;
   if (!isAlive(row.pgid)) {
-    db.prepare(`UPDATE wa_background_jobs SET status = 'exited' WHERE id = ?`).run(row.id);
+    const runId = recordBackgroundJobEvidence(db, row, 'exited', row.exit_code);
+    db.prepare(`UPDATE wa_background_jobs SET status = 'exited', run_id = COALESCE(run_id, ?) WHERE id = ?`).run(runId, row.id);
     return { ok: false, status: 'exited', message: '进程组已不存在（无需动手）' };
   }
   const check = commandStillMatches(row.pgid, row.command, groupCommand);
@@ -356,10 +531,11 @@ export async function stopBackgroundJob(
   if (isAlive(row.pgid)) {
     return { ok: false, status: 'leftover', message: '已发送 SIGKILL 但仍存活，请到系统监视器处理', signal };
   }
+  const runId = recordBackgroundJobEvidence(db, row, 'stopped', row.exit_code);
   db.prepare(
     `UPDATE wa_background_jobs SET status = 'stopped', stopped_at = datetime('now'), stop_signal = ?,
-       ended_at = COALESCE(ended_at, datetime('now')) WHERE id = ?`,
-  ).run(signal, row.id);
+       ended_at = COALESCE(ended_at, datetime('now')), run_id = COALESCE(run_id, ?) WHERE id = ?`,
+  ).run(signal, runId, row.id);
   return { ok: true, status: 'stopped', message: `已停止进程组 ${row.pgid}${check.note}`, signal };
 }
 
@@ -395,10 +571,11 @@ export async function stopTrackedBackgroundJobs(
     const pgid = r.pgid as number;
     if (isAlive(pgid)) continue; // 仍活着就如实留在账上，不谎报已停
     const signal = survivors.includes(r) ? 'SIGKILL' : 'SIGTERM';
+    const runId = recordBackgroundJobEvidence(db, r, 'stopped', r.exit_code);
     db.prepare(
       `UPDATE wa_background_jobs SET status = 'stopped', stopped_at = datetime('now'), stop_signal = ?,
-         ended_at = COALESCE(ended_at, datetime('now')) WHERE id = ?`,
-    ).run(signal, r.id);
+         ended_at = COALESCE(ended_at, datetime('now')), run_id = COALESCE(run_id, ?) WHERE id = ?`,
+    ).run(signal, runId, r.id);
     n++;
   }
   return n;

@@ -8,7 +8,7 @@ import { executeTask, detectArchetypeDeviation, persistAwaitingInput, taskFailed
 import { goalDeviationCapReached, GOAL_DEVIATION_MAX_RESTARTS, MAX_CHILD_BREADTH, resolveProjectConcurrency, decomposedBefore, warnDepsUnresolved, resolveMachineConcurrencyLimit, countMachineRunning } from '../task-accounting.js';
 // zx_20261002 M5: 启动路「到点即拆」——门+拆+落行+留痕用**一处实现** `autoDecomposeForTask`（与引擎路共用）；
 //   "复杂档"判据取**一处真源** `isComplexOrPlanish`（与执行前那条软建议同问一把尺）。
-import { autoDecomposeForTask, claimAutoDecompose, releaseAutoDecomposeClaim, createDeferredSubtasks, loadDecompositionPatterns, makeAnsDecomposeDeps, recordInferredDeps, type OptimalModelClient } from '../task-decompose.js';
+import { AGGREGATE_CHILD_RE, autoDecomposeForTask, claimAutoDecompose, releaseAutoDecomposeClaim, createDeferredSubtasks, loadDecompositionPatterns, makeAnsDecomposeDeps, recordInferredDeps, type OptimalModelClient } from '../task-decompose.js';
 import { assessComplexity, isComplexOrPlanish } from '../task-archetype.js';
 import { describeExecutionError } from '../exec-error.js';
 // zx_20260915 P0-3(c): 「有失败子」这一问只在 children-gate.ts 一处回答（含回退开关），五处闸同取
@@ -39,7 +39,7 @@ import { calibrateProjectThresholds } from '../feedback-engine.js';
 import { triggerF3Notification } from '../../services/im-router.js';
 import { boolSetting, readBoolSetting } from '../settings-bool.js';
 // zx_20261120_3 M1「职·全」：自治任务继承触发任务岗位，否则项目默认。
-import { deriveTaskPosition, positionContextFields } from '../positions.js';
+import { resolveDispatchPosition, positionContextFields } from '../positions.js';
 import { buildUnansweredBanner, composeResumeInput } from '../pause-settlement.js';
 import { markEngineDrafted } from '../turn-authorship.js';
 // zx_20261119_2 M3「审」：父任务强制收口前的有界机检（只核子任务产出物是否在盘上）。
@@ -635,7 +635,7 @@ export function checkParentTaskAfterChildDone(
       // zx_20261023_3 批五（知）：账要**数全**——此前此处排除了 `archived`，于是"归档两个无效子任务"
       //   会被读成"子任务已全部结束"甚至"所有子任务已完成"，父被当成"子跑完了"拉起。
       //   归档与真完成是两件事：都算"已停"，但都不能说成"完成"。
-      const kids = db.prepare('SELECT status, context_json FROM wa_tasks WHERE parent_task_id = ?').all(pid) as Array<{ status: string; context_json: string | null }>;
+      const kids = db.prepare('SELECT status, context_json, title FROM wa_tasks WHERE parent_task_id = ?').all(pid) as Array<{ status: string; context_json: string | null; title: string | null }>;
       const pausedKids = kids.filter((k) => k.status === 'paused').length;
       // zx_20261118_2 M2（问）：暂停子里有多少是**在等用户答复**（而非普通人工暂停）。
       //   抬头必须点名这一种，否则父任务只看到「暂停 1 个」，会自己再问一遍同一个问题（真库 S1）。
@@ -690,6 +690,18 @@ export function checkParentTaskAfterChildDone(
       const message = briefs.length > 0
         ? `[系统] ${header}。各子交付如下：\n${briefs.map((b) => `- ${b}`).join('\n')}`
         : `[系统] ${header}`;
+      // zx_20261127_4 B5-d「位」：子任务已交回**汇总件**（总方案/定稿类）⇒ 提醒父任务别从头重写。
+      //   病根（真标本 `5816c0c7`）：父任务本身就是"方案规划"，拆解又建了一个"撰写总方案"子任务；
+      //   子交付之后父若照旧跑一遍，同一份方案会被写两遍（第二遍还可能覆盖第一遍）。
+      //   只加一条**系统会话行**（父恢复时会读到自己的历史），不改恢复消息形状、不改判据、不改验收——
+      //   "要不要重做"仍由父自己按内容判断。
+      const aggregateKids = kids.filter((k) => k.status === 'completed' && AGGREGATE_CHILD_RE.test(String(k.title ?? '')));
+      if (aggregateKids.length > 0) {
+        try {
+          db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+            .run(crypto.randomUUID(), pid, `[汇总] ${aggregateKids.map((k) => `「${String(k.title ?? '').slice(0, 24)}」`).join('、')} 已交回汇总件：请**先读完它**，只补齐缺项与验收，不要从头再写一份。`);
+        } catch { /* 留痕失败不阻断恢复 */ }
+      }
       opts?.enqueue?.('resume-ai-task', { taskId: pid, message, projectId }).catch(() => {});
       opts?.enqueued?.(pid);
       // zx_20261022_3 批十二：记一笔"这次暂停已唤醒过父"——供上方早退判据去重（终态子不记：
@@ -858,7 +870,7 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
       const nextTitle = backlog.shift()!;
       const newTaskId = crypto.randomUUID();
       // zx_20261120_3 M1：触发任务有岗位 ⇒ 继承；否则项目默认（按设置）。
-      const derivedPosition = deriveTaskPosition(db, {
+      const derivedPosition = resolveDispatchPosition(db, {
         projectId,
         parentTaskId: taskId,
         allowProjectDefault: readBoolSetting(db, 'position.default_from_project'),
@@ -956,6 +968,10 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
         return;
       }
       // A4 (2026-08-31): AI 供应商账户级故障（余额不足/鉴权失败，备用 provider 也不可用）——executeTask 已置 paused，通知用户后停止，不重试
+      // zx_20261125_2 B1「时」：本地单轮时限到点——executeTask 已落 paused(run_timeout)；
+      //   这里只收尾，绝不按 sdkFailed 再入队 resume（否则 pause→resume→pause 死循环）。
+      if (result.backgroundYield) return;
+      if (result.runTimedOut) return;
       if (result.sdkFatal) {
         const fatalMsg = getSdkFatalMsg(db, taskId);
         if (ctx.sendImNotification && task) {
@@ -1363,6 +1379,10 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
         return;
       }
       // A4 (2026-08-31): resume 后备用 provider 也失败（账户级故障）→ executeTask 已置 paused，通知用户后停止，不再重试
+      // zx_20261125_2 B1「时」：本地单轮时限到点——executeTask 已落 paused(run_timeout)；
+      //   这里只收尾，绝不按 sdkFailed 再入队 resume（否则 pause→resume→pause 死循环）。
+      if (result.backgroundYield) return;
+      if (result.runTimedOut) return;
       if (result.sdkFatal) {
         const fatalMsg = getSdkFatalMsg(db, taskId);
         const tRow = db.prepare('SELECT title FROM wa_tasks WHERE id = ?').get(taskId) as { title: string } | undefined;

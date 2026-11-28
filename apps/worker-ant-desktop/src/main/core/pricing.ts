@@ -95,7 +95,7 @@ export const PRICING: Record<LicenseTier, TierPricing> = {
       //   团队库导入三处）。句式由 `capacityBenefit` 一处出——`BENEFIT_COVERAGE` 引同一函数，改口径不漂。
       capacityBenefit('IM 渠道', TIER_LIMITS.pro.maxIMChannels, '个'),
       capacityBenefit('任务模板', TIER_LIMITS.pro.maxTaskTemplates, '套'),
-      // zx_20261120_3 M7：岗位容量两维（自建岗位 / 岗位例行）；内置 13 岗不占额度。
+      // zx_20261120_3 M7：岗位容量两维（自建岗位 / 岗位例行）；内置岗位不占额度。
       capacityBenefit('自建岗位', TIER_LIMITS.pro.maxCustomPositions, '个'),
       capacityBenefit('岗位例行', TIER_LIMITS.pro.maxPositionRoutines, '套'),
       // zx_20261029_2 M6：只卖「安装」这一跳（`plugin_install` 真闸在 `ansCall`）；浏览市场不限档位。
@@ -117,7 +117,7 @@ export const PRICING: Record<LicenseTier, TierPricing> = {
     priceYearlyCny: 5990,
     priceNote: '团队授权包',
     tagline: '团队授权包：最多 20 台协同节点，设备与审计一处管',
-    // 七项与 `team-gate.ts` 的 `TEAM_FEATURES` 逐项对齐（`device_discovery` 已移往 Pro，见上一档）；
+    // 各项与 `team-gate.ts` 的 `TEAM_FEATURES` 逐项对齐（`device_discovery` 已移往 Pro，见上一档）；
     //   「AI 终端意图接入」＝`external_terminal`：默认只授意图能力，原始控制须显式勾选；
     //   「审计导出（CSV）」＝`audit_export`（zx_20261018_3 批七）：`audit:export` 第一跳过闸；
     //   「项目画像共享」＝`project_profile_share`（zx_20261022_3 批八）：只闸分享/导入，本机生成常开。
@@ -153,6 +153,9 @@ export const PRICING: Record<LicenseTier, TierPricing> = {
       '审计导出（CSV）',
       '团队共享库（模板 / 记忆 / 成果 / 领域包 / 项目画像）',
       '项目画像共享（跨节点带项目画像）',
+      // zx_20261122_3 M6「档」：项目知识随任务跨机——**质变**卖点（Pro 单机自用；Team 才跨机搬运）。
+      //   原文取 `TEAM_FEATURE_LABEL`（与能力表同一词），默认关、可预览、回流只产待批。
+      TEAM_FEATURE_LABEL.cross_node_knowledge,
       // zx_20261030_1 M5「限」：团队档每项目知识卡上限更高（数值派生自 `TIER_LIMITS`，不另抄）。
       `每项目知识卡（最多 ${TIER_LIMITS.team.maxKnowledgeCardsPerProject} 张）`,
       // zx_20261101_1 M4「授」：团队档两维均为 0（不限）——句式仍由 `capacityBenefit` 派生，不写死"不限"。

@@ -675,8 +675,77 @@ export function isPlanOrImplTask(text: string | null | undefined): boolean {
  * 小数段是可选的：整数 `M12` 仍完整匹配（不被截成 `M1`），`M2.5` 也不再退化。
  * 导出**字符串源**而非共享正则对象：`g` 正则带 `lastIndex`，共享即状态串味。
  */
-export const MILESTONE_NUM_SOURCE = String.raw`M\d+(?:\.\d+)?`;
+export const MILESTONE_NUM_SOURCE = String.raw`M\d{1,2}(?:\.\d)?`;
 export const MILESTONE_TOKEN_SOURCE = String.raw`\b${MILESTONE_NUM_SOURCE}\b`;
+
+/**
+ * zx_20261127_11 B1「准」— 两个收紧，都只杀假账、不丢真号：
+ *
+ * ① **位数**：编号限 1–2 位整数（小数仍允许一位，`M2.5` 仍是一枚）。真库 194 行里 189 行在
+ *   `M0–M10`，`M100+` 零真实实例；而 `M2026`/`M2569`/`M33333`/`M333333` 这 4 行全是垃圾号（板 `2255cd37`）。
+ * ② **轮次引用**：`business-plan/plans/biz_20261022.md` 里「`zx_20261106_3` M6 已落地」是在说
+ *   **那一轮的 M6**，却被登记成 `39f50525` 板上的 M6。判据：命中点前 24 字符内、且**同一句**里
+ *   出现 `zx_YYYYMMDD_N` ⇒ 这个号是限定语，不是本方案的里程碑。
+ */
+export const MILESTONE_REF_REJECT_WINDOW = 24;
+const ROUND_REF_RE = /zx_\d{8}(?:_\d+)?/;
+const SENTENCE_BREAK_RE = /[。；;!?！？\n]/;
+
+/** 这个 M 号是否只是"在引用某一轮次条目"（命中点位置 → 是/否）。纯函数，可直跑。 */
+export function isMilestoneRoundRef(text: string, index: number): boolean {
+  const t = String(text ?? '');
+  const start = Math.max(0, index - MILESTONE_REF_REJECT_WINDOW);
+  const seg = t.slice(start, index).split(SENTENCE_BREAK_RE).pop() ?? '';
+  return ROUND_REF_RE.test(seg);
+}
+
+/**
+ * zx_20261127_11 B2「扩」：**声明式号段**——方案自己说"我的里程碑用哪个前缀、到哪一号"。
+ *
+ * 声明写法（一行，`>` 引用或正文都可）：
+ *   `> 里程碑编号：S0–S4`   /   `里程碑编号: M0-M5`
+ *
+ * 为什么用声明而不是白名单：把 `M/S/ST/UI/RSI/DSP` 全认，会把 `_10` 的 32 个排期条目
+ * 全变成里程碑，看板被淹没。粒度（阶段级 or 条目级）是**方案作者的决定**，引擎只认声明。
+ * 无声明 ⇒ 仍只认 `M`（逐字回旧行为）。
+ */
+export interface MilestoneScheme { prefix: string; min: number; max: number }
+
+export function parseMilestoneScheme(text: string | null | undefined): MilestoneScheme | null {
+  const m = /里程碑编号\s*[：:]\s*([A-Za-z]{1,3})\s*(\d{1,2})\s*(?:[–—\-~至]\s*([A-Za-z]{1,3})?\s*(\d{1,2}))?/.exec(String(text ?? ''));
+  if (!m) return null;
+  const prefix = m[1]!.toUpperCase();
+  const min = Number(m[2]);
+  const max = m[4] !== undefined ? Number(m[4]) : 99;
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return null;
+  // 范围两端前缀必须一致（`S0–M4` 这种写法不认）
+  if (m[3] && m[3].toUpperCase() !== prefix) return null;
+  return { prefix, min, max };
+}
+
+/**
+ * **从一段文本里取里程碑号**的唯一入口（B1 收紧 + B2 扩宽都在这里）。
+ * 文档侧（登板）与标题/描述侧（缺口核查）都走它，禁止调用点自己 `new RegExp(...)`。
+ */
+export function collectMilestones(text: string | null | undefined): Set<string> {
+  const t = String(text ?? '');
+  const out = new Set<string>();
+  if (!t) return out;
+  const scheme = parseMilestoneScheme(t);
+  // 声明行本身**不参与取号**：`里程碑编号：S0–S4` 里那两枚端点不是"文中用到的阶段"。
+  // 用等长空格替换以保住索引（轮次引用的回看窗口按位置算）。
+  const scanText = /里程碑编号/.test(t) ? t.replace(/^.*里程碑编号.*$/gm, (line) => ' '.repeat(line.length)) : t;
+  const prefix = scheme?.prefix ?? 'M';
+  const re = new RegExp(`\\b${prefix}(\\d{1,2}(?:\\.\\d)?)\\b`, 'g');
+  for (const m of scanText.matchAll(re)) {
+    const num = Number(m[1]);
+    if (!Number.isFinite(num)) continue;
+    if (scheme && (num < scheme.min || num > scheme.max)) continue;
+    if (isMilestoneRoundRef(scanText, m.index ?? 0)) continue;
+    out.add(m[0]);
+  }
+  return out;
+}
 /** 前缀形态（标题/行首）：`M2. 设计` 里的点不算小数段（其后无数字），仍取 `M2`。 */
 export const MILESTONE_PREFIX_SOURCE = String.raw`^(${MILESTONE_NUM_SOURCE})(?!\d)`;
 /** 每处新建实例（`g` 的 `lastIndex` 不外泄）。 */
@@ -684,14 +753,55 @@ export function milestoneTokenRegex(flags = 'g'): RegExp {
   return new RegExp(MILESTONE_TOKEN_SOURCE, flags);
 }
 
-export function milestoneOwnLabel(title: string | null | undefined): string | null {
-  return String(title ?? '').trim().match(new RegExp(MILESTONE_PREFIX_SOURCE))?.[1] ?? null;
+/** 一组里程碑号里出现过的**前缀**（`S0/S1` → `S`；`M0/M1` → `M`）。用于"按板/按期望集认标题"。 */
+export function milestonePrefixOf(ids: Iterable<string | null | undefined>): Set<string> {
+  const out = new Set<string>();
+  for (const id of ids) {
+    const m = /^([A-Za-z]{1,3})\d/.exec(String(id ?? '').trim());
+    if (m) out.add(m[1]!.toUpperCase());
+  }
+  return out;
+}
+
+/**
+ * zx_20261127_11 B3「承」：**标题前缀认号**。
+ *
+ * `allowed` 缺省仍是 `['M']`（逐字回旧行为）；只有调用方**已经从板上/期望集确定号段前缀**时才传
+ * 别的前缀——**引擎永不猜**（"V2 升级"这种标题不会在自己没板的情况下被认成里程碑）。
+ */
+export function milestoneOwnLabel(title: string | null | undefined, allowed?: readonly string[]): string | null {
+  const t = String(title ?? '').trim();
+  const prefixes = allowed && allowed.length > 0 ? allowed : ['M'];
+  for (const p of prefixes) {
+    const m = new RegExp(String.raw`^(${p}\d{1,2}(?:\.\d)?)(?!\d)`).exec(t);
+    if (m) return m[1]!;
+  }
+  return null;
+}
+
+/** 按给定前缀集从多段文本里取里程碑号（缺省 `M`）。与 `collectMilestones` 同族，只差"由谁定前缀"。 */
+export function milestoneRefsInPrefixes(prefixes: readonly string[], ...texts: Array<string | null | undefined>): Set<string> {
+  const out = new Set<string>();
+  const ps = prefixes.length > 0 ? prefixes : ['M'];
+  for (const t of texts) {
+    const text = String(t ?? '');
+    for (const p of ps) {
+      const re = new RegExp(String.raw`\b${p}(\d{1,2}(?:\.\d)?)\b`, 'g');
+      for (const m of text.matchAll(re)) {
+        const num = Number(m[1]);
+        if (!Number.isFinite(num)) continue;
+        if (isMilestoneRoundRef(text, m.index ?? 0)) continue;
+        out.add(m[0]);
+      }
+    }
+  }
+  return out;
 }
 
 /** 逐段取值再合并（**不要**先把各段 join 起来——相邻段尾 "M1" + 首 "2..." 会拼出一个假的 "M12"）。 */
 export function milestoneRefsIn(...texts: Array<string | null | undefined>): Set<string> {
   const out = new Set<string>();
-  for (const t of texts) for (const m of String(t ?? '').matchAll(milestoneTokenRegex())) out.add(m[0]);
+  for (const t of texts) for (const ms of collectMilestones(t)) out.add(ms);
   return out;
 }
 
@@ -747,8 +857,11 @@ export function unclaimedMilestones(
   wanted: Iterable<string>,
   childTitles: Iterable<string | null | undefined>,
 ): string[] {
-  const have = milestoneRefsIn(...Array.from(childTitles));
-  return [...wanted].filter((m) => !have.has(m)).sort();
+  const want = Array.from(wanted);
+  // 前缀由**期望集**推断：板/题面用 M ⇒ 只认 M；换成 S0–S4 ⇒ 认 S 号标题（不再永久误报"无人承接"）。
+  const prefixes = [...milestonePrefixOf(want)];
+  const have = milestoneRefsInPrefixes(prefixes, ...Array.from(childTitles));
+  return want.filter((m) => !have.has(m)).sort();
 }
 
 /**
@@ -785,6 +898,22 @@ export function milestoneSubjectVerdict(
  * 第二块与真实方案板并行的空板（现象3：两块各 9 行全 pending）。规划任务登记自己的里程碑是正确语义，
  * 故无关联时维持原状（返回 null）。
  */
+/**
+ * zx_20261127_4 B6「名」（2026-11-27 用户实测）：**规划类任务收口时"抽到 0 个 M 号里程碑"的如实提示**。
+ *
+ * 病根：抽取器只认 `\bM<数字>\b`（`MILESTONE_TOKEN_SOURCE`）。最近的方案换了编号体系
+ * （S0–S4 / ST-x / UI-x / RSI-x / DSP-x，或纯 §章节）⇒ 一块都登不上，而 `finalize_task` 在
+ * `found.size === 0` 时**一句提示都没有**，用户只能从"方案看板空了"倒推。
+ * 反向也出过错：`biz_20261022.md` 里「`zx_20261106_3` M6 已落地」这句**轮次条目引用**被当成
+ * 里程碑登记上了板（假里程碑）。本函数只负责把"没抽到"说出来，不改抽取规则、不登记、不阻断。
+ *
+ * 返回空串 ⇒ 不该提示（非规划类、没有 doc 交付物、或确实抽到了里程碑）。
+ */
+export function milestoneEmptyNotice(opts: { found: number; gateOk: boolean; hasDocDeliverable: boolean }): string {
+  if (opts.found !== 0 || !opts.gateOk || !opts.hasDocDeliverable) return '';
+  return '[INFO] 本方案未检出 M 号里程碑（M0/M1…），方案看板不会跟踪；若需看板跟踪，请在方案的阶段标题里使用 M0–Mn 编号（并把实施任务用「关联方案」挂到本方案上）。';
+}
+
 export function milestoneBoardOwner(ctxJson: Record<string, unknown>): string | null {
   const sr = ctxJson?.scheme_ref as { plan_task_id?: unknown } | undefined;
   const id = sr?.plan_task_id;
@@ -802,8 +931,8 @@ export function milestoneBoardOwner(ctxJson: Record<string, unknown>): string | 
  *
  * 实现与旧 `/^M(\d+)/` **逐例等价**（`\d+` 贪婪已保证其后非数字），故本收敛不引入行为变更。
  */
-export function milestoneFromTitle(title: string | null | undefined): string | null {
-  return String(title ?? '').match(new RegExp(MILESTONE_PREFIX_SOURCE))?.[1] ?? null;
+export function milestoneFromTitle(title: string | null | undefined, allowed?: readonly string[]): string | null {
+  return milestoneOwnLabel(title, allowed);
 }
 
 /**
@@ -1294,6 +1423,68 @@ export function resolveProjectConcurrency(db: AccountingDb, projectId: string, o
     `SELECT COUNT(*) AS c FROM wa_tasks WHERE project_id = ? AND status IN (${placeholders})`,
   ).get(projectId, ...PROJECT_RUNNING_STATUSES) as { c: number }).c;
   return { limit, running, available: Math.max(0, limit - running) };
+}
+
+/**
+ * zx_20261127_10 DSP-5（调度侧）：某岗位**当前在办**的任务数（与项目并发同一状态词表，不另立一套）。
+ */
+export function positionInFlight(db: AccountingDb, projectId: string, positionId: string): number {
+  const id = String(positionId ?? '').trim();
+  if (!id) return 0;
+  try {
+    const placeholders = PROJECT_RUNNING_STATUSES.map(() => '?').join(',');
+    return Number((db.prepare(
+      `SELECT COUNT(*) AS c FROM wa_tasks WHERE project_id = ? AND position_id = ? AND status IN (${placeholders})`,
+    ).get(projectId, id, ...PROJECT_RUNNING_STATUSES) as { c: number }).c) || 0;
+  } catch { return 0; }
+}
+
+/**
+ * 该岗位**还能不能再起一件**：在办数 + 本批已选（`alreadySelected`）< 岗位并发上限。
+ * 无岗位（`positionId` 空）⇒ 恒真（不替无岗位任务设限——它们归项目并发管）。
+ */
+export function positionSlotOpen(
+  db: AccountingDb,
+  projectId: string,
+  positionId: string,
+  alreadySelected = 0,
+): boolean {
+  const id = String(positionId ?? '').trim();
+  if (!id) return true;
+  const limit = resolvePositionConcurrency(db, projectId, id).limit;
+  return positionInFlight(db, projectId, id) + Math.max(0, alreadySelected) < limit;
+}
+
+/**
+ * zx_20261127_10 DSP-5（Q5 裁定：**继承项目并发**）：岗位并发读口。
+ *
+ * 缺省 = `resolveProjectConcurrency` **同值**（零行为变更——不配岗位并发就与今天完全一致）；
+ * 岗位级可显式覆盖：`wa_settings` 的 `position.concurrency.<positionId>`（**0 = 不限**）。
+ * 不新增列（避免迁移），读不到/坏值一律回落到项目并发。
+ *
+ * 只读纯函数；调度器与"能不能再起一件"的判定共用它（本批只落读口与缺省语义，
+ * `scanReadyTasks` 的接入见方案 §十九 的"未做"）。
+ */
+export function resolvePositionConcurrency(
+  db: AccountingDb,
+  projectId: string,
+  positionId?: string | null,
+  opts: ResolveLicenseOpts = {},
+): ProjectConcurrency {
+  const base = resolveProjectConcurrency(db, projectId, opts);
+  const id = String(positionId ?? '').trim();
+  if (!id) return base;
+  try {
+    const row = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(`position.concurrency.${id}`) as { value?: string } | undefined;
+    const raw = String(row?.value ?? '').trim();
+    if (!raw) return base;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return base;
+    const limit = n === 0 ? Number.MAX_SAFE_INTEGER : Math.floor(n);
+    return { limit, running: base.running, available: Math.max(0, limit - base.running) };
+  } catch {
+    return base;
+  }
 }
 
 /**

@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
 import { useNavigate } from 'react-router-dom';
 import { Briefcase, Check, Clock, Download, Plus, RefreshCw, Save, Send, Trash2, Upload, X } from 'lucide-react';
 import {
@@ -19,10 +21,12 @@ import {
 import { POSITION_SKILL_STATUS_LABEL } from '../../../src/main/core/position-skill-meta.js';
 // zx_20261113_1 B4「晋」: 晋升目标与来源词表取 main 侧同一份（不在页面手抄第二套中文名）。
 import {
+  POSITION_CATEGORY_LABEL,
   POSITION_LESSON_SOURCE_LABEL,
   POSITION_PROMOTE_TARGET_LABEL,
   type PositionLessonPromoteTarget,
 } from '../../../src/main/core/positions.js';
+import { confirmDialog, promptDialog } from '../lib/dialog';
 import { routineSkipLabel, routineStatusLabel } from '../lib/routine-view';
 // zx_20261121_3 M5：页头 / 按钮 / 三态统一走共用原语（一处形状），逻辑与文案保持原样。
 import { PageHeader, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
@@ -96,8 +100,19 @@ function formOf(d: PositionDetail): FormState {
   };
 }
 
-const inputCls = 'w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent';
+const inputCls = 'w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent';
 
+
+/** zx_20261124_2「一眼·见」：经验时效与建议的展示词（唯一一处；词表第二落点）。 */
+const LESSON_FRESHNESS_LABEL: Record<string, string> = {
+  fresh: '新鲜', aging: '渐旧', stale: '久未用', unverified: '未验证',
+};
+const LESSON_FRESHNESS_CLASS: Record<string, string> = {
+  fresh: 'bg-ok-soft text-ok',
+  aging: 'bg-accent-soft text-accent',
+  stale: 'bg-warn-soft text-warn',
+  unverified: 'bg-paper text-ink-soft',
+};
 
 export default function PositionsPage() {
   const navigate = useNavigate();
@@ -136,6 +151,11 @@ export default function PositionsPage() {
   const [skillError, setSkillError] = useState('');
   const [skillSaving, setSkillSaving] = useState(false);
   const [skillForm, setSkillForm] = useState({ name: '', description: '', steps: '' });
+  // zx_20261126_2 B1「升」：沉淀队列的批量晋升（勾选 + 目标段；逐条结果如实回显）。
+  const [promoTarget, setPromoTarget] = useState<PositionLessonPromoteTarget>('rules');
+  const [promoSelected, setPromoSelected] = useState<string[]>([]);
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [promoFailed, setPromoFailed] = useState<Array<{ id: string; message: string }>>([]);
 
   useEffect(() => {
     void loadList();
@@ -227,7 +247,7 @@ export default function PositionsPage() {
   }
 
   async function remove(p: PositionListRow) {
-    if (!confirm(`确定删除岗位「${p.name}」？已确认的经验会保留，项目绑定将解除。`)) return;
+    if (!(await confirmDialog({ title: `确定删除岗位「${p.name}」？已确认的经验会保留，项目绑定将解除。` }))) return;
     setError('');
     setNotice('');
     try {
@@ -276,6 +296,28 @@ export default function PositionsPage() {
       await loadList(detail.position.id);
     } catch (e) {
       setError((e as Error).message);
+    }
+  }
+
+  // zx_20261126_2 B1「升」：批量晋升——逐条独立（main 侧同一晋升口），部分成功如实汇总。
+  async function promoteSelected() {
+    if (!detail || promoSelected.length === 0) return;
+    setError('');
+    setNotice('');
+    setPromoFailed([]);
+    setPromoBusy(true);
+    try {
+      const r = await positionsIpc.promoteLessons(promoSelected, promoTarget);
+      setPromoSelected([]);
+      const failed = r.results.filter((x) => !x.ok).map((x) => ({ id: x.id, message: x.message || x.code || '未晋升' }));
+      setPromoFailed(failed);
+      setNotice(`已晋升 ${r.promoted} 条到「${POSITION_PROMOTE_TARGET_LABEL[promoTarget]}」${r.skipped > 0 ? `；${r.skipped} 条未晋升（原因见下）` : '。'}`);
+      await loadDetail(detail.position.id);
+      await loadList(detail.position.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPromoBusy(false);
     }
   }
 
@@ -356,7 +398,7 @@ export default function PositionsPage() {
 
   async function addLessonAsSkill(l: { id: string; content: string }) {
     if (!detail) return;
-    const name = window.prompt('技能名（≤40 字，可用英文/中文）', '')?.trim();
+    const name = (await promptDialog({ title: '新增技能', label: '技能名（≤40 字，可用英文/中文）', maxLength: 40 }))?.trim();
     if (!name) return;
     setSkillSaving(true); setSkillError('');
     try {
@@ -390,7 +432,7 @@ export default function PositionsPage() {
   }
 
   async function importPack(mode: 'merge' | 'replace') {
-    if (mode === 'replace' && !window.confirm('覆盖导入会用知识包里的四段替换同名岗位的现有内容（经验仍只追加候选）。确定继续？')) return;
+    if (mode === 'replace' && !(await confirmDialog({ title: '用知识包覆盖同名岗位', danger: true, confirmText: '覆盖', body: '会用包里的四段替换同名岗位的现有内容（经验仍只追加候选）。' }))) return;
     setError('');
     setNotice('');
     try {
@@ -531,7 +573,7 @@ export default function PositionsPage() {
   }
 
   async function removeRoutine(r: RoutineListRow) {
-    if (!confirm(`删除例行「${r.name}」？历史任务与运行记录会保留。`)) return;
+    if (!(await confirmDialog({ title: `删除例行「${r.name}」？历史任务与运行记录会保留。` }))) return;
     try {
       await routinesIpc.remove(r.id);
       setNotice('例行已删除（历史任务保留）。');
@@ -595,7 +637,7 @@ export default function PositionsPage() {
     return (
       <div>
         {header}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
           <div className="space-y-2">
             {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-16 w-full" />)}
           </div>
@@ -605,6 +647,11 @@ export default function PositionsPage() {
     );
   }
 
+  // zx_20261126_2 B1：沉淀队列——与 main 侧 `listPromotionQueue` 同一筛选（已采纳 ∧ 可迁移 ∧ 未晋升/未退休/未替代）。
+  const promotionQueue = (detail?.lessons ?? []).filter(
+    (l) => l.status === 'accepted' && l.reusable && !l.promotedTo && !l.retiredAt && !l.supersededBy,
+  );
+
   return (
     <div>
       {header}
@@ -612,9 +659,9 @@ export default function PositionsPage() {
       {/* zx_20261121_3 M5：读失败走 ErrorState（原文原因 + 重试）；有列表时的失败是操作失败，分开说。 */}
       {error && rows.length === 0 && <div className="mb-3"><ErrorState title="岗位列表读取失败" reason={error} onRetry={() => void loadList()} /></div>}
       {error && rows.length > 0 && <div className="mb-3"><ErrorState title="操作失败" reason={error} /></div>}
-      {notice && <p className="text-green-600 text-sm mb-3">{notice}</p>}
+      {notice && <p className="text-ok text-sm mb-3">{notice}</p>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
         <div className="space-y-2">
           {rows.length === 0 && !error && (
             <EmptyState
@@ -628,17 +675,19 @@ export default function PositionsPage() {
             <button
               key={p.id}
               onClick={() => setSelectedId(p.id)}
-              className={`w-full text-left bg-white rounded-lg border p-3 hover:border-accent/30 ${selectedId === p.id ? 'border-accent ring-1 ring-accent/25' : ''}`}
+              className={`w-full text-left bg-surface rounded-control border p-3 hover:border-accent/30 ${selectedId === p.id ? 'border-accent ring-1 ring-accent/25' : ''}`}
             >
               <div className="flex items-center gap-2">
                 <Briefcase className="w-4 h-4 text-accent flex-shrink-0" />
                 <span className="font-medium text-sm truncate">{p.name}</span>
-                {p.builtin && <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">内置</span>}
-                <span className={`ml-auto text-[10px] px-1.5 py-0.5 rounded ${p.enabled ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>{p.enabled ? '启用' : '停用'}</span>
+                {p.builtin && <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute">内置</span>}
+                {/* zx_20261125_1 B2：类别中文名取 main 侧唯一词表（未知值原样显示，不强行归类）。 */}
+                {p.category && <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute">{POSITION_CATEGORY_LABEL[p.category] ?? p.category}</span>}
+                <span className={`ml-auto text-micro px-1.5 py-0.5 rounded ${p.enabled ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>{p.enabled ? '启用' : '停用'}</span>
               </div>
-              <div className="tnum flex items-center gap-2 mt-1 text-[11px] text-gray-500">
+              <div className="tnum flex items-center gap-2 mt-1 text-mini text-ink-mute">
                 <span>绑定 {p.projectCount} 个项目</span>
-                {p.pendingLessons > 0 && <span className="text-amber-600">待确认经验 {p.pendingLessons}</span>}
+                {p.pendingLessons > 0 && <span className="text-warn">待确认经验 {p.pendingLessons}</span>}
               </div>
             </button>
           ))}
@@ -651,72 +700,82 @@ export default function PositionsPage() {
             <>
             {/* zx_20261120_3 M6「能力」页签：本机积累全档可用；带走/共享是 Pro/Team 的另一道闸。 */}
             <div className="flex items-center gap-1 mb-2">
-              <button onClick={() => setDetailTab('overview')} className={`px-3 py-1 rounded-lg text-xs font-medium ${detailTab === 'overview' ? 'bg-accent text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>概览</button>
-              <button onClick={() => setDetailTab('skills')} className={`px-3 py-1 rounded-lg text-xs font-medium ${detailTab === 'skills' ? 'bg-accent text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>能力（技能 / 生命周期）</button>
-              <span className="text-[10px] text-gray-400 ml-1">本机积累全档可用；带走（Pro）与团队共享（Team）是另一道闸。</span>
+              <button onClick={() => setDetailTab('overview')} className={`px-3 py-1 rounded-control text-xs font-medium ${detailTab === 'overview' ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line'}`}>概览</button>
+              <button onClick={() => setDetailTab('skills')} className={`px-3 py-1 rounded-control text-xs font-medium ${detailTab === 'skills' ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line'}`}>能力（技能 / 生命周期）</button>
+              <span className="text-micro text-ink-mute ml-1">本机积累全档可用；带走（Pro）与团队共享（Team）是另一道闸。</span>
             </div>
             <div className={detailTab === 'skills' ? 'hidden' : 'space-y-4'}>
-              <div className="bg-white rounded-lg border p-4">
+              <Section padded={false} className="p-4">
                 <div className="flex items-center justify-between mb-3">
                   <div className="flex items-center gap-2">
                     <h3 className="font-semibold">{detail.position.name}</h3>
-                    <span className="tnum text-[10px] text-gray-400">v{detail.position.version}</span>
-                    {detail.position.builtin && <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">内置</span>}
+                    <span className="tnum text-micro text-ink-mute">v{detail.position.version}</span>
+                    {detail.position.category && <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute">{POSITION_CATEGORY_LABEL[detail.position.category] ?? detail.position.category}</span>}
+                    {detail.position.builtin && <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute">内置</span>}
                   </div>
                   <div className="flex items-center gap-2">
-                    {detail.position.enabled && dispatchProjects.length === 0 && <span className="text-[11px] text-amber-600">先在下方「项目启用」勾选一个项目</span>}
+                    {detail.position.enabled && dispatchProjects.length === 0 && <span className="text-mini text-warn">先在下方「项目启用」勾选一个项目</span>}
                     <button
                       onClick={openDispatch}
                       disabled={!detail.position.enabled || dispatchProjects.length === 0}
                       title={!detail.position.enabled ? '岗位已停用——先启用岗位' : dispatchProjects.length === 0 ? '没有可派活的项目——先在下方「项目启用」勾选一个项目' : '用该岗位新建一个任务（岗位固定，不可改）'}
-                      className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-ok text-paper hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed"
                     ><Send className="w-3 h-3" />派活</button>
-                    <button onClick={() => void toggle({ ...detail.position, projectCount: 0, pendingLessons: 0 })} className="text-xs px-2 py-1 rounded bg-gray-100 hover:bg-gray-200">{detail.position.enabled ? '停用' : '启用'}</button>
-                    <button onClick={() => void remove({ ...detail.position, projectCount: 0, pendingLessons: 0 })} className="p-1.5 hover:bg-red-50 rounded" title="删除"><Trash2 className="w-4 h-4 text-red-400" /></button>
+                    <button onClick={() => void toggle({ ...detail.position, projectCount: 0, pendingLessons: 0 })} className="text-xs px-2 py-1 rounded bg-paper hover:bg-line">{detail.position.enabled ? '停用' : '启用'}</button>
+                    <button aria-label="删除" onClick={() => void remove({ ...detail.position, projectCount: 0, pendingLessons: 0 })} className="p-1.5 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-4 h-4 text-bad" /></button>
                   </div>
                 </div>
                 {/* zx_20261113_1 B6「商」: 知识包搬运（Pro）——导出/合并导入/覆盖导入；本机使用不挂闸。 */}
-                <div className="flex items-center gap-1.5 flex-wrap mb-3 text-[11px]">
-                  <button onClick={() => void exportPack()} className="flex items-center gap-1 px-2 py-1 rounded border text-gray-600 hover:bg-gray-50" title="导出岗位四段 + 已采纳经验（Pro 能力）">
+                <div className="flex items-center gap-1.5 flex-wrap mb-3 text-mini">
+                  <button onClick={() => void exportPack()} className="flex items-center gap-1 px-2 py-1 rounded border text-ink-soft hover:bg-paper" title="导出岗位四段 + 已采纳经验（Pro 能力）">
                     <Download className="w-3 h-3" />导出知识包
                   </button>
-                  <button onClick={() => void importPack('merge')} className="flex items-center gap-1 px-2 py-1 rounded border text-gray-600 hover:bg-gray-50" title="合并导入：只补缺失条目与经验，不覆盖本机已有内容（Pro 能力）">
+                  <button onClick={() => void importPack('merge')} className="flex items-center gap-1 px-2 py-1 rounded border text-ink-soft hover:bg-paper" title="合并导入：只补缺失条目与经验，不覆盖本机已有内容（Pro 能力）">
                     <Upload className="w-3 h-3" />导入（合并）
                   </button>
-                  <button onClick={() => void importPack('replace')} className="px-2 py-1 rounded border border-amber-200 text-amber-700 hover:bg-amber-50" title="覆盖导入：用包里的四段替换同名岗位现有内容（经验仍只追加候选；Pro 能力）">
+                  <button onClick={() => void importPack('replace')} className="px-2 py-1 rounded border border-warn/30 text-warn hover:bg-warn-soft" title="覆盖导入：用包里的四段替换同名岗位现有内容（经验仍只追加候选；Pro 能力）">
                     覆盖导入
                   </button>
-                  <span className="text-gray-400">导入经验一律为待审候选；本机生成/注入/晋升不挂闸。</span>
+                  <span className="text-ink-mute">导入经验一律为待审候选；本机生成/注入/晋升不挂闸。</span>
                 </div>
 
                 {/* zx_20261113_1 B5「像」: 第一屏画像——做过多少 / 做得怎么样 / 学到什么 / 用了多少。
                     无任务时如实写"还没有指派过任务"，不拿 0 冒充"一切正常"。 */}
                 {profileError && (
-                  <div className="mb-3 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  <div className="mb-3 text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1">
                     画像加载失败：{profileError}（岗位详情仍可编辑）
                   </div>
                 )}
                 {profile && (
-                  <div className="mb-3 rounded-lg border bg-gray-50/70 px-3 py-2 text-sm">
+                  <div className="mb-3 rounded-control border bg-paper/70 px-3 py-2 text-sm">
                     {profile.taskTotal === 0 ? (
-                      <p className="text-gray-500">还没有指派过任务——先在下方「项目启用」勾选项目，建单时选这个岗位。</p>
+                      <p className="text-ink-mute">还没有指派过任务——先在下方「项目启用」勾选项目，建单时选这个岗位。</p>
                     ) : (
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                         <span>做过 <b>{profile.taskTotal}</b> 件</span>
                         <span>完成 {profile.taskCompleted}</span>
-                        <span className={profile.taskFailed > 0 ? 'text-red-600' : ''}>失败 {profile.taskFailed}</span>
+                        <span className={profile.taskFailed > 0 ? 'text-bad' : ''}>失败 {profile.taskFailed}</span>
                         {profile.taskActive > 0 && <span>在办 {profile.taskActive}</span>}
                         <span>验收通过 {profile.acceptancePassed}</span>
                         <span>经验 采纳 {profile.lessons.accepted} · 待审 {profile.lessons.pending}{profile.lessons.promoted > 0 ? ` · 已晋升 ${profile.lessons.promoted}` : ''}</span>
-                        <span className="text-gray-600">
+                        {(profile.lessons.promoteSuggested > 0 || profile.lessons.retireSuggested > 0 || profile.lessons.needsVerify > 0) && (
+                          <span className="text-ink-soft">
+                            {[
+                              profile.lessons.promoteSuggested > 0 ? `建议晋升 ${profile.lessons.promoteSuggested}` : '',
+                              profile.lessons.retireSuggested > 0 ? `建议退休 ${profile.lessons.retireSuggested}` : '',
+                              profile.lessons.needsVerify > 0 ? `待复验 ${profile.lessons.needsVerify}` : '',
+                            ].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                        <span className="text-ink-soft">
                           注入 {profile.injections.rows} 条 · {profile.injections.estTokens} token
                           {profile.injections.rows > 0 ? `（完成 ${profile.injections.completed} / 失败 ${profile.injections.failed}）` : ''}
                         </span>
-                        {!profile.injections.available && <span className="text-amber-700">注入账不可用：{profile.injections.reason}</span>}
-                        {profile.lastActive && <span className="text-gray-400">最近活跃 {profile.lastActive}</span>}
+                        {!profile.injections.available && <span className="text-warn">注入账不可用：{profile.injections.reason}</span>}
+                        {profile.lastActive && <span className="text-ink-mute">最近活跃 {profile.lastActive}</span>}
                       </div>
                     )}
-                    <p className="text-[10px] text-gray-400 mt-1">
+                    <p className="text-micro text-ink-mute mt-1">
                       口径：任务/验收来自本机任务账；注入来自 wa_context_injections（source=position）；只读派生，不另算。
                     </p>
                   </div>
@@ -752,12 +811,12 @@ export default function PositionsPage() {
                   <div>
                     <label className="block text-xs font-medium mb-1">允许的工具（每行一个；留空＝按任务形态默认）</label>
                     <textarea value={form.tools} onChange={(e) => setForm({ ...form, tools: e.target.value })} rows={3} className={inputCls} placeholder="read_file" />
-                    <p className="text-[10px] text-gray-400 mt-1">只能收窄：只保留这里列出的工具，且不会把任务形态挡掉的工具加回来。</p>
+                    <p className="text-micro text-ink-mute mt-1">只能收窄：只保留这里列出的工具，且不会把任务形态挡掉的工具加回来。</p>
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">允许的 MCP（每行一个；留空＝项目全部）</label>
                     <textarea value={form.mcp} onChange={(e) => setForm({ ...form, mcp: e.target.value })} rows={3} className={inputCls} placeholder="github" />
-                    <p className="text-[10px] text-gray-400 mt-1">只能收窄：只列白名单内的 MCP，不会把项目里没有的加进来。</p>
+                    <p className="text-micro text-ink-mute mt-1">只能收窄：只列白名单内的 MCP，不会把项目里没有的加进来。</p>
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">沙箱档（只能调严，不能放宽）</label>
@@ -771,7 +830,7 @@ export default function PositionsPage() {
                       <option value="workspace">仅工作目录</option>
                       <option value="off">不限制</option>
                     </select>
-                    <p className="text-[10px] text-gray-400 mt-1">取「岗位」与「项目」中更严者——选「不限制」也不会把项目的严格档放宽。</p>
+                    <p className="text-micro text-ink-mute mt-1">取「岗位」与「项目」中更严者——选「不限制」也不会把项目的严格档放宽。</p>
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">跨机派单</label>
@@ -779,19 +838,19 @@ export default function PositionsPage() {
                       <input type="checkbox" checked={form.participate} onChange={(e) => setForm({ ...form, participate: e.target.checked })} />
                       <span>该岗位的任务可派给其他工蚁</span>
                     </label>
-                    <p className="text-[10px] text-gray-400 mt-1">取消后，指派到该岗位的任务只在本机执行（拒因：该岗位已设为不参与跨机派单）。</p>
+                    <p className="text-micro text-ink-mute mt-1">取消后，指派到该岗位的任务只在本机执行（拒因：该岗位已设为不参与跨机派单）。</p>
                   </div>
                 </div>
                 <div className="flex items-center justify-between mt-3">
-                  <span className="text-[11px] text-gray-400">注入上限 1200 字；执行时只取说明 / 前 3 条规范 / 前 3 条技能 / 前 3 条知识 / 最近 3 条已采纳经验。</span>
-                  <button onClick={() => void save()} disabled={saving} className="flex items-center gap-1 px-3 py-1.5 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50"><Save className="w-3.5 h-3.5" />{saving ? '保存中…' : '保存'}</button>
+                  <span className="text-mini text-ink-mute">注入上限 1200 字；执行时只取说明 / 前 3 条规范 / 前 3 条技能 / 前 3 条知识 / 最近 3 条已采纳经验。</span>
+                  <button onClick={() => void save()} disabled={saving} className="flex items-center gap-1 px-3 py-1.5 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50"><Save className="w-3.5 h-3.5" />{saving ? '保存中…' : '保存'}</button>
                 </div>
-              </div>
+              </Section>
 
-              <div className="bg-white rounded-lg border p-4">
+              <Section padded={false} className="p-4">
                 <h4 className="text-sm font-semibold mb-2">项目启用</h4>
                 {detail.projects.length === 0 ? (
-                  <p className="text-xs text-gray-400">还没有未归档项目。岗位只在已启用的项目里可被指派。</p>
+                  <p className="text-xs text-ink-mute">还没有未归档项目。岗位只在已启用的项目里可被指派。</p>
                 ) : (
                   <div className="space-y-1.5">
                     {detail.projects.map((p) => (
@@ -802,14 +861,14 @@ export default function PositionsPage() {
                     ))}
                   </div>
                 )}
-              </div>
+              </Section>
 
               {/* zx_20261120_1 M3「例·见」：到点该做的那件事——例行列表 / 建议（只读）/ 绩效看板。
                   档位口径：本机例行全档可用；跨机执行仍走既有 multi_node，不新增闸。 */}
-              <div className="bg-white rounded-lg border p-4">
+              <Section padded={false} className="p-4">
                 <div className="flex items-center justify-between mb-2">
                   <h4 className="text-sm font-semibold flex items-center gap-1.5"><Clock className="w-4 h-4 text-accent" />例行（到点该做的那件事）</h4>
-                  <label className="flex items-center gap-1 text-[11px] text-gray-500 mr-auto ml-3" title="缺省只在失败时推 IM；勾选后完成也推">
+                  <label className="flex items-center gap-1 text-mini text-ink-mute mr-auto ml-3" title="缺省只在失败时推 IM；勾选后完成也推">
                     <input type="checkbox" checked={routineNotify} onChange={(e) => void toggleRoutineNotify(e.target.checked)} />
                     完成也推 IM
                   </label>
@@ -817,13 +876,13 @@ export default function PositionsPage() {
                     onClick={() => openRoutine()}
                     disabled={!detail.position.enabled || dispatchProjects.length === 0}
                     title={dispatchProjects.length === 0 ? '先在「项目启用」勾选一个项目' : '按 cron 到点自动建一条任务'}
-                    className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-accent text-white hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-accent text-paper hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"
                   ><Plus className="w-3 h-3" />新建例行</button>
                 </div>
-                {routineError && <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mb-2">{routineError}</p>}
+                {routineError && <p className="text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1 mb-2">{routineError}</p>}
 
                 {routineBoardData && (
-                  <div className="mb-3 rounded-lg border bg-gray-50/70 px-3 py-2 text-[12px] text-gray-700 flex flex-wrap gap-x-4 gap-y-1">
+                  <div className="mb-3 rounded-control border bg-paper/70 px-3 py-2 text-sub text-ink-soft flex flex-wrap gap-x-4 gap-y-1">
                     <span>例行 <b>{routineBoardData.routine.tasks}</b> 件（完成 {routineBoardData.routine.completed} · 验收通过 {routineBoardData.routine.acceptance_passed}）</span>
                     <span>临时 {routineBoardData.adhoc.tasks} 件（完成 {routineBoardData.adhoc.completed} · 验收通过 {routineBoardData.adhoc.acceptance_passed}）</span>
                     <span>平均 token {routineBoardData.routine.avg_tokens == null ? '未记录' : routineBoardData.routine.avg_tokens}</span>
@@ -833,30 +892,30 @@ export default function PositionsPage() {
                 )}
 
                 {routines.length === 0 ? (
-                  <p className="text-xs text-gray-400">还没有例行——把每月/每周重复的活建成例行，到点自动建单；建成普通任务，照常拆解、执行、验收。</p>
+                  <p className="text-xs text-ink-mute">还没有例行——把每月/每周重复的活建成例行，到点自动建单；建成普通任务，照常拆解、执行、验收。</p>
                 ) : (
                   <div className="space-y-2">
                     {routines.map((r) => (
-                      <div key={r.id} className="rounded-lg border p-2.5">
+                      <div key={r.id} className="rounded-control border p-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-medium text-sm truncate">{r.name}</span>
-                              <span className={`text-[10px] px-1.5 py-0.5 rounded ${r.enabled === 1 ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>{r.enabled === 1 ? '启用' : '停用'}</span>
-                              <span className="text-[10px] text-gray-500">{r.project_name || '项目已删除'}</span>
+                              <span className={`text-micro px-1.5 py-0.5 rounded ${r.enabled === 1 ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>{r.enabled === 1 ? '启用' : '停用'}</span>
+                              <span className="text-micro text-ink-mute">{r.project_name || '项目已删除'}</span>
                             </div>
-                            <p className="text-[11px] text-gray-500 mt-0.5">
-                              cron <code className="bg-gray-100 px-1 rounded">{r.cron}</code> · {r.title}
+                            <p className="text-mini text-ink-mute mt-0.5">
+                              cron <code className="bg-paper px-1 rounded">{r.cron}</code> · {r.title}
                             </p>
-                            <p className="text-[11px] mt-0.5 text-gray-500">
+                            <p className="text-mini mt-0.5 text-ink-mute">
                               上次：{r.last_run_status ? routineStatusLabel(r.last_run_status) : '从未触发'}
                               {r.last_run_reason ? `（${routineSkipLabel(r.last_run_reason)}）` : ''}
                             </p>
                           </div>
                           <div className="flex items-center gap-1 flex-shrink-0">
-                            <button onClick={() => void runRoutineNow(r)} disabled={r.enabled !== 1} title="立刻跑一次（仍不叠单）" className="text-xs px-2 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50">立刻跑</button>
-                            <button onClick={() => void toggleRoutine(r)} className="text-xs px-2 py-1 rounded bg-gray-100 hover:bg-gray-200">{r.enabled === 1 ? '停用' : '启用'}</button>
-                            <button onClick={() => void removeRoutine(r)} className="p-1.5 hover:bg-red-50 rounded" title="删除例行（历史任务保留）"><Trash2 className="w-4 h-4 text-red-400" /></button>
+                            <button onClick={() => void runRoutineNow(r)} disabled={r.enabled !== 1} title="立刻跑一次（仍不叠单）" className="text-xs px-2 py-1 rounded bg-ok text-paper hover:bg-ok disabled:opacity-50">立刻跑</button>
+                            <button onClick={() => void toggleRoutine(r)} className="text-xs px-2 py-1 rounded bg-paper hover:bg-line">{r.enabled === 1 ? '停用' : '启用'}</button>
+                            <button aria-label="删除例行（历史任务保留）" onClick={() => void removeRoutine(r)} className="p-1.5 hover:bg-bad-soft rounded" title="删除例行（历史任务保留）"><Trash2 className="w-4 h-4 text-bad" /></button>
                           </div>
                         </div>
                       </div>
@@ -865,39 +924,75 @@ export default function PositionsPage() {
                 )}
 
                 {routineSuggestions.length > 0 && (
-                  <div className="mt-3 rounded-lg border border-accent/15 bg-accent-soft/50 p-2.5">
-                    <p className="text-[11px] text-accent mb-1">近 90 天有同类任务反复出现——设为例行？（只建议，不自动建）</p>
+                  <div className="mt-3 rounded-control border border-accent/15 bg-accent-soft/50 p-2.5">
+                    <p className="text-mini text-accent mb-1">近 90 天有同类任务反复出现——设为例行？（只建议，不自动建）</p>
                     <div className="space-y-1">
                       {routineSuggestions.map((s) => (
-                        <div key={`${s.project_id}:${s.title}`} className="flex items-center justify-between gap-2 text-[12px]">
+                        <div key={`${s.project_id}:${s.title}`} className="flex items-center justify-between gap-2 text-sub">
                           <span className="truncate">{s.title} · {s.runs} 次 · 最近 {s.last_run_at?.slice(0, 10)}</span>
                           <button
                             onClick={() => openRoutine({ projectId: s.project_id, name: s.title.slice(0, 20), title: s.title, cron: '0 9 * * 1' })}
-                            className="text-[11px] px-2 py-0.5 rounded border border-accent/25 text-accent hover:bg-accent-soft"
+                            className="text-mini px-2 py-0.5 rounded border border-accent/25 text-accent hover:bg-accent-soft"
                           >设为例行</button>
                         </div>
                       ))}
                     </div>
                   </div>
                 )}
-              </div>
+              </Section>
 
-              <div className="bg-white rounded-lg border p-4">
+              <Section padded={false} className="p-4">
                 <h4 className="text-sm font-semibold mb-2">经验（复盘可迁移教训优先；采纳后注入，晋升后并入岗位四段）</h4>
+                {/* zx_20261126_2 B1「升」：沉淀队列——把"已采纳但没进岗位本体"的积压一次看清并批量收成。
+                    逐条仍走同一个晋升口；去重/段满/超长/已晋升逐条如实拒，不整体回滚。 */}
+                {promotionQueue.length > 0 && (
+                  <div className="mb-3 rounded-control border border-accent/25 bg-accent-soft/40 px-3 py-2">
+                    <div className="flex items-center gap-2 flex-wrap text-mini text-ink-soft">
+                      <span className="font-medium">沉淀队列：{promotionQueue.length} 条可晋升</span>
+                      {promotionQueue.some((l) => l.promoteSuggested) && (
+                        <span className="text-accent">（其中建议晋升 {promotionQueue.filter((l) => l.promoteSuggested).length} 条）</span>
+                      )}
+                      <span className="text-ink-mute">· 按“真被任务用上”的次数排序</span>
+                      <span className="ml-auto flex items-center gap-1">
+                        <button
+                          onClick={() => setPromoSelected(promoSelected.length === promotionQueue.length ? [] : promotionQueue.map((l) => l.id))}
+                          className="px-2 py-0.5 border rounded bg-surface hover:bg-paper"
+                        >{promoSelected.length === promotionQueue.length ? '全不选' : '全选'}</button>
+                        <span className="text-ink-mute">晋升到</span>
+                        {(['rules', 'skills', 'knowledge'] as const).map((t) => (
+                          <button key={t} onClick={() => setPromoTarget(t)}
+                            className={`px-1.5 py-0.5 border rounded ${promoTarget === t ? 'bg-accent text-paper border-accent' : 'bg-surface text-ink-soft hover:bg-paper'}`}
+                          >{POSITION_PROMOTE_TARGET_LABEL[t]}</button>
+                        ))}
+                        <button
+                          onClick={() => void promoteSelected()}
+                          disabled={promoBusy || promoSelected.length === 0}
+                          className="px-2 py-0.5 rounded bg-accent text-paper disabled:opacity-50 hover:bg-accent/90"
+                        >{promoBusy ? '晋升中…' : `晋升选中（${promoSelected.length}）`}</button>
+                      </span>
+                    </div>
+                    {promoFailed.length > 0 && (
+                      <ul className="mt-1.5 space-y-0.5 text-mini text-warn">
+                        {promoFailed.slice(0, 5).map((f) => <li key={f.id}>未晋升：{f.message}</li>)}
+                        {promoFailed.length > 5 && <li className="text-ink-mute">另有 {promoFailed.length - 5} 条未列出</li>}
+                      </ul>
+                    )}
+                  </div>
+                )}
                 {detail.lessons.length === 0 ? (
-                  <p className="text-xs text-gray-400">暂无经验候选——指派岗位的任务完成且验收通过后，这里会出现待审候选。</p>
+                  <p className="text-xs text-ink-mute">暂无经验候选——指派岗位的任务完成且验收通过后，这里会出现待审候选。</p>
                 ) : (
                   <div className="space-y-2">
                     {detail.lessons.map((l) => (
-                      <div key={l.id} className={`rounded-lg border p-3 ${l.status === 'pending' ? 'border-amber-200 bg-amber-50' : 'bg-gray-50'}`}>
+                      <div key={l.id} className={`rounded-control border p-3 ${l.status === 'pending' ? 'border-warn/30 bg-warn-soft' : 'bg-paper'}`}>
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             {editingLesson?.id === l.id ? (
                               <div className="space-y-1">
                                 <textarea value={editingLesson.content} onChange={(e) => setEditingLesson({ ...editingLesson, content: e.target.value })} rows={4} className="w-full px-2 py-1 border rounded text-sm" />
-                                <div className="flex items-center gap-2 text-[11px] text-gray-500">
-                                  <span className={editingLesson.content.trim().length > 200 ? 'text-amber-600' : ''}>{editingLesson.content.trim().length} 字{editingLesson.content.trim().length > 200 ? '（晋升需 ≤200）' : ''}</span>
-                                  <button onClick={() => void saveLessonEdit()} className="px-2 py-0.5 bg-accent text-white rounded text-xs">保存</button>
+                                <div className="flex items-center gap-2 text-mini text-ink-mute">
+                                  <span className={editingLesson.content.trim().length > 200 ? 'text-warn' : ''}>{editingLesson.content.trim().length} 字{editingLesson.content.trim().length > 200 ? '（晋升需 ≤200）' : ''}</span>
+                                  <button onClick={() => void saveLessonEdit()} className="px-2 py-0.5 bg-accent text-paper rounded text-xs">保存</button>
                                   <button onClick={() => setEditingLesson(null)} className="px-2 py-0.5 border rounded text-xs">取消</button>
                                 </div>
                               </div>
@@ -905,26 +1000,33 @@ export default function PositionsPage() {
                               <p className="text-sm whitespace-pre-wrap">{l.content}</p>
                             )}
                             {!editingLesson && l.content.trim().length > 200 && !l.promotedTo && (
-                              <p className="text-[11px] text-amber-600 mt-1">当前 {l.content.trim().length} 字，超过晋升单条上限 200 字——先「编辑」缩短。</p>
+                              <p className="text-mini text-warn mt-1">当前 {l.content.trim().length} 字，超过晋升单条上限 200 字——先「编辑」缩短。</p>
                             )}
                             {/* zx_20261115_1 M2「用」：经验**真被任务用上**的次数与晋升建议。
                                 次数取自注入账（不是"选进候选"）；建议只是建议，采纳与晋升仍须人点。 */}
                             {l.injectedCount > 0 && (
-                              <p className="text-[11px] text-gray-500 mt-1">
+                              <p className="text-mini text-ink-mute mt-1">
                                 已被 {l.injectedCount} 个任务用上
                                 {l.crossProjectCount > 1 && `，跨 ${l.crossProjectCount} 个项目（可迁移的直接证据）`}
                               </p>
                             )}
                             {l.promoteSuggested && (
-                              <p className="text-[11px] text-accent mt-0.5">已反复用上，建议晋升到「规范/技能/知识」——仍由你决定。</p>
+                              <p className="text-mini text-accent mt-0.5">已反复用上，建议晋升到「规范/技能/知识」——仍由你决定。</p>
                             )}
                             <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                              <span className={`text-[10px] px-1.5 py-0.5 rounded ${l.source === 'retrospective' ? 'bg-accent-soft text-accent' : 'bg-gray-100 text-gray-500'}`}>
+                              <span className={`text-micro px-1.5 py-0.5 rounded ${l.source === 'retrospective' ? 'bg-accent-soft text-accent' : 'bg-paper text-ink-mute'}`}>
                                 {(POSITION_LESSON_SOURCE_LABEL as Record<string, string>)[l.source] ?? l.source}
                               </span>
-                              {!l.reusable && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700" title="项目摘要或复盘判定不可复用——只留档，不注入、不可晋升">不可迁移</span>}
-                              {l.origin === 'imported' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700">导入候选</span>}
-                              <span className="text-[11px] text-gray-500">
+                              {!l.reusable && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn" title="项目摘要或复盘判定不可复用——只留档，不注入、不可晋升">不可迁移</span>}
+                              {l.origin === 'imported' && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">导入候选</span>}
+                              {l.freshness && (
+                                <span className={`text-micro px-1.5 py-0.5 rounded ${LESSON_FRESHNESS_CLASS[l.freshness] ?? 'bg-paper text-ink-soft'}`} title="时效：证据时刻距今天数（90/180 天档）">
+                                  {LESSON_FRESHNESS_LABEL[l.freshness] ?? l.freshness}
+                                </span>
+                              )}
+                              {l.retireSuggested && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn" title="长期未用上且从未跨项目——建议人工复核或退休">建议复核/退休</span>}
+                              {l.needsVerify && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent" title="未在本机任务上验证（导入或项目知识桥接）">待复验</span>}
+                              <span className="text-mini text-ink-mute">
                                 {/* zx_20261115_1 M3：删任务/删项目后如实说"已删除"，不显示裸 id 假装还在。 */}
                                 来源：{l.taskTitle || (l.taskId ? '任务已删除' : '任务')} · {l.projectName || (l.projectId ? '项目已删除' : '项目')} · {l.createdAt}
                               </span>
@@ -932,86 +1034,99 @@ export default function PositionsPage() {
                           </div>
                           {l.status === 'pending' ? (
                             <div className="flex items-center gap-1.5 flex-shrink-0">
-                              <button onClick={() => setEditingLesson({ id: l.id, content: l.content })} className="px-2 py-1 border rounded text-xs hover:bg-gray-100">编辑</button>
-                              <button onClick={() => void decideLesson(l.id, 'accepted')} className="flex items-center gap-1 px-2 py-1 bg-green-600 text-white rounded text-xs hover:bg-green-700"><Check className="w-3 h-3" />采纳</button>
-                              <button onClick={() => void decideLesson(l.id, 'rejected')} className="px-2 py-1 border rounded text-xs hover:bg-gray-100"><X className="w-3 h-3" /></button>
+                              <button onClick={() => setEditingLesson({ id: l.id, content: l.content })} className="px-2 py-1 border rounded text-xs hover:bg-paper">编辑</button>
+                              <button onClick={() => void decideLesson(l.id, 'accepted')} className="flex items-center gap-1 px-2 py-1 bg-ok text-paper rounded text-xs hover:bg-ok"><Check className="w-3 h-3" />采纳</button>
+                              <button aria-label="关闭" onClick={() => void decideLesson(l.id, 'rejected')} className="px-2 py-1 border rounded text-xs hover:bg-paper"><X className="w-3 h-3" /></button>
                             </div>
                           ) : l.status === 'accepted' ? (
                             l.promotedTo ? (
                               <div className="flex items-center gap-1.5 flex-shrink-0">
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                                <span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">
                                   已晋升：{(POSITION_PROMOTE_TARGET_LABEL as Record<string, string>)[l.promotedTo] ?? l.promotedTo}
                                 </span>
-                                <button onClick={() => void unpromoteLesson(l.id)} className="px-2 py-1 border rounded text-xs hover:bg-gray-100">撤回晋升</button>
+                                <button onClick={() => void unpromoteLesson(l.id)} className="px-2 py-1 border rounded text-xs hover:bg-paper">撤回晋升</button>
                               </div>
                             ) : l.reusable ? (
                               <div className="flex items-center gap-1 flex-shrink-0">
-                                <button onClick={() => setEditingLesson({ id: l.id, content: l.content })} className="px-2 py-1 border rounded text-xs hover:bg-gray-100">编辑</button>
-                                <span className="text-[10px] text-gray-400">晋升到</span>
+                                <label className="flex items-center gap-0.5 text-micro text-ink-mute cursor-pointer" title="加入上方沉淀队列的批量晋升">
+                                  <input
+                                    type="checkbox"
+                                    checked={promoSelected.includes(l.id)}
+                                    onChange={(e) => setPromoSelected((prev) => e.target.checked ? [...prev, l.id] : prev.filter((x) => x !== l.id))}
+                                  />选
+                                </label>
+                                <button onClick={() => setEditingLesson({ id: l.id, content: l.content })} className="px-2 py-1 border rounded text-xs hover:bg-paper">编辑</button>
+                                <span className="text-micro text-ink-mute">晋升到</span>
                                 {(['rules', 'skills', 'knowledge'] as const).map((t) => (
-                                  <button key={t} onClick={() => void promoteLesson(l.id, t)} className="px-1.5 py-1 border rounded text-[10px] text-gray-600 hover:bg-gray-100">
+                                  <button key={t} onClick={() => void promoteLesson(l.id, t)} className="px-1.5 py-1 border rounded text-micro text-ink-soft hover:bg-paper">
                                     {POSITION_PROMOTE_TARGET_LABEL[t]}
                                   </button>
                                 ))}
+                                {l.needsVerify && (
+                                  <button onClick={() => void lessonLifecycle(l.id, 'verify')} className="px-2 py-1 border rounded text-xs hover:bg-paper">标记已验证</button>
+                                )}
+                                {l.retireSuggested && !l.retiredAt && (
+                                  <button onClick={() => void lessonLifecycle(l.id, 'retire', { reason: '长期未用上，人工复核后退休' })} className="px-2 py-1 border rounded text-xs hover:bg-paper">退休</button>
+                                )}
                               </div>
                             ) : (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-200 text-gray-500 flex-shrink-0">已采纳·不可迁移</span>
+                              <span className="text-micro px-1.5 py-0.5 rounded bg-line text-ink-mute flex-shrink-0">已采纳·不可迁移</span>
                             )
                           ) : (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-200 text-gray-500 flex-shrink-0">已拒绝</span>
+                            <span className="text-micro px-1.5 py-0.5 rounded bg-line text-ink-mute flex-shrink-0">已拒绝</span>
                           )}
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
-              </div>
+              </Section>
             </div>
             {detailTab === 'skills' && (
               <div className="space-y-4">
-                <div className="bg-white rounded-lg border p-4">
+                <Section padded={false} className="p-4">
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-sm font-semibold">可调用技能</h4>
-                    <span className="text-[10px] text-gray-400">只有「已批准」会出现在任务的 list_skills，并可被 skill 工具调用</span>
+                    <span className="text-micro text-ink-mute">只有「已批准」会出现在任务的 list_skills，并可被 skill 工具调用</span>
                   </div>
-                  {skillError && <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mb-2">{skillError}</p>}
+                  {skillError && <p className="text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1 mb-2">{skillError}</p>}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-2">
                     <input value={skillForm.name} onChange={(e) => setSkillForm({ ...skillForm, name: e.target.value })} className={inputCls} placeholder="技能名（≤40 字）" />
                     <input value={skillForm.description} onChange={(e) => setSkillForm({ ...skillForm, description: e.target.value })} className={inputCls} placeholder="一句话说明" />
-                    <button onClick={() => void createSkill()} disabled={skillSaving || !skillForm.name.trim() || !skillForm.steps.trim()} className="px-3 py-1.5 bg-accent text-white rounded-lg text-xs hover:bg-accent/90 disabled:opacity-50">沉淀为技能草案</button>
+                    <button onClick={() => void createSkill()} disabled={skillSaving || !skillForm.name.trim() || !skillForm.steps.trim()} className="px-3 py-1.5 bg-accent text-paper rounded-control text-xs hover:bg-accent/90 disabled:opacity-50">沉淀为技能草案</button>
                   </div>
                   <textarea value={skillForm.steps} onChange={(e) => setSkillForm({ ...skillForm, steps: e.target.value })} rows={3} className={inputCls} placeholder="步骤（每行一步；批准后作为提示词型技能内容）" />
                   <div className="mt-3 space-y-1.5">
                     {skills.length === 0 ? (
-                      <p className="text-xs text-gray-400">暂无岗位技能。可从已采纳经验「沉淀为技能」，或在这里直接写一份草案。</p>
+                      <p className="text-xs text-ink-mute">暂无岗位技能。可从已采纳经验「沉淀为技能」，或在这里直接写一份草案。</p>
                     ) : skills.map((s) => (
                       <div key={s.id} className="flex items-start gap-2 rounded border px-2 py-1.5 text-xs">
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-medium">{s.name}</span>
-                            <span className={`text-[10px] px-1.5 py-0.5 rounded ${s.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : s.status === 'rejected' ? 'bg-gray-200 text-gray-500' : 'bg-amber-100 text-amber-700'}`}>{POSITION_SKILL_STATUS_LABEL[s.status]}</span>
-                            <span className="text-[10px] text-gray-400">用过 {s.useCount} 次{s.lastUsedAt ? ` · 最近 ${s.lastUsedAt}` : ''}</span>
+                            <span className={`text-micro px-1.5 py-0.5 rounded ${s.status === 'approved' ? 'bg-ok-soft text-ok' : s.status === 'rejected' ? 'bg-line text-ink-mute' : 'bg-warn-soft text-warn'}`}>{POSITION_SKILL_STATUS_LABEL[s.status]}</span>
+                            <span className="text-micro text-ink-mute">用过 {s.useCount} 次{s.lastUsedAt ? ` · 最近 ${s.lastUsedAt}` : ''}</span>
                           </div>
-                          {s.description && <p className="text-gray-500 truncate" title={s.description}>{s.description}</p>}
-                          <p className="text-[10px] text-gray-400 truncate" title={s.steps.join(' → ')}>{s.steps.join(' → ')}</p>
+                          {s.description && <p className="text-ink-mute truncate" title={s.description}>{s.description}</p>}
+                          <p className="text-micro text-ink-mute truncate" title={s.steps.join(' → ')}>{s.steps.join(' → ')}</p>
                         </div>
                         {s.status === 'draft' && (
                           <div className="flex items-center gap-1 flex-shrink-0">
-                            <button onClick={() => void decideSkill(s.id, 'approved')} className="px-2 py-1 bg-emerald-600 text-white rounded text-[11px] hover:bg-emerald-700">批准</button>
-                            <button onClick={() => void decideSkill(s.id, 'rejected')} className="px-2 py-1 border rounded text-[11px] hover:bg-gray-100">拒绝</button>
+                            <button onClick={() => void decideSkill(s.id, 'approved')} className="px-2 py-1 bg-ok text-paper rounded text-mini hover:bg-ok">批准</button>
+                            <button onClick={() => void decideSkill(s.id, 'rejected')} className="px-2 py-1 border rounded text-mini hover:bg-paper">拒绝</button>
                           </div>
                         )}
                       </div>
                     ))}
                   </div>
-                </div>
-                <div className="bg-white rounded-lg border p-4">
+                </Section>
+                <Section padded={false} className="p-4">
                   <h4 className="text-sm font-semibold mb-1">经验生命周期</h4>
-                  <p className="text-[11px] text-gray-500 mb-2">
+                  <p className="text-mini text-ink-mute mb-2">
                     口径：≥{90} 天未复验/未成功使用为「老化」，≥{180} 天为「待复验」；退役/被替代不再注入与晋升。机器不替人改写已采纳内容。
                   </p>
                   {profile && (
-                    <div className="text-[11px] bg-gray-50 border rounded px-2 py-1 mb-2 flex flex-wrap gap-x-3">
+                    <div className="text-mini bg-paper border rounded px-2 py-1 mb-2 flex flex-wrap gap-x-3">
                       <span>待复验 {profile.lessons.stale}</span>
                       <span>未验证 {profile.lessons.unverified}</span>
                       <span>已替代 {profile.lessons.superseded}</span>
@@ -1020,35 +1135,35 @@ export default function PositionsPage() {
                     </div>
                   )}
                   {detail.lessons.filter((l) => l.status === 'accepted').length === 0 ? (
-                    <p className="text-xs text-gray-400">还没有已采纳经验。先去「概览」采纳候选。</p>
+                    <p className="text-xs text-ink-mute">还没有已采纳经验。先去「概览」采纳候选。</p>
                   ) : detail.lessons.filter((l) => l.status === 'accepted').map((l) => (
                     <div key={l.id} className="rounded border px-2 py-1.5 mb-1.5 text-xs">
-                      <p className="text-gray-800">{l.content}</p>
-                      <div className="flex items-center gap-1.5 flex-wrap mt-1 text-[10px] text-gray-500">
-                        {l.appliesTo ? <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700">适用：{l.appliesTo}</span> : <span>适用条件未标注</span>}
-                        {l.retiredAt && <span className="px-1.5 py-0.5 rounded bg-gray-200 text-gray-600">已退役{l.retireReason ? `：${l.retireReason}` : ''}</span>}
-                        {l.supersededBy && <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">已被替代</span>}
-                        {!l.verifiedAt && <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700">未在本机验证</span>}
-                        <button onClick={() => {
-                          const text = window.prompt('适用条件（≤200 字；空=清除）', l.appliesTo || '');
+                      <p className="text-ink">{l.content}</p>
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1 text-micro text-ink-mute">
+                        {l.appliesTo ? <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent">适用：{l.appliesTo}</span> : <span>适用条件未标注</span>}
+                        {l.retiredAt && <span className="px-1.5 py-0.5 rounded bg-line text-ink-soft">已退役{l.retireReason ? `：${l.retireReason}` : ''}</span>}
+                        {l.supersededBy && <span className="px-1.5 py-0.5 rounded bg-warn-soft text-warn">已被替代</span>}
+                        {!l.verifiedAt && <span className="px-1.5 py-0.5 rounded bg-warn-soft text-warn">未在本机验证</span>}
+                        <button onClick={async () => {
+                          const text = await promptDialog({ title: '适用条件', label: '≤200 字；空=清除', defaultValue: l.appliesTo || '', maxLength: 200 });
                           if (text !== null) void lessonLifecycle(l.id, 'applies', { appliesTo: text });
-                        }} className="px-1.5 py-0.5 border rounded hover:bg-gray-50">适用条件</button>
-                        <button onClick={() => void lessonLifecycle(l.id, 'verify')} className="px-1.5 py-0.5 border rounded hover:bg-gray-50">标记已验证</button>
-                        <button onClick={() => {
+                        }} className="px-1.5 py-0.5 border rounded hover:bg-paper">适用条件</button>
+                        <button onClick={() => void lessonLifecycle(l.id, 'verify')} className="px-1.5 py-0.5 border rounded hover:bg-paper">标记已验证</button>
+                        <button onClick={async () => {
                           if (l.retiredAt) { void lessonLifecycle(l.id, 'unretire'); return; }
-                          const reason = window.prompt('退役原因（≤200 字；空=无原因）', '');
+                          const reason = await promptDialog({ title: '退役该经验', label: '原因（≤200 字；空=无原因）', maxLength: 200 });
                           if (reason !== null) void lessonLifecycle(l.id, 'retire', { reason });
-                        }} className="px-1.5 py-0.5 border rounded hover:bg-gray-50">{l.retiredAt ? '撤销退役' : '退役'}</button>
-                        <button onClick={() => {
+                        }} className="px-1.5 py-0.5 border rounded hover:bg-paper">{l.retiredAt ? '撤销退役' : '退役'}</button>
+                        <button onClick={async () => {
                           if (l.supersededBy) { void lessonLifecycle(l.id, 'unsupersede'); return; }
-                          const byId = window.prompt('用哪条已采纳经验的 id 替代它？（可在「概览」经验列表的「来源」行核对）', '');
+                          const byId = await promptDialog({ title: '指定替代经验', label: '用哪条已采纳经验的 id 替代它？（可在「概览」经验列表的「来源」行核对）', maxLength: 60 });
                           if (byId && byId.trim()) void lessonLifecycle(l.id, 'supersede', { byId: byId.trim() });
-                        }} className="px-1.5 py-0.5 border rounded hover:bg-gray-50">{l.supersededBy ? '撤销替代' : '标记被替代'}</button>
-                        <button onClick={() => void addLessonAsSkill(l)} className="px-1.5 py-0.5 border rounded hover:bg-gray-50" title="生成技能草案；批准后才可调用">沉淀为技能</button>
+                        }} className="px-1.5 py-0.5 border rounded hover:bg-paper">{l.supersededBy ? '撤销替代' : '标记被替代'}</button>
+                        <button onClick={() => void addLessonAsSkill(l)} className="px-1.5 py-0.5 border rounded hover:bg-paper" title="生成技能草案；批准后才可调用">沉淀为技能</button>
                       </div>
                     </div>
                   ))}
-                </div>
+                </Section>
               </div>
             )}
             </>
@@ -1058,10 +1173,10 @@ export default function PositionsPage() {
 
       {showCreate && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
-          <div className="bg-white rounded-xl shadow-lg p-5 w-full max-w-lg max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-surface rounded-card shadow-lg p-5 w-full max-w-lg max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-bold">新建岗位</h3>
-              <button onClick={() => setShowCreate(false)} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4" /></button>
+              <button aria-label="关闭" onClick={() => setShowCreate(false)} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4" /></button>
             </div>
             <div className="space-y-3">
               <div><label className="block text-xs font-medium mb-1">名称 *</label><input value={createForm.name} onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })} className={inputCls} placeholder="如 数据分析师" /></div>
@@ -1072,8 +1187,8 @@ export default function PositionsPage() {
               <div><label className="block text-xs font-medium mb-1">知识（每行一条）</label><textarea value={createForm.knowledge} onChange={(e) => setCreateForm({ ...createForm, knowledge: e.target.value })} rows={2} className={inputCls} /></div>
             </div>
             <div className="flex justify-end gap-2 mt-5">
-              <button onClick={() => setShowCreate(false)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button>
-              <button onClick={() => void create()} disabled={saving || !createForm.name.trim()} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '创建中…' : '创建'}</button>
+              <button onClick={() => setShowCreate(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
+              <button onClick={() => void create()} disabled={saving || !createForm.name.trim()} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{saving ? '创建中…' : '创建'}</button>
             </div>
           </div>
         </div>
@@ -1081,12 +1196,12 @@ export default function PositionsPage() {
 
       {showRoutine && detail && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowRoutine(false)}>
-          <div className="bg-white rounded-xl shadow-lg p-5 w-full max-w-lg max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-surface rounded-card shadow-lg p-5 w-full max-w-lg max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-bold">新建例行</h3>
-              <button onClick={() => setShowRoutine(false)} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4" /></button>
+              <button aria-label="关闭" onClick={() => setShowRoutine(false)} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4" /></button>
             </div>
-            <p className="text-xs text-gray-500 mb-3">到点自动建一条普通任务（岗位固定为「{detail.position.name}」）；上一单没结束就跳过并留痕，不叠单。</p>
+            <p className="text-xs text-ink-mute mb-3">到点自动建一条普通任务（岗位固定为「{detail.position.name}」）；上一单没结束就跳过并留痕，不叠单。</p>
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium mb-1">项目 *（只列该岗位已启用的项目）</label>
@@ -1103,20 +1218,20 @@ export default function PositionsPage() {
                     ['每周一 9:00', '0 9 * * 1'],
                     ['每月 1 日 9:00', '0 9 1 * *'],
                   ].map(([label, expr]) => (
-                    <button key={expr} type="button" onClick={() => setRoutineForm({ ...routineForm, cron: expr })} className="text-[11px] px-2 py-0.5 rounded border hover:bg-gray-50">{label}</button>
+                    <button key={expr} type="button" onClick={() => setRoutineForm({ ...routineForm, cron: expr })} className="text-mini px-2 py-0.5 rounded border hover:bg-paper">{label}</button>
                   ))}
                 </div>
                 <input value={routineForm.cron} onChange={(e) => setRoutineForm({ ...routineForm, cron: e.target.value })} className={inputCls} placeholder="0 9 * * 1" />
-                <p className="text-[10px] text-gray-400 mt-1">分 时 日 月 周；多条用换行或分号分隔。到期由调度器触发。</p>
+                <p className="text-micro text-ink-mute mt-1">分 时 日 月 周；多条用换行或分号分隔。到期由调度器触发。</p>
               </div>
               <div><label className="block text-xs font-medium mb-1">任务标题 *</label><input value={routineForm.title} onChange={(e) => setRoutineForm({ ...routineForm, title: e.target.value })} className={inputCls} placeholder="审核销售部本周报销单" /></div>
               <div><label className="block text-xs font-medium mb-1">描述</label><textarea value={routineForm.description} onChange={(e) => setRoutineForm({ ...routineForm, description: e.target.value })} rows={3} className={inputCls} placeholder="背景、范围、约束" /></div>
               <div><label className="block text-xs font-medium mb-1">验收标准</label><textarea value={routineForm.acceptance} onChange={(e) => setRoutineForm({ ...routineForm, acceptance: e.target.value })} rows={2} className={inputCls} placeholder="可核对的一条条判据" /></div>
             </div>
-            {error && <p className="text-red-500 text-xs mt-3">错误：{error}</p>}
+            {error && <p className="text-bad text-xs mt-3">错误：{error}</p>}
             <div className="flex justify-end gap-2 mt-5">
-              <button onClick={() => setShowRoutine(false)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button>
-              <button onClick={() => void submitRoutine()} disabled={routineSaving || !routineForm.name.trim() || !routineForm.title.trim() || !routineForm.projectId} className="px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">{routineSaving ? '创建中…' : '创建'}</button>
+              <button onClick={() => setShowRoutine(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
+              <button onClick={() => void submitRoutine()} disabled={routineSaving || !routineForm.name.trim() || !routineForm.title.trim() || !routineForm.projectId} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{routineSaving ? '创建中…' : '创建'}</button>
             </div>
           </div>
         </div>
@@ -1124,12 +1239,12 @@ export default function PositionsPage() {
 
       {showDispatch && detail && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowDispatch(false)}>
-          <div className="bg-white rounded-xl shadow-lg p-5 w-full max-w-lg max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-surface rounded-card shadow-lg p-5 w-full max-w-lg max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-bold">派活</h3>
-              <button onClick={() => setShowDispatch(false)} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4" /></button>
+              <button aria-label="关闭" onClick={() => setShowDispatch(false)} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4" /></button>
             </div>
-            <p className="text-xs text-gray-500 mb-3">岗位固定为「{detail.position.name}」——建成普通任务，复用既有拆解 / 调度 / 验收流程；执行时注入该岗位的说明 / 规范 / 技能 / 知识与已采纳经验（≤1200 字）。</p>
+            <p className="text-xs text-ink-mute mb-3">岗位固定为「{detail.position.name}」——建成普通任务，复用既有拆解 / 调度 / 验收流程；执行时注入该岗位的说明 / 规范 / 技能 / 知识与已采纳经验（≤1200 字）。</p>
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium mb-1">项目 *</label>
@@ -1141,10 +1256,10 @@ export default function PositionsPage() {
               <div><label className="block text-xs font-medium mb-1">描述</label><textarea value={dispatchForm.description} onChange={(e) => setDispatchForm({ ...dispatchForm, description: e.target.value })} rows={3} className={inputCls} placeholder="背景、范围、约束" /></div>
               <div><label className="block text-xs font-medium mb-1">验收标准</label><textarea value={dispatchForm.acceptance} onChange={(e) => setDispatchForm({ ...dispatchForm, acceptance: e.target.value })} rows={3} className={inputCls} placeholder="可核对的一条条判据" /></div>
             </div>
-            {error && <p className="text-red-500 text-xs mt-3">错误：{error}</p>}
+            {error && <p className="text-bad text-xs mt-3">错误：{error}</p>}
             <div className="flex justify-end gap-2 mt-5">
-              <button onClick={() => setShowDispatch(false)} className="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">取消</button>
-              <button onClick={() => void submitDispatch()} disabled={dispatching || !dispatchForm.title.trim() || !dispatchForm.projectId} className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 disabled:opacity-50">{dispatching ? '创建中…' : '创建并打开'}</button>
+              <button onClick={() => setShowDispatch(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
+              <button onClick={() => void submitDispatch()} disabled={dispatching || !dispatchForm.title.trim() || !dispatchForm.projectId} className="px-4 py-2 bg-ok text-paper rounded-control text-sm hover:bg-ok disabled:opacity-50">{dispatching ? '创建中…' : '创建并打开'}</button>
             </div>
           </div>
         </div>

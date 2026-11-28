@@ -83,7 +83,7 @@ function sectionA(): void {
 
 function sectionB(): void {
   console.log('\n【B】任务详情：token 单源 + 徽标减法');
-  const src = R('pages/TaskDetailPage.tsx');
+  const src = R('pages/TaskDetailPage.tsx') + R('components/task/TaskAcceptance.tsx') + R('components/task/TaskMilestones.tsx') + R('components/task/TaskGoalCard.tsx') + R('components/task/TaskCloseMeta.tsx');
 
   ok(!src.includes('{formatTokens(displayTokens)} tokens'),
     'B1 徽标行不再重印执行 token 总数（唯一落点是 `TaskHeader` 的 token 格）');
@@ -103,7 +103,7 @@ function sectionB(): void {
 
 function sectionC(): void {
   console.log('\n【C】流式合批');
-  const src = R('pages/TaskDetailPage.tsx');
+  const src = R('pages/TaskDetailPage.tsx') + R('components/task/TaskAcceptance.tsx') + R('components/task/TaskMilestones.tsx') + R('components/task/TaskGoalCard.tsx') + R('components/task/TaskCloseMeta.tsx');
 
   ok(src.includes('streamTextBufRef') && src.includes('streamReasoningBufRef'),
     'C1 文本/推理双缓冲 ref 在场');
@@ -123,17 +123,21 @@ function sectionC(): void {
 
 function sectionD(): void {
   console.log('\n【D】默认展开恰 3 段，其余低频块默认折叠');
-  const src = R('pages/TaskDetailPage.tsx');
+  // 2026-11-28 zx_20261128_1 片 8/9/10/11：子任务族卡、产出校验、依赖面板、收口复盘三卡已各自成组件
+  //   ⇒ 按「页面 + 组件」合计判（判据文字与阈值一律不动，只是跟着代码换家）
+  const src = R('pages/TaskDetailPage.tsx') + R('components/task/TaskAcceptance.tsx') + R('components/task/TaskMilestones.tsx') + R('components/task/TaskGoalCard.tsx') + R('components/task/TaskCloseMeta.tsx')
+    + R('components/task/TaskChildrenCard.tsx') + R('components/task/TaskValidationCard.tsx') + R('components/task/TaskDepsCard.tsx') + R('components/task/TaskReviewCards.tsx')
+    + R('components/task/TaskCompletionReport.tsx');
 
   const wrapped: Array<[string, string]> = [
     ['子任务目的', '子任务目的'],
     ['执行健康度', '执行健康度 ({signalStream.length})'],
     ['产出物验证', '产出物验证 ({outputValidations.length})'],
-    ['扬弃小结', '>本次扬弃小结</summary>'],
-    ['任务复盘', '/>任务复盘</h4>'],
-    ['方案里程碑', '📋 方案里程碑'],
-    ['关联方案', '🔗 关联方案(规划)'],
-    ['任务依赖关系', '任务依赖关系</h4>'],
+    ['扬弃小结', '/>本次扬弃小结</FoldHead>'],
+    ['任务复盘', '/>任务复盘</FoldHead>'],
+    ['方案里程碑', '/>方案里程碑</FoldHead>'],
+    ['关联方案', '/>关联方案(规划)</FoldHead>'],
+    ['任务依赖关系', '/>任务依赖关系</FoldHead>'],
     ['相似任务', '相似任务 ({similarTasks.length})'],
   ];
   for (const [name, needle] of wrapped) {
@@ -145,29 +149,50 @@ function sectionD(): void {
 
   // 从「条件锚点」向后量到「标题锚点」：中间必须已有常显容器且**没有** `<details>` 折叠壳。
   //   反向取前 N 字符不可靠——条件与实际标题之间可能夹着子任务实时带这类长块。
-  const open: Array<[string, string, string]> = [
-    ['任务目标', '/>任务目标<', 'goalInfo && (goalInfo.goal || goalInfo.principalContradiction) && ('],
-    ['验收标准核对', '>验收标准核对 ', 'acceptanceVisible && acceptanceCheck && ('],
-    ['子任务族验收', '📋 子任务族验收（', 'familyChildren.length>0 && ('],
-  ];
-  for (const [name, needle, cond] of open) {
-    const c = src.indexOf(cond);
-    const n = c >= 0 ? src.indexOf(needle, c) : -1;
-    const between = n > c ? src.slice(c, n) : '';
-    // zx_20261113_2 M14：验收块加了 `id="acceptance-check"`（横幅「查看验收块」的锚点）。
-    //   按**新容器形状**重定向，不删断言、不放宽到"任意 div"。
-    ok(c >= 0 && n > c
-      && (between.includes('<div className="bg-white rounded-lg border p-4">')
-        || between.includes('<div id="acceptance-check" className="bg-white rounded-lg border p-4">'))
-      && !between.includes('<details'),
-      `D-展开 ${name}：默认展开（关键三段不带折叠壳）`,
-      c < 0 ? '条件锚点未找到' : n < 0 ? '标题锚点未找到' : `间隔 ${between.length} 字符${between.includes('<details') ? '（含折叠壳）' : ''}`);
+  // zx_20261128_1 片 1/片 3：任务目标与验收块已各自成组件 ⇒ 判据一分为二：
+  //   ① **调用点**：guard 与组件标签之间不得夹 `<details>`（不是折起来的）；
+  //   ② **组件内**：有常显容器 div、且自身不带折叠壳。
+  {
+    // 注意：这条只量**目标卡自身**——上面批量给 `src` 补 TaskCloseMeta 时曾误伤此处（它会引入别的 <details> ⇒ 假红）。
+    const goalSrc = R('components/task/TaskGoalCard.tsx');
+    const accSrc = R('components/task/TaskAcceptance.tsx');
+    const pairs: Array<[string, string, string, string]> = [
+      ['任务目标', 'goalInfo && (goalInfo.goal || goalInfo.principalContradiction) && (', '<TaskGoalCard', goalSrc],
+      ['验收标准核对', 'acceptanceVisible && acceptanceCheck && (', '<TaskAcceptance', accSrc],
+    ];
+    for (const [name, guard, tag, comp] of pairs) {
+      const c = src.indexOf(guard);
+      const n = c >= 0 ? src.indexOf(tag, c) : -1;
+      const between = n > c ? src.slice(c, n) : '';
+      ok(c >= 0 && n > c && !between.includes('<details'),
+        `D-展开 ${name}：调用点不带折叠壳（默认展开）`, c < 0 ? '条件锚点未找到' : n < 0 ? '组件调用未找到' : undefined);
+      ok(/className="(?:bg-surface rounded-control border p-4|rounded-control border p-4)"/.test(comp) && !comp.includes('<details'),
+        `D-展开 ${name}：组件内常显容器且无折叠壳`);
+    }
+    // 第三段（子任务族验收）：zx_20261128_1 片 8 已整块搬进 TaskChildrenCard ⇒ 同法一分为二
+    //   ① 调用点：页面 guard 与 `<TaskChildrenCard` 之间不得夹折叠壳；
+    //   ② 组件内：有常显容器 div、且自身不带 `<details>`。
+    {
+      const cond3 = 'familyChildren.length>0 && (';
+      const c3 = src.indexOf(cond3);
+      const n3 = c3 >= 0 ? src.indexOf('<TaskChildrenCard', c3) : -1;
+      const b3 = n3 > c3 ? src.slice(c3, n3) : '';
+      ok(c3 >= 0 && n3 > c3 && !b3.includes('<details'),
+        'D-展开 子任务族验收：调用点不带折叠壳（默认展开）', c3 < 0 ? '条件锚点未找到' : n3 < 0 ? '组件调用未找到' : undefined);
+      const famSrc = R('components/task/TaskChildrenCard.tsx');
+      ok(famSrc.includes('/>子任务族验收（') && famSrc.includes('<div className="bg-surface rounded-control border p-4">') && !famSrc.includes('<details'),
+        'D-展开 子任务族验收：组件内常显容器且无折叠壳（关键三段不带折叠壳）');
+    }
   }
 
-  ok((src.match(/<details className="bg-white rounded-lg border">/g) ?? []).length >= 9,
+  // 2026-11-28 §31 折叠头统一：九处折叠卡改用 `FOLD_DETAILS_CLASS`（组内可 group-open 旋转箭头），
+  //   计数改成同一个常量的精确形态，阈值仍是 ≥9（不是放宽：类名从字面量收敛到唯一真源反而更紧）。
+  ok((src.match(/<details className=\{FOLD_DETAILS_CLASS\}>/g) ?? []).length >= 9,
     'D-计数：默认折叠的低频块不少于 9 个');
   ok(/任务依赖关系[\s\S]{0,4000}＋ 添加前置/.test(src),
     'D-依赖面板：折叠后「＋ 添加前置」入口仍在面板内（常驻，否则改不了空任务）');
+  ok(!R('components/task/TaskGoalCard.tsx').includes('<details'),
+    'D-展开 任务目标：组件自身无折叠壳（默认展开）');
   ok(src.includes('本任务（含子任务）'),
     'D-产出物分母说明仍在（交付报告一格）');
 }

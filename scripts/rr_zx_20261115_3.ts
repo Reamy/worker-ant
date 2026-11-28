@@ -369,8 +369,8 @@ function sectionG(): void {
   //   钉更强的形状：显式“不指派”优先（explicitNone）+ 默认只在开关开时（allowProjectDefault）。
   ok(/explicitNone:\s*position_explicit === true/.test(ipc)
     && /allowProjectDefault:\s*readBoolSetting\(db,\s*'position\.default_from_project'\)/.test(ipc)
-    && /deriveTaskPosition\(db,\s*\{/.test(ipc),
-    'G7 task:create：显式选择优先，未显式才走唯一派生（含默认开关）');
+    && /resolveDispatchPosition\(db,\s*\{/.test(ipc),
+    'G7 task:create：显式选择优先，未显式才走唯一派生（DSP-1 统一口，含默认开关）');
   ok(/task\.position_defaulted = positionDefaulted/.test(ipc), 'G8 默认指派如实回执（界面可显示"已按默认，可改"）');
   const posIpc = readSrc(`${A}/src/main/ipc/positions.ipc.ts`);
   ok(/defaultId:\s*defaultPositionForProject\(db,\s*projectId\)\?\.id/.test(posIpc),

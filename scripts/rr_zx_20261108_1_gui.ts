@@ -92,6 +92,8 @@ const READ_MARKERS: Array<{ name: string; test: (s: CatchSite) => boolean }> = [
   { name: '模型页-默认模型读(可选)', test: (s) => s.tryBody.includes("invoke<string | null>('settings:get', 'model.default_model')") },
   { name: '项目详情-头部刷新读', test: (s) => s.tryBody.includes('projects.get(id)') && s.tryBody.includes('setLastUpdated(Date.now())') },
   { name: '任务详情-远端进度轮询读', test: (s) => s.tryBody.includes('nodes.dispatchResult(selfRemote.requestId)') },
+  // zx_20261125_2 B4「界」：项目详情读 context_json.acceptance_facts（只读解析；坏 JSON 按未登记）
+  { name: '项目详情-验收事实 JSON 读', test: (s) => s.tryBody.includes('acceptance_facts') },
 ];
 
 function sectionA(): void {
@@ -117,7 +119,7 @@ function sectionA(): void {
     }
   }
   eq(silentActions, [], 'A1 写动作的 catch 全部把失败说给用户（静默即红）');
-  eq(unknownEmpty, [], 'A2 空 catch 只在六处只读路径（新增空 catch 须先在此认领）');
+  eq(unknownEmpty, [], 'A2 空 catch 只在已认领的只读路径（新增空 catch 须先在此认领）');
   eq(emptyHit, [], 'A3 反证：认领的空 catch 其 try 体内不含写动作');
 
   const R = (f: string) => CODE(path.join(PAGES, f));

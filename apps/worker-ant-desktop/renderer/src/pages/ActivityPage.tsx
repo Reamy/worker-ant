@@ -1,6 +1,10 @@
+import { PageHeader } from '../components/ui';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { History, RefreshCw, ChevronDown, ChevronRight, X, CheckCircle2, XCircle, MessageSquareText, Square } from 'lucide-react';
+import { confirmDialog } from '../lib/dialog';
 import { invoke } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
 import { parseDbTime } from '../lib/deliverable-view';
@@ -43,15 +47,15 @@ interface StopPayload { ok: boolean; status: string; message: string; signal?: s
 /** 五态说人话：`leftover` 是**命令已返回、进程组仍在**那种（工蚁最该替用户盯着的一类）。 */
 const BG_STATUS_TEXT: Record<string, { label: string; cls: string }> = {
   running: { label: '运行中', cls: 'bg-accent-soft text-accent border-accent/25' },
-  leftover: { label: '残留运行', cls: 'bg-orange-50 text-orange-700 border-orange-200' },
-  exited: { label: '已退出', cls: 'bg-gray-50 text-gray-500 border-gray-200' },
-  stopped: { label: '已停止', cls: 'bg-green-50 text-green-700 border-green-200' },
-  unsupported: { label: '无法整组归属', cls: 'bg-gray-50 text-gray-500 border-gray-200' },
+  leftover: { label: '残留运行', cls: 'bg-warn-soft text-warn border-warn/30' },
+  exited: { label: '已退出', cls: 'bg-paper text-ink-mute border-line' },
+  stopped: { label: '已停止', cls: 'bg-ok-soft text-ok border-ok/30' },
+  unsupported: { label: '无法整组归属', cls: 'bg-paper text-ink-mute border-line' },
 };
 const BG_STATUS_ORDER = ['running', 'leftover', 'exited', 'stopped', 'unsupported'];
 
-const LEVEL_ICON: Record<string, React.ReactNode> = { error: <XCircle className="w-3.5 h-3.5 text-red-500" />, warn: <MessageSquareText className="w-3.5 h-3.5 text-orange-500" />, info: <CheckCircle2 className="w-3.5 h-3.5 text-accent" /> };
-const LEVEL_DOT: Record<string, string> = { error: 'bg-red-500', warn: 'bg-orange-400', info: 'bg-accent' };
+const LEVEL_ICON: Record<string, React.ReactNode> = { error: <XCircle className="w-3.5 h-3.5 text-bad" />, warn: <MessageSquareText className="w-3.5 h-3.5 text-warn" />, info: <CheckCircle2 className="w-3.5 h-3.5 text-accent" /> };
+const LEVEL_DOT: Record<string, string> = { error: 'bg-bad', warn: 'bg-warn', info: 'bg-accent' };
 const TIME_OPTS = [{ v: '', l: '全部' }, { v: '1', l: '近1小时' }, { v: '24', l: '近24小时' }, { v: '168', l: '近7天' }];
 const TYPE_OPTS = [
   { v: '', l: '关键事态(默认)' }, { v: 'task.completed', l: '任务完成' }, { v: 'task.failed', l: '任务失败' },
@@ -114,7 +118,7 @@ export default function ActivityPage() {
   }, [bgOpen, loadBackground]);
 
   const stopJob = async (j: BackgroundJobView) => {
-    if (!window.confirm(`停止这个后台进程组？\n\n${j.command.slice(0, 200)}\n\n先发 SIGTERM，2 秒内未退出再发 SIGKILL。`)) return;
+    if (!(await confirmDialog({ title: '停止后台进程组', danger: true, confirmText: '停止', body: `${j.command.slice(0, 200)}\n\n先发 SIGTERM，2 秒内未退出再发 SIGKILL。` }))) return;
     setBgBusy(j.id);
     try {
       const r = await invoke<StopPayload>('background:stop', j.id);
@@ -124,7 +128,7 @@ export default function ActivityPage() {
   };
 
   const stopOrphan = async (o: OrphanServiceChainView) => {
-    if (!window.confirm(`停止疑似遗留进程组 ${o.pgid}（pid ${o.pid}）？\n\n${o.command}\n\n动手前会再扫一次，命令对不上就不动手。`)) return;
+    if (!(await confirmDialog({ title: `停止疑似遗留进程组 ${o.pgid}`, danger: true, confirmText: '停止', body: `pid ${o.pid}\n${o.command}\n\n动手前会再扫一次，命令对不上就不动手。` }))) return;
     const key = `orphan:${o.pgid}:${o.pid}`;
     setBgBusy(key);
     try {
@@ -213,11 +217,11 @@ export default function ActivityPage() {
   return (
     <div>
       <div className="flex items-center justify-between mb-5">
-        <h2 className="text-xl font-bold flex items-center gap-2"><History className="w-5 h-5 text-accent"/>活动中心</h2>
-        <button onClick={() => { void fetchPage(0); void loadBackground(); }} className="flex items-center gap-1 px-2 py-1 text-xs bg-gray-100 hover:bg-gray-200 rounded text-gray-600"><RefreshCw className="w-3.5 h-3.5"/>刷新</button>
+        <PageHeader eyebrow="运维" title={<><History className="w-5 h-5 text-accent"/>活动中心</>} claim="全系统事件的一条时间线：任务、成果、审批按时刻排开——出事第一站。" />
+        <button onClick={() => { void fetchPage(0); void loadBackground(); }} className="flex items-center gap-1 px-2 py-1 text-xs bg-paper hover:bg-line rounded text-ink-soft"><RefreshCw className="w-3.5 h-3.5"/>刷新</button>
       </div>
       {obj && (
-        <div className="mb-3 flex items-center gap-2 text-sm bg-accent-soft border border-accent/25 rounded-lg px-3 py-2">
+        <div className="mb-3 flex items-center gap-2 text-sm bg-accent-soft border border-accent/25 rounded-control px-3 py-2">
           <span className="text-accent font-medium">对象回看：{obj.slice(0, 12)}</span>
           <button type="button" onClick={() => { params.delete('obj'); setParams(params); }} className="flex items-center gap-1 text-accent hover:text-accent text-xs"><X className="w-3.5 h-3.5"/>清除</button>
         </div>
@@ -225,107 +229,107 @@ export default function ActivityPage() {
 
       {/* zx_20261029_3 M3：后台进程——看得见、停得掉。命令正常返回后仍在跑的进程组是工蚁起的，
           用户不必去系统监视器里猜哪个是它。孤儿一栏**只报不杀**，停止一律是显式点击。 */}
-      <div className="mb-4 bg-white rounded-lg border">
-        <button type="button" onClick={() => setBgOpen((v) => !v)} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-700">
-          {bgOpen ? <ChevronDown className="w-4 h-4 text-gray-400" /> : <ChevronRight className="w-4 h-4 text-gray-400" />}
+      <Section padded={false} className="mb-4">
+        <button type="button" onClick={() => setBgOpen((v) => !v)} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-ink-soft">
+          {bgOpen ? <ChevronDown className="w-4 h-4 text-ink-mute" /> : <ChevronRight className="w-4 h-4 text-ink-mute" />}
           <span className="font-medium">后台进程</span>
-          <span className="text-xs text-gray-500">
+          <span className="text-xs text-ink-mute">
             {bgLeftover > 0 ? `${bgLeftover} 个仍在运行` : '无仍在运行的'}
             {bgOrphans.length > 0 ? ` · 疑似遗留 ${bgOrphans.length} 组` : ''}
           </span>
-          {bgLoading && <span className="text-[10px] text-gray-400">读取中…</span>}
-          <span className="ml-auto text-[11px] text-gray-400">工蚁起的进程组；退出应用时自动带走</span>
+          {bgLoading && <span className="text-micro text-ink-mute">读取中…</span>}
+          <span className="ml-auto text-mini text-ink-mute">工蚁起的进程组；退出应用时自动带走</span>
         </button>
         {bgOpen && (
           <div className="border-t px-3 py-2 space-y-2">
             <div className="flex items-center gap-2 text-xs">
-              <select value={bgStatusFilter} onChange={(e) => setBgStatusFilter(e.target.value)} className="px-2 py-1 border rounded bg-white text-gray-700">
+              <select value={bgStatusFilter} onChange={(e) => setBgStatusFilter(e.target.value)} className="px-2 py-1 border rounded bg-surface text-ink-soft">
                 <option value="">全部状态</option>
                 {BG_STATUS_ORDER.map((s) => <option key={s} value={s}>{BG_STATUS_TEXT[s].label}</option>)}
               </select>
-              <button type="button" onClick={() => void loadBackground()} className="flex items-center gap-1 px-2 py-1 bg-gray-100 hover:bg-gray-200 rounded text-gray-600"><RefreshCw className="w-3 h-3"/>刷新</button>
-              {bgMsg && <span className="text-gray-600">{bgMsg}</span>}
+              <button type="button" onClick={() => void loadBackground()} className="flex items-center gap-1 px-2 py-1 bg-paper hover:bg-line rounded text-ink-soft"><RefreshCw className="w-3 h-3"/>刷新</button>
+              {bgMsg && <span className="text-ink-soft">{bgMsg}</span>}
             </div>
 
-            {bgShown.length === 0 && <p className="text-gray-400 text-xs py-3">暂无登记的后台进程（工具起过的命令都会记在这里）</p>}
+            {bgShown.length === 0 && <p className="text-ink-mute text-xs py-3">暂无登记的后台进程（工具起过的命令都会记在这里）</p>}
             {bgShown.map((j) => {
-              const st = BG_STATUS_TEXT[j.status] ?? { label: j.status, cls: 'bg-gray-50 text-gray-500 border-gray-200' };
+              const st = BG_STATUS_TEXT[j.status] ?? { label: j.status, cls: 'bg-paper text-ink-mute border-line' };
               const canStop = (j.status === 'leftover' || j.status === 'running') && j.group_attributable;
               return (
                 <div key={j.id} className="border rounded px-2 py-1.5 text-xs">
                   <div className="flex items-center gap-2">
                     <span className={`px-1.5 py-0.5 rounded border ${st.cls}`}>{st.label}</span>
-                    <span className="text-gray-500">{j.tool}</span>
-                    <code className="text-gray-800 truncate flex-1 min-w-0" title={j.command}>{j.command}</code>
-                    <span className="text-[10px] text-gray-400 shrink-0">{fmtTime(j.started_at)}</span>
+                    <span className="text-ink-mute">{j.tool}</span>
+                    <code className="text-ink truncate flex-1 min-w-0" title={j.command}>{j.command}</code>
+                    <span className="text-micro text-ink-mute shrink-0">{fmtTime(j.started_at)}</span>
                     {canStop && (
-                      <button type="button" disabled={bgBusy === j.id} onClick={() => void stopJob(j)} className="flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50 shrink-0">
+                      <button type="button" disabled={bgBusy === j.id} onClick={() => void stopJob(j)} className="flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-bad/30 text-bad hover:bg-bad-soft disabled:opacity-50 shrink-0">
                         <Square className="w-3 h-3" />停止
                       </button>
                     )}
                   </div>
                   {/* 如实标注「为什么这里没有停止按钮」——不假装按钮只是藏起来了 */}
                   {!canStop && (j.status === 'leftover' || j.status === 'running') && (
-                    <p className="text-[10px] text-gray-400 mt-1">该行未记录进程组（Windows 或命令未能挂上进程组），无法整组停止</p>
+                    <p className="text-micro text-ink-mute mt-1">该行未记录进程组（Windows 或命令未能挂上进程组），无法整组停止</p>
                   )}
-                  {j.status === 'unsupported' && <p className="text-[10px] text-gray-400 mt-1">命令没有跑起来（spawn 失败），仅留一行记录</p>}
-                  {j.status === 'leftover' && j.leftover_probe_at && <p className="text-[10px] text-gray-400 mt-1">上次对账：{fmtTime(j.leftover_probe_at)} 仍在</p>}
-                  {j.cwd && <p className="text-[10px] text-gray-400 mt-1 truncate" title={j.cwd}>工作目录：{j.cwd}</p>}
+                  {j.status === 'unsupported' && <p className="text-micro text-ink-mute mt-1">命令没有跑起来（spawn 失败），仅留一行记录</p>}
+                  {j.status === 'leftover' && j.leftover_probe_at && <p className="text-micro text-ink-mute mt-1">上次对账：{fmtTime(j.leftover_probe_at)} 仍在</p>}
+                  {j.cwd && <p className="text-micro text-ink-mute mt-1 truncate" title={j.cwd}>工作目录：{j.cwd}</p>}
                 </div>
               );
             })}
 
             <div className="pt-2 border-t">
-              <p className="text-xs font-medium text-gray-700 mb-1">疑似遗留服务链 <span className="font-normal text-gray-400">（登记表外 · 只报告，点停止才动手）</span></p>
-              {bgOrphans.length === 0 && <p className="text-gray-400 text-xs py-1">未发现本仓路径下的遗留 ans-server / tsx watch 进程</p>}
+              <p className="text-xs font-medium text-ink-soft mb-1">疑似遗留服务链 <span className="font-normal text-ink-mute">（登记表外 · 只报告，点停止才动手）</span></p>
+              {bgOrphans.length === 0 && <p className="text-ink-mute text-xs py-1">未发现本仓路径下的遗留 ans-server / tsx watch 进程</p>}
               {bgOrphans.map((o) => {
                 const key = `orphan:${o.pgid}:${o.pid}`;
                 return (
-                  <div key={key} className="border border-orange-200 bg-orange-50/40 rounded px-2 py-1.5 text-xs mb-1">
+                  <div key={key} className="border border-warn/30 bg-warn-soft/40 rounded px-2 py-1.5 text-xs mb-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-orange-700">组 {o.pgid} · pid {o.pid}</span>
-                      <code className="text-gray-700 truncate flex-1 min-w-0" title={o.command}>{o.command}</code>
-                      <span className="text-[10px] text-gray-400 shrink-0">{o.started_at}</span>
-                      <button type="button" disabled={bgBusy === key} onClick={() => void stopOrphan(o)} className="flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50 shrink-0">
+                      <span className="text-warn">组 {o.pgid} · pid {o.pid}</span>
+                      <code className="text-ink-soft truncate flex-1 min-w-0" title={o.command}>{o.command}</code>
+                      <span className="text-micro text-ink-mute shrink-0">{o.started_at}</span>
+                      <button type="button" disabled={bgBusy === key} onClick={() => void stopOrphan(o)} className="flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-bad/30 text-bad hover:bg-bad-soft disabled:opacity-50 shrink-0">
                         <Square className="w-3 h-3" />停止
                       </button>
                     </div>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{o.reason}</p>
+                    <p className="text-micro text-ink-mute mt-0.5">{o.reason}</p>
                   </div>
                 );
               })}
             </div>
           </div>
         )}
-      </div>
+      </Section>
       <div className="flex flex-wrap items-center gap-2 mb-3 text-xs">
-        <select value={type} onChange={(e) => setType(e.target.value)} className="px-2 py-1.5 border rounded-lg bg-white text-gray-700">{TYPE_OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}</select>
-        <select value={time} onChange={(e) => setTime(e.target.value)} className="px-2 py-1.5 border rounded-lg bg-white text-gray-700">{TIME_OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}</select>
+        <select value={type} onChange={(e) => setType(e.target.value)} className="px-2 py-1.5 border rounded-control bg-surface text-ink-soft">{TYPE_OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}</select>
+        <select value={time} onChange={(e) => setTime(e.target.value)} className="px-2 py-1.5 border rounded-control bg-surface text-ink-soft">{TIME_OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}</select>
         {projects.length > 0 && (
-          <select value={projFilter} onChange={(e) => setProjFilter(e.target.value)} className="px-2 py-1.5 border rounded-lg bg-white text-gray-700">
+          <select value={projFilter} onChange={(e) => setProjFilter(e.target.value)} className="px-2 py-1.5 border rounded-control bg-surface text-ink-soft">
             <option value="">全部项目</option>
             {projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         )}
-        <label className="flex items-center gap-1.5 text-gray-500"><input type="checkbox" checked={showNoisy} onChange={(e) => setShowNoisy(e.target.checked)} /> 显示步骤/信号等噪声</label>
+        <label className="flex items-center gap-1.5 text-ink-mute"><input type="checkbox" checked={showNoisy} onChange={(e) => setShowNoisy(e.target.checked)} /> 显示步骤/信号等噪声</label>
       </div>
 
       <div className="space-y-1">
-        {filtered.length === 0 && !loading && <p className="text-gray-400 text-sm py-10 text-center">暂无活动</p>}
+        {filtered.length === 0 && !loading && <p className="text-ink-mute text-sm py-10 text-center">暂无活动</p>}
         {filtered.map((it, i) => {
           const isOpen = !!expanded[i];
           return (
-            <div key={`${keyOf(it)}-${i}`} className="bg-white rounded-lg border px-3 py-2">
+            <Section padded={false} className="px-3 py-2">
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setExpanded((p) => ({ ...p, [i]: !p[i] }))} className="text-gray-300 hover:text-gray-500 shrink-0">{isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}</button>
+                <button aria-label="展开" type="button" onClick={() => setExpanded((p) => ({ ...p, [i]: !p[i] }))} className="text-ink-mute hover:text-ink-mute shrink-0">{isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}</button>
                 {LEVEL_ICON[it.level]}
-                <button type="button" onClick={() => goObject(it)} className="font-medium text-sm text-gray-800 hover:text-accent hover:underline shrink-0 max-w-[30%] truncate">{it.label}</button>
-                {it.object_name && <span className="text-xs text-gray-500 truncate max-w-[24%]">{it.object_name}</span>}
-                {it.text && <span className="text-xs text-gray-500 truncate flex-1 min-w-0">{it.text}</span>}
-                <span className="text-[10px] text-gray-400 shrink-0">{fmtTime(it.occurred_at)}</span>
+                <button type="button" onClick={() => goObject(it)} className="font-medium text-sm text-ink hover:text-accent hover:underline shrink-0 max-w-[30%] truncate">{it.label}</button>
+                {it.object_name && <span className="text-xs text-ink-mute truncate max-w-[24%]">{it.object_name}</span>}
+                {it.text && <span className="text-xs text-ink-mute truncate flex-1 min-w-0">{it.text}</span>}
+                <span className="text-micro text-ink-mute shrink-0">{fmtTime(it.occurred_at)}</span>
               </div>
-              {isOpen && it.payload && <pre className="mt-2 text-[11px] text-gray-500 bg-gray-50 rounded p-2 overflow-x-auto max-h-60">{it.payload}</pre>}
-            </div>
+              {isOpen && it.payload && <pre className="mt-2 text-mini text-ink-mute bg-paper rounded p-2 overflow-x-auto max-h-60">{it.payload}</pre>}
+            </Section>
           );
         })}
       </div>

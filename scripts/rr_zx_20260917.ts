@@ -1350,7 +1350,9 @@ async function main(): Promise<void> {
     const r1 = rowsOf();
     eq(r1.map((r) => path.basename(r.file_path)), ['new.py'],
       '★ F-1 正面（0→1）：命令窗口内写出的 `new.py` **恰一行**登记为 doc 产出物');
-    eq([r1[0]!.type, r1[0]!.status], ['doc', 'draft'], '★ F-1：登记形状与 `write_file` 同尺（`doc`/`draft`）');
+    // zx_20261124_3 批6：按扩展名判型——`.py` 登记为 `code`/`completed`（不再一律 doc/draft）。
+    //   这不是放宽：同一行仍被登记，且 `collectEvidence` 已把 code 纳入证据面（下一断言）。
+    eq([r1[0]!.type, r1[0]!.status], ['code', 'completed'], '★ F-1：登记形状按扩展名判型（`.py` ⇒ `code`/`completed`）');
     ok(evOf().includes('[文件 new.py]'),
       '★ F-1 正面：该文件**出现在判卷的证据面**（写面补上了，读面就看得见——两半合起来才是这一批的交付）');
     ok(!evOf().includes('[文件 old.py]'), '★ F-1 反证：命令前就在的 `old.py` **仍未被登记** ⇒ 归因窗口是该条命令，不是"目录里的一切"');
@@ -1426,7 +1428,10 @@ async function main(): Promise<void> {
     // 拿注释当锚会得 `-1`（"找不到"被读成"在最前"或"在最后"都成立，断言就此空转）。
     const ef = blks.edit_file ?? '';
     const iReg4 = ef.indexOf('ensureDocDeliverable(');
-    const iSnap = ef.indexOf('content.length < 50_000 && newContent !== content');
+    // zx_20261124_3 批6：版本快照守卫不再以 `<50KB` 为门（改由 `snapshotForVersion` 截断），
+    //   旧锚点 `content.length < 50_000 && newContent !== content` 已不存在。按新真源的符号锚：
+    //   「内容确有变化」这一句（唯一一处快照入口）。仍是符号、不是注释。
+    const iSnap = ef.indexOf('newContent !== content');
     ok(iReg4 > 0 && iSnap > 0 && iReg4 < iSnap,
       '★ 接线：`edit_file` 里登记调用**先于**版本快照块（两个锚点皆按符号取，且都确在场）');
     ok(!blks.write_file?.includes('INSERT INTO wa_deliverables'),

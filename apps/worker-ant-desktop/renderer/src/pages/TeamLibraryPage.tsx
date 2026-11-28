@@ -15,12 +15,14 @@
  * ⚠ 上限（标题/载荷/单节点条数）只在 ANS 判——此处只把 ANS 的拒因原文上屏。
  * ⚠ 删除只在**本机分享的**行上出现（`source_node_id === localNodeId`）。
  */
+import { PageHeader } from '../components/ui';
 import { useEffect, useState } from 'react';
 import { BookOpen, Download, Eye, RefreshCw, Share2, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react';
 import {
   projects as projectsApi,
   team as teamApi, IpcError, type TeamItem, type TeamItemsPayload, type LocalTeamItem,
 } from '../lib/ipc';
+import { confirmDialog } from '../lib/dialog';
 import { useLiveQuery } from '../lib/useLiveQuery';
 import { FreshnessPill } from '../components/FreshnessPill';
 import TeamItemPreview, { type PreviewView } from '../components/TeamItemPreview';
@@ -66,15 +68,15 @@ function KindColumn({ kind, payload, busy, onShare, onImport, onDelete, onPrevie
   const label = TEAM_ITEM_KIND_LABEL[kind];
 
   return (
-    <section className="rounded-lg border border-gray-200 bg-white flex flex-col min-h-[280px]">
-      <header className="px-3 py-2 border-b border-gray-100 flex items-center justify-between">
-        <span className="text-sm font-semibold text-gray-800">{label}</span>
-        <span className="text-[11px] text-gray-400">已共享 {remote.length}</span>
+    <section className="rounded-control border border-line bg-surface flex flex-col min-h-[280px]">
+      <header className="px-3 py-2 border-b border-line flex items-center justify-between">
+        <span className="text-sm font-semibold text-ink">{label}</span>
+        <span className="text-mini text-ink-mute">已共享 {remote.length}</span>
       </header>
 
-      <div className="px-3 py-2 border-b border-gray-100 flex-1">
+      <div className="px-3 py-2 border-b border-line flex-1">
         {remote.length === 0 ? (
-          <div className="text-xs text-gray-400 py-6 text-center">
+          <div className="text-xs text-ink-mute py-6 text-center">
             {payload.error ? '远端暂不可读，无法确认共享情况。' : `还没有人分享${label}。`}
           </div>
         ) : (
@@ -83,10 +85,10 @@ function KindColumn({ kind, payload, busy, onShare, onImport, onDelete, onPrevie
               const mine = item.source_node_id === payload.localNodeId;
               const key = `import:${item.id}`;
               return (
-                <li key={item.id} className="rounded border border-gray-100 px-2 py-1.5">
-                  <div className="text-sm text-gray-800 break-words">{item.title || '(无标题)'}</div>
+                <li key={item.id} className="rounded border border-line px-2 py-1.5">
+                  <div className="text-sm text-ink break-words">{item.title || '(无标题)'}</div>
                   <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="text-[10px] text-gray-400">
+                    <span className="text-micro text-ink-mute">
                       {mine ? '本机分享' : `来自 ${item.source_node_id.slice(0, 8)}`}
                       {item.created_at ? ` · ${formatWhen(item.created_at)}` : ''}
                     </span>
@@ -94,7 +96,7 @@ function KindColumn({ kind, payload, busy, onShare, onImport, onDelete, onPrevie
                       <button
                         onClick={() => onPreviewRemote(item)}
                         disabled={busy !== null}
-                        className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-gray-50 text-gray-600 hover:bg-gray-100 disabled:opacity-50"
+                        className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-paper text-ink-soft hover:bg-paper disabled:opacity-50"
                         title={`查看${label}内容（只读）`}
                       >
                         <Eye className="w-3 h-3" />查看
@@ -102,16 +104,16 @@ function KindColumn({ kind, payload, busy, onShare, onImport, onDelete, onPrevie
                       <button
                         onClick={() => onImport(item)}
                         disabled={busy !== null}
-                        className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                        className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-ok-soft text-ok hover:bg-ok-soft disabled:opacity-50"
                         title={`导入到本地${label}表`}
                       >
                         <Download className="w-3 h-3" />导入
                       </button>
                       {mine && (
-                        <button
+                        <button aria-label="从团队共享库删除（其他节点将不再看到）"
                           onClick={() => onDelete(item)}
                           disabled={busy !== null}
-                          className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-50"
+                          className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-bad-soft text-bad hover:bg-bad-soft disabled:opacity-50"
                           title="从团队共享库删除（其他节点将不再看到）"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -127,24 +129,24 @@ function KindColumn({ kind, payload, busy, onShare, onImport, onDelete, onPrevie
       </div>
 
       <div className="px-3 py-2">
-        <div className="text-[11px] text-gray-400 mb-1">
+        <div className="text-mini text-ink-mute mb-1">
           本机可分享（{local.length}{payload.local.truncated ? '+' : ''}）
         </div>
         {local.length === 0 ? (
-          <div className="text-xs text-gray-400 py-2">本机还没有可分享的{label}。</div>
+          <div className="text-xs text-ink-mute py-2">本机还没有可分享的{label}。</div>
         ) : (
           <ul className="space-y-1 max-h-[220px] overflow-y-auto">
             {local.map((row) => (
               <li key={`${kind}:${row.localId}`} className="flex items-center justify-between gap-2 py-0.5">
                 <span className="min-w-0">
-                  <span className="text-xs text-gray-700 block truncate" title={row.title}>{row.title}</span>
-                  {row.subtitle && <span className="text-[10px] text-gray-400 block truncate">{row.subtitle}</span>}
+                  <span className="text-xs text-ink-soft block truncate" title={row.title}>{row.title}</span>
+                  {row.subtitle && <span className="text-micro text-ink-mute block truncate">{row.subtitle}</span>}
                 </span>
                 <span className="flex items-center gap-1 shrink-0">
                   <button
                     onClick={() => onPreview(kind, row.localId)}
                     disabled={busy !== null}
-                    className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-gray-50 text-gray-600 hover:bg-gray-100 disabled:opacity-50"
+                    className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-paper text-ink-soft hover:bg-paper disabled:opacity-50"
                     title={`查看${label}内容（只读，与分享载荷同源）`}
                   >
                     <Eye className="w-3 h-3" />查看
@@ -152,7 +154,7 @@ function KindColumn({ kind, payload, busy, onShare, onImport, onDelete, onPrevie
                   <button
                     onClick={() => onShare(kind, row.localId)}
                     disabled={busy !== null}
-                    className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-accent-soft text-accent hover:bg-accent-soft disabled:opacity-50"
+                    className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-accent-soft text-accent hover:bg-accent-soft disabled:opacity-50"
                   >
                     <Share2 className="w-3 h-3" />分享
                   </button>
@@ -240,8 +242,8 @@ export default function TeamLibraryPage() {
     });
   }
 
-  function handleDelete(item: TeamItem): void {
-    if (!window.confirm(`从团队共享库删除「${item.title || '(无标题)'}」？其他节点将不再看到它。`)) return;
+  async function handleDelete(item: TeamItem): Promise<void> {
+    if (!(await confirmDialog({ title: '从团队共享库删除', danger: true, confirmText: '删除', body: `「${item.title || '(无标题)'}」删除后其他节点将不再看到它。` }))) return;
     void run(`delete:${item.id}`, async () => {
       await teamApi.remove(item.id);
       return `已删除：${item.title || '(无标题)'}`;
@@ -279,21 +281,21 @@ export default function TeamLibraryPage() {
     <div>
       <div className="flex items-center justify-between mb-4">
         <div>
-          <h2 className="text-xl font-bold flex items-center gap-2"><BookOpen className="w-5 h-5" />团队共享库</h2>
-          <p className="text-[11px] text-gray-400 mt-0.5">
+          <PageHeader eyebrow="协同" title={<><BookOpen className="w-5 h-5" />团队共享库</>} claim="多台工蚁共享的那一层：模板、记忆、成果元数据按节点同步，别处也能用。" />
+          <p className="text-mini text-ink-mute mt-0.5">
             跨节点共享模板、记忆、成果元数据、领域包与项目画像——成果只元数据、不传文件；每一项都由你显式点击才上传。
           </p>
         </div>
         <div className="flex items-center gap-2">
           <FreshnessPill q={q} />
-          <button onClick={() => void q.reload()} className="p-2 hover:bg-gray-100 rounded-lg" title="刷新">
+          <button aria-label="刷新" onClick={() => void q.reload()} className="p-2 hover:bg-paper rounded-control" title="刷新">
             <RefreshCw className="w-4 h-4" />
           </button>
         </div>
       </div>
 
       {locked ? (
-        <div className="rounded-lg border border-accent/25 bg-accent-soft px-4 py-3">
+        <div className="rounded-control border border-accent/25 bg-accent-soft px-4 py-3">
           <div className="flex items-center gap-2 text-sm font-medium text-accent mb-1">
             <ShieldCheck className="w-4 h-4" />「团队共享库」属于团队版能力
           </div>
@@ -302,55 +304,55 @@ export default function TeamLibraryPage() {
       ) : (
         <>
           {q.error && (
-            <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <div className="mb-4 rounded-control border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
               读取共享库失败：{q.error}
             </div>
           )}
           {payload?.error && (
-            <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+            <div className="mb-4 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
               远端共享库暂不可读：{payload.error}（本机候选仍可查看，分享会失败并如实说明原因）
             </div>
           )}
           {actionError && (
-            <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <div className="mb-4 rounded-control border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
               {actionError}
             </div>
           )}
           {actionNote && (
-            <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+            <div className="mb-4 rounded-control border border-ok/30 bg-ok-soft px-3 py-2 text-xs text-ok">
               {actionNote}
             </div>
           )}
           {payload && payload.total > payload.remote.length && (
-            <div className="mb-3 text-[11px] text-gray-500 flex items-center gap-1">
+            <div className="mb-3 text-mini text-ink-mute flex items-center gap-1">
               <Upload className="w-3 h-3" />
               仅显示最近 {payload.remote.length} 条（共 {payload.total} 条）。
             </div>
           )}
 
           {payload && (
-            <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-gray-600">
+            <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
               <UserRound className="w-3.5 h-3.5 text-accent" />
               <span>项目画像导入到：</span>
               <select
                 value={targetProjectId}
                 onChange={(e) => setTargetProjectId(e.target.value)}
                 disabled={busy !== null}
-                className="text-xs px-1.5 py-1 rounded border text-gray-600 bg-white disabled:opacity-50"
+                className="text-xs px-1.5 py-1 rounded border text-ink-soft bg-surface disabled:opacity-50"
               >
                 {projectOptions.length === 0 && <option value="">(读不到项目列表)</option>}
                 {projectOptions.map((o) => (
                   <option key={o.id} value={o.id}>{o.name}</option>
                 ))}
               </select>
-              <span className="text-[10px] text-gray-400">
+              <span className="text-micro text-ink-mute">
                 导入的画像默认不启用；目标项目已有画像时不覆盖（同名跳过或记冲突，原样上屏）。
               </span>
             </div>
           )}
 
           {payload && (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3 sm:gap-4">
               {TEAM_ITEM_KINDS.map((kind) => (
                 <KindColumn
                   key={kind}

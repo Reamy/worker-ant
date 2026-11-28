@@ -69,19 +69,19 @@ export default function ToastProvider({ children }: { children: React.ReactNode 
 
   const dismiss = (id: string) => setToasts((prev) => prev.filter((x) => x.id !== id));
 
-  const iconOf = (t: ToastItem) => t.type === 'im.message_inbound' ? <MessageSquareText className="w-4 h-4 text-accent" /> : t.level === 'error' ? <XCircle className="w-4 h-4 text-red-500" /> : t.level === 'warn' ? <MessageSquareText className="w-4 h-4 text-orange-500" /> : <CheckCircle2 className="w-4 h-4 text-green-500" />;
+  const iconOf = (t: ToastItem) => t.type === 'im.message_inbound' ? <MessageSquareText className="w-4 h-4 text-accent" /> : t.level === 'error' ? <XCircle className="w-4 h-4 text-bad" /> : t.level === 'warn' ? <MessageSquareText className="w-4 h-4 text-warn" /> : <CheckCircle2 className="w-4 h-4 text-ok" />;
 
   return (
     <>
       {children}
       <div className="fixed top-4 right-4 z-[90] flex flex-col gap-2 w-80 pointer-events-none">
         {toasts.map((t) => (
-          <div key={t.id} className={`pointer-events-auto bg-white border rounded-lg shadow-lg px-3 py-2 flex items-center gap-2 ${t.level === 'error' ? 'border-red-200' : t.level === 'warn' ? 'border-orange-200' : 'border-green-200'}`}>
+          <div key={t.id} className={`pointer-events-auto bg-surface border rounded-control shadow-lg px-3 py-2 flex items-center gap-2 ${t.level === 'error' ? 'border-bad/30' : t.level === 'warn' ? 'border-warn/30' : 'border-ok/30'}`}>
             {iconOf(t)}
             <button type="button" className="flex-1 min-w-0 text-left" onClick={() => { dismiss(t.id); if (t.to) navigate(t.to); else if (t.taskId) navigate(`/tasks/${t.taskId}`); }} title={t.to ? '点击前往 IM' : '点击跳转任务'}>
-              <p className="text-sm font-medium text-gray-800 truncate">{t.title}</p>
+              <p className="text-sm font-medium text-ink truncate">{t.title}</p>
             </button>
-            <button type="button" onClick={() => dismiss(t.id)} className="shrink-0 text-gray-300 hover:text-gray-500"><X className="w-3.5 h-3.5" /></button>
+            <button aria-label="关闭" type="button" onClick={() => dismiss(t.id)} className="shrink-0 text-ink-mute hover:text-ink-mute"><X className="w-3.5 h-3.5" /></button>
           </div>
         ))}
       </div>

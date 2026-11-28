@@ -82,7 +82,9 @@ ok(dts.includes("'deliverable.show_acceptance'") && /ensureSetting\('deliverable
 const ae = engineSrc();
 ok(ae.includes("'deliverable.first_write_v1'") && ae.includes("!existedBefore && deliverableId"), 'agent-executor write_file 新建分支 B1 在案(新文件+已注册)');
 ok(ae.includes('content_snapshot, size, version, changed_by) VALUES (?, ?, ?, ?, ?, 1, ?)'), 'agent-executor v1 基线插入 SQL 在案(version=1)');
-ok(ae.includes("args.content, args.content.length, taskId"), 'agent-executor v1 内容=首次写入(args.content)·changed_by=taskId');
+// zx_20261124_3 批6：v1 基线改走 `snapshotForVersion(args.content)`（≤50KB 与 args.content 逐字相同；
+//   >50KB 才截断）。静态锚点随唯一真源改为 `v1.text`，行为对 ≤50KB 逐字节不变。
+ok(ae.includes("v1.text, args.content.length, taskId"), 'agent-executor v1 内容=首次写入的快照(≤50KB 逐字同 args.content)·changed_by=taskId');
 ok(ae.includes("fp.endsWith('.md') || fp.endsWith('.txt') || fp.endsWith('.py')"), 'agent-executor B1 仅文档类扩展名守卫');
 const ipc = rd('apps/worker-ant-desktop/src/main/ipc/project.ipc.ts');
 ok(ipc.includes("'deliverable.show_acceptance'") && ipc.includes('.acceptance = a'), 'project.ipc deliverable:list 验收派生在案(回退开关+acceptance 下发; zx_20260909_1 M3 改 per-doc 读位带类型转换赋值)');

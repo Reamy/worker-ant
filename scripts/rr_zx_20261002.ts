@@ -694,7 +694,8 @@ async function groupE(): Promise<void> {
 //   ②**产物内中文串**（minify 后标识符不可搜，只能搜文案例）。两条腿都须在场——只搜串会被注释骗过。
 function groupF(): void {
   console.log('\n【F】M7 拆解溯源可见（引擎路不再恒隐藏）');
-  const pageRaw = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // zx_20261128_1 片5：引擎拆解溯源已搬到 TaskMetaStrip.tsx —— 判据按两处合计。
+  const pageRaw = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskMetaStrip.tsx`);
   const page = stripC(pageRaw);
 
   // F1 ★不误伤：模板路判据**逐字仍在**（有模板者照旧走"模板拆解"，本轮没把它删掉/放宽）

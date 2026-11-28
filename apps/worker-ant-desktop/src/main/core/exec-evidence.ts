@@ -21,7 +21,9 @@ import { evidenceIdOf, listRuntimeEvidence, renderRuntimeEvidence, type RuntimeE
 import { deliverableContributors, readContribution } from './deliverable-attribution.js';
 // zx_20261116_3 M3「判」：run 起点基线 + 子任务异常账（验收判卷的两块新证据）。
 import { readRunStartBaseline, type RunStartBaseline } from './run-baseline.js';
-import { isUnjudgedReason } from './acceptance-check.js';
+import { acceptanceVerdictOf, isUnjudgedReason } from './acceptance-check.js';
+// B9：选项渲染走共享格式化真源（zx_20260911_2 禁止各文件自拼 `options.join`）。
+import { formatOptions } from './im/options.js';
 
 /** `collectEvidence` 的取数形状——判卷"看得见什么"的可单测对象（§6.2）。 */
 export interface EvidenceBundle {
@@ -71,6 +73,31 @@ export interface EvidenceBundle {
    * 带归属——父任务可引用子任务的 `mvn ... test` 证明「全绿/退出码 0」类判据，不必自己重跑。
    */
   childRuntimeEvidence?: Array<RuntimeEvidenceRow & { ownerTaskId: string; ownerTitle: string }>;
+  /**
+   * zx_20261127_1 B9：本任务的**暂停/答复**账（awaiting_input + answer_recorded 配对，最多 5 对）。
+   * 病根（真机拒绝路径）：闸门触发与用户「拒绝」只落在事件里，判卷证据面读不到 ⇒ 4/5 未达，
+   * Agent 只能另写证据文件才通过。此字段把这两类事件纳入判卷面（纯读，不改任何账）。
+   */
+  pauseAnswers?: PauseAnswerEvidence[];
+  /** B9：本任务审计行（`wa_audit_events.actor_ref = taskId`，最近 10 条，字段截断）。 */
+  auditLines?: AuditEvidenceLine[];
+}
+
+/** B9：一次「暂停 → 用户答复」的证据（问题/选项/答复；答复可缺）。 */
+export interface PauseAnswerEvidence {
+  decisionType: string;
+  question: string;
+  options: string[];
+  askedAt: string;
+  answer?: { decision: string; value: string | null; source: string; at: string };
+}
+
+/** B9：一条本任务审计（动作 / 目标 / detail 截断 / 时刻）。 */
+export interface AuditEvidenceLine {
+  action: string;
+  targetId: string;
+  detail: string;
+  at: string;
 }
 
 /**
@@ -141,6 +168,91 @@ export function rankEvidenceDocFiles(o: { files: readonly RankedDocFile[]; taskT
  *
  * 只读、零副作用；导出供受控回归直跑真实现（判据 E 即对它跑只读回放）。
  */
+/**
+ * B9：本任务的「暂停 → 用户答复」账（最多 5 对，问题 ≤300 字、选项 ≤5）。
+ * 只读 `wa_event_log`；表不存在/解析失败一律返回空（宁少不多，不伪造）。
+ */
+export function collectPauseAnswerEvidence(db: Database.Database, taskId: string): PauseAnswerEvidence[] {
+  try {
+    const rows = db.prepare(
+      "SELECT event_type, payload, occurred_at FROM wa_event_log WHERE aggregate_id = ? AND event_type IN ('task.awaiting_input','task.answer_recorded') ORDER BY occurred_at ASC",
+    ).all(taskId) as Array<{ event_type: string; payload: string; occurred_at: string }>;
+    const asks: PauseAnswerEvidence[] = [];
+    for (const r of rows) {
+      let p: Record<string, unknown> = {};
+      try { p = JSON.parse(r.payload || '{}') as Record<string, unknown>; } catch { continue; }
+      if (r.event_type === 'task.awaiting_input') {
+        asks.push({
+          decisionType: String(p.decision_type ?? ''),
+          question: String(p.question ?? '').slice(0, 300),
+          options: Array.isArray(p.options) ? p.options.map(String).slice(0, 5) : [],
+          askedAt: String(p.asked_at ?? r.occurred_at),
+        });
+        continue;
+      }
+      const answer = {
+        decision: String(p.decision ?? ''),
+        value: p.value == null ? null : String(p.value).slice(0, 200),
+        source: String(p.source ?? ''),
+        at: r.occurred_at,
+      };
+      const askedAt = String(p.asked_at ?? '');
+      const slot = askedAt
+        ? [...asks].reverse().find((a) => a.askedAt === askedAt)
+        : [...asks].reverse().find((a) => !a.answer);
+      if (slot) slot.answer = answer;
+      else asks.push({ decisionType: '', question: '', options: [], askedAt: askedAt || r.occurred_at, answer });
+    }
+    return asks.slice(-5);
+  } catch {
+    return [];
+  }
+}
+
+/** B9：本任务审计行（最近 10 条；detail 截断，避免把长 JSON 塞进判卷上下文）。 */
+export function collectAuditEvidence(db: Database.Database, taskId: string): AuditEvidenceLine[] {
+  try {
+    const rows = db.prepare(
+      'SELECT action, target_id, detail_json, created_at FROM wa_audit_events WHERE actor_ref = ? ORDER BY created_at DESC LIMIT 10',
+    ).all(taskId) as Array<{ action?: unknown; target_id?: unknown; detail_json?: unknown; created_at?: unknown }>;
+    return rows.reverse().map((r) => ({
+      action: String(r.action ?? ''),
+      targetId: String(r.target_id ?? '').slice(0, 200),
+      detail: String(r.detail_json ?? '{}').slice(0, 400),
+      at: String(r.created_at ?? ''),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * B10：验证类任务的「产出」由**验收全过 + 可核对的验证证据**共同证明。
+ *
+ * 病根（B9 复验任务 `19ed801e`）：验收 5/5（证据在 `[暂停与用户答复]` / `[本任务审计]`），
+ * 但没有文件类产出 ⇒ 被「无真实产出证据」压到 45 分并暂停。
+ *
+ * 豁免条件（缺一不可）：
+ *   ① `acceptanceVerdictOf === 'passed'` 且 `criteria_total > 0`；
+ *   ② `pauseAnswers` 非空，或审计动作 ∈ `browser.act` / `browser.publish_request` / `browser.screenshot`。
+ *      **只开页/查状态的 `browser.open` / `browser.status` 不算**——否则"开个页面 + 自拟简单判据"就能拿高分。
+ */
+export function acceptanceBackedVerificationEvidence(db: Database.Database, taskId: string): boolean {
+  let ac: unknown;
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
+    ac = (JSON.parse(row?.context_json || '{}') as { acceptance_check?: unknown }).acceptance_check;
+  } catch {
+    return false;
+  }
+  if (acceptanceVerdictOf(ac) !== 'passed') return false;
+  if (Number((ac as { criteria_total?: unknown } | undefined)?.criteria_total) <= 0) return false;
+  if (collectPauseAnswerEvidence(db, taskId).length > 0) return true;
+  return collectAuditEvidence(db, taskId).some(
+    (a) => a.action === 'browser.act' || a.action === 'browser.publish_request' || a.action === 'browser.screenshot',
+  );
+}
+
 export function collectEvidence(db: Database.Database, taskId: string): EvidenceBundle {
   const ids = taskTreeIds(db, taskId);
   const inTree = `(${ids.map(() => '?').join(',')})`;
@@ -151,7 +263,9 @@ export function collectEvidence(db: Database.Database, taskId: string): Evidence
     `SELECT name, status FROM wa_deliverables WHERE task_id IN ${inTree}`,
   ).all(...ids) as Array<{ name: string; status: string }>;
   const docRows = db.prepare(
-    `SELECT id, task_id, file_path FROM wa_deliverables WHERE task_id IN ${inTree} AND type = 'doc' AND file_path IS NOT NULL AND file_path != ''`,
+    // zx_20261124_3 批6：代码/配置产出（`.java/.py/...`）按扩展名登记为 `code` 后，也必须进证据面；
+    //   否则“写面补上了、读面看不见”，判卷会把已交付的代码当成没做。
+    `SELECT id, task_id, file_path FROM wa_deliverables WHERE task_id IN ${inTree} AND type IN ('doc','code') AND file_path IS NOT NULL AND file_path != ''`,
   ).all(...ids) as Array<{ id: string; task_id: string | null; file_path: string }>;
   // zx_20261116_2 M2：本任务**写过但不在本树名下**的文件（共享成果）也必须进证据面——
   //   否则根任务/独子任务的共享文件在外树时，判卷"看不见"就当成"没做"。
@@ -227,6 +341,8 @@ export function collectEvidence(db: Database.Database, taskId: string): Evidence
     childExceptions: collectChildExceptions(db, taskId),
     childrenOverride: readChildrenOverride(db, taskId),
     childRuntimeEvidence: collectChildRuntimeEvidence(db, taskId),
+    pauseAnswers: collectPauseAnswerEvidence(db, taskId),
+    auditLines: collectAuditEvidence(db, taskId),
   };
 }
 
@@ -370,12 +486,34 @@ export function renderEvidence(bundle: EvidenceBundle, readFile: (p: string) => 
     // zx_20261105_1 M1：运行证据段（会话/产出之后、仓库状态之前）。判卷条目的 `evidence_refs`
     //   要引用这里的 `run:<id>`；没有这一段的"执行过"只是模型自述。
     renderRuntimeEvidence(bundle.runtimeEvidence),
+    // B9：暂停/答复与审计——闸门类判据的唯一可核验落点；两段空则逐字不加。
+    renderPauseAnswers(bundle.pauseAnswers),
+    renderAuditLines(bundle.auditLines),
     renderChildRuntimeEvidence(bundle.childRuntimeEvidence),
     renderRunStartBaseline(bundle.runStartBaseline),
     renderChildExceptions(bundle.childExceptions),
     renderChildrenOverride(bundle.childrenOverride),
     bundle.validations,
   ].filter(Boolean).join('\n');
+}
+
+/** B9：暂停 → 用户答复段（空则逐字不加）。 */
+function renderPauseAnswers(list: EvidenceBundle['pauseAnswers']): string {
+  if (!list || list.length === 0) return '';
+  const lines = list.map((p) => {
+    const ask = `- decision_type=${p.decisionType || '（未记）'}；问题=${p.question || '（未记）'}；选项=[${formatOptions(p.options)}]；asked_at=${p.askedAt}`;
+    const ans = p.answer
+      ? `\n  用户答复：decision=${p.answer.decision}；value=${p.answer.value ?? '（空）'}；source=${p.answer.source || '（未记）'}；at=${p.answer.at}`
+      : '\n  用户答复：（未记）';
+    return ask + ans;
+  });
+  return `[暂停与用户答复]\n${lines.join('\n')}`;
+}
+
+/** B9：本任务审计段（空则逐字不加）。 */
+function renderAuditLines(list: EvidenceBundle['auditLines']): string {
+  if (!list || list.length === 0) return '';
+  return `[本任务审计]\n${list.map((r) => `- ${r.action} target=${r.targetId || '-'} detail=${r.detail || '{}'} at=${r.at}`).join('\n')}`;
 }
 
 /** zx_20261117_1 M3「证」：子任务运行证据段——空则逐字不加。 */

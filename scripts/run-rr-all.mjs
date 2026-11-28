@@ -21,7 +21,9 @@
  * 只有退出码与账都判为通过才算通过。
  *
  * 用法：
- *   node scripts/run-rr-all.mjs                # 全量（默认并发 8）
+ *   node scripts/run-rr-all.mjs                # 全量（默认并发：min(12, 核数-2)，14 核机 ⇒ 12）
+ *                                              #   并按 `data/rr-timings.json` 里的上轮耗时做**错峰**调度
+ *   node scripts/run-rr-all.mjs --jobs 14      # 赶时间再提并发（代价：整机变卡）
  *   node scripts/run-rr-all.mjs --jobs 12      # 换并发
  *   node scripts/run-rr-all.mjs 2026091        # 只跑名字含该子串的（可给多个）
  *   node scripts/run-rr-all.mjs --keep         # 保留日志目录并在结束时报出路径
@@ -45,7 +47,16 @@ const ROOT = path.join(HERE, '..');
 const filters = [];
 let keep = false;
 let failFast = false;
-let jobs = 8;
+/**
+ * zx_20261128_1 §34：默认并发**保守**（用户 2026-11-28 明确：并发太高会把整机拖卡）。
+ *
+ * 实测（14 逻辑核 = 10P+4E，253 套件，node:sqlite 驱动）：
+ *   jobs 8 → ~500s · 10 → 473s · 14 → 351s · 20 → 288s · 24 → 285s · **28 → 403s（重脚本被拖到 259s）**
+ * 并发越大整轮越快，但**整机响应性越差**（20 并发时风扇与卡顿肉眼可见；28 时互相拖慢反而更慢）。
+ * 故默认经用户 2026-11-28 拍板取 k = min(12, 核数-2) 下限 4（14 核机 ⇒ 12）：比 8 快一档又不至于把整机拖卡。
+ */
+const AUTO_JOBS = Math.max(4, Math.min(12, os.cpus().length - 2));
+let jobs = AUTO_JOBS;
 {
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
@@ -88,6 +99,28 @@ const scripts = filters.length ? all.filter((f) => filters.some((s) => f.include
 if (scripts.length === 0) {
   console.error(`无可跑脚本（扫描面 ${all.length} 个，过滤词 ${JSON.stringify(filters)}）`);
   process.exit(2);
+}
+
+// ── 按上轮耗时**错峰**调度（不是 LPT）──────────────────────────────────
+// 固定并发下"谁先谁后"确实影响收尾，但**重任务全排最前反而更糟**——实测（zx_20261128_1 §34）：
+//   按耗时降序（LPT）跑 253 套件 ⇒ 20 个最重的同时开跑，互相抢 ANS 端口/临时库/磁盘，
+//   单脚本从 90s 涨到 278~324s，5 个套件 17 条断言假红，整轮 280s → 476s。
+// 故采用**交错分波**：先按耗时降序，再按 `i, i+并发, i+2*并发…` 逐波取出，
+//   使最重的几个落在不同波次（彼此至少相隔 `并发` 个位置），既压尾又不撞车。
+// 缓存落在 `data/`（gitignored）；缺项按中位估计，跑完回写。
+const TIMINGS_PATH = path.join(ROOT, 'data', 'rr-timings.json');
+let timings = {};
+try { timings = JSON.parse(fs.readFileSync(TIMINGS_PATH, 'utf-8')) ?? {}; } catch { /* 首跑无缓存 */ }
+const knownSecs = Object.values(timings).filter((v) => typeof v === 'number' && v > 0).sort((a, b) => a - b);
+const median = knownSecs.length ? knownSecs[Math.floor(knownSecs.length / 2)] : 15;
+const estOf = (f) => (typeof timings[f] === 'number' ? timings[f] : median);
+if (knownSecs.length > 0) {
+  const byDesc = [...scripts].sort((a, b) => estOf(b) - estOf(a));
+  const waves = [];
+  for (let i = 0; i < byDesc.length; i += jobs) waves.push(byDesc.slice(i, i + jobs));
+  // 第 0 波取各列的第一名 ⇒ 最重的那几个必然分散在不同波次
+  scripts.length = 0;
+  for (let c = 0; c < jobs; c += 1) for (const w of waves) if (w[c]) scripts.push(w[c]);
 }
 
 // ── 汇总行解析（全仓有 6+ 种形态，逐一轮值与串行结果对齐过）────────────
@@ -159,7 +192,9 @@ function runOne(name) {
       stdio: ['ignore', 'pipe', 'pipe'],
       // zx_20261110_2 B8: 回归日志与桌面生产日志分文件（`rr.<date>.log` vs `worker-ant.<date>.log`）。
       //   同一个 `data/logs/` 目录下各写各的——上一轮回归把当天生产日志灌满，排查线上问题时谁也读不了。
-      env: { ...process.env, WA_LOG_FILE_PREFIX: 'rr' },
+      // zx_20261128_1 §33: 受控回归一律走 Node 内建 `node:sqlite` 开库（`database.ts` 认这个变量），
+      //   这样本机是否开着 dev 桌面（会把共享 better-sqlite3 切成 Electron ABI）**不再影响回归**。
+      env: { ...process.env, WA_LOG_FILE_PREFIX: 'rr', WA_DB_DRIVER: 'node-sqlite' },
     });
     child.stdout.pipe(out);
     child.stderr.pipe(out);
@@ -224,6 +259,13 @@ console.log(
 );
 console.log('最慢 5 个：');
 for (const r of results.slice(0, 5)) console.log(`  ${(r.ms / 1000).toFixed(1).padStart(5)}s  ${r.base}`);
+
+// 回写耗时缓存（供下一轮 LPT 排序）。只写**跑成功**的，失败脚本的耗时不可比。
+{
+  const next = { ...timings };
+  for (const r of results) if (!r.failed) next[`${r.base}.ts`] = Math.round(r.ms / 10) / 100;
+  try { fs.mkdirSync(path.dirname(TIMINGS_PATH), { recursive: true }); fs.writeFileSync(TIMINGS_PATH, JSON.stringify(next)); } catch { /* 缓存写失败不影响回归结论 */ }
+}
 
 if (noTally.length) {
   console.log(

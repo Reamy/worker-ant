@@ -38,6 +38,15 @@ export const PAUSE_REASON_NO_OUTPUT = 'no_output';
 export const PAUSE_REASON_CHILDREN_FAILED = 'children_failed';
 
 /**
+ * 暂停原因：**有子任务已完成但验收未达、且未豁免**（zx_20261124_3 批4，引擎自置）。
+ *
+ * 与 `children_failed` 同档：不是时序问题，不能自动放行；须用户在子任务详情逐条豁免或补做后，
+ * 再手动恢复父任务（不新增“子任务一豁免就自动收口父任务”的静默路径）。
+ * `isChildrenIncompletePause` 对它返回 false。
+ */
+export const PAUSE_REASON_CHILDREN_UNMET = 'children_unmet';
+
+/**
  * 暂停原因：**验收已核验且未通过**（zx_20260917 M1 新增，引擎自置）。
  *
  * 与 `no_output` 的区别：`no_output` 是"根本没东西可交"，本因是"交了但判卷说不达标"。
@@ -86,6 +95,21 @@ export const PAUSE_REASON_AI_PROVIDER_FAILED = 'ai_provider_failed';
  * 两者都不是任务内容的问题，故都不该记成 `failed`（把外部故障记在任务头上）。
  */
 export const PAUSE_REASON_AI_SDK_UNAVAILABLE = 'ai_sdk_unavailable';
+/**
+ * zx_20261125_2 B1「时」：**本地单轮执行时限到点**（引擎自置，不是 AI SDK 故障）。
+ *
+ * 与 `ai_sdk_unavailable` 的分野：那个是「模型端点请求连续失败」；本因是执行器自己的
+ * `controller.abort(new Error('任务执行超时'))` 到点。两者都不该记成 `failed`，但恢复条件不同：
+ * 本因点「恢复」即可继续（不消耗 SDK 重试额度），并在文案里建议拆分/调大时限。
+ */
+export const PAUSE_REASON_RUN_TIMEOUT = 'run_timeout';
+/**
+ * zx_20261125_2 B2「等」：**本轮已让出，等后台作业退出**（引擎自置）。
+ *
+ * 与用户暂停的区别：这是时序等待，作业退出后由调度器 `background-job-watch` 自动恢复；
+ * 与 `run_timeout` 的区别：不是时限到点，而是主动把长命令交给后台，避免步数/单轮时限被轮询吃掉。
+ */
+export const PAUSE_REASON_WAITING_BACKGROUND_JOB = 'waiting_background_job';
 /** 产出文件多次未落盘（补写一轮后仍未落盘，不再自动重试） */
 export const PAUSE_REASON_OUTPUT_MISSING = 'output_missing';
 /** 声明产出已生成但充分性校验多次未通过 */
@@ -145,6 +169,7 @@ export const PAUSE_REASON_RELAY_TREE_EXPIRED = 'relay_tree_expired';
 export type PauseReason =
   | typeof PAUSE_REASON_CHILDREN_INCOMPLETE
   | typeof PAUSE_REASON_CHILDREN_FAILED
+  | typeof PAUSE_REASON_CHILDREN_UNMET
   | typeof PAUSE_REASON_NO_OUTPUT
   | typeof PAUSE_REASON_ACCEPTANCE_FAILED
   | typeof PAUSE_REASON_ACCEPTANCE_UNJUDGED
@@ -154,6 +179,8 @@ export type PauseReason =
   | typeof PAUSE_REASON_POLICY_PAUSED
   | typeof PAUSE_REASON_AI_PROVIDER_FAILED
   | typeof PAUSE_REASON_AI_SDK_UNAVAILABLE
+  | typeof PAUSE_REASON_RUN_TIMEOUT
+  | typeof PAUSE_REASON_WAITING_BACKGROUND_JOB
   | typeof PAUSE_REASON_OUTPUT_MISSING
   | typeof PAUSE_REASON_OUTPUT_INSUFFICIENT
   | typeof PAUSE_REASON_QUALITY_BELOW_BAR
@@ -174,6 +201,7 @@ export type PauseReason =
 export const PAUSE_REASON_LABEL: Record<string, string> = {
   [PAUSE_REASON_CHILDREN_INCOMPLETE]: '子任务尚未完成',
   [PAUSE_REASON_CHILDREN_FAILED]: '子任务失败未处置',
+  [PAUSE_REASON_CHILDREN_UNMET]: '有子任务已完成但验收未达',
   [PAUSE_REASON_NO_OUTPUT]: '无产出',
   [PAUSE_REASON_ACCEPTANCE_FAILED]: '验收未通过',
   [PAUSE_REASON_ACCEPTANCE_UNJUDGED]: '验收未取得结论（有判据但本轮没判成）',
@@ -183,6 +211,8 @@ export const PAUSE_REASON_LABEL: Record<string, string> = {
   [PAUSE_REASON_POLICY_PAUSED]: '策略触发暂停',
   [PAUSE_REASON_AI_PROVIDER_FAILED]: 'AI 供应商不可用（账户级故障）',
   [PAUSE_REASON_AI_SDK_UNAVAILABLE]: 'AI 引擎连续失败，重试已用尽（恢复即重新获得一次重试）',
+  [PAUSE_REASON_RUN_TIMEOUT]: '单轮执行超时（已保留进度，恢复即继续）',
+  [PAUSE_REASON_WAITING_BACKGROUND_JOB]: '等待后台作业退出（退出后自动恢复）',
   [PAUSE_REASON_OUTPUT_MISSING]: '产出文件多次未落盘',
   [PAUSE_REASON_OUTPUT_INSUFFICIENT]: '产出内容多次不充分',
   [PAUSE_REASON_QUALITY_BELOW_BAR]: '质量分未达交付标准',

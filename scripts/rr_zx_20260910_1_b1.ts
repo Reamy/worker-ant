@@ -48,7 +48,7 @@ ok(!/import[^\n]*DecisionCard/.test(tdp) && !/<DecisionCard/.test(tdp),
   'TaskDetailPage 不再 import/渲染 DecisionCard（注释里的历史说明不算）');
 ok(tdp.includes('awaiting_input?: { question?: string; options?: string[]; decision_type?: string }'), '横幅真源=ctxJson.awaiting_input（结构化）');
 ok(tdp.includes("c.content || '').startsWith('[等待用户输入]')") && tdp.includes('hits[hits.length - 1]'), 'DB 标记仅作兼容回落且取最后一条（原取最旧→旧问题顶横幅）');
-ok(tdp.includes('text-amber-900 whitespace-pre-wrap break-words'), '问题正文换行呈现（重复块不换行的观感缺陷已消）');
+ok(tdp.includes('text-warn whitespace-pre-wrap break-words'), '问题正文换行呈现（重复块不换行的观感缺陷已消）');
 ok(tdp.includes('AWAIT_TYPE_LABEL') && tdp.includes('pending_confirmation'), '决策类型标签随横幅呈现（原 DecisionCard 能力上移）');
 
 console.log('S2 M2 main 侧真源唯一化');

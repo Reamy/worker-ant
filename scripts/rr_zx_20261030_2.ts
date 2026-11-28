@@ -430,7 +430,8 @@ function sectionQ(): void {
   eq([q({}), q(''), q('{bad json'), q({ archetype_override: 123 })], [null, null, null, null],
     'Q-6 空上下文/坏账/非字符串值一律 null，不抛不猜');
 
-  const page = readText(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // 2026-11-28 zx_20261128_1 片 13：会话区已搬进 TaskConversationCard ⇒ 页面 + 组件合计判
+  const page = readText(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readText(`${A}/renderer/src/components/task/TaskConversationCard.tsx`);
   const sources = ['keyword', 'family', 'fallback', 'semantic', 'calibrated', 'node', 'manual'];
   ok(sources.every((s) => page.includes(`${s}:`)), 'Q-7 GUI 来源人话七态同键穷举（类型级而非手抄清单）');
   ok(/ARCHETYPE_OVERRIDE_OPTIONS/.test(page) && page.includes('archetype_override'),

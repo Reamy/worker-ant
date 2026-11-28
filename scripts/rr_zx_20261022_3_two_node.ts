@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, type ChildProcess } from 'node:child_process';
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins } from './lib/rr-pins.js';
 import { initDatabase } from '../apps/worker-ant-desktop/src/main/database.js';
 import {
@@ -136,7 +136,8 @@ async function main(): Promise<void> {
     ok(dbName, '0-3 ANS 子进程有启动日志（连的是临时库，不碰 data/ans-server.db）');
 
     // 令牌直接种进**临时 ANS 库**（fixture 播种；注册本身走真 HTTP 端点）。
-    const ansDb = new Database(ansDbPath);
+    // zx_20261128_1 §33：临时 ANS 库改用 Node 内建 node:sqlite（免原生模块 ABI 依赖）
+    const ansDb = new DatabaseSync(ansDbPath);
     const tokens = ['tok-a', 'tok-b', 'tok-c', 'tok-d'];
     const insTok = ansDb.prepare('INSERT OR IGNORE INTO ans_enrollment_tokens (token,max_uses,used_count) VALUES (?,?,0)');
     for (const t of tokens) insTok.run(t, 1);

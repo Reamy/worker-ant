@@ -62,7 +62,10 @@ mac:
   target:
     - dmg
     - zip
-  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+  # ⚠ 产物名必须是 **ASCII**（zx_20261126_1）：electron-updater 的 GitHubProvider 按
+  #   latest*.yml 里的 `files[].url` **逐字**找同名 release 资产；用中文名会逼出“上传时改成
+  #   ASCII、yml 里仍写中文”的错位，更新必 404。三平台统一 `worker-ant-<version>-<os>-<arch>`。
+  artifactName: worker-ant-${version}-mac-${arch}.${ext}
   # zx_20261113_2 M2「通」：macOS 15+ 本地网络隐私要求 app 声明用途；缺这个键时
   #   系统不弹授权框、GUI 直接拒绝 LAN 访问（表现为 EHOSTUNREACH）。mDNS 广播/浏览
   #   另需 NSBonjourServices，服务名与 core/inbound-gate.ts、core/lan-terminals.ts 同源。
@@ -91,7 +94,7 @@ win:
   icon: assets/icon.ico
   target:
     - nsis
-  artifactName: ${productName}-${version}-win-${arch}.${ext}
+  artifactName: worker-ant-${version}-win-${arch}.${ext}
 
 nsis:
   oneClick: false
@@ -103,14 +106,22 @@ linux:
     - AppImage
     - deb
   category: Development
-  artifactName: ${productName}-${version}-linux-${arch}.${ext}
+  artifactName: worker-ant-${version}-linux-${arch}.${ext}
 
-# M4/M20: GitHub 公开仓**已建立**（`Reamy/worker-ant`，2026-10-11），owner/repo 已填**真值**。
-#   仍**保持注释**直至**首个 release 发布**——`provider: github` 的自动更新 feed 取自
-#   releases 里的 `latest.yml`，仓存在但无 release 时**仍会 404**。首个 release 产出后
-#   （投放三 B1-M18）取消注释即可启用。如实原则：宁可不配置，也不留一个会 404 的假 feed。
-#   （本仓 **`origin` 仍指向阿里云 Codeup**；GitHub 远端名为 **`github`**：`git@github.com:Reamy/worker-ant.git`。）
-# publish:
-#   provider: github
-#   owner: Reamy
-#   repo: worker-ant
+# 自动更新通道（zx_20261126_1）——**feed 真源在此**。
+#   当前用 **GitHub Releases**（2026-11-26 决策：先零成本打通；Cloudflare 账号尚未启用 R2，
+#   且开通需现场绑卡）。electron-builder 会把 provider/owner/repo 写进包内
+#   `Contents/Resources/app-update.yml`；electron-updater 的 GitHubProvider 取**最新非草稿
+#   release** 里的同名资产（`latest-mac.yml` / `latest.yml` / `latest-linux.yml`），再按 yml
+#   里的文件名下载 zip（mac 更新用 **zip**，不是 dmg）/ exe / AppImage。
+#   ⚠ 清单必须与安装包**上传到同一个 release**，且 release 不能是草稿/预发布，否则客户端只看得到旧版。
+#   ⚠ 构建入口一律显式 `--publish never`：上传统一走 `gh release create`（见 docs/DEPLOY.md），
+#     不让 CI tag 触发 electron-builder 自己的发布分支。
+#   ⚠ 官网 Pages 单文件上限 25 MiB，装不下 110–145 MB 安装件 ⇒ 官网只做落地页与下载入口。
+#   ⚠ 备选（未启用）：Cloudflare R2 自定义域 + generic provider，脚本 `scripts/publish-updates-r2.mjs`
+#     已备好；切换 provider 会写进新版本包，旧版本继续认旧源，故迁移前要保证旧源仍可更新。
+#   ⚠ 只有**真正发布过一个含清单的 release** 后，客户端检查才算接通。
+publish:
+  provider: github
+  owner: Reamy
+  repo: worker-ant

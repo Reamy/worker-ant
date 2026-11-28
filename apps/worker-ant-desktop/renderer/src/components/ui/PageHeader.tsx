@@ -29,10 +29,10 @@ export interface PageHeaderProps {
 
 export function PageHeader({ eyebrow, title, claim, actions, primaryAction, className }: PageHeaderProps) {
   return (
-    <header data-page-header className={cx('mb-5 flex items-start justify-between gap-4', className)}>
+    <header data-page-header className={cx('mb-5 flex items-start justify-between gap-3 sm:gap-4', className)}>
       <div className="min-w-0">
         {eyebrow && (
-          <p className="font-display text-[11px] tracking-[0.18em] text-ink-mute">{eyebrow}</p>
+          <p className="font-display text-mini tracking-[0.18em] text-ink-mute">{eyebrow}</p>
         )}
         <h1 className="mt-1 font-display text-[22px] font-semibold leading-tight text-ink">{title}</h1>
         <p className="measure mt-1.5 text-sm leading-relaxed text-ink-soft">{claim}</p>

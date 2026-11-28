@@ -68,38 +68,38 @@ export default function DeliveryDigestCard({ projectId }: { projectId: string })
 
   // zx_20261111_2「折」：本卡默认折叠——项目详情首屏已够长，成果单按需展开（`<details>` 无 `open` 即折叠）。
   return (
-    <details className="mt-3 bg-white rounded-lg border">
+    <details className="mt-3 bg-surface rounded-control border">
       <summary className="cursor-pointer select-none px-4 py-3 flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-gray-700">
-          <Trophy className="w-4 h-4 text-amber-500" />本阶段成果交付单
-          {mainCount > 0 && <span className="text-[10px] font-normal px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">主成果 {mainCount} 条</span>}
+        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-ink-soft">
+          <Trophy className="w-4 h-4 text-warn" />本阶段成果交付单
+          {mainCount > 0 && <span className="text-micro font-normal px-1.5 py-0.5 rounded-full bg-warn-soft text-warn border border-warn/30">主成果 {mainCount} 条</span>}
         </h3>
-        <span className="text-[10px] text-gray-300 text-right">已落地里程碑 / 主要成果·已验收 doc / 高质任务 — 行内点跳直达</span>
+        <span className="text-micro text-ink-mute text-right">已落地里程碑 / 主要成果·已验收 doc / 高质任务 — 行内点跳直达</span>
       </summary>
       <div className="px-4 pb-4">
       {windowSwitchOn && (
         <div className="flex items-center gap-1 mb-2">
           {(['all', '30', '7'] as const).map((w) => (
             <button key={w} type="button" onClick={() => setWin(w)}
-              className={`text-[10px] px-2 py-0.5 rounded-full border ${win === w ? 'bg-gray-800 text-white border-gray-800' : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'}`}>
+              className={`text-micro px-2 py-0.5 rounded-full border ${win === w ? 'bg-sidebar text-sidebar-ink border-line-strong' : 'bg-surface text-ink-mute border-line hover:bg-paper'}`}>
               {w === 'all' ? '全部' : `近${w}天`}
             </button>
           ))}
-          {win !== 'all' && <span className="text-[10px] text-gray-300 ml-1">已按「{win === '30' ? '近30天' : '近7天'}」归口（primary 为累计位不受窗限制）</span>}
+          {win !== 'all' && <span className="text-micro text-ink-mute ml-1">已按「{win === '30' ? '近30天' : '近7天'}」归口（primary 为累计位不受窗限制）</span>}
         </div>
       )}
       {mDone.length > 0 && (
         <div className="mb-2">
-          <p className="text-[11px] text-gray-400 mb-1">已落地里程碑（点跳落地任务）</p>
+          <p className="text-mini text-ink-mute mb-1">已落地里程碑（点跳落地任务）</p>
           <div className="flex items-center gap-1.5 flex-wrap">
             {mDone.map((m, i) => (
               m.impl_task_id ? (
                 <button key={i} type="button" onClick={() => navigate(`/tasks/${m.impl_task_id}`)} title={m.impl_title ? `落地任务：${m.impl_title}` : `落地任务 ${m.impl_task_id}`}
-                  className="text-xs px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 hover:bg-teal-100 border border-teal-200">
-                  {m.milestone}<span className="ml-1 text-teal-400">✓</span>
+                  className="text-xs px-2 py-0.5 rounded-full bg-ok-soft text-ok hover:bg-ok-soft border border-ok/30">
+                  {m.milestone}<span className="ml-1 text-ok">✓</span>
                 </button>
               ) : (
-                <span key={i} className="text-xs px-2 py-0.5 rounded-full bg-gray-50 text-gray-400">{m.milestone}</span>
+                <span key={i} className="text-xs px-2 py-0.5 rounded-full bg-paper text-ink-mute">{m.milestone}</span>
               )
             ))}
           </div>
@@ -107,7 +107,7 @@ export default function DeliveryDigestCard({ projectId }: { projectId: string })
       )}
       {primaryEnabled && primary.length > 0 && (
         <div className="mb-2">
-          <p className="text-[11px] text-gray-400 mb-1">主要成果（★ 已在产出物页标记）</p>
+          <p className="text-mini text-ink-mute mb-1">主要成果（★ 已在产出物页标记）</p>
           <ul className="space-y-1">
             {primary.map((r, i) => <DigestRowItem key={r.deliverable_id || i} r={r} navigate={navigate} />)}
           </ul>
@@ -115,18 +115,18 @@ export default function DeliveryDigestCard({ projectId }: { projectId: string })
       )}
       {verified.length > 0 && (
         <div className="mb-2">
-          <p className="text-[11px] text-gray-400 mb-1">已验收文档成果</p>
+          <p className="text-mini text-ink-mute mb-1">已验收文档成果</p>
           <ul className="space-y-1">{verified.map((r, i) => <DigestRowItem key={r.deliverable_id || i} r={r} navigate={navigate} />)}</ul>
         </div>
       )}
       {hqTasks.length > 0 && (
         <div>
-          <p className="text-[11px] text-gray-400 mb-1">高质量已完成任务（★≥80，点跳任务详情）</p>
+          <p className="text-mini text-ink-mute mb-1">高质量已完成任务（★≥80，点跳任务详情）</p>
           <div className="flex items-center gap-1.5 flex-wrap">
             {hqTasks.map((t, i) => (
               t.task_id ? (
                 <button key={i} type="button" onClick={() => navigate(`/tasks/${t.task_id}`)} title={t.title}
-                  className="text-xs px-2 py-0.5 rounded-full bg-green-50 text-green-700 hover:bg-green-100 border border-green-200 max-w-[220px] truncate">
+                  className="text-xs px-2 py-0.5 rounded-full bg-ok-soft text-ok hover:bg-ok-soft border border-ok/30 max-w-[220px] truncate">
                   {String(t.title || '').slice(0, 18)}<span className="ml-1">★{t.quality}</span>
                 </button>
               ) : null
@@ -151,21 +151,21 @@ function DigestRowItem({ r, navigate }: { r: DigestRow; navigate: (p: string) =>
   const accAllPass = accT > 0 && accP >= accT;
   const typeLabel = DELIVERABLE_TYPE_LABEL[String(r.type || '')] || String(r.type || '');
   return (
-    <li className="flex items-center gap-2 text-sm bg-gray-50 rounded px-2 py-1 hover:bg-gray-100">
-      {r.is_primary && <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />}
-      {String(r.type || '') === 'doc' && !r.is_primary && <FileText className="w-3.5 h-3.5 text-gray-400 shrink-0" />}
+    <li className="flex items-center gap-2 text-sm bg-paper rounded px-2 py-1 hover:bg-paper">
+      {r.is_primary && <Star className="w-3.5 h-3.5 text-warn fill-warn shrink-0" />}
+      {String(r.type || '') === 'doc' && !r.is_primary && <FileText className="w-3.5 h-3.5 text-ink-mute shrink-0" />}
       <button type="button" onClick={openRow} title={r.name} className="truncate text-left hover:text-accent hover:underline">{r.name}</button>
-      <span className="text-[10px] px-1 rounded bg-white text-gray-400 shrink-0">{typeLabel}</span>
+      <span className="text-micro px-1 rounded bg-surface text-ink-mute shrink-0">{typeLabel}</span>
       {acc && (
-        <span title={`验收 ${accP}/${accT} 通过 · 核验于 ${acc.checked_at}`} className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium shrink-0 ${accAllPass ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+        <span title={`验收 ${accP}/${accT} 通过 · 核验于 ${acc.checked_at}`} className={`text-meta px-1.5 py-0.5 rounded-full font-medium shrink-0 ${accAllPass ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
           {accAllPass ? '✓ 已验收' : '验收未全过'}{' '}{accP}/{accT}
         </span>
       )}
       {/* zx_20260911_2 M4b(Q9 名实相符): 此 quality 是**任务级** quality_score（digest 行上挂的是任务分），紧邻成果名易被读成成果自身质量——标签冠「任务」+ title 明示 */}
-      {r.quality != null && <span title={`任务级质量分 ${r.quality}（该成果所属任务 finalize 的评分，非本成果自身质量）`} className={`text-[9px] px-1 py-0.5 rounded-full font-medium shrink-0 ${r.quality >= 80 ? 'bg-green-100 text-green-700' : r.quality >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-600'}`}>任务★{r.quality}</span>}
+      {r.quality != null && <span title={`任务级质量分 ${r.quality}（该成果所属任务 finalize 的评分，非本成果自身质量）`} className={`text-meta px-1 py-0.5 rounded-full font-medium shrink-0 ${r.quality >= 80 ? 'bg-ok-soft text-ok' : r.quality >= 60 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>任务★{r.quality}</span>}
       {r.task_id ? (
-        <button type="button" onClick={() => navigate(`/tasks/${r.task_id}`)} title={r.task_title || '打开产出任务'} className="ml-auto text-[10px] text-accent hover:underline shrink-0 truncate max-w-[160px]">↳ {r.task_title || r.task_id.slice(0, 8)}</button>
-      ) : <span className="ml-auto text-[10px] text-gray-300 shrink-0">{formatDbTime(r.updated_at)}</span>}
+        <button type="button" onClick={() => navigate(`/tasks/${r.task_id}`)} title={r.task_title || '打开产出任务'} className="ml-auto text-micro text-accent hover:underline shrink-0 truncate max-w-[160px]">↳ {r.task_title || r.task_id.slice(0, 8)}</button>
+      ) : <span className="ml-auto text-micro text-ink-mute shrink-0">{formatDbTime(r.updated_at)}</span>}
     </li>
   );
 }

@@ -228,7 +228,7 @@ function sectionA(): void {
     'A40 逐调用拒绝把 deny_kind 落证据');
   const ipc = readCode(`${A}/src/main/ipc/project.ipc.ts`);
   ok(ipc.includes('runtimeEvidence: listRuntimeEvidence(db, id, 50)'), 'A41 任务详情回传运行证据');
-  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`) + readCode(`${A}/renderer/src/components/task/TaskReviewCards.tsx`);
   ok(page.includes('setRuntimeEvidence(taskData.runtimeEvidence || [])') && page.includes('setRuntimeEvidence(data.runtimeEvidence || [])'),
     'A42 两条加载路都接收运行证据');
   ok(page.includes('运行证据') && page.includes('r.deny_reason') && page.includes('runtimeEvidence.filter(r => !r.ok)'),
@@ -402,7 +402,7 @@ function sectionC(): void {
   ok(ipc.includes('archivedSnapshot: archivedSnap') && ipc.includes('archiveReason: archivedReasonOf(ctxJson) || null'),
     'C24 详情 IPC 回传快照与理由');
   ok(ipc.includes('archivedAt: archivedSnap?.archived_at ?? null'), 'C25 归档时刻同出快照一处读点');
-  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
   ok(page.includes('setArchivedSnap(taskData.archivedSnapshot ?? null)') && page.includes('setArchivedSnap(data.archivedSnapshot ?? null)'),
     'C26 两条加载路都回填快照');
   ok(page.includes('snapshotActive && archivedSnap?.acceptance_check'), 'C27 归档态验收块优先读快照');
@@ -572,7 +572,7 @@ async function sectionD(): Promise<void> {
   const ipc = readCode(`${A}/src/main/ipc/project.ipc.ts`);
   ok(ipc.includes('readSubagentResult') && ipc.includes('isSubagentTaskContext') && ipc.includes('out.subagentResult = sub'),
     'D36 详情 IPC 投影结构化结论');
-  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
   ok(page.includes('c.isSubagent') && page.includes('子代理结论') && page.includes('未提供结构化结论'),
     'D37 子任务卡显示结论/摘要/限定');
   const ai = readCode(`${A}/src/main/core/jobs/ai-task.ts`);
@@ -626,7 +626,7 @@ function sectionE(): void {
   const ta = readCode(`${A}/src/main/core/task-archetype.ts`);
   ok(ta.includes('export function capabilityNeedsOf') && ta.includes('need.shell && need.write') && ta.includes('if (need.shell)'),
     'E20 能力升级只在长度兜底一支、映射一处');
-  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
   ok(page.includes("archetypeSource === 'fallback' && (task.status === 'paused' || task.status === 'failed')")
     && page.includes('切换任务形态') && page.includes('仅影响后续运行，不改历史账'),
     'E21 兜底形态 + 暂停/失败 ⇒ 提示与覆盖入口');
@@ -756,7 +756,8 @@ function sectionG(): void {
   ok(tasksPage.includes('tasksApi.suggestCriteria(newTask.title, newTask.description)')
     && tasksPage.includes('const adoptCriteria = (items: string[])') && tasksPage.includes('全部采用'),
     'G32 建单弹窗实时候选 + 采用入口');
-  const detail = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // zx_20261128_1 片 1：候选逐条采用在 TaskAcceptance.tsx —— 判据按两处合计。
+  const detail = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`);
   ok(detail.includes('setSuggestedCriteria(taskData.suggestedCriteria || [])') && detail.includes('handleSaveCriteria(task.id, c)'),
     'G33 详情加载候选并可逐条采用');
   const api = readCode(`${A}/renderer/src/lib/ipc.ts`);
@@ -855,7 +856,8 @@ async function sectionH(): Promise<void> {
   ok(res.includes('export function normalizeSubagentTitle') && res.includes('db.transaction('), 'H26 归一化具名纯函数、查建同事务');
   ok(res.includes("error: 'duplicate_subagent_limit'") && res.includes("allow_duplicate: { type: 'boolean'"),
     'H27 上限拒绝可辨、覆盖参数入 schema');
-  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // 2026-11-28 zx_20261128_1 片 13：会话区已搬进 TaskConversationCard ⇒ 页面 + 组件合计判
+  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`) + readCode(`${A}/renderer/src/components/task/TaskConversationCard.tsx`);
   ok(page.includes('已存在同名在途子任务，已复用（未重复派发）'), 'H28 父会话显示复用说明');
 }
 
@@ -922,13 +924,13 @@ function sectionI(): void {
 
   const lib = readCode(`${A}/renderer/src/lib/ipc.ts`);
   ok(/archiveDraft: \(id: string\) =>[\s\S]*?'task:archiveDraft'/.test(lib), 'I23 renderer SDK 通道名一致');
-  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
   ok(page.includes('setArchiveReason(taskData.archiveReason ?? null)') && page.includes('setArchivedAt(taskData.archivedAt ?? null)'),
     'I24 首载落归档因由/时刻');
   ok(page.includes('setArchiveReason(data.archiveReason ?? null)') && page.includes('setArchivedAt(data.archivedAt ?? null)'),
     'I25 切任务同样落归档因由/时刻');
   ok(page.includes('归档理由：') && page.includes('未填写理由'), 'I26 头部显示理由，缺失写「未填写理由」');
-  ok(page.includes('c.archiveReason ? c.archiveReason : <span className="text-gray-400">未填写理由</span>'), 'I27 归档子卡显示理由（缺失占位）');
+  ok(page.includes('c.archiveReason ? c.archiveReason : <span className="text-ink-mute">未填写理由</span>'), 'I27 归档子卡显示理由（缺失占位）');
   // zx_20261107_1 B9：时刻格式化收敛到 `lib/format` 的 `formatTimeOrRaw`（缺时刻时不印"Invalid Date"）。
   //   "归档子卡显示归档时间"这一判据不变，只随真源改名。
   ok(page.includes('formatTimeOrRaw(c.archivedAt)'), 'I28 归档子卡显示归档时间');
@@ -959,7 +961,7 @@ function sectionJ(): void {
     && ipc.includes('archivedAt: archivedSnap?.archived_at ?? null,') && ipc.includes('suggestedCriteria,')
     && ipc.includes('proposedAcceptance,') && ipc.includes('runtimeEvidence: listRuntimeEvidence(db, id, 50),'),
     'J-4 详情 IPC 六个新字段按名落座（非仅出现字串）');
-  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
   ok(['tasks.archiveDraft(', 'tasks.suggestCriteria(', 'setRuntimeEvidence(', 'setSuggestedCriteria(', 'setArchiveReason(']
     .every((s) => page.includes(s)), 'J-5 renderer 侧调用在册');
   const lib = readCode(`${A}/renderer/src/lib/ipc.ts`);

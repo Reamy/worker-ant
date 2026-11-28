@@ -27,6 +27,8 @@ import { promoteTaskFileDeliverables, selectProbeDeliverables, disposeProbeDeliv
 // zx_20261115_3 M1「归」：按写作账有界补登记（归属不夺、非探针、盘上仍在），先于成果提升。
 import { registerClaimedArtifacts } from './task-artifacts.js';
 import { unfinishedChildren } from './children-gate.js';
+// zx_20261124_3 批4「收」：已完成但验收未达的子任务闸（判据在 children-gate，动作在独立模块）。
+import { blockUnmetChildrenCompletion } from './unmet-children-gate.js';
 import { buildTaskOutcome } from './task-outcome.js';
 import { emitCompletionEvent, verifyCompletionEvent } from './completion-emit.js';
 import { adjustProjectStrategy, recordStrategyOutcome, type ExecutionMetrics } from './feedback-engine.js';
@@ -36,6 +38,7 @@ import { unverifiedReasonText } from './acceptance-check.js';
 import { mergeFinalizeChecks } from './run-trace.js';
 // zx_20261113_2 M15：收口时只提示 Git 未提交，不自动提交。
 import { gitWorkingTreeAdvice } from './git-advisory.js';
+import { ownedDirtyCheckLine } from './task-file-ledger.js';
 import { baselineReconcileChecks } from './start-baseline-reconcile.js';
 import { recordToolDenialLedger, summarizeCommandFailures, commandFailureCheckLine } from './tool-denials.js';
 import { roiBudgetCheckLine } from './context-roi.js';
@@ -132,6 +135,8 @@ export function finalizeRunClose(o: {
     try { const cmdLine = commandFailureCheckLine(summarizeCommandFailures(db, taskId)); if (cmdLine) reconcile.push(cmdLine); } catch { /* best-effort */ }
     // zx_20261120_1 M8「省·见」：按效预算一行（无记录不出行；影子/生效两态同尺）。
     try { const roiLine = roiBudgetCheckLine(db, taskId); if (roiLine) reconcile.push(roiLine); } catch { /* best-effort */ }
+    // zx_20261123_2「见」：本任务自有未提交文件（WARN）——与 finalize 出口同尺。
+    try { const ownedLine = ownedDirtyCheckLine(db, taskId, workingDir); if (ownedLine) reconcile.push(ownedLine); } catch { /* best-effort */ }
     const lines = [advice, ...reconcile].filter((s): s is string => !!s);
     if (lines.length > 0) {
       const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
@@ -145,6 +150,8 @@ export function finalizeRunClose(o: {
   // 有则置 paused 并如实记账，等既有 checkParentTaskAfterChildDone 在子任务完成后自动恢复（不新增机制）。
   // zx_20260915 P0-3(c): 同 finalize 收口闸——失败子先判（判据在 children-gate.ts，动作在 blockFailedChildrenCompletion）
   if (blockFailedChildrenCompletion(db, taskId)) return { content: '任务暂停：有失败子任务未处置', steps: stepCount };
+  // zx_20261124_3 批4「收」：已完成但验收未达的子任务同样不该被父任务静默吸收（真标本 `9abf3fc8`）。
+  if (blockUnmetChildrenCompletion(db, taskId)) return { content: '任务暂停：有子任务已完成但验收未达', steps: stepCount };
   // zx_20261013_2 批二: 谓词收归 `children-gate.ts` 一处真源（`unfinishedChildren`）——与 `exec-close.ts` 的
   //   `prematureEnd` 闸同尺。此前此处内联 SQL、彼处各判一遍，"闸说没 pending、判卷说有过早"即从缝里来。
   const unfinishedAtClose = unfinishedChildren(db, taskId);
@@ -160,7 +167,9 @@ export function finalizeRunClose(o: {
   // zx_20260915 P0-1（完成闸·无产出不冒充完成）：质量自评早已把"无产出"压到 45 分（<60），
   // 此处此前却径直标 completed——真库 43 条 completed 任务 realOutputEvidence=false。
   // 判据（豁免/开关/副作用）全在 blockNoOutputCompletion 内，与 finalize 收口同尺。
-  if (blockNoOutputCompletion(db, taskId, { archetype, runMutations: fileMutationCount })) {
+  // zx_20261124_3 批3「证」：把本 run 终稿字数一并传入——只读核验任务的产出判据要读它
+  //   （`readonlyEvidence` 要求 ≥200 字）；不传则只读任务仍会被误判无产出（真标本 `923ad22a`）。
+  if (blockNoOutputCompletion(db, taskId, { archetype, runMutations: fileMutationCount, finalContentChars: finalContent.length })) {
     return { content: '任务暂停：未发现真实产出证据', steps: stepCount };
   }
   // zx_20261113_2 M4「通」：收尾话术若在**请用户在本机执行并回报结果**，语义是"等用户"而非"验收未通过"。

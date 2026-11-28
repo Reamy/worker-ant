@@ -17,6 +17,7 @@
  * ⚠ 零 electron 依赖（只引 `feature-limits.ts`）：rr 可直引跑真实现。
  */
 import { LICENSE_TIERS, TIER_LABEL, TIER_LIMITS, type LicenseTier } from './feature-limits.js';
+import { founderModeActive } from './founder-mode.js';
 
 /**
  * 八个容量维度（键即 `TierLimits` 的字段名——改名是编译期错）。
@@ -57,8 +58,15 @@ export interface CapacityDb {
   prepare(sql: string): { get(...args: unknown[]): unknown };
 }
 
-/** 上限（`0` = 不限）——只此一处转调 `TIER_LIMITS`。 */
+/**
+ * 上限（`0` = 不限）——只此一处转调 `TIER_LIMITS`。
+ *
+ * zx_20261123_1「创·限」：**创始人模式**（仅开发版）在这里统一回 `0`——
+ *   十维容量的动作口（22 处 `capacityLimit`/`capacityRefusal` 调用点）与用量显示
+ *   因此同源生效，不在各口各写一遍。对外 `TIER_LIMITS` 一个字不动。
+ */
 export function capacityLimit(tier: LicenseTier, field: TierCapacityField): number {
+  if (founderModeActive()) return 0;
   return TIER_LIMITS[tier][field];
 }
 
@@ -197,7 +205,7 @@ export function countTaskTemplates(db: CapacityDb): number {
 
 /**
  * zx_20261120_3 M7「传·档」：**自建岗位**数（只数 `builtin=0`）。
- * ⚠ 内置 13 岗不占用户额度——它们随包预置，不由用户新增。
+ * ⚠ 内置岗位（V1 13 + V2 14，共 27）不占用户额度——它们随包预置，不由用户新增。
  */
 export function countCustomPositions(db: CapacityDb): number {
   return countOf(db, 'SELECT COUNT(*) AS c FROM wa_positions WHERE COALESCE(builtin, 0) = 0');

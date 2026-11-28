@@ -63,7 +63,7 @@ export interface TierLimits {
    */
   maxCloudAccounts: number;
   /**
-   * zx_20261120_3 M7「传·档」: 自建岗位数上限（只数 `builtin=0`；内置 13 岗不占额度）；**0 = 不限**。
+   * zx_20261120_3 M7「传·档」: 自建岗位数上限（只数 `builtin=0`；内置岗位不占额度）；**0 = 不限**。
    * 只拦**新增**——已有岗位一条不删、不影响运行（与既有容量闸同一把尺）。
    */
   maxCustomPositions: number;

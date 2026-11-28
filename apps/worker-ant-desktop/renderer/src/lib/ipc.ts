@@ -12,6 +12,8 @@ import type { HealingRecord } from '../../../src/main/core/self-healing-monitor.
 import type { ServiceCallReport } from '../../../src/main/core/service-call-ledger.js';
 // zx_20261121_1 M5：项目经验账返回形状取 main 侧真源（`project-experience.ts`），仅类型引用。
 import type { ProjectExperience } from '../../../src/main/core/project-experience.js';
+// zx_20261128_3 P1-c：建议卡形状取 main 真源（仅类型引用）。
+import type { ImprovementCard } from '../../../src/main/core/improvement-cards.js';
 export type { ProjectExperience };
 // zx_20261016_3 批四（M34）：自产提案的形状与**决策词表**同取自 main 侧真源（`core/self-evolve.ts`，
 //   该模块刻意做成零运行期 import 正是为了 renderer 能引它的值——见其头注释）。手抄一份会漂的镜像不行。
@@ -49,6 +51,10 @@ import type { SeatUsage } from '../../../src/main/core/seat-quota.js';
 import type { TeamGate } from '../../../src/main/core/team-gate.js';
 // zx_20261107_1 B4: 注入 ROI 的形状取 main 侧真源（`memory-injection-stats.ts`），不手抄镜像。
 import type { InjectionRoiView } from '../../../src/main/core/memory-injection-stats.js';
+// zx_20261125_1 批5「知·我」：知识总账/习惯建议的形状取自 main 侧零依赖真源（仅类型，打包期擦除）。
+import type { LedgerItem, ScopeLedger, LedgerScope } from '../../../src/main/core/knowledge-ledger.js';
+import type { HabitSuggestion } from '../../../src/main/core/user-habits.js';
+export type { LedgerItem, ScopeLedger, LedgerScope, HabitSuggestion };
 // zx_20261108_1 B4「忆」: 记忆列表/详情/容量/写口的形状同取 main 侧零依赖真源 `core/memory-admin.ts`
 //   （仅类型，打包期擦除）。筛选参数与服务端实现共用同一份定义 ⇒ 参数名不会两边各写一套。
 import type {
@@ -88,6 +94,7 @@ import type {
 import type { KnowledgeProfileView } from '../../../src/main/ipc/knowledge.ipc.js';
 // zx_20261027_3 M6a: 知识卡成效形状同引 main core 真源（仅类型，打包期擦除）。
 import type { KnowledgeCardUsage } from '../../../src/main/core/knowledge-cards.js';
+import type { KnowledgeTravelView } from '../../../src/main/core/knowledge-travel.js';
 // zx_20261121_3 M1「用·账」：知识待办读模型（仅类型；打包期擦除）。
 import type { InboxGroup, LessonItem, KnowledgeInbox } from '../../../src/main/core/knowledge-inbox.js';
 // zx_20261021_3 批五: 领域包的资产/注入成效形状同引 main 真源（仅类型，打包期擦除）。
@@ -376,13 +383,41 @@ export const knowledge = {
   // zx_20261113_4 B2「荐」：首屏业务知识状态（画像 / 已启用包 / 待采纳建议）一次回齐。
   businessStatus: (projectId: string) =>
     ipcCall<KnowledgeBusinessStatus>('knowledge:business-status', { projectId }),
+  // zx_20261122_3 M5「账·见」：知识旅行账 + 待派任务将带出什么 + 项目开关（开要 Team 闸，关永远允许）。
+  travel: (projectId: string) =>
+    ipcCall<KnowledgeTravelView>('knowledge:travel', { projectId }),
+  dispatchPreview: (taskId: string) =>
+    ipcCall<{ gate: KnowledgeTravelView['toggle']; cards: Array<{ kind: string; kindLabel: string; text: string }> }>(
+      'knowledge:dispatchPreview',
+      { taskId },
+    ),
+  setTravel: (projectId: string, enabled: boolean) =>
+    ipcCall<{ enabled: boolean; readable: boolean }>('project:setKnowledgeTravel', { id: projectId, enabled }),
   // zx_20261121_3 M1「用·账」：四组知识待办（只读；每组各自可失败，读不到 ≠ 0）。
   inbox: (limit?: number) =>
     ipcCall<KnowledgeInbox>('knowledge:inbox', { limit }),
   // 某任务自己的待审经验（任务详情就地决定用）。
   forTask: (taskId: string, limit?: number) =>
     ipcCall<InboxGroup<LessonItem>>('knowledge:forTask', { taskId, limit }),
+  // zx_20261125_1 批5「知·我」：项目/岗位/用户三视角只读总账（读不到 available=false，不补 0）。
+  ledger: (scope: LedgerScope, id: string) =>
+    ipcCall<ScopeLedger>('knowledge:ledger', { scope, id }),
 };
+
+// ===== 用户习惯 / 旧版偏好归属（zx_20261125_1 批5）=====
+// 形状取自 main 侧零依赖真源（仅类型引用，打包期擦除）；习惯只建议，不写库。
+
+/** 只读：用户习惯建议（样本不足 ⇒ 该组缺席）。 */
+export const habitSuggestions = (userId: string) =>
+  ipcCall<HabitSuggestion[]>('preferences:habits', { userId });
+
+/** 只读：旧版占位用户留下的"未归属偏好"条数。 */
+export const legacyPreferenceCount = () =>
+  ipcCall<{ count: number }>('preferences:legacyCount');
+
+/** 用户确认后把旧版未归属偏好迁到当前用户（只改 `semantic ∧ project NULL` 的那一类行）。 */
+export const claimLegacyPreferences = (userId: string) =>
+  ipcCall<{ claimed: number }>('preferences:claimLegacyDefault', { userId });
 
 /** 手动吸收回执（与 main 侧 `knowledge:absorb-now` 返回同形；数如实上屏）。 */
 export interface KnowledgeAbsorbReceipt {
@@ -420,7 +455,7 @@ export const packs = {
 
 // ===== 岗位（zx_20261112_1 B1）=====
 // 形状取 main 侧真源 `core/positions.ts`（仅类型，打包期擦除）；渲染层不手抄第二份。
-export type { Position, PositionListRow, PositionDetail, PositionLesson, PositionProfile, PositionProjectBinding } from '../../../src/main/core/positions.js';
+export type { Position, PositionListRow, PositionDetail, PositionLesson, PositionProfile, PositionProjectBinding, PositionSuggestion } from '../../../src/main/core/positions.js';
 export type { PositionSkill, PositionSkillStatus } from '../../../src/main/core/position-skill-meta.js';
 import type {
   Position,
@@ -430,6 +465,7 @@ import type {
   PositionLessonPromoteTarget,
   PositionProfile,
   PositionProjectBinding,
+  PositionSuggestion,
   ProjectPositionBoardRow,
 } from '../../../src/main/core/positions.js';
 import type { PositionSkill } from '../../../src/main/core/position-skill-meta.js';
@@ -509,6 +545,12 @@ export const positions = {
     ipcCall<{ positions: ProjectPositionBoardRow[] }>('positions:projectBoard', { projectId }),
   // zx_20261113_1 B5「像」: 岗位画像——任务/验收/经验/注入账，一处派生。
   profile: (id: string) => ipcCall<PositionProfile>('positions:profile', { id }),
+  // zx_20261124_2「岗·单」：任务文本 → 岗位候选（只读；不写库、不自动派岗）。
+  suggest: (projectId: string, title: string, description?: string) =>
+    ipcCall<{ suggestions: PositionSuggestion[] }>('positions:suggest', { projectId, title, description }),
+  // zx_20261128_2 B2：DSP-6 建议采纳闭环的**界面入口**——只动指定任务（写 position_id + manual_adopt）。
+  adoptSuggestion: (taskId: string, positionId: string) =>
+    ipcCall<{ ok: boolean }>('positions:adoptSuggestion', { taskId, positionId }),
   // zx_20261113_1 B6「商」: 岗位知识包导出/导入（Pro 闸在 main；文件对话框也在 main）。
   exportPackage: (id: string) =>
     ipcCall<{ cancelled: boolean; path?: string; lessons?: number }>('positions:export', { id }),
@@ -539,6 +581,14 @@ export const positions = {
   // zx_20261113_1 B4「晋」: 已采纳的可迁移经验晋升到岗位四段之一 / 撤回。
   promoteLesson: (id: string, target: PositionLessonPromoteTarget) =>
     ipcCall<{ position: Position; lesson: PositionLesson }>('positions:promoteLesson', { id, target }),
+  // zx_20261126_2 B1：批量晋升（逐条独立、部分成功如实汇总；`ids` 上限 50）。
+  promoteLessons: (ids: string[], target: PositionLessonPromoteTarget) =>
+    ipcCall<{
+      results: Array<{ id: string; ok: boolean; code?: string; message?: string }>;
+      promoted: number;
+      skipped: number;
+      position: Position | null;
+    }>('positions:promoteLessons', { ids, target }),
   unpromoteLesson: (id: string) =>
     ipcCall<{ position: Position; lesson: PositionLesson }>('positions:unpromoteLesson', { id }),
 };
@@ -631,8 +681,9 @@ export const tasks = {
   attachFiles: (id: string, filePaths: string[]) =>
     ipcCall<{ imported: number; failures: Array<{ filePath: string; error: string }> }>('task:attachFiles', { id, filePaths }),
 
-  updateStatus: (id: string, status: string) =>
-    ipcCall<{ id: string; status: string }>('task:updateStatus', { id, status }),
+  // zx_20261127_2 B4：completed 若遇未豁免验收，main 回 ACCEPTANCE_UNMET；确认后带 confirmUnmet 重试。
+  updateStatus: (id: string, status: string, opts?: { confirmUnmet?: boolean }) =>
+    ipcCall<{ id: string; status: string }>('task:updateStatus', { id, status, ...(opts?.confirmUnmet ? { confirmUnmet: true } : {}) }),
 
   // zx_20261118_2 M5「豁」：用户逐条豁免验收（GUI 用户裁定；agent 工具无此路）。
   //   只写豁免账与完成凭据，不自动改状态——是否收口仍由用户点「标记完成」。
@@ -1367,6 +1418,11 @@ export interface LicenseStatus extends LicenseState {
   /** 本档设备绑定上限（main 由 `licenseDeviceCap` 派生；界面只透传，不写死 3/20）。 */
   deviceCap: number;
 }
+/**
+ * zx_20261123_1「创·限」：创始人模式状态（形状同 main `core/founder-mode.ts`）。
+ * `available=false`（打包版）⇒ 设置页**不渲染**该栏——不是隐藏，是这一版没有这项能力。
+ */
+export interface FounderModeState { available: boolean; enabled: boolean }
 export const license = {
   status: () => ipcCall<LicenseStatus>('license:status'),
   /** 激活：main 侧**验签通过才落库**；坏件抛 `IpcError('LICENSE_INVALID')`，`message` 即如实原因。 */
@@ -1385,10 +1441,28 @@ export const license = {
   proFeature: (feature: ProFeature) => ipcCall<ProFeatureGatePayload>('license:pro_feature', feature),
   /** 应用版本（唯一真源 `app.getVersion()`）。 */
   appVersion: () => ipcCall<string>('app:version'),
+  /** zx_20261123_1「创·限」：创始人模式只读状态（仅开发版 available=true）。 */
+  founder: () => ipcCall<FounderModeState>('license:founder'),
+  /** 创始人模式开关（仅开发版）；写库 + 即时生效，返回最新状态。 */
+  founderSet: (on: boolean) => ipcCall<FounderModeState>('license:founderSet', on),
 };
 
 // ===== ANS 端口/托管（zx_20261005 M21 / K-11）=====
 // 缺省地址**单一真源**在 `@worker-ant/shared-types`（renderer 不直引，经 main 过桥——见 `ipc/ans.ipc.ts`）。
+export interface EngineBuildInfo {
+  sourceAvailable: boolean;
+  sourceBuild: string | null;
+  sourceMtimeMs: number | null;
+  distMtimeMs: number | null;
+  processStartedAtMs: number;
+  stale: boolean;
+  reason: string;
+}
+
+export const engine = {
+  buildInfo: () => ipcCall<EngineBuildInfo>('engine:buildInfo'),
+};
+
 export const ans = {
   /** ANS 地址缺省真源（仅显示用 fallback / placeholder / 示例；含用户配置值请走 `settings:getAll`）。 */
   defaults: () => ipcCall<{ baseUrl: string }>('ans:defaults'),
@@ -1425,4 +1499,13 @@ export const ansProxy = {
   post: <T>(path: string, body?: unknown) => ipcCall<T>('ans-proxy:post', path, body),
   put: <T>(path: string, body?: unknown) => ipcCall<T>('ans-proxy:put', path, body),
   delete: <T>(path: string) => ipcCall<T>('ans-proxy:delete', path),
+};
+
+// zx_20261128_3 P1-c（RSI-6）：建议卡读/写。写口只传 cardId，服务端重算卡片后建任务。
+export type { ImprovementCard };
+export const improvement = {
+  cards: (projectId?: string, limit?: number) =>
+    ipcCall<{ cards: ImprovementCard[]; errors: Array<{ source: string; message: string }> }>('improvement:cards', { projectId, limit }),
+  createTask: (input: { projectId: string; cardId: string; dependsOnTaskId?: string; extraDependsOn?: string[] }) =>
+    ipcCall<{ id: string; title: string; dependsOn: string; created: boolean; merged: boolean }>('improvement:createTask', input),
 };

@@ -41,11 +41,11 @@ export interface ModelAvailabilityView {
 }
 
 const CLS = {
-  ok: 'bg-green-100 text-green-700',
-  warn: 'bg-orange-100 text-orange-700',
-  off: 'bg-gray-100 text-gray-500',
-  danger: 'bg-red-100 text-red-600',
-  unknown: 'bg-amber-50 text-amber-700',
+  ok: 'bg-ok-soft text-ok',
+  warn: 'bg-warn-soft text-warn',
+  off: 'bg-paper text-ink-mute',
+  danger: 'bg-bad-soft text-bad',
+  unknown: 'bg-warn-soft text-warn',
 };
 
 const isOff = (v: number | boolean | null | undefined): boolean => v === 0 || v === false;

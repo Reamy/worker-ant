@@ -39,7 +39,8 @@ import { noInteractionAskRefusal } from '../no-interaction.js';
 import { answerOf, getRequestAsker, requestIdOf } from '../node-clarify.js';
 import { resolveTaskMilestoneLink, writeMilestoneDone, revertMilestoneDoneForTask, selfCompleteBan, buildChildContext, resolveAncestorSchemeRef, goalDeviationCapReached, MAX_CHILD_BREADTH, MAX_TASK_DEPTH, childBreadthRefusal, collectAncestorIds, collectSubtreeIds } from '../task-accounting.js';
 // zx_20261120_3 M1「职·全」：create_task 也走同一派生（父岗位有效性校验 + 来源落库）。
-import { deriveTaskPosition, positionContextFields } from '../positions.js';
+import { resolveDispatchPosition, positionContextFields, suggestPositionsForTask, type PositionSuggestion } from '../positions.js';
+import { readBoolSetting } from '../settings-bool.js';
 import { relayTreeRefusal } from '../relay-tree.js';
 import { truncationNote } from '../shell-exec.js';
 import { makeAnsDecomposeDeps, autoDecomposeForTask, loadDecompositionPatterns, recordInferredDeps, withAcceptanceSource, acceptanceSourcesNotice } from '../task-decompose.js';
@@ -202,7 +203,7 @@ export function controlTools(deps: ToolDeps) {
           description: { type: 'string', description: '子任务描述' },
           priority: { type: 'number', description: '优先级 0-3（可选）' },
           depends_on: { type: 'string', description: '依赖的任务ID，该任务完成后子任务才启动（可选）' },
-          acceptance_criteria: { type: 'string', description: '该子任务的验收标准（逐条写，可判定为准）；留空则收口时如实记为「未设验收标准」而非默认通过（可选）' },
+          acceptance_criteria: { type: 'string', description: '该子任务的验收标准（逐条写，可判定为准）；留空则收口时如实记为「未设验收标准」而非默认通过（可选）。涉及构建/测试的判据请写**命令原文**（如 `npm run build`）；只写「通过构建」会让执行方选更弱的命令满足字面' },
         },
         required: ['title', 'description'],
       }),
@@ -211,7 +212,7 @@ export function controlTools(deps: ToolDeps) {
         const parentRow = db.prepare('SELECT context_json, position_id FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null; position_id?: string | null } | undefined;
         const parentCtx = JSON.parse(parentRow?.context_json || '{}') as Record<string, unknown>;
         // zx_20261120_3 M1：与 spawn_subagent/辩论/蚁群同一派生（父岗位停用/未绑定 ⇒ none）。
-        const derivedPosition = deriveTaskPosition(db, { projectId, parentTaskId: taskId });
+        const derivedPosition = resolveDispatchPosition(db, { projectId, parentTaskId: taskId });
         const childDepth = (parentCtx.depth as number || 0) + 1;
         if (childDepth > MAX_TASK_DEPTH) return JSON.stringify({ error: `已达最大嵌套深度(${MAX_TASK_DEPTH}层)，请直接完成而非创建子任务。当前深度=${childDepth - 1}` });
         // zx_20261115_2 M1：中继派单的任务树另有相对深度/总任务数/总时窗三道界（与全局 MAX_TASK_DEPTH 两把尺）。
@@ -253,11 +254,19 @@ export function controlTools(deps: ToolDeps) {
         // zx_20261106_1 M3：显式工具调用**尊重调用方选择**——给了判据标 `model`，留空标 `missing`，
         //   不自动派生（派生是自动拆解路的兜底，不该替显式调用方做主）。
         const acceptanceText = (args.acceptance_criteria || '').trim();
+        // zx_20261124_2「岗·单」：父无岗位可继承时，给只读建议（落 `position_suggested`，**不写** `position_id`）。
+        let suggestedPosition: PositionSuggestion | null = null;
+        if (!derivedPosition.positionId && readBoolSetting(db, 'position.suggest_on')) {
+          try {
+            suggestedPosition = suggestPositionsForTask(db, { projectId, title: args.title, description: args.description })[0] ?? null;
+          } catch { suggestedPosition = null; }
+        }
         db.prepare(
           "INSERT INTO wa_tasks (id, project_id, title, description, status, priority, parent_task_id, depends_on, source, acceptance_criteria, context_json, position_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agent', ?, ?, ?)"
         ).run(id, projectId, args.title, args.description, status, args.priority ?? 0, taskId, args.depends_on || '', acceptanceText, JSON.stringify({
           ...withAcceptanceSource(buildChildContext(parentCtx, childDepth), acceptanceText ? 'model' : 'missing'),
           ...positionContextFields(derivedPosition),
+          ...(suggestedPosition ? { position_suggested: suggestedPosition } : {}),
         }), derivedPosition.positionId);
         // zx_20261105_1 M7（王阳明·知行合一 / 道德经·知不知）: 无用户判据时登记**文本有据**的候选，
         //   供人在任务详情「采用」。候选不是许诺——不写 `acceptance_criteria`、不改判卷语义。
@@ -284,6 +293,7 @@ export function controlTools(deps: ToolDeps) {
             suggestedCriteria,
             criteriaHint: '以上为**候选**判据（未采用）——须由人在任务详情点「采用」后才写入验收标准；未采用不改变「未设验收标准」的记账。',
           } : {}),
+          ...(suggestedPosition ? { suggestedPosition } : {}),
           hint: args.depends_on ? '已创建（pending）——前置完成前不会启动；前置完成后调度器自动入队。注意：若某前置已 failed/归档或已暂停（暂停的前置不会自动解锁，因等子任务而暂停者除外），本任务**不会**自动启动，须人工处置。' : (parentBusyHint ?? '此任务已自动入队'),
         });
       },

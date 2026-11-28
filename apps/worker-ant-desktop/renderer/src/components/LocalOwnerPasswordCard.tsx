@@ -29,7 +29,7 @@ export default function LocalOwnerPasswordCard() {
 
   if (done) {
     return (
-      <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-800 flex items-center gap-2">
+      <div className="rounded-card border border-ok/30 bg-ok-soft p-4 text-sm text-ok flex items-center gap-2">
         <Check className="w-4 h-4" /> 密码已设置。下次启动请用新密码登录；请记牢，本机没有找回入口。
       </div>
     );
@@ -51,31 +51,31 @@ export default function LocalOwnerPasswordCard() {
   };
 
   return (
-    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3">
-      <div className="flex items-center gap-2 text-amber-900 font-medium text-sm">
+    <div className="rounded-card border border-warn/30 bg-warn-soft p-4 space-y-3">
+      <div className="flex items-center gap-2 text-warn font-medium text-sm">
         <ShieldCheck className="w-4 h-4" /> 已以本机所有者身份自动登录
       </div>
-      <p className="text-sm text-amber-900">
+      <p className="text-sm text-warn">
         当前账号 <span className="font-mono">{owner.email}</span> 使用初始密码。
         <span className="font-medium">不设置密码也不影响使用</span>——本机会一直自动登录。
       </p>
-      <p className="text-xs text-amber-800">设置后下次启动需输入新密码，且本机没有找回入口，请记牢。</p>
+      <p className="text-xs text-warn">设置后下次启动需输入新密码，且本机没有找回入口，请记牢。</p>
       <form onSubmit={submit} className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-sm font-medium mb-1">新密码</label>
             <input type="password" value={next} onChange={(e) => setNext(e.target.value)} placeholder="至少 6 位"
-              className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
+              className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
           </div>
           <div>
             <label className="block text-sm font-medium mb-1">确认新密码</label>
             <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="再输入一次"
-              className="w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
+              className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
           </div>
         </div>
-        {err && <p className="text-sm text-red-500">{err}</p>}
+        {err && <p className="text-sm text-bad">{err}</p>}
         <button type="submit" disabled={busy}
-          className="flex items-center gap-1 px-4 py-2 rounded-lg text-sm text-white bg-accent hover:bg-accent/90 disabled:opacity-50">
+          className="flex items-center gap-1 px-4 py-2 rounded-control text-sm text-paper bg-accent hover:bg-accent/90 disabled:opacity-50">
           <Lock className="w-3.5 h-3.5" />{busy ? '设置中...' : '设置密码'}
         </button>
       </form>

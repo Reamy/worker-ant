@@ -122,7 +122,9 @@ function main(): void {
   {
     const list = CODE(`${A}/renderer/src/pages/TasksPage.tsx`);
     const detail = CODE(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
-    ok(list.includes("(t.status==='completed'||t.status==='failed'||t.status==='archived')&&<button onClick={()=>handleDelete(t.id)}"),
+    // zx_20261128_2：aria-label 补齐后 `<button` 与 onClick 之间有了属性——判据改为
+    //   同一道状态闸门 + handleDelete，正则允许属性间隔（不比原来松：仍钉三态元组与同一处理器）。
+    ok(/\(t\.status==='completed'\|\|t\.status==='failed'\|\|t\.status==='archived'\)&&<button[^>]*onClick=\{\(\)=>handleDelete\(t\.id\)\}/.test(list),
       'A-1 ★列表删除钮闸门含 archived');
     // zx_20261112_1 B4：详情动作栏改由 `taskActionLayout` 唯一派生；判据随真源前移，
     //   仍钉「completed/failed/archived 三态可删」这一同一道闸门（不收窄、不放宽）。

@@ -28,14 +28,16 @@ Deliverables are registered as first-class artifacts. And when you're away from 
 
 ## Core capabilities
 
-- **64 tools across 8 categories**: shell, file I/O, git, memory, search, MCP, subagents, device control…
+- **72 tools across 8 categories**: shell, file I/O, git, memory, search, MCP, subagents, device control…
 - **Multi-agent**: automatic task decomposition; subagents (deploy / explorer / builder / verifier), debate, and swarm modes
 - **Positions (roles)**: a position library with built-ins; tasks can be assigned to a position — and reassigned
   after creation (terminal tasks keep their history). Positions can **constrain execution** (tool allowlist / MCP /
   sandbox tier / dispatch participation); transferable lessons settle back into that position, are injected by
   relevance and counted on reuse, and mature ones can be promoted into rules / skills / knowledge — or revoked.
   A position profile shows what it has accumulated (Pro can export / import position knowledge packs; Team can
-  pool them in the team library)
+  pool them in the team library); task decomposition suggests a position but **never writes the assignment
+  automatically**, and promotions / retirements are suggestions until you approve them — 27 built-in positions,
+  and migrations never resurrect a deleted one
 - **Project business knowledge**: project profiles form automatically (bootstrapped during the nightly absorption,
   switchable off); candidate domain packs are ranked by similarity with previews; multiple packs are injected in
   order of relevance to the current task
@@ -44,13 +46,23 @@ Deliverables are registered as first-class artifacts. And when you're away from 
 - **IM-native**: WeChat / QQ / DingTalk / WeCom / Feishu — send a message to assign, track, approve, and receive;
   first contact greets you and offers help, ambiguous names are clarified before acting, and a position can be claimed
 - **IM approval console** (Team): approve devices and answer cross-machine questions from a private chat; high-risk actions never reach your phone
+- **Browser publishing**: acts inside **your already-signed-in** browser (Zhihu / Juejin / Jike). Three permission
+  gates default to off, and the third gate still asks for **per-publish confirmation**; captchas, sliders, identity
+  checks and login walls stop it and hand control back. Every action and screenshot is audited
+- **Auto-update**: from v0.10.0 the app checks GitHub Releases; `latest*.yml`, installers and blockmaps live in the
+  same release, and the in-package update manifest is the gate (no manifest, no check). v0.9.0 and earlier need one
+  manual reinstall
 - **Multi-machine collaboration** (Team): dispatch criteria are decided per task (only work that truly needs your local
   directory / attachments stays local) and offline peers are skipped; peers are scored against each task's required
   capabilities; remote progress is visible and failed parents cascade a stop to children
+- **Knowledge travels with the task** (Team): a dispatch carries up to 5 knowledge cards / 150 tokens most relevant
+  to the task; lessons from the remote run come back to the origin project as candidates for review. Position
+  knowledge and lessons still never leave the local machine
 - **Generic AI terminal access** (Team): discover and negotiate standard A2A agent cards, intent first with invoke fallback
 - **Multi-account device clouds**: multiple Tuya accounts + Home Assistant, with desired / actual / unknown read-back states
 - **Bring your own model**: BYO key, point it at any OpenAI-compatible endpoint or your own gateway; the model page
-  uses two rulers (usable / what it is missing)
+  uses two rulers (usable / what it is missing); the catalog is aligned to November 2026 (86 models) and a
+  configuration advisor suggests changes daily — nothing lands until you accept it
 - **Event-sourced engine**: pause / resume / replay, rateable deliverables, full audit trail; the outbound call log
   carries timestamps and probe markers
 - **Model performance & self-reflection**: per-model task counts, success rate, p50/p90 tokens and average cost
@@ -66,13 +78,13 @@ Deliverables are registered as first-class artifacts. And when you're away from 
 
 ### Option 1: Installer (macOS / Windows / Linux)
 
-Download the installer for your platform from [GitHub Releases v0.9.0](https://github.com/Reamy/worker-ant/releases/tag/v0.9.0); SHA-256 checksums are on the Release page:
+Download the installer for your platform from [GitHub Releases v0.10.0](https://github.com/Reamy/worker-ant/releases/tag/v0.10.0); SHA-256 checksums are on the Release page:
 
-- **macOS 13+ (Apple Silicon)**: `worker-ant-0.9.0-mac-arm64.dmg` (or `.zip`). Developer ID signed and Apple-notarized, so it opens without right-click workarounds.
-- **Windows 10/11 (x64)**: `worker-ant-0.9.0-win-x64.exe`. **Not code-signed**; SmartScreen may warn about an unknown publisher — choose "More info → Run anyway".
-- **Linux (x86_64)**: `worker-ant-0.9.0-linux-x86_64.AppImage` or `.deb`. **Not signed**; `chmod +x` the AppImage first.
+- **macOS 13+ (Apple Silicon)**: `worker-ant-0.10.0-mac-arm64.dmg` (or `.zip`). Developer ID signed and Apple-notarized, so it opens without right-click workarounds.
+- **Windows 10/11 (x64)**: `worker-ant-0.10.0-win-x64.exe`. **Not code-signed**; SmartScreen may warn about an unknown publisher — choose "More info → Run anyway".
+- **Linux (x86_64)**: `worker-ant-0.10.0-linux-x86_64.AppImage` or `.deb`. **Not signed**; `chmod +x` the AppImage first.
 
-**The v0.2.0 installer crashes on first launch — do not use it.** v0.9.0 adds checkable model performance: per-model task counts, success rate, p50/p90 tokens and average cost, with "insufficient evidence" instead of a fake 0 and suggestions marked correlation-not-causation; repeated tool denials (20+ in 30 days) become rule proposals through a 6-hour scan and are never auto-applied; system / light / dark themes with no first-paint flash; and four knowledge-inbox groups (lessons / skills / domain packs / proposals, where a read failure never poses as zero). v0.8.0 already added project-owned, measured and usable experience, external-terminal authorization bounds, and device automation rules. v0.7.0 already added position capability cards and reassignment, `项目#name` in IM, three-step onboarding, dual deliverable ledgers, bounded relay trees, and position knowledge in the team library. Auto-update is not enabled yet, so users on older builds should download and reinstall manually.
+**The v0.2.0 installer crashes on first launch — do not use it.** v0.10.0 adds controlled browser publishing (three permission gates, per-publish confirmation, platform allowlist, stop-on-captcha), an auto-update channel through GitHub Releases (effective from v0.10.0; v0.9.0 and earlier need one manual reinstall), knowledge that travels with Team dispatches, a model catalog aligned to November 2026 with an accept-only configuration advisor, and a position lifecycle that suggests rather than auto-assigns. v0.9.0 already delivered checkable model performance, self-reflection proposals, dark theme and the four knowledge-inbox groups; v0.8.0 delivered project-owned experience, external-terminal authorization bounds and device automation rules; v0.7.0 delivered position capability cards and reassignment, `项目#name` in IM, three-step onboarding, dual deliverable ledgers, bounded relay trees, and position knowledge in the team library.
 
 - Requirements: **macOS 13+ / Apple Silicon (arm64)**, **Windows 10/11 (x64)**, or **Linux (x86_64)**. No Intel Mac build yet.
 - On first launch a **setup wizard** takes you through **three steps** to a first result: connect AI resources (model connection and ANS self-check on one screen) → choose or create a project → run your first task.
@@ -153,7 +165,7 @@ The desktop app has an on-demand auto-start, but **it does not work in source mo
 | **Team (package)**           | ¥599/mo · ¥5990/yr (per package, ≤20 nodes) | 20 local accounts, up to 20 collaboration nodes; device discovery & control, AI terminal intent access, audit view & CSV export, shared team library, project-profile sharing                              |
 | **Enterprise (self-hosted)** | Custom (planned — not yet available)        | Air-gapped deploy + SLA                                                                                                                                                                                    |
 
-> **Buy**: [Mianbaoduo shop](https://mbd.pub/o/author-bW2ZlHFtZg==/work) — Pro monthly / annual / early-bird lifetime; Team package monthly / annual. Enterprise is not on sale yet. Team packages are provisioned manually (collect up to 20 machine fingerprints, then issue; every Team license carries an expiry date). The macOS app is now **Developer ID signed** (Team XRZNWLDU86) **and notarized** by Apple (notarytool `Accepted`, ticket stapled; the app inside the DMG and ZIP reports `accepted / Notarized Developer ID` to `spctl`). **It is now published**: [download v0.9.0](https://github.com/Reamy/worker-ant/releases/tag/v0.9.0) — macOS, Windows, and Linux installers are on that Release, with SHA-256 checksums listed there. The Windows and Linux builds are unsigned, so the OS may warn on first launch; no Intel Mac build yet. A 14-day Team-tier trial ships with the desktop app.
+> **Buy**: [Mianbaoduo shop](https://mbd.pub/o/author-bW2ZlHFtZg==/work) — Pro monthly / annual / early-bird lifetime; Team package monthly / annual. Enterprise is not on sale yet. Team packages are provisioned manually (collect up to 20 machine fingerprints, then issue; every Team license carries an expiry date). The macOS app is now **Developer ID signed** (Team XRZNWLDU86) **and notarized** by Apple (notarytool `Accepted`, ticket stapled; the app inside the DMG and ZIP reports `accepted / Notarized Developer ID` to `spctl`). **It is now published**: [download v0.10.0](https://github.com/Reamy/worker-ant/releases/tag/v0.10.0) — macOS, Windows, and Linux installers are on that Release, with SHA-256 checksums listed there. From v0.10.0 the app can check for updates in-app; v0.9.0 and earlier have no update manifest and need one manual reinstall. The Windows and Linux builds are unsigned, so the OS may warn on first launch; no Intel Mac build yet. A 14-day Team-tier trial ships with the desktop app.
 >
 > Every capability above **is available in the desktop app today** (the tier gates ship in this repo and can be verified). Each edition also has seven-dimension capacity caps (registered devices / external terminals / A2A servers / knowledge cards per project / shared team memories / IM channels / task templates): Community 5 / 1 / 1 / 8 / 200 / 2 / 5, Pro 30 / 3 / 3 / 24 / 2000 / 5 / 30, Team 200 / 20 / 10 / 60 / unlimited / unlimited / unlimited — **new additions only; existing records are never removed**. The cloud collaboration service is not released yet and this table will be updated when it is — no unreleased capability is advertised as a selling point. **This repository (desktop + engine) stays open source.** Prices are in CNY (¥).
 

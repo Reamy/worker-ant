@@ -42,7 +42,9 @@ import { describeModelAvailability } from '../apps/worker-ant-desktop/renderer/s
 import { endpointTestLine } from '../apps/worker-ant-desktop/renderer/src/lib/probe-models.js';
 import { collectDescendants, TASK_FAMILY_MAX_DEPTH } from '../apps/worker-ant-desktop/src/main/core/task-family.js';
 import {
+  BUILTIN_POSITION_IDS_V2,
   BUILTIN_POSITION_NAMES,
+  POSITION_CATEGORY_LABEL,
   POSITION_BLOCK_ITEMS,
   POSITION_BLOCK_MAX,
   POSITION_DISPATCH_SUMMARY_MAX,
@@ -66,6 +68,7 @@ import {
   sanitizePosition,
   scorePositionsForTask,
   seedBuiltinPositions,
+  seedBuiltinPositionsV2,
   setPositionEnabled,
   setProjectPositionEnabled,
   updatePosition,
@@ -75,10 +78,11 @@ import {
 import {
   CLASS_PRESSURE_PENALTY_MAX,
   CLASS_PRESSURE_RATIO,
-  POSITION_BONUS_MAX,
+  MATCH_WEIGHTS,
+  POSITION_SCORE_NEUTRAL,
   classPressurePenalty,
   matchNode,
-  positionBonus,
+  positionScore,
   type NodeMatchProfile,
 } from '../apps/worker-ant-desktop/src/main/core/node-match.js';
 import {
@@ -160,19 +164,35 @@ function sectionA(): void {
   console.log('\n【A】岗位实体');
   const db = makePositionsDb();
   const pdb = db as unknown as PositionDb;
+  // zx_20261125_1 B2：内置岗位分两代（V1 13 + V2 14）；总数与两代条数都由真源派生，不写死字面量。
   const builtinCount = BUILTIN_POSITION_NAMES.length;
+  const v2Count = BUILTIN_POSITION_IDS_V2.length;
+  const v1Count = builtinCount - v2Count;
 
-  // A1–A3 内置种子：首次播种 = 内置数；再播 0 条；库内不重复。
-  eq(seedBuiltinPositions(pdb), builtinCount, 'A1 首次播种 = 内置岗位数');
+  // A1–A3 内置种子：V1 首次播种 = V1 条数；再播 0；V2 只补新增；再播 0；库内恰好全部内置数。
+  eq(seedBuiltinPositions(pdb), v1Count, 'A1 首次播种 = V1 内置岗位数');
   eq(seedBuiltinPositions(pdb), 0, 'A2 再播 0 条（幂等）');
-  eq(listPositions(pdb).length, builtinCount, 'A3 播种后库内恰好内置数');
+  eq(seedBuiltinPositionsV2(pdb), v2Count, 'A2b V2 迁移只插新增岗位');
+  eq(seedBuiltinPositionsV2(pdb), 0, 'A2c V2 再播 0 条（幂等）');
+  eq(listPositions(pdb).length, builtinCount, 'A3 播种后库内恰好全部内置数');
+  ok(BUILTIN_POSITION_IDS_V2.every((id) => getPosition(pdb, id) !== null), 'A3b V2 的 14 个 ID 全部在场');
+  ok(BUILTIN_POSITION_IDS_V2.every((id) => !!POSITION_CATEGORY_LABEL[getPosition(pdb, id)?.category ?? '']),
+    'A3c V2 岗位类别都有中文名');
 
-  // A4 删掉的内置岗不因重播复活（seed marker 生效）。
+  // A4–A6 删掉的内置岗不因重播复活（V1 版本判据与 V2 迁移都不得重插）。
   const pm = getPositionByName(pdb, '项目经理');
   ok(!!pm, 'A4 可按名取到内置岗位');
   if (pm) deletePosition(pdb, pm.id);
   eq(seedBuiltinPositions(pdb), 0, 'A5 删除后重播不复活内置岗');
+  eq(seedBuiltinPositionsV2(pdb), 0, 'A5b V2 迁移也不复活已删的 V1 岗');
   eq(listPositions(pdb).length, builtinCount - 1, 'A6 删除后岗位数减一');
+
+  // A6b 删掉一个 V2 岗后，再次迁移同样不补（版本已到 2，绝不重播）。
+  const v2Victim = getPosition(pdb, BUILTIN_POSITION_IDS_V2[0]!);
+  ok(!!v2Victim, 'A6b 可取出首个 V2 内置岗');
+  if (v2Victim) deletePosition(pdb, v2Victim.id);
+  eq(seedBuiltinPositionsV2(pdb), 0, 'A6c V2 岗删除后迁移不复活');
+  eq(seedBuiltinPositions(pdb), 0, 'A6d V2 迁移后 V1 播种不得回流（版本 ≥1）');
 
   // A7–A12 四段校验：非法整块拒绝，且不落库。
   const before = listPositions(pdb).length;
@@ -286,6 +306,8 @@ function sectionA(): void {
   // A56–A60 接线在册：DDL/种子/IPC/路由/导航/页面消费同一套真源。
   const dbCode = codeOf('apps/worker-ant-desktop/src/main/database.ts');
   ok(dbCode.includes('POSITIONS_DDL') && dbCode.includes('seedBuiltinPositions'), 'A56 database 执行同源 DDL 并播种');
+  ok(dbCode.indexOf('seedBuiltinPositions(db)') < dbCode.indexOf('seedBuiltinPositionsV2(db)'),
+    'A56b 启动接线先 V1 后 V2（版本只进不退）');
   const indexCode = codeOf('apps/worker-ant-desktop/src/main/index.ts');
   ok(indexCode.includes('initPositionsIpc(db)'), 'A57 main 注册岗位 IPC');
   const ipcCode = codeOf('apps/worker-ant-desktop/src/main/ipc/positions.ipc.ts');
@@ -455,8 +477,11 @@ function sectionB(): void {
   ok(detailPage.includes('未指派岗位') && detailPage.includes('岗位：'), 'B58 详情头部有岗位徽标且未指派不空白');
   const schedulerCode = codeOf('apps/worker-ant-desktop/src/main/core/task-scheduler.ts');
   const engineCode = codeOf('apps/worker-ant-desktop/src/main/core/project-engine.ts');
-  ok(!schedulerCode.includes('position_id') && !engineCode.includes('position_id'),
-    'B59 调度/拆解无第二条以岗位为起点的执行链');
+  // zx_20261127_10 DSP-5：岗位并发要读 `position_id` 数在办，但**不得**让它成为选源。
+  //   判据随之收紧成两条形状：① 调度里没有以 `position_id` 为条件的 WHERE（不参与选任务）；
+  //   ② 拆解器仍完全不碰 `position_id`（那条链未开）。
+  ok(!/WHERE[\s\S]{0,120}position_id\s*=/.test(schedulerCode) && !engineCode.includes('position_id'),
+    'B59 调度/拆解无第二条以岗位为起点的执行链（岗位只用于在办计数，不参与选源）');
 }
 // ── C「答」：真路由器 + 内存库；首聊欢迎 / 帮助十条 / 暂停继续 / 任务候选澄清 ──
 
@@ -725,7 +750,10 @@ function sectionD(): void {
   const MODELS = `${A}/renderer/src/pages/ModelsPage.tsx`;
   const SETTINGS = `${A}/renderer/src/pages/SettingsPage.tsx`;
   const PROJECT_IPC = `${A}/src/main/ipc/project.ipc.ts`;
-  const page = codeOf(PAGE);
+  // 2026-11-28 zx_20261128_1：子任务族卡 / 收口复盘三卡已搬出页面 ⇒ 按「页面 + 对应组件」合计判（判据文字不动）
+  const page = codeOf(PAGE)
+    + codeOf(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`)
+    + codeOf(`${A}/renderer/src/components/task/TaskReviewCards.tsx`);
 
   // ── ① 动作分层：每个态至多一个主操作；暂停态的主操作就是恢复 ──
   const known = ['pending', 'planning', 'preparing', 'executing', 'running', 'paused', 'failed', 'stabilizing', 'completed', 'archived', 'investigating'];
@@ -912,7 +940,7 @@ function sectionE(): void {
   eq(deriveClassRunning({ prepare() { throw new Error('no table'); } } as unknown as { prepare(sql: string): { all(...a: unknown[]): unknown[] } }),
     null, 'E-12 读不到任务表 ⇒ null（不写全 0 冒充空闲）');
 
-  // ── ② 岗位加成：点名且公示命中才 +0.05；未点名/未上报/未命中一律 0 ──
+  // ── ② 岗位面（zx_20261128_3 P1-b/DSP-8）：命中 1 / 明确缺 0 / 未上报中性 0.5 / 未点名常量 1 ──
   const mkReq = (patch: Partial<DispatchRequirements> = {}): DispatchRequirements => ({
     categories: [], intents: [], deviceClasses: [], confidence: 0.6, source: 'rule', ...patch,
   });
@@ -921,21 +949,27 @@ function sectionE(): void {
     categories: ['text', 'code', 'research', 'media', 'device', 'project_task'],
     intents: [], deviceClasses: [], freeRatio: 0.8, weight: 5, reliability: null,
   };
-  ok(positionBonus({ positions: ['p1'] }, mkReq({ positionId: 'p1' })) === POSITION_BONUS_MAX,
-    'E-13 点名岗位且本节点公示含它 ⇒ +0.05');
-  ok(positionBonus({ positions: ['p2'] }, mkReq({ positionId: 'p1' })) === 0,
-    'E-14 公示不含该岗位 ⇒ 0（不惩罚、不猜）');
-  ok(positionBonus({}, mkReq({ positionId: 'p1' })) === 0, 'E-15 未上报岗位 ⇒ 0（缺省不是「全都不匹配」）');
-  ok(positionBonus({ positions: ['p1'] }, mkReq()) === 0, 'E-16 任务未点名岗位 ⇒ 0（岗位只作加成，不当必填）');
-  ok(POSITION_BONUS_MAX <= 0.05, 'E-17 加成上限 ≤0.05（不压过七面主分）');
+  ok(positionScore({ positions: ['p1'], positionsReported: true }, mkReq({ positionId: 'p1' })) === 1,
+    'E-13 点名岗位且本节点公示含它 ⇒ 1（权重面满分）');
+  ok(positionScore({ positions: ['p2'], positionsReported: true }, mkReq({ positionId: 'p1' })) === 0,
+    'E-14 明确上报但不含 ⇒ 0（只降分，不否决）');
+  ok(positionScore({}, mkReq({ positionId: 'p1' })) === POSITION_SCORE_NEUTRAL,
+    'E-15 未上报岗位 ⇒ 0.5 中性（不把「不知道」当「没有」）');
+  ok(positionScore({ positions: ['p1'], positionsReported: true }, mkReq()) === 1,
+    'E-16 任务未点名岗位 ⇒ 1（对所有节点常量，不改变排序）');
+  ok(Math.abs((MATCH_WEIGHTS.category + MATCH_WEIGHTS.intent + MATCH_WEIGHTS.device + MATCH_WEIGHTS.reliability
+    + MATCH_WEIGHTS.latency + MATCH_WEIGHTS.free + MATCH_WEIGHTS.resource + MATCH_WEIGHTS.position) - 1) < 1e-9,
+    'E-17 八面权重和 = 1.00（新增 position 0.05，从 category 让出）');
   const noPos = matchNode(baseProfile, mkReq());
   const withPosUnused = matchNode({ ...baseProfile, positions: ['p1'], classRunning: full, machineLimit: 8 }, mkReq());
   ok(noPos.score === withPosUnused.score && noPos.reason === withPosUnused.reason,
     'E-18 无岗位要求、无类目要求时，新字段在场也不改分与理由（逐字节等价）');
-  const hitPos = matchNode({ ...baseProfile, positions: ['p1'] }, mkReq({ positionId: 'p1' }));
-  ok(hitPos.reason.includes('岗位匹配:+0.05'), 'E-19 命中岗位时理由里说明加成（不只在分里悄悄加）');
-  ok(!matchNode({ ...baseProfile, positions: ['p2'] }, mkReq({ positionId: 'p1' })).reason.includes('岗位匹配'),
-    'E-20 未命中时理由不出现岗位一行（没有的事不上屏）');
+  const hitPos = matchNode({ ...baseProfile, positions: ['p1'], positionsReported: true }, mkReq({ positionId: 'p1' }));
+  ok(hitPos.reason.includes('岗位:匹配'), 'E-19 命中岗位时理由里说明（不只在分里悄悄加）');
+  const missPos = matchNode({ ...baseProfile, positions: ['p2'], positionsReported: true }, mkReq({ positionId: 'p1' }));
+  ok(missPos.reason.includes('岗位:缺') && !missPos.reason.includes('岗位:匹配'),
+    'E-20 明确缺岗位时理由说「缺」，且不冒充「匹配」');
+  ok(missPos.veto === null && missPos.score > 0, 'E-20b 缺岗位不产生 veto（DSP-8：只加权/提示）');
 
   // ── ③ 类目拥挤：达 ceil(上限×0.75) 起压、封顶 −0.10、只压分不否决 ──
   ok(CLASS_PRESSURE_RATIO === 0.75 && Math.ceil(8 * CLASS_PRESSURE_RATIO) === 6,
@@ -961,14 +995,15 @@ function sectionE(): void {
   ok(Math.abs(CLASS_PRESSURE_PENALTY_MAX - 0.1) < 1e-9, 'E-31 扣分上限在册（≤0.10）');
 
   // ── ④ 容量+岗位在匹配里的合成：压分可把命中加成吃掉，但不越界 ──
-  const combined = matchNode({
-    ...baseProfile, positions: ['p1'], classRunning: { ...emptyClassRunning(), code: 8 }, machineLimit: 8,
+  const hitC = matchNode({
+    ...baseProfile, positions: ['p1'], positionsReported: true, classRunning: { ...emptyClassRunning(), code: 8 }, machineLimit: 8,
   }, mkReq({ categories: ['code'], positionId: 'p1' }));
-  const plain = matchNode({ ...baseProfile, classRunning: { ...emptyClassRunning(), code: 8 }, machineLimit: 8 },
-    mkReq({ categories: ['code'] }));
-  ok(Math.abs((combined.score - plain.score) - POSITION_BONUS_MAX) < 1e-9
-    || combined.score === 1 || plain.score === 0,
-  'E-32 同压分条件下命中岗位恰好多 0.05（两个修正各计各的，不互相吞并）');
+  const missC = matchNode({
+    ...baseProfile, positions: ['p2'], positionsReported: true, classRunning: { ...emptyClassRunning(), code: 8 }, machineLimit: 8,
+  }, mkReq({ categories: ['code'], positionId: 'p1' }));
+  const mult = 0.7 + 0.3 * ((Math.min(10, Math.max(1, baseProfile.weight)) - 1) / 9);
+  ok(Math.abs((hitC.score - missC.score) - MATCH_WEIGHTS.position * mult) < 1e-9 || hitC.score === 1 || missC.score === 0,
+    'E-32 同压分、同要求下命中岗位恰好多 position 权重（0.05×权重倍率，不互相吞并）');
 
   // ── ⑤ 岗位需求：坏 positionId 只丢该字段；任务行显式值覆盖存档值 ──
   const badPos = sanitizeDispatchRequirements({

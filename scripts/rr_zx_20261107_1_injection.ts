@@ -156,10 +156,12 @@ function seed(): void {
 function sectionA(): void {
   console.log('\n【A】来源分账：七源固定顺序 + 历史来源不丢 + 合计逐项同值');
 
-  // zx_20261113_1 B3「用」: 词表加第六源 position；zx_20261121_1 M6 加第七源 project_experience。
-  // 按**更强形状**重定向：新源在册，旧六源一个不删、不放宽。
-  eq(INJECTION_SOURCES, ['memory', 'knowledge', 'knowledge_card', 'domain_pack', 'project_profile', 'position', 'project_experience'],
-    'A1 ★来源词表七源（写口/读口/界面同引这一处）');
+  // zx_20261113_1 B3「用」: 词表加第六源 position；zx_20261121_1 M6 加第七源 project_experience；
+  //   zx_20261122_3 M2 加第八源 dispatch_knowledge（随单知识出站）。
+  // 按**更强形状**重定向：新源在册，旧七源一个不删、不放宽。
+  // zx_20261126_2 B2：加第九源 user_preference（用户偏好区此前不记账 ⇒ 用户账本恒 0）。
+  eq(INJECTION_SOURCES, ['memory', 'knowledge', 'knowledge_card', 'domain_pack', 'project_profile', 'position', 'project_experience', 'dispatch_knowledge', 'user_preference'],
+    'A1 ★来源词表九源（写口/读口/界面同引这一处）');
   eq(Object.values(INJECTION_SOURCE).sort(), [...INJECTION_SOURCES].sort(), 'A2 常量映射与词表同集');
   eq(injectionSourceLabel('memory'), '记忆', 'A3 已知来源给人话名');
   eq(injectionSourceLabel('legacy_import'), 'legacy_import', 'A4 ★词表外历史来源原样上屏（不改写、不丢弃）');
@@ -355,8 +357,15 @@ function sectionE(): void {
   ok(writer.includes('INJECTION_SOURCE.knowledge') && writer.includes('INJECTION_SOURCE.domainPack')
     && writer.includes('INJECTION_SOURCE.projectProfile') && writer.includes('INJECTION_SOURCE.knowledgeCard')
     && writer.includes('INJECTION_SOURCE.memory'), 'E1 ★五源写口同引自一处词表');
-  // 每源一处写口——数量由词表长度派生（加第六源 position 不用改这里）。
-  eq((writer.match(/INJECTION_SOURCE\./g) ?? []).length, INJECTION_SOURCES.length, 'E2 写口每源恰一处（不重不漏）');
+  // 每源一处写口——数量由词表长度派生。
+  // zx_20261122_3 M2：`dispatch_knowledge` 的写口在 `cross-node-knowledge.ts`（派单侧不构造 MemoryManager），
+  //   故总账＝两处写口之和；**每个来源仍恰好一处**（不重不漏，不放宽）。
+  const dispatchWriter = CODE('apps/worker-ant-desktop/src/main/core/cross-node-knowledge.ts');
+  eq(
+    (writer.match(/INJECTION_SOURCE\./g) ?? []).length + (dispatchWriter.match(/INJECTION_SOURCE\./g) ?? []).length,
+    INJECTION_SOURCES.length,
+    'E2 写口每源恰一处（不重不漏；派单来源在契约模块）',
+  );
   ok(!/'(memory|knowledge|knowledge_card|domain_pack|project_profile)'/.test(writer),
     'E3 ★写口不再手抄来源字面量（第二落点已收）');
 

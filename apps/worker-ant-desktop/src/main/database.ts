@@ -1,4 +1,5 @@
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -26,9 +27,11 @@ import { assertSeatAvailable, SeatLimitError } from './core/seat-quota.js';
 import { kindClassOf } from './core/device-kind.js';
 // zx_20261029_3 M3: 后台进程登记表的 DDL 真源（rr 夹具同引，防夹具与生产建表漂移）。
 import { BACKGROUND_JOBS_DDL } from './core/background-jobs.js';
+// zx_20261124_1「准·常」：模型配置建议台账的 DDL 真源（单独模块，不把建议引擎的依赖拖进启动路径）。
+import { MODEL_ADVISORIES_DDL } from './core/model-advisor-schema.js';
 import { PROJECT_NODES_DDL } from './core/project-node-policy.js';
 // zx_20261112_1 B1: 岗位库 DDL 真源与内置种子幂等播种（rr 夹具同引 DDL）。
-import { POSITIONS_DDL, seedBuiltinPositions } from './core/positions.js';
+import { POSITIONS_DDL, seedBuiltinPositions, seedBuiltinPositionsV2 } from './core/positions.js';
 // zx_20261120_3 M4「积·技」：岗位可调用技能表（DDL 真源在 position-skills.ts）。
 import { POSITION_SKILLS_DDL } from './core/position-skills.js';
 // zx_20261121_1 M1「属·表」：项目可调用技能表（DDL 真源在 project-skills.ts；rr 夹具同引）。
@@ -39,6 +42,53 @@ import { POSITION_ROUTINES_DDL } from './core/position-routines.js';
 import { RUNTIME_EVIDENCE_DDL } from './core/runtime-evidence.js';
 // zx_20261121_2 M4：设备联动规则/运行账 DDL 真源（rr 夹具同引）。
 import { DEVICE_AUTOMATION_DDL } from './core/device-automation.js';
+import { withTransaction } from './core/db-compat.js';
+
+/**
+ * zx_20261128_1 §33（用户 2026-11-28 点名「让真库套件不依赖原生模块」）：
+ * 开库改为**惰性**加载驱动，并在**唯一一种情况**下退到 `node:sqlite`：
+ *   进程用的 Node ABI 与磁盘上 `better_sqlite3.node` 的 ABI 不符
+ *   （= 本机开着 `pnpm desktop:dev` 时，它把共享的 better-sqlite3 重建成了 Electron ABI）。
+ *
+ * 为什么必须惰性：以前是顶层 `import Database from 'better-sqlite3'`，**模块求值期**就去加载原生模块，
+ * 于是任何"只为了拿 DDL/种子"而 import 本文件的 rr 脚本都会在 ABI 不符时当场崩——脚本一行没跑。
+ *
+ * 边界（不许扩大）：**只**在 ABI 不符时回退。其它加载失败（文件缺失、编译坏了、权限）一律原样抛出，
+ * 否则会把真包装问题掩盖成"悄悄用了另一个驱动"。生产（Electron main）ABI 永远相符 ⇒ 该分支不会走到。
+ */
+let cachedCtor: unknown = null;
+
+function openNodeSqlite(file: string): Database.Database {
+  // 动态 import 是异步的，这里用 createRequire 同步取内建模块（node:sqlite 自 Node 22 起为内建）。
+  const req = createRequire(import.meta.url);
+  const { DatabaseSync } = req('node:sqlite') as { DatabaseSync: new (f: string) => unknown };
+  const db = new DatabaseSync(file) as unknown as Database.Database & { exec(sql: string): unknown };
+  // 补 better-sqlite3 的 `db.transaction(fn)`（差异只在一处真源：`core/db-compat.ts`）。
+  return withTransaction(db) as unknown as Database.Database;
+}
+
+function openDefault(file: string): Database.Database {
+  // 显式开关：受控回归一律走 node:sqlite（`run-rr-all.mjs` 会给子进程设它），
+  //   这样"跑回归"与"本机是否开着 dev 桌面"彻底解耦，不再看 ABI 脸色。
+  if (process.env.WA_DB_DRIVER === 'node-sqlite') return openNodeSqlite(file);
+  if (cachedCtor) return new (cachedCtor as new (f: string) => Database.Database)(file);
+  try {
+    const req = createRequire(import.meta.url);
+    const m = req('better-sqlite3') as { default?: unknown };
+    const Ctor = (m.default ?? m) as new (f: string) => Database.Database;
+    const db = new Ctor(file);
+    cachedCtor = Ctor;
+    return db;
+  } catch (e) {
+    const msg = String((e as Error)?.message ?? e);
+    const isAbiMismatch = /NODE_MODULE_VERSION|was compiled against a different Node\.js version/i.test(msg);
+    if (!isAbiMismatch) throw e;
+    // ABI 不符：退到 Node 内建 node:sqlite（与本文件用到的库面 prepare/exec 同形）。
+    // 只在本进程里生效，不落盘、不改磁盘上的 .node 文件。
+    console.warn('[工蚁] better-sqlite3 与本进程 ABI 不符（dev 桌面开着时常见），本次改用 node:sqlite 打开数据库。');
+    return openNodeSqlite(file);
+  }
+}
 
 export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): Database.Database {
   // 确保数据目录存在
@@ -47,9 +97,11 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   }
 
   const dbPath = path.join(dataDir, dbName);
-  const db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
+  const db = openDefault(dbPath);
+  // `db.exec('PRAGMA …')` 与 better-sqlite3 的 `.pragma(…)` 等价，且 node:sqlite 没有 `.pragma()`
+  //   ⇒ 这里用两者通吃的写法（语义不变：仍是"开库即设 WAL + 外键约束"）。
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA foreign_keys = ON');
 
   // ===== 核心表 =====
   db.exec(`
@@ -81,6 +133,8 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
       -- zx_20261112_1 B2（王阳明·知行合一）: 任务**指派给哪个岗位**。空串＝未指派（语义单一，
       --   不代表"某个空岗位"）。只存 id，名字由读面 LEFT JOIN wa_positions 现取。
       position_id TEXT NOT NULL DEFAULT '',
+      -- zx_20261128_3 P1-c（RSI-6）：建议卡 → 立项任务的幂等键（improvement_card 来源）。
+      source_ref TEXT NOT NULL DEFAULT '',
       aggregate_version INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now'))
     );
@@ -361,6 +415,10 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     //   真实项目恒 `0`。删除只认 `is_sample=1` 且固定 id，绝不误删用户数据。值域与语义单一真源在
     //   `core/sample-project.ts`（本处只补列，不在此复述判定）。
     "ALTER TABLE wa_projects ADD COLUMN is_sample INTEGER DEFAULT 0",
+    // zx_20261122_3 M1「随」: 项目知识随任务跨机开关——`1` = 开启（Team 档才可开），缺省 `0`。
+    //   语义单一真源在 `core/cross-node-knowledge.ts`（`readProjectTravelEnabled` 是唯一读口）；
+    //   写口 `project:setKnowledgeTravel` 开时过 Team 闸，**关永不挂闸**。
+    "ALTER TABLE wa_projects ADD COLUMN knowledge_travel INTEGER DEFAULT 0",
     // zx_20261014_1 批二（道德经·名可名非常名）: 设备别名列——**用户叫它的名**，与 `name`（设备自述名）
     //   并存。语义单一真源在 `core/device-registry.ts`（`setDeviceAlias` 是唯一写点；`upsertDiscovered`
     //   **绝不写它**——发现只刷新自述，不覆盖人的叫法，同 `authorized` 待遇）。
@@ -427,6 +485,8 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     // zx_20261112_1 B2（王阳明·知行合一 / 维特根斯坦·意义即使用）: 任务指派岗位列——空串=未指派。
     //   语义单一真源在 `core/positions.ts`（`resolveTaskPosition` 校验可用性，`positionBlock` 出注入块）。
     "ALTER TABLE wa_tasks ADD COLUMN position_id TEXT NOT NULL DEFAULT ''",
+    // zx_20261128_3 P1-c：建议卡立项的幂等键（旧库补列；新库由 CREATE TABLE 建出）。
+    "ALTER TABLE wa_tasks ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''",
     // zx_20261113_1 B2（托尔文·情景 vs 语义 / 夏克特·错误归因）: 岗位经验**可迁移**标记与来源边界。
     //   项目摘要不冒充岗位规范：source=summary / reusable=0 的候选留档但不注入、不晋升。
     //   老库的 source 列已由 zx_20261112_1 建出（本次不重复加列），只补四个新列 + 旧值归一。
@@ -451,6 +511,11 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     "ALTER TABLE wa_positions ADD COLUMN mcp_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE wa_positions ADD COLUMN sandbox_scope TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE wa_positions ADD COLUMN participate INTEGER NOT NULL DEFAULT 1",
+    // zx_20261127_2 B1「证」（维特根斯坦·意义即用法）: 后台作业也要能被验收引用——
+    //   `run_id` = 终态时写入的运行证据原始 id（引用时 `run:<id>`）；`log_path` = 作业日志绝对路径，
+    //   settle/stop 时按它读尾部写证据。旧行留 NULL，不回溯编造。
+    "ALTER TABLE wa_background_jobs ADD COLUMN run_id TEXT",
+    "ALTER TABLE wa_background_jobs ADD COLUMN log_path TEXT",
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch { /* 列已存在，跳过 */ }
@@ -464,6 +529,9 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     -- zx_20260930 M8: 墓碑拦截查询（机器写入侧每写入一次查一次）走这条；
     --   另一处消费是审计面 listTombstones 的 memory_type = 'deleted' 过滤。
     CREATE INDEX IF NOT EXISTS idx_wa_memories_tombstone ON wa_memories(memory_type, deleted_fingerprint);
+    -- zx_20261128_3 P1-c：建议卡立项幂等（部分唯一索引，必须带 WHERE，存量空串不冲突）。
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_tasks_source_ref
+      ON wa_tasks(project_id, source, source_ref) WHERE source_ref <> '';
   `);
 
   // ===== IM 平台消息 id 去重账（zx_20261108_1 B3）=====
@@ -598,9 +666,11 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
 
   // ===== 岗位（zx_20261112_1 B1: 长期在岗的知识载体）=====
   //   DDL 真源在 `core/positions.ts` 的 `POSITIONS_DDL`（rr 夹具同引这一份）。
-  //   内置 13 岗只在首次播种（`wa_settings.positions_seed_version` 标记），删掉的内置岗不会被复活。
+  //   内置岗位只播一次（`wa_settings.positions_seed_version` 标记）：V1 13 岗 + V2 14 岗，
+  //   V2 只插新增 ID、绝不重播 V1 ⇒ 删掉的内置岗不会被复活。
   db.exec(POSITIONS_DDL);
   seedBuiltinPositions(db);
+  seedBuiltinPositionsV2(db);
   // zx_20261120_3 M4：岗位技能表（草案/已批准/已拒绝；批准后才注册进 skill-registry）。
   db.exec(POSITION_SKILLS_DDL);
   // zx_20261121_1 M1：项目技能表（项目归属；批准后才注册进项目作用域）。
@@ -975,6 +1045,9 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   )`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_context_injections_key ON wa_context_injections(task_id, source, ref_id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_context_injections_ref ON wa_context_injections(source, ref_id, outcome)`);
+
+  // zx_20261124_1「准·常」：模型配置建议台账（只产 pending，人工接受后才落地）。
+  db.exec(MODEL_ADVISORIES_DDL);
 
   // 默认 ANS 配置（首次启动写入）
   const ensureSetting = (k: string, v: string) => {

@@ -507,7 +507,8 @@ function sectionF(): void {
   ok(pageCode.includes('admin.memoryCapacity('), 'F28 面板真的调了容量接口');
   ok(pageCode.includes('keywordMode'), 'F29 面板据实际取数路给回落提示');
   ok(pageCode.includes('<details'), 'F30 容量放在次级区域（可折叠）');
-  ok(pageCode.includes('confirm('), 'F31 遗忘带二次确认');
+  // zx_20261127_10 UI-5：原生 confirm 已全仓替换为统一 Dialog 原语（判据同名重定向到新载体）。
+  ok(pageCode.includes('confirmDialog('), 'F31 遗忘带二次确认（统一 Dialog 原语）');
 
   const { tag } = deriveBuildTag(read('src/main/core/agent-executor.ts'));
   ok(buildNotOlderThan(tag, SELF_ROUND), 'F32 build 标识不早于脚本轮次（方向性派生）', `${tag} vs ${SELF_ROUND}`);

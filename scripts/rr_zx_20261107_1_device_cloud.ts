@@ -223,7 +223,10 @@ console.log('\n【B】涂鸦云：令牌 → 列表 → 控制 → 状态，四�
     });
     const st = await createTuyaProvider(cfg, { http, now }).getState!('d1');
     eq(st.ok, true, 'B13 状态查询成功');
-    eq(st.state, { values: { switch_1: true }, online: true }, 'B14 状态原样透传（不编字段）');
+    // zx_20261126_2 C1：在线态从 attributes 提到顶层——旧钉把 online 钉在 state 里，
+    //   现按新真源重钉（更强：values 不混入非设备属性，online 单独可写回 wa_devices.online）。
+    eq(st.state, { values: { switch_1: true } }, 'B14 状态 values 原样透传（不编字段）');
+    eq(st.online, true, 'B14b 平台在线态提升到顶层（由写口回写 online 列）');
   }
 
   // B15 未给数据点 code 的动作如实拒（不猜）

@@ -1,6 +1,6 @@
 # 工蚁系统架构文档
 
-> **现行形态（2026-11-21，v0.9.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
+> **现行形态（2026-11-28，v0.10.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
 > 2026-08-08 之前的「浏览器三服务（:9410 Web / :9411 Server / :3001 ANS）」已归档到 `apps/_archive/`，**勿改勿跑**，本文不再描述。
 > 以源码为准。
 
@@ -62,6 +62,18 @@
 | `core/self-evolve-impact.ts`                           | 批准前后同类拒绝频率复盘（按天归一；证据不足如实说）                                        |
 | `core/knowledge-inbox.ts`                              | 知识待办只读读模型：经验/技能/领域包/提案四组，读不到≠0                                     |
 | `renderer/src/lib/theme.ts` + `renderer/src/index.css` | 界面主题三态（system/light/dark）、`@theme` 浅色 token、`:root.wa-dark` 暗色 token 与兼容层 |
+
+### v0.10.0 新增模块（按职责）
+
+| 模块                                                   | 职责                                                                            |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `core/browser/cdp.ts` / `core/browser/policy.ts`       | 受控 CDP 浏览器代发：独立 profile、平台白名单、三闸判据、停手信号、逐次发布确认 |
+| `core/tools/browser.ts`                                | 六个浏览器工具（status / launch / open / read / screenshot / act）与上传围栏    |
+| `core/update-feed.ts` + `auto-updater.ts`              | 更新通道门禁：包内 `app-update.yml` 存在才检查；GitHub Releases provider        |
+| `core/knowledge-travel.ts` / `cross-node-knowledge.ts` | 知识随任务走：派单带 ≤5 张 / ≤150 token、远端教训回原项目待批、跨机实绩只读     |
+| `core/model-advisor.ts` / `model-advisor-schema.ts`    | 模型配置顾问：每日只产建议、接受才落地；建议标「相关非因果」                    |
+| `core/node-match.ts` / `capability-dispatch.ts`        | 派发契约：能力/岗位/余力同一把尺；缺岗位只降分不否决                            |
+| `renderer/src/components/ui/` 与 `index.css`           | 卡片/区块统一原语、响应式断点、暗色兜底退役、任务详情时间轴                     |
 
 ## 技术栈
 

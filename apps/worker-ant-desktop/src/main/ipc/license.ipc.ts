@@ -25,6 +25,7 @@ import {
 import { tierUsage, type TierUsagePayload } from '../core/tier-usage.js';
 import { ensureNodeIdentity, type NodeSettingDb } from '../core/node-identity.js';
 import { isCloudEntitlementActive, readCloudEntitlementCache } from '../core/cloud-entitlement.js';
+import { founderModeAvailable, founderModeState, setFounderModeEnabled } from '../core/founder-mode.js';
 import { pullCloudEntitlement } from '../core/entitlement-client.js';
 import { ansCredentialsConfigured, resolveAnsCreds } from '../core/ans-signed-request.js';
 import type { EntitlementSource, EntitlementTier } from '@worker-ant/shared-types';
@@ -111,6 +112,30 @@ export function initLicenseIpc(db: Database.Database): void {
       const state = resolveLicenseState(db);
       const payload: LicenseStatusPayload = { ...state, seats: seatUsage(db, resolveLicenseTier(db)), deviceCap: licenseDeviceCap(state.tier) };
       return { data: payload };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
+  /**
+   * zx_20261123_1「创·限」：创始人模式的**读口**。
+   * `available=false`（打包版）时界面不渲染该栏——不是"藏起来"，是这一版根本没有这个能力。
+   */
+  ipcMain.handle('license:founder', async () => {
+    try { return { data: founderModeState() }; }
+    catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  /**
+   * zx_20261123_1「创·限」：创始人模式**写口**（仅开发版）。
+   * 写库 + 即时刷新判据；十维容量随 `capacityLimit` 立即放开/复原。
+   */
+  ipcMain.handle('license:founderSet', async (_event, on: boolean) => {
+    try {
+      if (!founderModeAvailable()) {
+        return { error: { code: 'DEV_ONLY', message: '创始人模式仅在开发版可用（打包版恒关，且不读该设置）。' } };
+      }
+      return { data: setFounderModeEnabled(db, on === true) };
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };
     }

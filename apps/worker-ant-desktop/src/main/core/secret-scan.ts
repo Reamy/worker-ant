@@ -1,0 +1,405 @@
+/**
+ * zx_20261124_3 批1「闸」——提交/推送前密钥闸（零 electron，rr 可直跑真实现）。
+ *
+ * 病根（怡寿里 2026-11-24 真标本 `73312451`）：执行体用 `execute_command` 跑了
+ *   `cd backend && git add ... && git commit ...`，把两个探针脚本里的明文开发库口令带进提交。
+ *   创建/编辑文件本身不拦（那是"表态/产出"），但 `git commit` / `git push` 是**会改变世界**的动作，
+ *   必须在执行前扫一遍 staged diff / 待推送提交。
+ *
+ * 纪律：
+ *   · 只认确定性模式 + 保守高熵启发式，不用 LLM。
+ *   · `redacted` 只留前 2 + `***` + 后 2；拒绝文案、运行证据、日志都**不得**出现完整口令。
+ *   · 读不到 staged diff（非 git / git 报错）⇒ `ok:false`，调用方 **fail closed**。
+ *   · 本模块零 electron、零 DB 依赖；git 调用用 execFileSync（不经 shell，避免注入）。
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+// 引号感知切段：与 tool-guards 的 `execute_command` 多段解析同一份，不另写一套。
+import { splitShellSegments } from './tool-guards.js';
+
+export type SecretKind = 'password_arg' | 'password_key' | 'private_key' | 'cloud_key' | 'high_entropy';
+
+export interface SecretHit {
+  /** 1 起；`scanForSecrets(text)` 内是文本行号，diff 解析后是文件行号 */
+  line: number;
+  kind: SecretKind;
+  /** 只留前 2 + *** + 后 2；绝不返回完整值 */
+  redacted: string;
+}
+
+export interface FileSecretHit extends SecretHit {
+  file: string;
+}
+
+/** `-p` 口令参数：token 内必须至少有一个数字或 `@+`，避免把 `-partition`、`-plan-only-word` 误判；`-p***` 不命中。 */
+const PASSWORD_ARG_RE = /-p(?=[A-Za-z0-9@+._-]*[0-9@+])[A-Za-z0-9@+._-]{8,}/g;
+/** `password: "..."` / `passwd=...` / `pwd: '...'` */
+const PASSWORD_KEY_RE = /(?:\b(?:password|passwd|pwd)\s*[:=]\s*)(["'])([^"']{6,})\1/gi;
+// 运行时拼接：本文件自身也要能通过 scanForSecrets（否则提交扫描器会被自己的闸拦住）。
+const PRIVATE_KEY_RE = new RegExp('-----BEGIN ' + '(?:RSA |EC |OPENSSH )?' + 'PRIVATE KEY-----');
+const CLOUD_KEY_RE = /\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,})\b/g;
+/** 保守高熵：只扫引号内的长串；纯 hex / UUID 排除（提交 hash、UUID 不是凭据）。 */
+const QUOTED_TOKEN_RE = /["']([^"'\s]{24,80})["']/g;
+const HEX_RE = /^[0-9a-f]{24,80}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * zx_20261125_3 B1「闸」：路径形状的长串不按高熵凭据报。
+ * 真标本：`JAVA_HOME="/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home"`
+ * 被 `QUOTED_TOKEN_RE` + 高熵规则命中，误报为 `secret_in_commit`。
+ * 只跳过 high_entropy；password/private/cloud key 规则仍照常。
+ */
+const PATH_LIKE_RE = /^(?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/]|~[\\/]|[A-Za-z0-9._-]+\/)/;
+
+/** 脱敏：前 2 + *** + 后 2。长度 <=4 时全遮。 */
+export function redactSecret(raw: string): string {
+  const s = String(raw ?? '');
+  if (s.length <= 4) return '***';
+  return `${s.slice(0, 2)}***${s.slice(-2)}`;
+}
+
+function pushHit(out: SecretHit[], line: number, kind: SecretKind, value: string): void {
+  const redacted = redactSecret(value);
+  const key = `${line}|${kind}|${redacted}`;
+  if (out.some((h) => `${h.line}|${h.kind}|${h.redacted}` === key)) return;
+  out.push({ line, kind, redacted });
+}
+
+/**
+ * 扫一段文本（配置/脚本/证据）。只返回命中，不做 IO。
+ * 行号按 `\n` 切分后的 1 起行号。
+ */
+export function scanForSecrets(text: string): SecretHit[] {
+  const out: SecretHit[] = [];
+  const lines = String(text ?? '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const ln = i + 1;
+    for (const m of line.matchAll(PASSWORD_ARG_RE)) {
+      if (m[0]) pushHit(out, ln, 'password_arg', m[0]);
+    }
+    for (const m of line.matchAll(PASSWORD_KEY_RE)) {
+      if (m[2]) pushHit(out, ln, 'password_key', m[2]);
+    }
+    if (PRIVATE_KEY_RE.test(line)) pushHit(out, ln, 'private_key', ['-----BEGIN ', 'PRIVATE KEY-----'].join(''));
+    for (const m of line.matchAll(CLOUD_KEY_RE)) {
+      if (m[0]) pushHit(out, ln, 'cloud_key', m[0]);
+    }
+    for (const m of line.matchAll(QUOTED_TOKEN_RE)) {
+      const token = m[1] ?? '';
+      if (HEX_RE.test(token) || UUID_RE.test(token)) continue;
+      if (PATH_LIKE_RE.test(token) && !/[=:]/.test(token)) continue;
+      const hasUpper = /[A-Z]/.test(token);
+      const hasLower = /[a-z]/.test(token);
+      const hasDigit = /[0-9]/.test(token);
+      const hasSymbol = /[^A-Za-z0-9]/.test(token);
+      if (hasUpper && hasLower && hasDigit && hasSymbol) pushHit(out, ln, 'high_entropy', token);
+    }
+  }
+  return out;
+}
+
+/** 解析 `git diff -U0` 的新增行；文件行号按 `@@ +newStart` 推进。 */
+export function scanUnifiedDiff(diff: string): FileSecretHit[] {
+  const out: FileSecretHit[] = [];
+  let file = '';
+  let newLine = 0;
+  for (const raw of String(diff ?? '').split('\n')) {
+    if (raw.startsWith('+++ ')) {
+      const p = raw.slice(4).replace(/\t.*$/, '').trim().replace(/^"(.*)"$/, '$1');
+      file = p === '/dev/null' ? '' : p.replace(/^b\//, '');
+      newLine = 0;
+      continue;
+    }
+    if (raw.startsWith('@@ ')) {
+      const m = /\+(\d+)/.exec(raw);
+      newLine = m ? Number(m[1]) : 0;
+      continue;
+    }
+    if (!file) continue;
+    if (raw.startsWith('+') && !raw.startsWith('+++')) {
+      const text = raw.slice(1);
+      for (const h of scanForSecrets(text)) out.push({ ...h, line: newLine, file });
+      newLine++;
+      continue;
+    }
+    if (raw.startsWith('-') && !raw.startsWith('---')) continue;
+    if (raw.startsWith(' ')) newLine++;
+  }
+  return out;
+}
+
+interface GitRun {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+function runGit(cwd: string, args: string[]): GitRun {
+  try {
+    const stdout = execFileSync('git', ['-C', cwd, ...args], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return { ok: true, stdout: String(stdout ?? ''), stderr: '' };
+  } catch (e) {
+    const err = e as { stdout?: unknown; stderr?: unknown; message?: unknown };
+    return {
+      ok: false,
+      stdout: typeof err.stdout === 'string' ? err.stdout : '',
+      stderr: typeof err.stderr === 'string' ? err.stderr : String(err.message ?? 'git 调用失败'),
+    };
+  }
+}
+
+function isGitRepo(cwd: string): GitRun {
+  return runGit(cwd, ['rev-parse', '--is-inside-work-tree']);
+}
+
+/**
+ * staged diff（`git commit` 前）。非 git / git 报错 ⇒ ok:false，调用方 fail closed。
+ *
+ * `git commit -a` / `git commit <path>` 会提交**未 staged** 的工作树内容 ⇒ 由调用方按命令
+ * 传 `includeUnstaged:true`，再扫 `git diff`（否则只扫 cached 会被这两类写法绕过）。
+ */
+export function scanGitCommit(
+  cwd: string,
+  opts?: { includeUnstaged?: boolean },
+): { ok: true; hits: FileSecretHit[] } | { ok: false; error: string } {
+  const repo = isGitRepo(cwd);
+  if (!repo.ok || repo.stdout.trim() !== 'true') {
+    return { ok: false, error: `无法确认 git 仓库：${(repo.stderr || repo.stdout || cwd).trim().slice(0, 200)}` };
+  }
+  const diffs: string[] = [];
+  const cached = runGit(cwd, ['diff', '--cached', '-U0', '--no-color']);
+  if (!cached.ok) return { ok: false, error: `读取 staged diff 失败：${cached.stderr.trim().slice(0, 200)}` };
+  diffs.push(cached.stdout);
+  if (opts?.includeUnstaged) {
+    const unstaged = runGit(cwd, ['diff', '-U0', '--no-color']);
+    if (!unstaged.ok) return { ok: false, error: `读取 unstaged diff 失败：${unstaged.stderr.trim().slice(0, 200)}` };
+    diffs.push(unstaged.stdout);
+  }
+  const seen = new Set<string>();
+  const hits: FileSecretHit[] = [];
+  for (const d of diffs) {
+    for (const h of scanUnifiedDiff(d)) {
+      const k = `${h.file}|${h.line}|${h.kind}|${h.redacted}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      hits.push(h);
+    }
+  }
+  return { ok: true, hits };
+}
+
+/**
+ * 该 `git commit` 命令是否会提交**未 staged** 的内容：
+ * `-a` / `--all`（含 `-am` 这类短选项簇）或带路径参数（`git commit <path>` / `git commit -- <path>`）。
+ * 只用于决定是否加扫 unstaged；不是权限判据。
+ */
+export function gitCommitIncludesUnstaged(command: string): boolean {
+  for (const seg of splitShellSegments(command)) {
+    const words = shellWords(seg.trim());
+    const gi = words.findIndex((w) => w === 'git' || /[\\/]git$/.test(w));
+    if (gi < 0) continue;
+    let i = gi + 1;
+    // 跳过 git 全局选项，定位子命令
+    while (i < words.length) {
+      const w = words[i]!;
+      if (w === '-C' || w === '-c') { i += 2; continue; }
+      if (w === '--git-dir' || w === '--work-tree' || w === '--namespace' || w === '--config-env') { i += 2; continue; }
+      if (w.startsWith('-')) { i++; continue; }
+      break;
+    }
+    if (words[i] !== 'commit') continue;
+    i++;
+    const takesValue = new Set(['-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '-t', '--template', '--author', '--date', '--fixup', '--squash', '--cleanup', '--trailer', '--pathspec-from-file']);
+    while (i < words.length) {
+      const w = words[i]!;
+      if (w === '--') return true; // 后面是 pathspec
+      if (takesValue.has(w)) { i += 2; continue; }
+      if (w === '--all') return true;
+      if (w.startsWith('--')) { i++; continue; }
+      if (w.startsWith('-')) {
+        // 短选项簇：`-am` / `-va` 等含 a 即全量提交；`-m` 自身不含 a
+        if (/^-[^-]*a/.test(w)) return true;
+        if (w === '-m' || w === '-F' || w === '-C' || w === '-c' || w === '-t') { i += 2; continue; }
+        i++;
+        continue;
+      }
+      return true; // 第一个非选项 token = 路径
+    }
+  }
+  return false;
+}
+
+/** 待推送提交（`git push` 前）。上游不存在时退 `HEAD~20..HEAD`，仍失败则 fail closed。 */
+export function scanGitPush(cwd: string): { ok: true; hits: FileSecretHit[]; range: string } | { ok: false; error: string } {
+  const repo = isGitRepo(cwd);
+  if (!repo.ok || repo.stdout.trim() !== 'true') {
+    return { ok: false, error: `无法确认 git 仓库：${(repo.stderr || repo.stdout || cwd).trim().slice(0, 200)}` };
+  }
+  let range = '@{u}..HEAD';
+  let diff = runGit(cwd, ['diff', range, '-U0', '--no-color']);
+  if (!diff.ok) {
+    range = 'HEAD~20..HEAD';
+    diff = runGit(cwd, ['diff', range, '-U0', '--no-color']);
+  }
+  if (!diff.ok) return { ok: false, error: `读取待推送 diff 失败：${diff.stderr.trim().slice(0, 200)}` };
+  return { ok: true, hits: scanUnifiedDiff(diff.stdout), range };
+}
+
+/** 引号感知的 argv 切分（只用于 git 子命令/路径识别；不执行）。 */
+function shellWords(segment: string): string[] {
+  const out: string[] = [];
+  for (const m of segment.matchAll(/"[^"]*"|'[^']*'|\S+/g)) {
+    const raw = m[0] ?? '';
+    out.push(raw.replace(/^(["'])(.*)\1$/, '$2'));
+  }
+  return out;
+}
+
+interface GitSegmentInfo {
+  sub: string;
+  dashC?: string;
+}
+
+/** 从单个段里取 git 子命令与 `-C` 目录；不是 git 段返回 null。 */
+function gitSegmentInfo(segment: string): GitSegmentInfo | null {
+  const words = shellWords(segment.trim());
+  const gi = words.findIndex((w) => w === 'git' || /[\\/]git$/.test(w));
+  if (gi < 0) return null;
+  let dashC: string | undefined;
+  let i = gi + 1;
+  while (i < words.length) {
+    const w = words[i]!;
+    if (w === '-C') { dashC = words[i + 1]; i += 2; continue; }
+    if (w === '-c') { i += 2; continue; }
+    if (w.startsWith('--git-dir=') || w.startsWith('--work-tree=') || w.startsWith('--namespace=') || w.startsWith('--config-env=')) { i++; continue; }
+    if (w === '--git-dir' || w === '--work-tree' || w === '--namespace' || w === '--config-env') { i += 2; continue; }
+    if (w.startsWith('-')) { i++; continue; }
+    return { sub: w, dashC };
+  }
+  return { sub: '', dashC };
+}
+
+export function isGitCommitCommand(command: string): boolean {
+  return splitShellSegments(command).some((seg) => gitSegmentInfo(seg)?.sub === 'commit');
+}
+
+export function isGitPushCommand(command: string): boolean {
+  return splitShellSegments(command).some((seg) => gitSegmentInfo(seg)?.sub === 'push');
+}
+
+/**
+ * zx_20261125_3 B1「闸」：同一条命令里 `git add` 之后又 `git commit`/`git push`。
+ *
+ * 病根（真标本 `63869998`）：`secretGateForCommand` 在执行**前**只扫 `git diff --cached`；
+ * 同命令里的 `git add` 尚未执行 ⇒ 暂存区为空 ⇒ 闸放行 ⇒ 随后 add+commit 绕过。
+ * 故组合形状直接拒，要求分两次；第二次 `git commit` 会逐字扫描已暂存 diff。
+ */
+export function hasGitAddBeforeCommitOrPush(command: string): boolean {
+  let sawAdd = false;
+  for (const seg of splitShellSegments(command)) {
+    const gi = gitSegmentInfo(seg);
+    if (!gi) continue;
+    if (gi.sub === 'add') { sawAdd = true; continue; }
+    if (sawAdd && (gi.sub === 'commit' || gi.sub === 'push')) return true;
+  }
+  return false;
+}
+
+/** 解析命令实际落到的仓库目录：支持 `cd backend && git commit` 与 `git -C backend commit`。 */
+export function resolveGitCwd(command: string, workingDir: string): string {
+  let cwd = workingDir;
+  for (const seg of splitShellSegments(command)) {
+    const words = shellWords(seg.trim());
+    if (words[0] === 'cd' && words[1]) {
+      cwd = path.resolve(cwd, words[1]);
+      continue;
+    }
+    const gi = gitSegmentInfo(seg);
+    if (!gi || (gi.sub !== 'commit' && gi.sub !== 'push')) continue;
+    return gi.dashC ? path.resolve(cwd, gi.dashC) : cwd;
+  }
+  return cwd;
+}
+
+function payloadForHits(verb: string, hits: FileSecretHit[], hint: string): Record<string, unknown> {
+  const shown = hits.slice(0, 3).map((h) => `${h.file}:${h.line} ${h.kind} ${h.redacted}`).join('；');
+  return {
+    error: `${verb}被密钥闸拦截：发现 ${hits.length} 处疑似明文凭据（${shown}${hits.length > 3 ? ' 等' : ''}）。`,
+    deny_kind: 'secret_in_commit',
+    hits: hits.slice(0, 10),
+    hint,
+  };
+}
+
+/**
+ * 三个 shell 出口共用的闸：只对 `git commit` / `git push` 生效。
+ * 返回 `blocked:false` 表示放行；`blocked:true` 时 payload 可直接 JSON 回给模型。
+ */
+export function secretGateForCommand(
+  command: string,
+  workingDir: string,
+): { blocked: boolean; payload?: Record<string, unknown> } {
+  const cwd = resolveGitCwd(command, workingDir);
+  const hint = '请改用环境变量（如 WA_DEV_DB_PASSWORD）或 ask_user 让用户处理；不要把明文口令写进脚本/配置。';
+  // zx_20261125_3 B1（P0）：组合命令先拒——执行前的 staged diff 扫不到同命令里尚未执行的 `git add`。
+  if (hasGitAddBeforeCommitOrPush(command)) {
+    return {
+      blocked: true,
+      payload: {
+        error: '提交/推送被密钥闸拦截：同一条命令里不要组合 `git add` 与 `git commit`/`git push`。请先单独执行 `git add`，再单独执行 `git commit`（第二次调用会逐字扫描已暂存 diff）。',
+        deny_kind: 'secret_in_commit',
+        hint,
+      },
+    };
+  }
+  if (isGitCommitCommand(command)) {
+    const r = scanGitCommit(cwd, { includeUnstaged: gitCommitIncludesUnstaged(command) });
+    if (!r.ok) {
+      return {
+        blocked: true,
+        payload: {
+          error: `提交被密钥闸拦截：${r.error}。为安全起见未执行提交；请在 git 仓库内提交，或显式用 git -C <repo> 指明目录。`,
+          deny_kind: 'secret_in_commit',
+          hint,
+        },
+      };
+    }
+    if (r.hits.length > 0) return { blocked: true, payload: payloadForHits('提交', r.hits, hint) };
+    return { blocked: false };
+  }
+  if (isGitPushCommand(command)) {
+    const r = scanGitPush(cwd);
+    if (!r.ok) {
+      return {
+        blocked: true,
+        payload: {
+          error: `推送被密钥闸拦截：${r.error}。为安全起见未执行推送；请先确认仓库与上游分支。`,
+          deny_kind: 'secret_in_commit',
+          hint,
+        },
+      };
+    }
+    if (r.hits.length > 0) return { blocked: true, payload: payloadForHits('推送', r.hits, hint) };
+    return { blocked: false };
+  }
+  return { blocked: false };
+}
+
+/** finalize 告警用：扫本任务写过的文件；只读、只报，不阻断。 */
+export function scanFilesForSecrets(paths: string[], maxBytes = 200_000): FileSecretHit[] {
+  const out: FileSecretHit[] = [];
+  for (const p of paths.slice(0, 80)) {
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() || st.size > maxBytes) continue;
+      const text = fs.readFileSync(p, 'utf-8');
+      for (const h of scanForSecrets(text)) out.push({ ...h, file: p });
+    } catch { /* 读不到不报，finalize 只做 best-effort */ }
+  }
+  return out;
+}

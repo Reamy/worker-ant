@@ -1011,12 +1011,12 @@ CREATE TABLE wa_im_conversations (id TEXT PRIMARY KEY, channel_id TEXT, external
 
     // M12-D 接线那一跳 + **显示端不自算**：渠道行红点消费 main 给的数，页面里**不出现**自算的 COUNT/水位读。
     crit('M12', im.includes('im.unreadByChannel()') && im.includes('setUnreadByChannel')
-      && /un>0&&/.test(im) && im.includes('bg-red-500') && im.includes('条未读')
+      && /un>0&&/.test(im) && im.includes('bg-bad') && im.includes('条未读')
       && !/COUNT\(\*\)/.test(im) && !/im_read_at/.test(im),
       `M12-D **接线那一跳（语句形状）+ 显示端不自算**：\`IMPage.tsx\` 真调 \`im.unreadByChannel()\` 写 state，`
-      + `渠道行以 \`un>0\` 出红点（\`bg-red-500\`，title 带「条未读」）；页面内**零** \`COUNT(*)\`/\`im_read_at\``
+      + `渠道行以 \`un>0\` 出红点（\`bg-bad\`，title 带「条未读」）；页面内**零** \`COUNT(*)\`/\`im_read_at\``
       + `——未读账只 main 算，界面只显示（承 \`feedback_equivalence_needs_wiring_criterion\`）。`,
-      `调取数 ${im.includes('im.unreadByChannel()')} · 出红点 ${/un>0&&/.test(im) && im.includes('bg-red-500')} · 页面无自算 ${!/COUNT\(\*\)/.test(im) && !/im_read_at/.test(im)}`);
+      `调取数 ${im.includes('im.unreadByChannel()')} · 出红点 ${/un>0&&/.test(im) && im.includes('bg-bad')} · 页面无自算 ${!/COUNT\(\*\)/.test(im) && !/im_read_at/.test(im)}`);
 
     // M12-E 产物（词表第二落点）：搜**中文串**（标识符被 minify）。
     const assetsDir12 = path.join(root, A, 'renderer/dist/assets');

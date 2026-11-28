@@ -445,7 +445,8 @@ console.log('\n[S4 M3-4 introducesCycle（自环 / 间接环 / 合法）]');
     '反证：未把**原文**直接写库（必先 parseDepIds 归一 + 环校验）');
 
   // 前端可达（GUI ↔ main 对齐）
-  const dt = stripComments(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`));
+  // 2026-11-28 zx_20261128_1 片 10：依赖面板已搬进 TaskDepsCard ⇒ 页面 + 组件合计判
+  const dt = stripComments(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + RD(`${A}/renderer/src/components/task/TaskDepsCard.tsx`));
   ok(dt.includes('tasks.update(task.id, { depends_on: next.join(\',\') })'), '详情页 saveDeps 经 task:update 写库');
   ok(dt.includes('＋ 添加前置') && dt.includes('移除首个'), '详情页可增可删（此前创建时才可带一次）');
   ok(/任务依赖关系[\s\S]{0,4000}＋ 添加前置/.test(dt), '依赖面板常驻（无前置时入口也在，否则改不了空任务）');
@@ -506,7 +507,8 @@ console.log('\n[S5 M3-5 depBlockInfo 如实描述（waiting/dead/unresolved 三�
     '反证：三态各具其名，旧实现只有一句「被前置依赖阻塞」把三者压平');
 
   // 界面接线：详情页 + 列表页各按 state 分支
-  const dt = stripComments(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`));
+  // 2026-11-28 zx_20261128_1 片 10：依赖面板已搬进 TaskDepsCard ⇒ 页面 + 组件合计判
+  const dt = stripComments(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + RD(`${A}/renderer/src/components/task/TaskDepsCard.tsx`));
   ok(dt.includes("depInfo.state === 'dead' ? '前置永不可满足'") && dt.includes("depInfo.state === 'unresolved' ? '前置不存在'"),
     '详情页按 state 分派三种标签');
   ok(dt.includes('{depInfo.text}'), '详情页展示 depInfo.text（文案单一真源，不手写第二份）');

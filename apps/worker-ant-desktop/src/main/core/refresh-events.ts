@@ -43,6 +43,18 @@ export function emitKnowledgeChanged(via: string, extra: Record<string, unknown>
   }).catch(() => { /* 广播失败不影响已落库的事实 */ });
 }
 
+/**
+ * zx_20261124_1「准·常」：**模型配置建议**变了（扫码产出 / 接受 / 忽略）。
+ * 只发瞬态：真相在 `wa_model_advisories`；模型页订阅即刷，轮询仅兜底。
+ */
+export function emitModelAdvisorChanged(via: string, extra: Record<string, unknown> = {}): void {
+  void eventBus.emitTransient('model.advisor.changed', {
+    via,
+    ts: new Date().toISOString(),
+    ...extra,
+  }).catch(() => { /* 广播失败不影响已落库的事实 */ });
+}
+
 /** 「门」的状态变了（开关 / 新待批 / 批准 / 拒绝 / 吊销）——人侧 IPC 与入站配对处发。 */
 export function emitExternalStatusChanged(via: string, extra: Record<string, unknown> = {}): void {
   void eventBus.emitTransient('external.status_changed', {

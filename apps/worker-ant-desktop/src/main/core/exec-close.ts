@@ -39,6 +39,7 @@ import { createLogger } from './logger.js';
 import { finalizeRunClose } from './exec-finalize.js';
 // zx_20261018_1 批七：旁路 token 并账也收进唯一写口，不再在收尾段手改两处 JSON。
 import { reconcileExecutionTokens } from './exec-metrics.js';
+import { buildEstimateDelta } from './estimate-delta.js';
 import type { AdaptiveStrategy, TaskArchetype } from './task-archetype.js';
 import type { SufficiencyBreaker } from './output-validator.js';
 import type { AgentContext } from './agent-executor.js';
@@ -90,6 +91,13 @@ export async function runCloseSection(o: {
     stepCount, totalTokensUsed, toolCallCount, fileMutationCount, finalContent, rawCost,
     sideAtFirstPersist, goalDefined, ctxJson, runStartedAtMs, sufficiencyBreaker,
   } = o;
+
+  // zx_20261125_2 B6「度」：估时偏差落账（只写不改历史；无 task_estimate 返回 null，不编）。
+  const estimateDelta = buildEstimateDelta(ctxJson, totalTokensUsed, stepCount);
+  if (estimateDelta) {
+    ctxJson.estimate_delta = estimateDelta;
+    try { db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), taskId); } catch { /* 落账失败不阻断收口 */ }
+  }
 
   // zx_20260904_3 批4 (2026-09-04): 内容充分性门禁——目标集(声明产出∪注册文档交付物)已落盘但校验不充分 → 不得标 completed
   //（产出物"存在"不等于"充分"；status==='unknown'(LLM不可用)不判不充分，仅记录，避免误卡）

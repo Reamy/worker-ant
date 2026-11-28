@@ -1,6 +1,6 @@
 # API 文档
 
-> **现行形态（2026-10-24）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
+> **现行形态（2026-11-28，v0.10.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
 > 桌面端**不暴露 HTTP API**；桌面与 ANS 之间是进程内的 `ans-client` 调用。
 > 本文只描述 ANS 的 HTTP 接口。旧的 `worker-ant-server`（`:9411`）已于 2026-08-08 归档到
 > `apps/_archive/`，其接口不再提供，本文不再列出。
@@ -35,11 +35,12 @@ GET    /api/v1/models/providers/:id      # 供应商详情
 PUT    /api/v1/models/providers/:id      # 更新 { name, base_url? }
 DELETE /api/v1/models/providers/:id      # 禁用
 
-GET    /api/v1/models                    # 模型列表
+GET    /api/v1/models                    # 模型列表（含 catalog 元数据 / providers 范围 / released_at / highlight）
 POST   /api/v1/models                    # 创建 { provider_id, name, capabilities, ... }
 PUT    /api/v1/models/:id                # 更新
 DELETE /api/v1/models/:id                # 禁用
 
+GET    /api/v1/models/endpoints          # 全部活跃端点的只读快照（桌面模型配置顾问一次取全；不回传 api_key）
 GET    /api/v1/models/:modelId/endpoints # 端点列表
 POST   /api/v1/models/:modelId/endpoints # 创建 { url, api_key, priority?, weight? }
 PUT    /api/v1/models/endpoints/:id      # 更新

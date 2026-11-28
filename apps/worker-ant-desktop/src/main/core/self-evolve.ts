@@ -26,6 +26,14 @@ export type SelfEvolveKind = (typeof SELF_EVOLVE_KINDS)[number];
 
 /** 提案状态（词表唯一真源）：`pending` 待人工 → `approved`/`rejected`；`applied` 已生效（可回滚）→ `rolled_back`。 */
 export const SELF_EVOLVE_STATUSES = ['pending', 'approved', 'rejected', 'applied', 'rolled_back'] as const;
+
+/**
+ * zx_20261128_2 B3：自产提案的**默认回归门**（RSI-3）。
+ *
+ * 此前所有生产者都不传 `verify_cmds` ⇒ `verifyAppliedProposal` 永远走「未绑命令 ⇒ 视为通过」，
+ * 回归门等于不存在。只要有一条确定性 rr 脚本能覆盖自进化模块本身，就足以让门真正开合。
+ */
+export const DEFAULT_SELF_EVOLVE_VERIFY_CMDS: readonly string[] = ['scripts/rr_zx_20261128_3.ts'];
 export type SelfEvolveStatus = (typeof SELF_EVOLVE_STATUSES)[number];
 
 /** 提案台账建表语句（**唯一真源**：生产与受控回归夹具同引此处，夹具不手抄）。 */
@@ -111,18 +119,43 @@ export interface SelfEvolveProposal {
  * ⚠ 守卫在**写之前**判：目标落源码树 ⇒ **不落库**、返回 `{ok:false, reason:'source_mutation_forbidden'}`。
  *   调用方（自愈熔断支）对 `ok:false` 只记审计日志——不静默、也不把它当"已提案"。
  */
+/**
+ * zx_20261127_10 RSI-3（Q4 裁定：**回归门只跑 rr 脚本**）：把提案里的验证命令收敛到唯一合法形态。
+ *
+ * 只接受 `scripts/rr_*.ts` 脚本名（可带/不带 `scripts/` 前缀）；**一律拒绝**跑测试框架与整包类型检查的那类
+ * 重命令（Q4 裁定：回归门只跑 rr 脚本，不放进任何其它命令）——它们会跑满整个套件、耗时不可控，且与"改一条规则"不成比例。
+ * 未知/非法输入 ⇒ 丢弃该条（**不猜、不改写成别的**）。
+ */
+export function sanitizeVerifyCmds(input: unknown): string[] {
+  const raw = Array.isArray(input) ? input : [];
+  const out: string[] = [];
+  for (const x of raw) {
+    const s = String(x ?? '').trim().replace(/^\.\//, '');
+    if (!s) continue;
+    const m = /^(?:scripts\/)?(rr_[A-Za-z0-9_.-]+\.ts)$/.exec(s);
+    if (!m) continue;
+    const norm = `scripts/${m[1]}`;
+    if (!out.includes(norm)) out.push(norm);
+  }
+  return out;
+}
+
 export function recordProposal(
   db: Database.Database,
-  o: { kind: SelfEvolveKind; target: string; payload?: unknown; source?: string; note?: string },
+  o: { kind: SelfEvolveKind; target: string; payload?: unknown; source?: string; note?: string; verifyCmds?: unknown },
 ): { ok: true; id: string } | { ok: false; reason: string } {
   const g = assertProposalTargetAllowed(o.target);
   if (!g.ok) return g;
+  // RSI-3：验证命令只认 rr 脚本（不合法的一律丢弃，不猜、不改写）。
+  const cmds = sanitizeVerifyCmds(o.verifyCmds);
+  const basePayload = (o.payload && typeof o.payload === 'object' && !Array.isArray(o.payload)) ? (o.payload as Record<string, unknown>) : {};
+  const payload = cmds.length > 0 ? { ...basePayload, verify_cmds: cmds } : basePayload;
   try {
     ensureSelfEvolveTable(db);
     const id = crypto.randomUUID();
     db.prepare(
       "INSERT INTO wa_self_evolve_proposals (id, kind, target, payload_json, status, source, note) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
-    ).run(id, o.kind, o.target, JSON.stringify(o.payload ?? {}), o.source ?? null, o.note ?? null);
+    ).run(id, o.kind, o.target, JSON.stringify(payload), o.source ?? null, o.note ?? null);
     return { ok: true, id };
   } catch (err) {
     return { ok: false, reason: `write_failed: ${String(err)}` };
@@ -275,8 +308,37 @@ function applyRuleProposal(db: Database.Database, row: SelfEvolveProposal): Deci
  * ⚠ **回滚点存的是"旧值本身"**：旧值**不存在** ⇒ 存 `previous: null`，回滚时**删键**（恢复"不存在"），
  *   而不是写回一个等价的默认值——"10 分钟"与"没设过"在账上、在设置页上都不是一回事。
  */
+/**
+ * zx_20261127_10 RSI-4：`skill` 类提案的**应用器**——批准后在 `wa_skills` 落一条 `draft`。
+ *
+ * 纪律（与 rule/threshold 同）：只写 `draft`（**不自动启用**）、`source` 留在提案上可追；
+ * `rollback_point` 记 `{ skill_id }`，回滚即删那一行（不会碰到既有技能——同名冲突时宁可失败也不覆盖）。
+ */
+function applySkillProposal(db: Database.Database, row: SelfEvolveProposal): DecideResult & { rollbackPoint?: string } {
+  let payload: { name?: unknown; text?: unknown; description?: unknown; steps?: unknown } = {};
+  try { payload = JSON.parse(row.payload_json || '{}') as typeof payload; } catch { /* 坏载荷按缺字段处置 */ }
+  // 生产者可能只给 `text`（同 rule 类的写法）——技能名优先取 `name`，缺则取 `text`。
+  const name = String(payload.name ?? payload.text ?? '').trim().slice(0, 60);
+  if (!name) return { ok: false, status: 'approved', detail: '已批准；但提案载荷缺 name，无从落成技能' };
+  const id = crypto.randomUUID();
+  try {
+    db.prepare(
+      "INSERT INTO wa_skills (id, name, description, category, enabled, status, config) VALUES (?, ?, ?, 'self_evolve', 0, 'draft', ?)",
+    ).run(id, name, String(payload.description ?? '').trim().slice(0, 500), JSON.stringify({ steps: payload.steps ?? [], proposal_id: row.id }));
+    return {
+      ok: true,
+      status: 'applied',
+      rollbackPoint: JSON.stringify({ skill_id: id }),
+      detail: `已应用：技能「${name}」以 draft 落库（未启用）`,
+    };
+  } catch (err) {
+    return { ok: false, status: 'approved', reason: `apply_failed: ${String(err)}`, detail: `应用失败（同名技能已存在？）：${String(err)}` };
+  }
+}
+
 function applyProposal(db: Database.Database, row: SelfEvolveProposal): DecideResult & { rollbackPoint?: string } {
   if (row.kind === 'rule') return applyRuleProposal(db, row);
+  if (row.kind === 'skill') return applySkillProposal(db, row);  // RSI-4
   if (row.kind !== 'threshold') {
     return { ok: false, status: 'approved', detail: `已批准；但 \`${row.kind}\` 类提案尚无应用器（不假装已生效）` };
   }
@@ -350,8 +412,19 @@ export function decideProposal(
 
   // rollback：只有**真生效过**的才谈得上回滚
   if (row.status !== 'applied') return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
-  let rp: { setting_key?: unknown; previous?: unknown } = {};
-  try { rp = JSON.parse(row.rollback_point || '{}') as { setting_key?: unknown; previous?: unknown }; } catch { /* 坏回滚点按缺处置 */ }
+  let rp: { setting_key?: unknown; previous?: unknown; skill_id?: unknown } = {};
+  try { rp = JSON.parse(row.rollback_point || '{}') as typeof rp; } catch { /* 坏回滚点按缺处置 */ }
+  // RSI-4：技能类提案的回滚 = 删掉当初落下的那一条 draft（按 id，不动同名既有技能）。
+  const skillId = String(rp.skill_id ?? '').trim();
+  if (skillId) {
+    try {
+      db.prepare('DELETE FROM wa_skills WHERE id = ?').run(skillId);
+      const detail = `已回滚：删除技能 ${skillId.slice(0, 8)}（draft，未启用）`;
+      return { ok: true, status: setDecided('rolled_back', null, detail), detail };
+    } catch (err) {
+      return { ok: false, status: row.status as SelfEvolveStatus, reason: `rollback_failed: ${String(err)}` };
+    }
+  }
   const key = String(rp.setting_key ?? '').trim();
   if (!key) return { ok: false, status: row.status as SelfEvolveStatus, reason: 'no_rollback_point' };
   try {
@@ -363,6 +436,52 @@ export function decideProposal(
   } catch (err) {
     return { ok: false, status: row.status as SelfEvolveStatus, reason: `rollback_failed: ${String(err)}` };
   }
+}
+
+/**
+ * zx_20261127_10 RSI-3（后半）：**应用后回归门**——`applied` 之后跑一次 `verify_cmds`，失败即回滚。
+ *
+ * 为什么是独立函数而不是塞进 `decideProposal`：那个人工闸是**全仓唯一入口**且是同步语义，
+ * 在里面 await 子进程会把所有调用点变成异步。拆出来之后，IPC 在 approve 成功、状态确为
+ * `applied` 时再调它，失败就把状态推到 `rolled_back` 并复用既有回滚分支恢复旧值。
+ *
+ * `runVerify` 必须**注入**：rr 用假 runner 覆盖成功/失败两态（不真跑子进程），生产由 IPC 注入真 runner。
+ * 失败时 `apply_result` 写明**失败的脚本名 + 输出尾**（判据要求的"含失败的 rr 脚本名"）。
+ */
+export interface VerifyRunResult { ok: boolean; failedCmd?: string; tail?: string; skipped?: string }
+
+export async function verifyAppliedProposal(
+  db: Database.Database,
+  id: string,
+  runVerify: (cmds: readonly string[]) => Promise<VerifyRunResult>,
+  opts: { by?: string } = {},
+): Promise<{ ok: boolean; status: SelfEvolveStatus | null; failed?: { cmd: string; tail: string } }> {
+  let row: SelfEvolveProposal | undefined;
+  try {
+    row = db.prepare(
+      'SELECT id, kind, target, payload_json, status, source, note, created_at, decided_at, decided_by, rollback_point, apply_result FROM wa_self_evolve_proposals WHERE id = ?',
+    ).get(id) as SelfEvolveProposal | undefined;
+  } catch { return { ok: false, status: null }; }
+  if (!row || row.status !== 'applied') return { ok: false, status: null };
+  let cmds: string[] = [];
+  try {
+    cmds = sanitizeVerifyCmds((JSON.parse(row.payload_json || '{}') as { verify_cmds?: unknown }).verify_cmds);
+  } catch { cmds = []; }
+  if (cmds.length === 0) return { ok: true, status: 'applied' };  // 没绑回归门 ⇒ 视为通过（不制造假失败）
+
+  const r = await runVerify(cmds);
+  if (r.ok) {
+    try {
+      db.prepare("UPDATE wa_self_evolve_proposals SET apply_result = COALESCE(apply_result,'') || ? WHERE id = ?")
+        .run(` · 回归门通过：${cmds.join('、')}`, id);
+    } catch { /* 留痕失败不改结论 */ }
+    return { ok: true, status: 'applied' };
+  }
+  const failed = { cmd: String(r.failedCmd ?? cmds[0] ?? ''), tail: String(r.tail ?? '').slice(0, 400) };
+  const rb = decideProposal(db, { id, decision: 'rollback', by: (opts.by && String(opts.by).trim()) || 'verify_gate' });
+  const detail = `回归门失败：${failed.cmd}${failed.tail ? ` — ${failed.tail}` : ''}；已回滚（${rb.ok ? '成功' : String(rb.reason ?? '失败')}）`;
+  try { db.prepare('UPDATE wa_self_evolve_proposals SET apply_result = ? WHERE id = ?').run(detail, id); } catch { /* 留痕失败不改结论 */ }
+  return { ok: false, status: rb.ok ? 'rolled_back' : (row.status as SelfEvolveStatus), failed };
 }
 
 /** 读提案（**只读出口**，供批四面板/IPC 用；空集/缺表一律 `[]`，不抛）。 */

@@ -128,7 +128,8 @@ function sectionC(): void {
   ok(page.includes('suggestNodeRole({'), 'C4 ★面板按纯函数取建议');
   ok(page.includes('nodesApi.update(node.node_id, { role: suggested })'),
     'C5 ★采纳建议走既有 `nodes:update`（只改角色）');
-  ok(/window\.confirm\(/.test(page), 'C6 采纳前有二次确认');
+  // zx_20261127_10 UI-5：确认改走统一 Dialog 原语（`window.confirm` 已全仓归零）。
+  ok(/confirmDialog\(/.test(page), 'C6 采纳前有二次确认（统一 Dialog 原语）');
   ok(page.includes('不会自动改'), 'C7 建议卡明说"不会自动改"');
   ok(page.includes('<RoleAdviceCard'), 'C8 建议卡上屏');
 }

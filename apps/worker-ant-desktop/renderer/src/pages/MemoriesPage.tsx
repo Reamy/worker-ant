@@ -1,4 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
+import { confirmDialog } from '../lib/dialog';
 import { invoke, projects as projectsApi, admin, skills } from '../lib/ipc';
 import { useLiveQuery } from '../lib/useLiveQuery';
 import { FreshnessPill } from '../components/FreshnessPill';
@@ -128,7 +131,7 @@ export default function MemoriesPage() {
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('确定遗忘此记忆？正文将清除，只在「墓碑」审计面留痕（不可恢复）。')) return;
+    if (!(await confirmDialog({ title: '确定遗忘此记忆？正文将清除，只在「墓碑」审计面留痕（不可恢复）。' }))) return;
     try {
       await admin.deleteMemory(id);
       setNotice({ kind: 'ok', text: '已遗忘该记忆（可在「墓碑」筛选中查看留痕）' });
@@ -137,7 +140,7 @@ export default function MemoriesPage() {
     } catch (e) { setNotice({ kind: 'err', text: `遗忘失败：${(e as Error).message}` }); }
   }
   async function handleDownweight(id: string) {
-    if (!confirm('确定降权此记忆？将降低其可信度（保留内容）。')) return;
+    if (!(await confirmDialog({ title: '确定降权此记忆？将降低其可信度（保留内容）。' }))) return;
     try { await admin.downweightMemory(id); setNotice({ kind: 'ok', text: '已降权' }); await refreshAfterWrite(); }
     catch (e) { setNotice({ kind: 'err', text: `降权失败：${(e as Error).message}` }); }
   }
@@ -236,9 +239,9 @@ export default function MemoriesPage() {
   const SENTINEL_LABEL: Record<string, string> = Object.fromEntries(MEM_GRADES.map(g => [g.grade, g.label]));
   const typeLabel = (t: string) => MEM_TYPE_LABEL[t] || SENTINEL_LABEL[t] || t;
   // zx_20260930 M8: 归档/墓碑的颜色（**颜色是表现层的事**，不进领域模块）——沿用分级词表的 grade 键，名字从那边取。
-  const typeColors: Record<string, string> = { episodic:'bg-accent-soft text-accent', semantic:'bg-green-100 text-green-700', procedural:'bg-accent-soft text-accent', preference:'bg-yellow-100 text-yellow-700', prospective:'bg-cyan-100 text-cyan-700', retrospective:'bg-accent-soft text-accent', limiting_belief:'bg-rose-100 text-rose-700', failure_knowledge:'bg-red-100 text-red-700', subagent_experience:'bg-teal-100 text-teal-700', acceptance_failure:'bg-orange-100 text-orange-700', archetype_correction:'bg-accent-soft text-accent', panorama:'bg-sky-100 text-sky-700', negative:'bg-red-100 text-red-700', unknown:'bg-gray-100 text-gray-600', archived:'bg-gray-100 text-gray-500', deleted:'bg-stone-200 text-stone-600' };
+  const typeColors: Record<string, string> = { episodic:'bg-accent-soft text-accent', semantic:'bg-ok-soft text-ok', procedural:'bg-accent-soft text-accent', preference:'bg-warn-soft text-warn', prospective:'bg-accent-soft text-accent', retrospective:'bg-accent-soft text-accent', limiting_belief:'bg-bad-soft text-bad', failure_knowledge:'bg-bad-soft text-bad', subagent_experience:'bg-ok-soft text-ok', acceptance_failure:'bg-warn-soft text-warn', archetype_correction:'bg-accent-soft text-accent', panorama:'bg-accent-soft text-accent', negative:'bg-bad-soft text-bad', unknown:'bg-paper text-ink-soft', archived:'bg-paper text-ink-mute', deleted:'bg-line text-ink-soft' };
   const valenceLabel = (v: string|undefined) => v === 'positive' ? '✓正' : v === 'negative' ? '✗负' : '';
-  const valenceColor = (v: string|undefined) => v === 'positive' ? 'text-green-500' : v === 'negative' ? 'text-red-500' : 'text-gray-300';
+  const valenceColor = (v: string|undefined) => v === 'positive' ? 'text-ok' : v === 'negative' ? 'text-bad' : 'text-ink-mute';
   /** 墓碑/归档是 `memory_type` 列上的**哨兵取值**，与 `episodic` 等类型挤在一列 ⇒ 名字从分级词表取，不手抄。 */
   const isTombstone = (m: MemoryAdminRow) => m.memory_type === MEM_TYPE_DELETED;
   const hasFilters = !!(projFilter || sourceFilter || debouncedSearch || timeFrom || timeTo);
@@ -290,7 +293,7 @@ export default function MemoriesPage() {
     return (
       <div>
         {header}
-        <div className="grid grid-cols-4 gap-3 mb-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
           {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-16 w-full" />)}
         </div>
         <div className="space-y-2">
@@ -305,56 +308,56 @@ export default function MemoriesPage() {
 
       {/* zx_20261108_1 B4: 写口结果**当面上屏**（成功/失败都不静默）。 */}
       {notice && (
-        <div className={`mb-3 rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-3 ${notice.kind === 'ok' ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-red-50 border-red-200 text-red-700'}`}>
+        <div className={`mb-3 rounded-control border px-3 py-2 text-xs flex items-center justify-between gap-3 ${notice.kind === 'ok' ? 'bg-ok-soft border-ok/30 text-ok' : 'bg-bad-soft border-bad/30 text-bad'}`}>
           <span>{notice.text}</span>
-          <button onClick={() => setNotice(null)} className="p-0.5 hover:bg-white/60 rounded"><X className="w-3.5 h-3.5"/></button>
+          <button aria-label="关闭" onClick={() => setNotice(null)} className="p-0.5 hover:bg-surface/60 rounded"><X className="w-3.5 h-3.5"/></button>
         </div>
       )}
 
       {/* Phase C (2026-08-28 zx_1): 记忆健康度概览（元认知监控——让系统记忆质量可见） */}
       {/* zx_20261121_3 M5：指标卡一处形状——纸面 + 线；数字等宽，颜色只表语义。 */}
       {health && (
-        <div className="grid grid-cols-4 gap-3 mb-4">
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink">{health.total}</p><p className="text-[11px] text-ink-mute">总记忆</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.avgConfidence}%</p><p className="text-[11px] text-ink-mute">平均可信度</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className={`font-mono text-lg font-medium tnum ${health.conflictCount>0?'text-bad':'text-ink'}`}>{health.conflictCount}</p><p className="text-[11px] text-ink-mute">冲突记忆</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-warn">{health.exemplarCount}</p><p className="text-[11px] text-ink-mute">通用智慧样例</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink">{health.prospectCount}</p><p className="text-[11px] text-ink-mute">前瞻记忆</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ok">{health.tripleCount}</p><p className="text-[11px] text-ink-mute">知识图谱三元组</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.draftCount}</p><p className="text-[11px] text-ink-mute">待审批技能草案</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink-mute">{Object.keys(health.typeCounts).length}</p><p className="text-[11px] text-ink-mute">记忆类型数</p></div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink">{health.total}</p><p className="text-mini text-ink-mute">总记忆</p></div>
+          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.avgConfidence}%</p><p className="text-mini text-ink-mute">平均可信度</p></div>
+          <div className="rounded-card border border-line bg-surface p-3"><p className={`font-mono text-lg font-medium tnum ${health.conflictCount>0?'text-bad':'text-ink'}`}>{health.conflictCount}</p><p className="text-mini text-ink-mute">冲突记忆</p></div>
+          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-warn">{health.exemplarCount}</p><p className="text-mini text-ink-mute">通用智慧样例</p></div>
+          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink">{health.prospectCount}</p><p className="text-mini text-ink-mute">前瞻记忆</p></div>
+          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ok">{health.tripleCount}</p><p className="text-mini text-ink-mute">知识图谱三元组</p></div>
+          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.draftCount}</p><p className="text-mini text-ink-mute">待审批技能草案</p></div>
+          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink-mute">{Object.keys(health.typeCounts).length}</p><p className="text-mini text-ink-mute">记忆类型数</p></div>
         </div>
       )}
 
       {/* zx_20261018_3 批一: 注入账（`wa_context_injections` 的读者）——注入与主动引用**分账**，不再混为一谈。 */}
       {injStats && (
-        <div className="tnum bg-white rounded-lg border px-3 py-2 mb-4 flex items-center gap-4 flex-wrap text-xs">
-          <span className="font-medium text-gray-700">记忆注入账{projFilter ? '（当前项目）' : '（全部项目）'}</span>
-          <span className="text-gray-500">注入 <b className="text-gray-800">{injStats.injected}</b> 次</span>
-          <span className="text-gray-500">覆盖 <b className="text-gray-800">{injStats.distinctMemories}</b> 条</span>
-          <span className="text-gray-500">主动引用 <b className="text-gray-800">{injStats.usedTimes}</b> 次</span>
+        <Section padded={false} className="tnum px-3 py-2 mb-4 flex items-center gap-3 sm:gap-4 flex-wrap text-xs">
+          <span className="font-medium text-ink-soft">记忆注入账{projFilter ? '（当前项目）' : '（全部项目）'}</span>
+          <span className="text-ink-mute">注入 <b className="text-ink">{injStats.injected}</b> 次</span>
+          <span className="text-ink-mute">覆盖 <b className="text-ink">{injStats.distinctMemories}</b> 条</span>
+          <span className="text-ink-mute">主动引用 <b className="text-ink">{injStats.usedTimes}</b> 次</span>
           {/* zx_20261101_2 M5: 注入效果账——字数、命中率、失败任务占比，"这段记忆值不值"可核对。 */}
-          <span className="text-gray-500">已注入 <b className="text-gray-800">{injStats.charsInjected}</b> 字</span>
-          <span className="text-gray-500">命中率 <b className={injStats.hitRate < 0.2 && injStats.injected > 0 ? 'text-amber-600' : 'text-gray-800'}>{(injStats.hitRate * 100).toFixed(0)}%</b>{injStats.distinctMemories > 0 ? <span className="text-gray-400">（{injStats.usedTimes}/{injStats.distinctMemories} 条）</span> : null}</span>
-          <span className="text-gray-500">失败任务占比 <b className={injStats.failedShare > 0.3 ? 'text-red-600' : 'text-gray-800'}>{(injStats.failedShare * 100).toFixed(0)}%</b></span>
-          <span className="text-gray-400">结局：完成 {injStats.completed} · 失败 {injStats.failed} · 待定 {injStats.pending}{injStats.wasteChars > 0 ? ` · 白注入 ${injStats.wasteChars} 字` : ''}</span>
+          <span className="text-ink-mute">已注入 <b className="text-ink">{injStats.charsInjected}</b> 字</span>
+          <span className="text-ink-mute">命中率 <b className={injStats.hitRate < 0.2 && injStats.injected > 0 ? 'text-warn' : 'text-ink'}>{(injStats.hitRate * 100).toFixed(0)}%</b>{injStats.distinctMemories > 0 ? <span className="text-ink-mute">（{injStats.usedTimes}/{injStats.distinctMemories} 条）</span> : null}</span>
+          <span className="text-ink-mute">失败任务占比 <b className={injStats.failedShare > 0.3 ? 'text-bad' : 'text-ink'}>{(injStats.failedShare * 100).toFixed(0)}%</b></span>
+          <span className="text-ink-mute">结局：完成 {injStats.completed} · 失败 {injStats.failed} · 待定 {injStats.pending}{injStats.wasteChars > 0 ? ` · 白注入 ${injStats.wasteChars} 字` : ''}</span>
           {injStats.injected > 0 && injStats.hitRate < 0.2 && (
-            <span className="text-amber-600">命中偏低：可缩短记忆正文、降低记忆预算，或清理长期未被引用的条目。</span>
+            <span className="text-warn">命中偏低：可缩短记忆正文、降低记忆预算，或清理长期未被引用的条目。</span>
           )}
-        </div>
+        </Section>
       )}
 
       {/* zx_20261107_1 B4: 注入 ROI——来源合计当面可核；每任务明细归团队版审计视图（锁定则如实说）。只读。 */}
       {roi && (
-        <div className="bg-white rounded-lg border p-3 mb-4">
+        <Section padded={false} className="p-3 mb-4">
           <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
-            <span className="text-xs font-medium text-gray-700">注入 ROI（按来源）{projFilter ? ' · 当前项目' : ' · 全部项目'}</span>
-            <span className="text-[10px] text-gray-400">只读：不自动降权、不删记忆</span>
+            <span className="text-xs font-medium text-ink-soft">注入 ROI（按来源）{projFilter ? ' · 当前项目' : ' · 全部项目'}</span>
+            <span className="text-micro text-ink-mute">只读：不自动降权、不删记忆</span>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-[11px] tnum">
+            <table className="w-full text-mini tnum">
               <thead>
-                <tr className="text-gray-400 text-left">
+                <tr className="text-ink-mute text-left">
                   <th className="py-1 pr-3 font-normal">来源</th>
                   <th className="py-1 pr-3 font-normal">注入</th>
                   <th className="py-1 pr-3 font-normal">字数</th>
@@ -366,116 +369,116 @@ export default function MemoriesPage() {
               </thead>
               <tbody>
                 {roi.summary.sources.map((s) => (
-                  <tr key={s.source} className={s.injections === 0 ? 'text-gray-300' : 'text-gray-700'}>
+                  <tr key={s.source} className={s.injections === 0 ? 'text-ink-mute' : 'text-ink-soft'}>
                     <td className="py-1 pr-3">{s.label}</td>
                     <td className="py-1 pr-3">{s.injections}</td>
                     <td className="py-1 pr-3">{s.chars}</td>
                     <td className="py-1 pr-3">{s.estTokens}</td>
                     <td className="py-1 pr-3">{s.completed} / {s.failed} / {s.pending}</td>
                     <td className="py-1 pr-3">{(s.successRate * 100).toFixed(0)}%</td>
-                    <td className={`py-1 ${s.wasteChars > 0 ? 'text-red-500' : ''}`}>{s.wasteChars}</td>
+                    <td className={`py-1 ${s.wasteChars > 0 ? 'text-bad' : ''}`}>{s.wasteChars}</td>
                   </tr>
                 ))}
-                <tr className="border-t font-medium text-gray-800">
+                <tr className="border-t font-medium text-ink">
                   <td className="py-1 pr-3">{roi.summary.totals.label}</td>
                   <td className="py-1 pr-3">{roi.summary.totals.injections}</td>
                   <td className="py-1 pr-3">{roi.summary.totals.chars}</td>
                   <td className="py-1 pr-3">{roi.summary.totals.estTokens}</td>
                   <td className="py-1 pr-3">{roi.summary.totals.completed} / {roi.summary.totals.failed} / {roi.summary.totals.pending}</td>
                   <td className="py-1 pr-3">{(roi.summary.totals.successRate * 100).toFixed(0)}%</td>
-                  <td className={`py-1 ${roi.summary.totals.wasteChars > 0 ? 'text-red-500' : ''}`}>{roi.summary.totals.wasteChars}</td>
+                  <td className={`py-1 ${roi.summary.totals.wasteChars > 0 ? 'text-bad' : ''}`}>{roi.summary.totals.wasteChars}</td>
                 </tr>
               </tbody>
             </table>
           </div>
           <div className="mt-3 border-t pt-2">
-            <div className="text-[11px] font-medium text-gray-700 mb-1">每任务明细</div>
+            <div className="text-mini font-medium text-ink-soft mb-1">每任务明细</div>
             {!roi.detail.unlocked ? (
-              <p className="text-[11px] text-amber-600">{roi.detail.refusal}</p>
+              <p className="text-mini text-warn">{roi.detail.refusal}</p>
             ) : roi.detail.rows.length === 0 ? (
-              <p className="text-[11px] text-gray-400">暂无注入明细</p>
+              <p className="text-mini text-ink-mute">暂无注入明细</p>
             ) : (
               <div className="space-y-1">
                 {roi.detail.rows.map((t) => (
-                  <div key={t.taskId} className="text-[11px] text-gray-600 flex items-center gap-2 flex-wrap">
-                    <span className="text-gray-800 truncate max-w-[16rem]" title={t.title || t.taskId}>{t.title || t.taskId}</span>
-                    <span className="text-gray-400">{t.status}</span>
+                  <div key={t.taskId} className="text-mini text-ink-soft flex items-center gap-2 flex-wrap">
+                    <span className="text-ink truncate max-w-[16rem]" title={t.title || t.taskId}>{t.title || t.taskId}</span>
+                    <span className="text-ink-mute">{t.status}</span>
                     <span>注入 {t.injections}</span>
                     <span>{t.chars} 字</span>
-                    <span className="text-gray-400">完成 {t.completed} · 失败 {t.failed} · 待定 {t.pending}</span>
-                    {t.wasteChars > 0 && <span className="text-red-500">白注入 {t.wasteChars} 字</span>}
-                    <span className="text-gray-400">{t.bySource.map((x) => `${x.label}×${x.injections}`).join(' · ')}</span>
+                    <span className="text-ink-mute">完成 {t.completed} · 失败 {t.failed} · 待定 {t.pending}</span>
+                    {t.wasteChars > 0 && <span className="text-bad">白注入 {t.wasteChars} 字</span>}
+                    <span className="text-ink-mute">{t.bySource.map((x) => `${x.label}×${x.injections}`).join(' · ')}</span>
                   </div>
                 ))}
-                {roi.detail.truncated && <p className="text-[10px] text-gray-400">仅显示最近 {roi.detail.rows.length} 个任务（还有更多）</p>}
+                {roi.detail.truncated && <p className="text-micro text-ink-mute">仅显示最近 {roi.detail.rows.length} 个任务（还有更多）</p>}
               </div>
             )}
           </div>
-        </div>
+        </Section>
       )}
 
       {/* C1 (2026-09-03_2): 冲突记忆批量处理（选最高重要性保留，其余标 superseded + 降权） */}
       {health && health.conflictCount > 1 && (
-        <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-4 flex items-center justify-between gap-3">
-          <p className="text-xs text-red-700">检测到 {health.conflictCount} 条冲突记忆。可一键扬弃其中的低权旧记忆（自动保留最高重要性一条，其余降权并标 superseded，不再注入）。</p>
-          <button type="button" onClick={resolveConflicts} className="text-xs px-3 py-1 bg-red-600 text-white rounded hover:bg-red-700 shrink-0">一键扬弃其余</button>
+        <div className="bg-bad-soft border border-bad/30 rounded-control px-3 py-2 mb-4 flex items-center justify-between gap-3">
+          <p className="text-xs text-bad">检测到 {health.conflictCount} 条冲突记忆。可一键扬弃其中的低权旧记忆（自动保留最高重要性一条，其余降权并标 superseded，不再注入）。</p>
+          <button type="button" onClick={resolveConflicts} className="text-xs px-3 py-1 bg-bad text-paper rounded hover:bg-bad shrink-0">一键扬弃其余</button>
         </div>
       )}
 
       {/* Phase C (2026-08-28 zx_1): 技能草案待审批（复用已有 skills:listDrafts/approve/reject IPC，前端接线） */}
       {drafts.length > 0 && (
-        <div className="bg-white rounded-lg border p-4 mb-4">
-          <h3 className="font-medium mb-2 text-sm flex items-center gap-1"><Brain className="w-4 h-4 text-cyan-500"/>技能草案待审批 ({drafts.length})</h3>
+        <Section padded={false} className="p-4 mb-4">
+          <h3 className="font-medium mb-2 text-sm flex items-center gap-1"><Brain className="w-4 h-4 text-accent"/>技能草案待审批 ({drafts.length})</h3>
           <div className="space-y-2">
             {drafts.map(d => (
               <div key={d.id} className="flex items-start justify-between gap-2 border-b last:border-0 py-2">
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-gray-700">{d.name}</p>
-                  <p className="text-xs text-gray-500 truncate" title={d.description}>{d.description}</p>
-                  {d.steps.length>0 && <p className="text-[10px] text-gray-400 mt-0.5">{d.steps.length} 步</p>}
+                  <p className="text-sm font-medium text-ink-soft">{d.name}</p>
+                  <p className="text-xs text-ink-mute truncate" title={d.description}>{d.description}</p>
+                  {d.steps.length>0 && <p className="text-micro text-ink-mute mt-0.5">{d.steps.length} 步</p>}
                 </div>
                 <div className="flex gap-1 shrink-0">
-                  <button onClick={()=>handleApproveDraft(d.id)} className="text-[10px] px-2 py-0.5 bg-emerald-50 rounded hover:bg-emerald-100 text-emerald-600">批准</button>
-                  <button onClick={()=>handleRejectDraft(d.id)} className="text-[10px] px-2 py-0.5 bg-gray-100 rounded hover:bg-gray-200 text-gray-600">拒绝</button>
+                  <button onClick={()=>handleApproveDraft(d.id)} className="text-micro px-2 py-0.5 bg-ok-soft rounded hover:bg-ok-soft text-ok">批准</button>
+                  <button onClick={()=>handleRejectDraft(d.id)} className="text-micro px-2 py-0.5 bg-paper rounded hover:bg-line text-ink-soft">拒绝</button>
                 </div>
               </div>
             ))}
           </div>
-        </div>
+        </Section>
       )}
 
       {/* 筛选：搜索（服务端）+ 项目 + 来源 + 时间 + 类型 */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
-        <div className="relative w-56">
-          <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input value={search} onChange={e=>setSearch(e.target.value)} className="w-full pl-7 pr-2 py-1.5 border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-accent" placeholder="搜索记忆内容（全库）..." />
+        <div className="relative w-[14rem]">
+          <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-ink-mute" />
+          <input value={search} onChange={e=>setSearch(e.target.value)} className="w-full pl-7 pr-2 py-1.5 border rounded-control text-xs focus:outline-none focus:ring-2 focus:ring-accent" placeholder="搜索记忆内容（全库）..." />
         </div>
-        <select value={projFilter} onChange={e => setProjFilter(e.target.value)} className="px-2 py-1.5 border rounded-lg text-xs bg-white">
+        <select value={projFilter} onChange={e => setProjFilter(e.target.value)} className="px-2 py-1.5 border rounded-control text-xs bg-surface">
           <option value="">全部项目</option>
           {projList.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
-        <select value={sourceFilter} onChange={e => setSourceFilter(e.target.value)} className="px-2 py-1.5 border rounded-lg text-xs bg-white">
+        <select value={sourceFilter} onChange={e => setSourceFilter(e.target.value)} className="px-2 py-1.5 border rounded-control text-xs bg-surface">
           <option value="">全部来源</option>
           {sourceFilter && !MEM_SOURCE_LABEL[sourceFilter] && <option value={sourceFilter}>{sourceFilter}</option>}
           {SOURCE_OPTIONS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </select>
-        <label className="text-[11px] text-gray-400 flex items-center gap-1">创建自
-          <input type="date" value={timeFrom} onChange={e=>setTimeFrom(e.target.value)} className="px-1.5 py-1 border rounded-lg text-xs" />
+        <label className="text-mini text-ink-mute flex items-center gap-1">创建自
+          <input type="date" value={timeFrom} onChange={e=>setTimeFrom(e.target.value)} className="px-1.5 py-1 border rounded-control text-xs" />
         </label>
-        <label className="text-[11px] text-gray-400 flex items-center gap-1">至
-          <input type="date" value={timeTo} onChange={e=>setTimeTo(e.target.value)} className="px-1.5 py-1 border rounded-lg text-xs" />
+        <label className="text-mini text-ink-mute flex items-center gap-1">至
+          <input type="date" value={timeTo} onChange={e=>setTimeTo(e.target.value)} className="px-1.5 py-1 border rounded-control text-xs" />
         </label>
-        {hasFilters && <button onClick={() => { setProjFilter(''); setSourceFilter(''); setTimeFrom(''); setTimeTo(''); setSearch(''); }} className="text-[11px] text-accent hover:underline">清除筛选</button>}
-        <span className="tnum text-[11px] text-gray-400 ml-auto">共 {total} 条{debouncedSearch ? `（搜索：全库）` : ''}</span>
+        {hasFilters && <button onClick={() => { setProjFilter(''); setSourceFilter(''); setTimeFrom(''); setTimeTo(''); setSearch(''); }} className="text-mini text-accent hover:underline">清除筛选</button>}
+        <span className="tnum text-mini text-ink-mute ml-auto">共 {total} 条{debouncedSearch ? `（搜索：全库）` : ''}</span>
       </div>
       {debouncedSearch && keywordMode === 'like' && (
-        <p className="text-[10px] text-amber-600 mb-2">全文索引不可用，已按「内容包含」匹配（LIKE）——结果可能少于全文检索。</p>
+        <p className="text-micro text-warn mb-2">全文索引不可用，已按「内容包含」匹配（LIKE）——结果可能少于全文检索。</p>
       )}
 
       <div className="flex gap-2 mb-4 flex-wrap items-center">
-        <button onClick={() => setTypeFilter('')} className={`px-3 py-1 rounded-lg text-xs font-medium ${typeFilter === '' ? 'bg-accent text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>全部{typeFilter === '' ? ` (${total})` : ''}</button>
+        <button onClick={() => setTypeFilter('')} className={`px-3 py-1 rounded-control text-xs font-medium ${typeFilter === '' ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line'}`}>全部{typeFilter === '' ? ` (${total})` : ''}</button>
         {counts.map(c => (
-          <button key={c.memory_type} onClick={() => setTypeFilter(c.memory_type)} className={`px-3 py-1 rounded-lg text-xs font-medium ${typeFilter === c.memory_type ? 'bg-accent text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+          <button key={c.memory_type} onClick={() => setTypeFilter(c.memory_type)} className={`px-3 py-1 rounded-control text-xs font-medium ${typeFilter === c.memory_type ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line'}`}>
             {typeLabel(c.memory_type)} ({c.cnt})
           </button>
         ))}
@@ -485,7 +488,7 @@ export default function MemoriesPage() {
           此前 `q.error` 全页从未使用、四个辅助加载是空 `catch {}` ⇒ 库读失败时用户看到的是"没有数据"，
           进而以为自己的记忆丢了。现在：列表读失败如实说失败并可重试；辅助块各自点名哪一块没读到。 */}
       {Object.keys(auxFailures).length > 0 && (
-        <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
+        <div className="mb-3 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-sub text-warn">
           部分数据没读到：{Object.entries(auxFailures).map(([k, v]) => `${k}（${v}）`).join('；')}。
           <button onClick={() => { void loadProjects(); void loadHealth(); void loadDrafts(); void loadInjectionStats(); void loadInjectionRoi(); }} className="ml-2 underline">重试</button>
         </div>
@@ -493,85 +496,85 @@ export default function MemoriesPage() {
       {q.error ? (
         <ErrorState title="记忆列表读取失败" reason={String(q.error)} onRetry={() => void q.reload()} />
       ) : items.length===0?<EmptyState title={hasFilters ? '没有匹配的记忆' : '暂无记忆'} />:<div className="space-y-2">{items.map(m=>{const tomb=isTombstone(m);const s=signals(m);return (
-        <div key={m.id} className={`rounded-lg border p-4 ${tomb?'bg-stone-50 border-stone-200':'bg-white'}`}>
+        <div key={m.id} className={`rounded-control border p-4 ${tomb?'bg-paper border-line':'bg-surface'}`}>
           <div className="flex items-start justify-between mb-1">
             <div className="tnum flex items-center gap-2 flex-wrap">
-              <Brain className={`w-4 h-4 ${tomb?'text-stone-400':'text-accent'}`}/>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded ${typeColors[m.memory_type||''] || 'bg-gray-100'}`}>{typeLabel(m.memory_type||'')}</span>
-              {m.project_name ? <span className="text-xs text-gray-400">{m.project_name}</span> : (!tomb && m.cross_project ? <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-600">跨项目经验</span> : null)}
-              {!tomb&&<span className="text-xs text-gray-500" title={m.source}>{m.source_label || '未知来源'}</span>}
+              <Brain className={`w-4 h-4 ${tomb?'text-ink-mute':'text-accent'}`}/>
+              <span className={`text-micro px-1.5 py-0.5 rounded ${typeColors[m.memory_type||''] || 'bg-paper'}`}>{typeLabel(m.memory_type||'')}</span>
+              {m.project_name ? <span className="text-xs text-ink-mute">{m.project_name}</span> : (!tomb && m.cross_project ? <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">跨项目经验</span> : null)}
+              {!tomb&&<span className="text-xs text-ink-mute" title={m.source}>{m.source_label || '未知来源'}</span>}
               {/* 墓碑只在审计面出现：只留 时刻/缘由/指纹，不再显示来源、评分与各类信号（正文已清空，它们无所依附）。 */}
-              {!tomb&&<>{s.conflict&&<span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-600 font-medium">冲突</span>}{s.deep&&<span className="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft text-accent">深加工</span>}{s.verified&&<span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-600">已验证</span>}{s.volatile&&<span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-600">易变</span>}{s.sublated&&<span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-100 text-teal-700">已扬弃</span>}{m.is_exemplar?<span className="text-[10px] px-1.5 py-0.5 rounded bg-yellow-100 text-yellow-700">★样例</span>:null}<span className={`text-[10px] ${valenceColor(m.valence)}`}>{valenceLabel(m.valence)}</span><div className="flex items-center gap-1"><Star className={`w-3 h-3 ${(m.importance||0)>MEM_IMPORTANCE_DEFAULT?'text-yellow-500 fill-yellow-500':'text-gray-300'}`}/><span className="text-xs text-gray-400">{m.importance?.toFixed(1)}</span></div>{(m.injected_count||0)>0&&<span className="text-[10px] text-gray-400">注入{m.injected_count}次</span>}{(m.use_count||0)>0&&<span className="text-[10px] text-gray-400">引用{m.use_count}次</span>}{((m.success_count||0)+(m.failure_count||0))>0&&<span className="text-[10px] text-gray-400">实践{m.success_count||0}成/{m.failure_count||0}败</span>}</>}
+              {!tomb&&<>{s.conflict&&<span className="text-micro px-1.5 py-0.5 rounded bg-bad-soft text-bad font-medium">冲突</span>}{s.deep&&<span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">深加工</span>}{s.verified&&<span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">已验证</span>}{s.volatile&&<span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">易变</span>}{s.sublated&&<span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">已扬弃</span>}{m.is_exemplar?<span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">★样例</span>:null}<span className={`text-micro ${valenceColor(m.valence)}`}>{valenceLabel(m.valence)}</span><div className="flex items-center gap-1"><Star className={`w-3 h-3 ${(m.importance||0)>MEM_IMPORTANCE_DEFAULT?'text-warn fill-warn':'text-ink-mute'}`}/><span className="text-xs text-ink-mute">{m.importance?.toFixed(1)}</span></div>{(m.injected_count||0)>0&&<span className="text-micro text-ink-mute">注入{m.injected_count}次</span>}{(m.use_count||0)>0&&<span className="text-micro text-ink-mute">引用{m.use_count}次</span>}{((m.success_count||0)+(m.failure_count||0))>0&&<span className="text-micro text-ink-mute">实践{m.success_count||0}成/{m.failure_count||0}败</span>}</>}
             </div>
             <div className="flex gap-1 shrink-0">
-              <button onClick={()=>void openDetail(m.id)} title="详情（来源 / 注入历史 / 改账）" className="p-1 hover:bg-accent-soft rounded"><FileText className="w-3.5 h-3.5 text-accent"/></button>
-              {!tomb&&<><button onClick={()=>handleMarkExemplar(m.id)} title="标记为通用智慧样例" className="p-1 hover:bg-yellow-50 rounded"><Star className="w-3.5 h-3.5 text-yellow-400"/></button><button onClick={()=>handleDownweight(m.id)} title="降权（降低可信度）" className="p-1 hover:bg-orange-50 rounded"><ThumbsDown className="w-3.5 h-3.5 text-orange-400"/></button><button onClick={()=>handleDelete(m.id)} title="遗忘（落墓碑，可审计）" className="p-1 hover:bg-red-50 rounded"><Trash2 className="w-3.5 h-3.5 text-red-400"/></button></>}
+              <button aria-label="详情（来源 / 注入历史 / 改账）" onClick={()=>void openDetail(m.id)} title="详情（来源 / 注入历史 / 改账）" className="p-1 hover:bg-accent-soft rounded"><FileText className="w-3.5 h-3.5 text-accent"/></button>
+              {!tomb&&<><button aria-label="标记为通用智慧样例" onClick={()=>handleMarkExemplar(m.id)} title="标记为通用智慧样例" className="p-1 hover:bg-warn-soft rounded"><Star className="w-3.5 h-3.5 text-warn"/></button><button aria-label="降权（降低可信度）" onClick={()=>handleDownweight(m.id)} title="降权（降低可信度）" className="p-1 hover:bg-warn-soft rounded"><ThumbsDown className="w-3.5 h-3.5 text-warn"/></button><button aria-label="遗忘（落墓碑，可审计）" onClick={()=>handleDelete(m.id)} title="遗忘（落墓碑，可审计）" className="p-1 hover:bg-bad-soft rounded"><Trash2 className="w-3.5 h-3.5 text-bad"/></button></>}
             </div>
           </div>
           {tomb
-            ? <div className="text-xs text-stone-600 flex items-center gap-2 flex-wrap"><span className="font-medium">正文已清除</span><span className="px-1.5 py-0.5 rounded bg-stone-200 text-stone-700">{m.deleted_reason||'（缘由未记）'}</span><span className="text-[10px] text-stone-400">删除于 {formatDbTime(m.deleted_at||m.created_at)}</span></div>
-            : <p className="text-sm text-gray-700">{m.content?.slice(0,300)}{(m.content?.length||0)>300?'...':''}</p>}
+            ? <div className="text-xs text-ink-soft flex items-center gap-2 flex-wrap"><span className="font-medium">正文已清除</span><span className="px-1.5 py-0.5 rounded bg-line text-ink-soft">{m.deleted_reason||'（缘由未记）'}</span><span className="text-micro text-ink-mute">删除于 {formatDbTime(m.deleted_at||m.created_at)}</span></div>
+            : <p className="text-sm text-ink-soft">{m.content?.slice(0,300)}{(m.content?.length||0)>300?'...':''}</p>}
           <div className="tnum flex items-center gap-3 mt-1 flex-wrap">
-            {!tomb&&<p className="text-xs text-gray-400">{formatDbTime(m.created_at)}</p>}
-            {!tomb&&m.last_used_at&&<span className="text-[10px] text-gray-300">最近访问:{formatDbTime(m.last_used_at)}</span>}
-            {!tomb&&m.similar_to&&(()=>{try{const sim=JSON.parse(m.similar_to)as string[];return sim.length>0?<span className="text-[10px] text-accent">关联{sim.length}条相似记忆</span>:null;}catch{return null;}})()}
+            {!tomb&&<p className="text-xs text-ink-mute">{formatDbTime(m.created_at)}</p>}
+            {!tomb&&m.last_used_at&&<span className="text-micro text-ink-mute">最近访问:{formatDbTime(m.last_used_at)}</span>}
+            {!tomb&&m.similar_to&&(()=>{try{const sim=JSON.parse(m.similar_to)as string[];return sim.length>0?<span className="text-micro text-accent">关联{sim.length}条相似记忆</span>:null;}catch{return null;}})()}
           </div>
         </div>);})}</div>}
       {/* 分页（总数取服务端筛选后的 total，与列表同一套 WHERE） */}
       {total > PAGE_SIZE && (
         <div className="flex items-center justify-center gap-3 mt-4 text-sm">
-          <button onClick={() => setPage(Math.max(0, page - 1))} disabled={page === 0} className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-40">上一页</button>
-          <span className="tnum text-gray-500">第 {page + 1} / {Math.ceil(total / PAGE_SIZE)} 页（共 {total} 条）</span>
-          <button onClick={() => setPage(Math.min(Math.ceil(total / PAGE_SIZE) - 1, page + 1))} disabled={page >= Math.ceil(total / PAGE_SIZE) - 1} className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-40">下一页</button>
+          <button onClick={() => setPage(Math.max(0, page - 1))} disabled={page === 0} className="px-3 py-1 border rounded hover:bg-paper disabled:opacity-40">上一页</button>
+          <span className="tnum text-ink-mute">第 {page + 1} / {Math.ceil(total / PAGE_SIZE)} 页（共 {total} 条）</span>
+          <button onClick={() => setPage(Math.min(Math.ceil(total / PAGE_SIZE) - 1, page + 1))} disabled={page >= Math.ceil(total / PAGE_SIZE) - 1} className="px-3 py-1 border rounded hover:bg-paper disabled:opacity-40">下一页</button>
         </div>
       )}
 
       {/* zx_20261108_1 B4: 容量与索引健康——放**次级区域**（默认折叠，不挤首屏；展开才取数）。 */}
       <details
-        className="mt-6 bg-white rounded-lg border p-3"
+        className="mt-6 bg-surface rounded-control border p-3"
         onToggle={(e) => {
           const open = (e.currentTarget as HTMLDetailsElement).open;
           if (open && !capacity) void loadCapacity();
         }}
       >
-        <summary className="text-xs font-medium text-gray-700 cursor-pointer select-none">容量与索引健康（按类型 / 来源 / 项目 · FTS · 重复候选）</summary>
+        <summary className="text-xs font-medium text-ink-soft cursor-pointer select-none">容量与索引健康（按类型 / 来源 / 项目 · FTS · 重复候选）</summary>
         {!capacity ? (
-          <p className="text-[11px] text-gray-400 mt-2">展开后读取…</p>
+          <p className="text-mini text-ink-mute mt-2">展开后读取…</p>
         ) : (
-          <div className="tnum mt-3 space-y-3 text-[11px] text-gray-600">
-            <div className="flex items-center gap-4 flex-wrap">
-              <span>总记忆 <b className="text-gray-800">{capacity.total}</b></span>
-              <span>活记忆 <b className="text-gray-800">{capacity.live}</b></span>
-              <span>正文 <b className="text-gray-800">{capacity.chars}</b> 字</span>
-              <span className={capacity.fts.available ? 'text-gray-600' : 'text-red-600'}>
+          <div className="tnum mt-3 space-y-3 text-mini text-ink-soft">
+            <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
+              <span>总记忆 <b className="text-ink">{capacity.total}</b></span>
+              <span>活记忆 <b className="text-ink">{capacity.live}</b></span>
+              <span>正文 <b className="text-ink">{capacity.chars}</b> 字</span>
+              <span className={capacity.fts.available ? 'text-ink-soft' : 'text-bad'}>
                 FTS：{capacity.fts.available ? `索引 ${capacity.fts.indexed} 条 · 未索引 ${capacity.fts.missing} · 孤行 ${capacity.fts.orphaned}` : `不可用${capacity.fts.error ? `（${capacity.fts.error}）` : ''}`}
               </span>
             </div>
             <div>
-              <p className="text-gray-500 mb-1">按类型</p>
+              <p className="text-ink-mute mb-1">按类型</p>
               <div className="flex flex-wrap gap-x-4 gap-y-1">
-                {capacity.byType.map(t => <span key={t.type}>{t.label} <b className="text-gray-800">{t.count}</b>（活 {t.live}）</span>)}
+                {capacity.byType.map(t => <span key={t.type}>{t.label} <b className="text-ink">{t.count}</b>（活 {t.live}）</span>)}
               </div>
             </div>
             <div>
-              <p className="text-gray-500 mb-1">按来源（活记忆）</p>
+              <p className="text-ink-mute mb-1">按来源（活记忆）</p>
               <div className="flex flex-wrap gap-x-4 gap-y-1">
-                {capacity.bySource.map(s => <span key={s.source}>{s.label} <b className="text-gray-800">{s.count}</b></span>)}
+                {capacity.bySource.map(s => <span key={s.source}>{s.label} <b className="text-ink">{s.count}</b></span>)}
               </div>
             </div>
             <div>
-              <p className="text-gray-500 mb-1">按项目（活记忆）</p>
+              <p className="text-ink-mute mb-1">按项目（活记忆）</p>
               <div className="flex flex-wrap gap-x-4 gap-y-1">
-                {capacity.byProject.map(p => <span key={p.projectId ?? '__cross__'}>{p.projectName || (p.projectId ? p.projectId : '跨项目/无项目')} <b className="text-gray-800">{p.count}</b></span>)}
+                {capacity.byProject.map(p => <span key={p.projectId ?? '__cross__'}>{p.projectName || (p.projectId ? p.projectId : '跨项目/无项目')} <b className="text-ink">{p.count}</b></span>)}
               </div>
             </div>
             <div>
-              <p className="text-gray-500 mb-1">可合并候选（正文完全相同，只读建议）</p>
-              {capacity.mergeCandidates.length === 0 ? <p className="text-gray-400">无</p> : (
+              <p className="text-ink-mute mb-1">可合并候选（正文完全相同，只读建议）</p>
+              {capacity.mergeCandidates.length === 0 ? <p className="text-ink-mute">无</p> : (
                 <div className="space-y-1">
                   {capacity.mergeCandidates.map((c, i) => (
                     <div key={i} className="flex items-center gap-2">
-                      <span className="text-gray-800">×{c.count}</span>
+                      <span className="text-ink">×{c.count}</span>
                       <span className="truncate max-w-[36rem]" title={c.preview}>{c.preview}</span>
                     </div>
                   ))}
@@ -585,22 +588,22 @@ export default function MemoriesPage() {
       {/* ===== 详情抽屉 ===== */}
       {detailId && (
         <div className="fixed inset-0 z-40 flex justify-end bg-black/20" onClick={() => setDetailId(null)}>
-          <div className="w-[34rem] max-w-full h-full bg-white shadow-xl overflow-y-auto p-4" onClick={(e) => e.stopPropagation()}>
+          <div className="w-[34rem] max-w-full h-full bg-surface shadow-xl overflow-y-auto p-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-bold text-gray-800">记忆详情</h3>
-              <button onClick={() => setDetailId(null)} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4"/></button>
+              <h3 className="text-sm font-bold text-ink">记忆详情</h3>
+              <button aria-label="关闭" onClick={() => setDetailId(null)} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4"/></button>
             </div>
-            {detailError && <p className="text-xs text-red-600 mb-2">{detailError}</p>}
+            {detailError && <p className="text-xs text-bad mb-2">{detailError}</p>}
             {!detail ? (
-              <p className="text-xs text-gray-400">读取中…</p>
+              <p className="text-xs text-ink-mute">读取中…</p>
             ) : (
-              <div className="space-y-4 text-xs text-gray-700">
+              <div className="space-y-4 text-xs text-ink-soft">
                 <div className="flex flex-wrap gap-2 items-center">
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded ${typeColors[detail.memory.memory_type] || 'bg-gray-100'}`}>{detail.memory.type_label}</span>
-                  <span className="text-gray-500">来源：<b className="text-gray-800">{detail.memory.source_label}</b></span>
-                  <span className="text-gray-500">项目：{detail.memory.project_id ? (detail.memory.project_name || detail.memory.project_id) : '跨项目经验（无项目归属）'}</span>
+                  <span className={`text-micro px-1.5 py-0.5 rounded ${typeColors[detail.memory.memory_type] || 'bg-paper'}`}>{detail.memory.type_label}</span>
+                  <span className="text-ink-mute">来源：<b className="text-ink">{detail.memory.source_label}</b></span>
+                  <span className="text-ink-mute">项目：{detail.memory.project_id ? (detail.memory.project_name || detail.memory.project_id) : '跨项目经验（无项目归属）'}</span>
                 </div>
-                <div className="text-[11px] text-gray-500 flex flex-wrap gap-x-4 gap-y-1">
+                <div className="text-mini text-ink-mute flex flex-wrap gap-x-4 gap-y-1">
                   <span>创建 {formatDbTime(detail.memory.created_at)}</span>
                   <span>更新 {detail.memory.updated_at ? formatDbTime(detail.memory.updated_at) : '（未更新）'}</span>
                   <span>注入 {detail.roi.injected} 次 · 约 {detail.roi.chars} 字</span>
@@ -609,30 +612,30 @@ export default function MemoriesPage() {
                 </div>
 
                 <div>
-                  <p className="text-gray-500 mb-1">正文</p>
+                  <p className="text-ink-mute mb-1">正文</p>
                   {detail.memory.memory_type === MEM_TYPE_DELETED
-                    ? <p className="text-stone-600">正文已清除（墓碑）——缘由：{detail.memory.deleted_reason || '（未记）'}；删除于 {detail.memory.deleted_at ? formatDbTime(detail.memory.deleted_at) : '（未记）'}</p>
-                    : <p className="whitespace-pre-wrap bg-gray-50 rounded-lg p-2 text-gray-800">{detail.memory.content}</p>}
+                    ? <p className="text-ink-soft">正文已清除（墓碑）——缘由：{detail.memory.deleted_reason || '（未记）'}；删除于 {detail.memory.deleted_at ? formatDbTime(detail.memory.deleted_at) : '（未记）'}</p>
+                    : <p className="whitespace-pre-wrap bg-paper rounded-control p-2 text-ink">{detail.memory.content}</p>}
                 </div>
 
                 {detail.evidence && (
                   <div>
-                    <p className="text-gray-500 mb-1">证据</p>
-                    <pre className="bg-gray-50 rounded-lg p-2 text-[10px] overflow-x-auto whitespace-pre-wrap text-gray-700">{JSON.stringify(detail.evidence, null, 2)}</pre>
+                    <p className="text-ink-mute mb-1">证据</p>
+                    <pre className="bg-paper rounded-control p-2 text-micro overflow-x-auto whitespace-pre-wrap text-ink-soft">{JSON.stringify(detail.evidence, null, 2)}</pre>
                   </div>
                 )}
 
                 <div>
-                  <p className="text-gray-500 mb-1">注入历史（最近 {detail.injections.length} 条）</p>
-                  {detail.injections.length === 0 ? <p className="text-gray-400">尚无注入记录</p> : (
+                  <p className="text-ink-mute mb-1">注入历史（最近 {detail.injections.length} 条）</p>
+                  {detail.injections.length === 0 ? <p className="text-ink-mute">尚无注入记录</p> : (
                     <div className="space-y-1">
                       {detail.injections.map((r) => (
-                        <div key={r.id} className="flex items-center gap-2 flex-wrap text-[10px] text-gray-600">
-                          <span className="text-gray-800 truncate max-w-[14rem]" title={r.task_title || r.task_id}>{r.task_title || r.task_id}</span>
+                        <div key={r.id} className="flex items-center gap-2 flex-wrap text-micro text-ink-soft">
+                          <span className="text-ink truncate max-w-[14rem]" title={r.task_title || r.task_id}>{r.task_title || r.task_id}</span>
                           <span>{r.source_label}</span>
                           <span>{r.chars} 字 / 约 {r.est_tokens} token</span>
-                          <span className={r.outcome === 'failed' ? 'text-red-500' : r.outcome === 'completed' ? 'text-emerald-600' : 'text-gray-400'}>{r.outcome || '待定'}</span>
-                          <span className="text-gray-400">{formatDbTime(r.updated_at || r.created_at)}</span>
+                          <span className={r.outcome === 'failed' ? 'text-bad' : r.outcome === 'completed' ? 'text-ok' : 'text-ink-mute'}>{r.outcome || '待定'}</span>
+                          <span className="text-ink-mute">{formatDbTime(r.updated_at || r.created_at)}</span>
                         </div>
                       ))}
                     </div>
@@ -640,15 +643,15 @@ export default function MemoriesPage() {
                 </div>
 
                 <div>
-                  <p className="text-gray-500 mb-1">改账历史（人工新增/修订/遗忘）</p>
-                  {detail.history.length === 0 ? <p className="text-gray-400">无人工改账记录</p> : (
+                  <p className="text-ink-mute mb-1">改账历史（人工新增/修订/遗忘）</p>
+                  {detail.history.length === 0 ? <p className="text-ink-mute">无人工改账记录</p> : (
                     <div className="space-y-1">
                       {detail.history.map((h) => (
-                        <div key={h.id} className="text-[10px] text-gray-600 flex items-center gap-2 flex-wrap">
-                          <span className="text-gray-800">{h.action}</span>
+                        <div key={h.id} className="text-micro text-ink-soft flex items-center gap-2 flex-wrap">
+                          <span className="text-ink">{h.action}</span>
                           <span>{h.actor_kind}{h.actor_ref ? `（${h.actor_ref}）` : ''}</span>
-                          <span className="text-gray-400">{formatDbTime(h.created_at)}</span>
-                          <span className="text-gray-400 truncate max-w-[18rem]" title={JSON.stringify(h.detail)}>{JSON.stringify(h.detail)}</span>
+                          <span className="text-ink-mute">{formatDbTime(h.created_at)}</span>
+                          <span className="text-ink-mute truncate max-w-[18rem]" title={JSON.stringify(h.detail)}>{JSON.stringify(h.detail)}</span>
                         </div>
                       ))}
                     </div>
@@ -657,18 +660,18 @@ export default function MemoriesPage() {
 
                 {detail.memory.memory_type !== MEM_TYPE_DELETED && (
                   <div className="border-t pt-3">
-                    <p className="text-gray-500 mb-1 flex items-center gap-1"><Pencil className="w-3 h-3"/>修订</p>
-                    <textarea value={editContent} onChange={(e)=>setEditContent(e.target.value)} rows={5} className="w-full border rounded-lg p-2 text-xs focus:outline-none focus:ring-2 focus:ring-accent" />
-                    <p className="text-[10px] text-gray-400 mt-1">改正文即视为「{MEM_SOURCE_LABEL.user_correction}」（来源将记为 {MEM_SOURCE_LABEL.user_correction}）；只改类型/重要度不动来源。</p>
+                    <p className="text-ink-mute mb-1 flex items-center gap-1"><Pencil className="w-3 h-3"/>修订</p>
+                    <textarea value={editContent} onChange={(e)=>setEditContent(e.target.value)} rows={5} className="w-full border rounded-control p-2 text-xs focus:outline-none focus:ring-2 focus:ring-accent" />
+                    <p className="text-micro text-ink-mute mt-1">改正文即视为「{MEM_SOURCE_LABEL.user_correction}」（来源将记为 {MEM_SOURCE_LABEL.user_correction}）；只改类型/重要度不动来源。</p>
                     <div className="flex items-center gap-2 mt-2 flex-wrap">
-                      <select value={editType} onChange={(e)=>setEditType(e.target.value)} className="px-2 py-1 border rounded-lg text-xs bg-white">
+                      <select value={editType} onChange={(e)=>setEditType(e.target.value)} className="px-2 py-1 border rounded-control text-xs bg-surface">
                         {TYPE_OPTIONS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
                       </select>
-                      <label className="text-[11px] text-gray-500 flex items-center gap-1">重要度
-                        <input type="number" step="0.1" min="0" max="1" value={editImportance} onChange={(e)=>setEditImportance(e.target.value)} className="w-20 px-2 py-1 border rounded-lg text-xs" />
+                      <label className="text-mini text-ink-mute flex items-center gap-1">重要度
+                        <input type="number" step="0.1" min="0" max="1" value={editImportance} onChange={(e)=>setEditImportance(e.target.value)} className="w-20 px-2 py-1 border rounded-control text-xs" />
                       </label>
-                      <button onClick={() => void handleRevise()} disabled={saving} className="px-3 py-1 bg-accent text-white rounded-lg text-xs hover:bg-accent/90 disabled:opacity-50">保存修订</button>
-                      <button onClick={() => void handleDelete(detail.memory.id)} className="px-3 py-1 bg-red-50 text-red-600 rounded-lg text-xs hover:bg-red-100">遗忘此记忆</button>
+                      <button onClick={() => void handleRevise()} disabled={saving} className="px-3 py-1 bg-accent text-paper rounded-control text-xs hover:bg-accent/90 disabled:opacity-50">保存修订</button>
+                      <button onClick={() => void handleDelete(detail.memory.id)} className="px-3 py-1 bg-bad-soft text-bad rounded-control text-xs hover:bg-bad-soft">遗忘此记忆</button>
                     </div>
                   </div>
                 )}
@@ -681,30 +684,30 @@ export default function MemoriesPage() {
       {/* ===== 新增记忆 ===== */}
       {addOpen && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/20" onClick={() => setAddOpen(false)}>
-          <div className="w-[30rem] max-w-[92vw] bg-white shadow-xl rounded-xl p-4" onClick={(e) => e.stopPropagation()}>
+          <div className="w-[30rem] max-w-[92vw] bg-surface shadow-xl rounded-card p-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-bold text-gray-800">新增记忆</h3>
-              <button onClick={() => setAddOpen(false)} className="p-1 hover:bg-gray-100 rounded"><X className="w-4 h-4"/></button>
+              <h3 className="text-sm font-bold text-ink">新增记忆</h3>
+              <button aria-label="关闭" onClick={() => setAddOpen(false)} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4"/></button>
             </div>
             <div className="space-y-2">
-              <textarea value={addContent} onChange={(e)=>setAddContent(e.target.value)} rows={5} placeholder="要记住的内容…" className="w-full border rounded-lg p-2 text-xs focus:outline-none focus:ring-2 focus:ring-accent" />
+              <textarea value={addContent} onChange={(e)=>setAddContent(e.target.value)} rows={5} placeholder="要记住的内容…" className="w-full border rounded-control p-2 text-xs focus:outline-none focus:ring-2 focus:ring-accent" />
               <div className="flex items-center gap-2 flex-wrap">
-                <select value={addProject} onChange={(e)=>setAddProject(e.target.value)} className="px-2 py-1 border rounded-lg text-xs bg-white">
+                <select value={addProject} onChange={(e)=>setAddProject(e.target.value)} className="px-2 py-1 border rounded-control text-xs bg-surface">
                   <option value="">跨项目（无项目归属）</option>
                   {projList.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
-                <select value={addType} onChange={(e)=>setAddType(e.target.value)} className="px-2 py-1 border rounded-lg text-xs bg-white">
+                <select value={addType} onChange={(e)=>setAddType(e.target.value)} className="px-2 py-1 border rounded-control text-xs bg-surface">
                   {TYPE_OPTIONS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
                 </select>
-                <label className="text-[11px] text-gray-500 flex items-center gap-1">重要度
-                  <input type="number" step="0.1" min="0" max="1" value={addImportance} onChange={(e)=>setAddImportance(e.target.value)} className="w-20 px-2 py-1 border rounded-lg text-xs" />
+                <label className="text-mini text-ink-mute flex items-center gap-1">重要度
+                  <input type="number" step="0.1" min="0" max="1" value={addImportance} onChange={(e)=>setAddImportance(e.target.value)} className="w-20 px-2 py-1 border rounded-control text-xs" />
                 </label>
               </div>
-              <p className="text-[10px] text-gray-400">来源将记为「手动新增」，并写一条审计（谁在何时新增）。</p>
-              {notice?.kind === 'err' && <p className="text-[11px] text-red-600">{notice.text}</p>}
+              <p className="text-micro text-ink-mute">来源将记为「手动新增」，并写一条审计（谁在何时新增）。</p>
+              {notice?.kind === 'err' && <p className="text-mini text-bad">{notice.text}</p>}
               <div className="flex justify-end gap-2 pt-1">
-                <button onClick={() => setAddOpen(false)} className="px-3 py-1.5 border rounded-lg text-xs hover:bg-gray-50">取消</button>
-                <button onClick={() => void handleAdd()} disabled={saving} className="px-3 py-1.5 bg-accent text-white rounded-lg text-xs hover:bg-accent/90 disabled:opacity-50">保存</button>
+                <button onClick={() => setAddOpen(false)} className="px-3 py-1.5 border rounded-control text-xs hover:bg-paper">取消</button>
+                <button onClick={() => void handleAdd()} disabled={saving} className="px-3 py-1.5 bg-accent text-paper rounded-control text-xs hover:bg-accent/90 disabled:opacity-50">保存</button>
               </div>
             </div>
           </div>

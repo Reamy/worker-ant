@@ -43,6 +43,15 @@ import type { AnsNodeRequest } from '@worker-ant/shared-types';
 import { UPSTREAM_SUMMARIES_KEY, sanitizeUpstreamSummaries, type UpstreamSummaryItem } from './exec-prelude.js';
 // zx_20261112_1 B5：跨机岗位上下文只落 `context_json.dispatch_position`（**不写** `wa_tasks.position_id`）。
 import { DISPATCH_POSITION_KEY, sanitizeDispatchPosition, type DispatchPosition } from './positions.js';
+// zx_20261122_3 M3「随」：随单知识——接收端**再洗一次**，不信任发送端。
+import {
+  DISPATCH_KNOWLEDGE_CONTEXT_KEY,
+  DISPATCH_KNOWLEDGE_FROM_KEY,
+  sanitizeDispatchKnowledge,
+  type DispatchKnowledgeCard,
+} from './cross-node-knowledge.js';
+// zx_20261122_3 M4「回」：远端收口随行教训与模型实绩（只读本机任务账）。
+import { buildRemoteLessons, readRemoteMetrics } from './cross-node-lessons.js';
 // zx_20261027_3 M2「一单一跑」：同一 req.id 的执行账（回传失败后重拉不重建任务）。
 import {
   beginNodeRequestRun,
@@ -192,6 +201,15 @@ export function relayUpstream(req: AnsNodeRequest): UpstreamSummaryItem[] {
 export function relayPosition(req: AnsNodeRequest): DispatchPosition | null {
   const raw = (req.payload as Record<string, unknown> | undefined)?.position;
   return sanitizeDispatchPosition(raw);
+}
+
+/**
+ * zx_20261122_3 M3「随」：派单随行**项目知识卡**（接收端再洗一次，不信任发送端）。
+ * 白名单类目、单卡 ≤60 / 总量 ≤150 token、≤5 张；坏形/超限整张丢弃。无该键 ⇒ 空数组（零注入）。
+ */
+export function relayKnowledge(req: AnsNodeRequest): DispatchKnowledgeCard[] {
+  const raw = (req.payload as Record<string, unknown> | undefined)?.knowledge;
+  return sanitizeDispatchKnowledge(raw);
 }
 
 /**
@@ -383,6 +401,9 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
         // zx_20261112_1 B5：对端岗位摘要随单落 context（读者＝`exec-context` 的远端岗位块）。
         //   只写 `dispatch_position`——本机岗位表没有对端岗位，写 `position_id` 会伪造本地指派。
         const position = relayPosition(req);
+        // zx_20261122_3 M3「随」：随单知识卡落 context（读者＝`exec-context` 的随单知识块）；
+        //   无卡 ⇒ **不写键**（旧形状逐字节不变）。
+        const dispatchKnowledge = relayKnowledge(req);
         tasks.updateContext(taskId, {
           node_archetype: archetype,
           [NO_INTERACTION_KEY]: true,
@@ -393,6 +414,12 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
           ...(injectedAnswer ? { [NODE_ANSWER_KEY]: injectedAnswer } : {}),
           ...(upstream.length > 0 ? { [UPSTREAM_SUMMARIES_KEY]: upstream } : {}),
           ...(position ? { [DISPATCH_POSITION_KEY]: position } : {}),
+          ...(dispatchKnowledge.length > 0 ? {
+            [DISPATCH_KNOWLEDGE_CONTEXT_KEY]: dispatchKnowledge,
+            ...(typeof req.requester_node_id === 'string' && req.requester_node_id
+              ? { [DISPATCH_KNOWLEDGE_FROM_KEY]: req.requester_node_id }
+              : {}),
+          } : {}),
           // zx_20261120_1 M5：远程只读——工作区/脱敏仓库/装配期禁用面（运行期另有变更闸兜底）。
           ...(remote && repo ? {
             remote_readonly: true,
@@ -426,11 +453,15 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
       const status = String(row?.status ?? '');
       if ((RELAY_TERMINAL_STATUSES as readonly string[]).includes(status)) {
         const outcome = readOutcome(db, taskId);
+        // zx_20261122_3 M4「回」：收口随行教训与模型实绩（有界；缺项不补 0）。
+        const lessons = buildRemoteLessons(db, taskId, { status, ...(status === 'completed' ? {} : { error: `relay task ended as ${status}` }) });
+        const metrics = readRemoteMetrics(db, taskId);
+        const tail = { ...(lessons.length > 0 ? { lessons } : {}), ...(metrics ? { metrics } : {}) };
         const result =
           status === 'completed'
             // M4：完成回传附**产出清单**（元数据）——派活方据此做回执核对（缺清单只能算"自报"）。
-            ? { taskId: originTaskId || taskId, ...(originTaskId ? { remoteTaskId: taskId } : {}), taskStatus: status, outputs: readDeliveredOutputs(db, taskId), ...(remote && repo ? { readonly: true, repo: { url: redactUrl(repo.url), ref: repo.ref, commit: remote.commit } } : {}), ...outcome }
-            : { taskId: originTaskId || taskId, ...(originTaskId ? { remoteTaskId: taskId } : {}), taskStatus: status, error: `relay task ended as ${status}`, ...outcome };
+            ? { taskId: originTaskId || taskId, ...(originTaskId ? { remoteTaskId: taskId } : {}), taskStatus: status, outputs: readDeliveredOutputs(db, taskId), ...(remote && repo ? { readonly: true, repo: { url: redactUrl(repo.url), ref: repo.ref, commit: remote.commit } } : {}), ...outcome, ...tail }
+            : { taskId: originTaskId || taskId, ...(originTaskId ? { remoteTaskId: taskId } : {}), taskStatus: status, error: `relay task ended as ${status}`, ...outcome, ...tail };
         const finalStatus = status === 'completed' ? 'done' : 'error';
         // 收口即入账：回传失败后重拉时原样重放这一份（同一 taskId，不重建任务）。
         finishNodeRequestRun(ledgerDb, req.id, finalStatus, result);
@@ -469,12 +500,16 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
             finishNodeRequestRun(ledgerDb, req.id, 'error', expired);
             return { status: 'error', result: expired };
           }
+          const pauseLessons = buildRemoteLessons(db, taskId, { status, error: `relay task paused: ${label || status}`, pauseReason });
+          const pauseMetrics = readRemoteMetrics(db, taskId);
           const result = {
             taskId,
             taskStatus: status,
             ...(pauseReason ? { pauseReason } : {}),
             error: `relay task paused: ${label || status}`,
             ...readOutcome(db, taskId),
+            ...(pauseLessons.length > 0 ? { lessons: pauseLessons } : {}),
+            ...(pauseMetrics ? { metrics: pauseMetrics } : {}),
           };
           // 非终态收口也入账：请求方已被告知失败，重拉不得再建第二件。
           finishNodeRequestRun(ledgerDb, req.id, 'error', result);
@@ -485,6 +520,8 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
         // zx_20261115_2 M1：超时**真停整棵树**（旧写法只回 error，远端根/子继续跑；回 error 后
         //   ANS 落终态，事后再 cancel 也停不掉）。归档失败也如实进结果，不冒充已停。
         const term = await terminateRelayTree(db, taskId, 'node_request_timeout');
+        const timeoutLessons = buildRemoteLessons(db, taskId, { status: 'archived', error: `relay task timed out after ${timeoutMs}ms` });
+        const timeoutMetrics = readRemoteMetrics(db, taskId);
         const result = {
           taskId,
           taskStatus: 'archived',
@@ -493,6 +530,8 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
           treeSize: term.treeSize,
           cancelledRemote: term.cancelledRemote,
           ...(term.errors.length > 0 ? { errors: term.errors } : {}),
+          ...(timeoutLessons.length > 0 ? { lessons: timeoutLessons } : {}),
+          ...(timeoutMetrics ? { metrics: timeoutMetrics } : {}),
         };
         finishNodeRequestRun(ledgerDb, req.id, 'error', result);
         return { status: 'error', result };

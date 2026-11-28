@@ -33,7 +33,7 @@ import { childBreadthRefusal } from '../apps/worker-ant-desktop/src/main/core/ta
 // zx_20261105_1 M7：重放回执体抽成具名纯函数——切片只留调用，纯 JS 窗口可直接执行。
 import { buildCreateReplay } from '../apps/worker-ant-desktop/src/main/core/acceptance-check.js';
 // zx_20261112_1 B2：切片窗口内新增「指派岗位先验再插」——判据以**真实现**注入，不在脚本里复刻。
-import { defaultPositionForProject, deriveTaskPosition, positionContextFields, resolveTaskPosition, POSITIONS_DDL } from '../apps/worker-ant-desktop/src/main/core/positions.js';
+import { defaultPositionForProject, deriveTaskPosition, positionContextFields, resolveDispatchPosition, resolveTaskPosition, POSITIONS_DDL } from '../apps/worker-ant-desktop/src/main/core/positions.js';
 import { readBoolSetting } from '../apps/worker-ant-desktop/src/main/core/settings-bool.js';
 
 let pass = 0; let fail = 0;
@@ -142,7 +142,7 @@ const mkCreate = (db: AnyDb) => new Function(
   'db', 'crypto', 'projectId', 'title', 'description', 'priority', 'acceptance_criteria', 'client_request_id',
   'parent_task_id', 'childBreadthRefusal', 'buildCreateReplay', 'positionId', 'resolveTaskPosition',
   'position_explicit', 'readBoolSetting', 'defaultPositionForProject',
-  'deriveTaskPosition', 'positionContextFields',
+  'deriveTaskPosition', 'resolveDispatchPosition', 'positionContextFields',
   `${branch}\nreturn { data: db.prepare('SELECT * FROM wa_tasks WHERE id = ?').get(id) };`,
 ) as (db: AnyDb, crypto: { randomUUID: () => string }, projectId: string, title: string,
   description: string | undefined, priority: number | undefined, acceptance_criteria: string | undefined,
@@ -155,6 +155,7 @@ const mkCreate = (db: AnyDb) => new Function(
   readBoolSetting: (db: AnyDb, key: string) => boolean,
   defaultPositionForProject: (db: AnyDb, projectId: string) => { id: string; name: string } | null,
   deriveTaskPosition: (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
+  resolveDispatchPosition: (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
   positionContextFields: (d: Record<string, unknown>) => Record<string, unknown>) =>
   { data?: { id: string; position_id?: string }; error?: { code: string; message: string } };
 
@@ -162,6 +163,8 @@ const cryptoShim = { randomUUID };
 const create = (db: AnyDb, key: string | undefined, title = '同名任务', projectId = 'p1', positionId?: string) =>
   mkCreate(db)(db, cryptoShim, projectId, title, '', 0, '', key, undefined, childBreadthRefusal, buildCreateReplay, positionId, resolveTaskPosition, undefined, readBoolSetting, defaultPositionForProject,
     deriveTaskPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
+    // zx_20261127_10 DSP-1：生产分支改调统一口 —— 沙箱同步喂**真实现**（比喂旧名更强）。
+    resolveDispatchPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
     positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>);
 
 // §S1-0（zx_20261105_1 M7）：重放回执体是**具名纯函数**——原行键一个不少，候选只读附上。
@@ -219,7 +222,7 @@ const snap = (db: AnyDb) => {
   const noDedupe = new Function('db', 'crypto', 'projectId', 'title', 'description', 'priority', 'acceptance_criteria', 'client_request_id',
     'parent_task_id', 'childBreadthRefusal', 'positionId', 'resolveTaskPosition',
     'position_explicit', 'readBoolSetting', 'defaultPositionForProject',
-    'deriveTaskPosition', 'positionContextFields',
+    'deriveTaskPosition', 'resolveDispatchPosition', 'positionContextFields',
     `${stripped}\nreturn { data: { id } };`) as (db: AnyDb, crypto: { randomUUID: () => string }, projectId: string,
       title: string, description: string | undefined, priority: number | undefined,
       acceptance_criteria: string | undefined, client_request_id: string | undefined,
@@ -230,9 +233,11 @@ const snap = (db: AnyDb) => {
       readBoolSetting: (db: AnyDb, key: string) => boolean,
       defaultPositionForProject: (db: AnyDb, projectId: string) => { id: string; name: string } | null,
       deriveTaskPosition: (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
+      resolveDispatchPosition: (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
       positionContextFields: (d: Record<string, unknown>) => Record<string, unknown>) => { data: { id: string } };
   const callCreate = (f: typeof noDedupe, k: string | undefined) => f(db, cryptoShim, 'p1', '同名任务', '', 0, '', k, undefined, childBreadthRefusal, undefined, resolveTaskPosition, undefined, readBoolSetting, defaultPositionForProject,
     deriveTaskPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
+    resolveDispatchPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
     positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>);
   callCreate(noDedupe, 'key-A');
   callCreate(noDedupe, 'key-A');
@@ -310,9 +315,10 @@ console.log('\n【S3】渲染层两处入口均：在途标志 + 一会话一键
   ok(declArity >= 8 && reqIdSlot === 7,
     `ipc 层 tasks.create 声明元数=${declArity}，clientRequestId 槽位=${reqIdSlot}（元数真源；页面实参由此派生）`);
   // 两页实参个数由声明派生：TasksPage 用满全部槽（含尾部 attachmentPaths / positionId）；
-  //   TaskDetailPage 建子任务**无附件/岗位 UI**，故止于 clientRequestId（第 reqIdSlot+1 位）。
-  //   ⚠ 批次加尾部可选参不必改这里——派生自声明，加几次都跟着走（zx_20261112_1 B2 加 positionId 即此）。
-  const expectArgs: Record<string, number> = { 'TasksPage.tsx': declArity, 'TaskDetailPage.tsx': reqIdSlot + 1 };
+  //   zx_20261124_2「岗·单」：TaskDetailPage 建子任务弹窗新增「建议岗位」——采纳后按显式指派，
+  //   **两个尾部槽（positionId / positionExplicit）也接了真值**，故与 TasksPage 一样用满全部槽
+  //   （attachmentPaths 仍传 undefined）。这是钉更强的新真源，不是放宽。
+  const expectArgs: Record<string, number> = { 'TasksPage.tsx': declArity, 'TaskDetailPage.tsx': declArity };
 
   const sites: Array<[string, string, string]> = [
     ['TasksPage.tsx', '创建', '无条件判据（新建任务）'],
@@ -344,6 +350,13 @@ console.log('\n【S3】渲染层两处入口均：在途标志 + 一会话一键
     const args = splitTopLevelArgs(callSrc);
     eq(args.length, expectArgs[file], `${file}：创建调用实参 ${args.length} 个 = ipc 声明元数派生值（不多不少/${note}）`);
     eq(args[reqIdSlot]?.trim(), 'reqId', `${file}：**第 ${reqIdSlot + 1} 位实参 = reqId**（落在 clientRequestId 槽，不是塞错位/${note}）`);
+    // zx_20261124_2「岗·单」：详情页建单弹窗新增建议岗位——两个尾部槽必须接真值，否则"点击采纳"到不了主进程。
+    if (file === 'TaskDetailPage.tsx') {
+      const posSlot = declParams.findIndex((p) => p.includes('positionId'));
+      const explicitSlot = declParams.findIndex((p) => p.includes('positionExplicit'));
+      eq(args[posSlot]?.trim(), 'pickedPositionId || undefined', `${file}：positionId 槽接「建议岗位」选择`);
+      eq(args[explicitSlot]?.trim(), 'pickedPositionId ? true : undefined', `${file}：positionExplicit 槽随选择置真（采纳才算显式）`);
+    }
     // 反证：把 reqId 实参抠掉 ⇒ 同槽位不再是 reqId（证明"键确实落在该槽"是被判出来的）
     ok(splitTopLevelArgs(callSrc.replace(/,\s*reqId(?=[,)])/, ''))[reqIdSlot] !== 'reqId',
       `${file}：反证——抠掉 reqId 实参后第 ${reqIdSlot + 1} 位不再是 reqId ⇒ 断言抓得住"键传错位/遗漏"`);

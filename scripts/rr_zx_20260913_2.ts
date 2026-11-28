@@ -489,7 +489,7 @@ console.log('\n[S7 M2-7 分组与人话（庄子·得鱼忘筌）]');
     const arrStart = arrEnd >= 0 ? page.lastIndexOf("[['name'", arrEnd) : -1;
     const fieldsSrc = arrStart >= 0 && arrEnd > arrStart ? page.slice(arrStart, arrEnd) : '';
     const fieldCount = (fieldsSrc.match(/\['[a-z]+',\s*'/g) || []).length;
-    const opCount = (page.match(/<th className="text-right p-3 font-medium text-gray-500">操作<\/th>/g) || []).length;
+    const opCount = (page.match(/<th className="text-right p-3 font-medium text-ink-mute">操作<\/th>/g) || []).length;
     const colCount = fieldCount + opCount;
     ok(fieldCount >= 8 && opCount === 1, `表头 = 源内 fields 数组 + 1 列「操作」（实测 fields=${fieldCount} / 操作=${opCount}）`);
     ok(colCount > 0 && page.includes(`colSpan={${colCount}}`), `空态/组头 colSpan 与本表实际列数**同源**（实测 ${colCount} 列；旧写法手抄 8）`);

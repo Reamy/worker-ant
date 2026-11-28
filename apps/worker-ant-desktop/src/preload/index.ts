@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Auth token management (via safeStorage in main process)
   getToken: (): Promise<string | null> => ipcRenderer.invoke('auth:getToken'),
+  // zx_20261125_1 批5：当前用户身份（与 getToken 同源；无 token ⇒ { user: null }）。
+  me: (): Promise<{ user: { id: string; email: string; name: string; role: string } | null }> =>
+    ipcRenderer.invoke('auth:me'),
   getRefreshToken: (): Promise<string | null> => ipcRenderer.invoke('auth:getRefreshToken'),
   setToken: (token: string): Promise<void> => ipcRenderer.invoke('auth:setToken', token),
   setRefreshToken: (token: string): Promise<void> => ipcRenderer.invoke('auth:setRefreshToken', token),

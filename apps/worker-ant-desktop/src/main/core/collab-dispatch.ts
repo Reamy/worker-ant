@@ -951,9 +951,13 @@ const DEP_STATE_LABEL: Record<DepState, string> = {
   unresolved: '前置状态无法解析（按可派处理）',
 };
 
-/** 派单理由之一。`key` 供 rr 钉行序，不参与展示。 */
+/**
+ * 派单理由之一。`key` 供 rr 钉行序，不参与展示。
+ * zx_20261126_2 A2「契」：补齐 `participate/mode/team`——七个闸各自在哪一层被合成，
+ *   用户要在一处看得见，而不是逐个去设置页猜。
+ */
 export interface DispatchReasonLine {
-  key: 'role' | 'capacity' | 'deps' | 'parent';
+  key: 'role' | 'capacity' | 'deps' | 'parent' | 'participate' | 'mode' | 'team';
   label: string;
   value: string;
 }
@@ -987,11 +991,32 @@ export function dispatchReasonForTask(db: Database.Database, taskId: string): Di
     : '角色未设（按默认权重）';
 
   let capacity = '项目并发不可读';
+  let projectId = '';
   try {
     const row = db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(taskId) as { project_id?: unknown } | undefined;
-    const c = resolveProjectConcurrency(db as unknown as AccountingDb, String(row?.project_id ?? ''));
+    projectId = String(row?.project_id ?? '');
+    const c = resolveProjectConcurrency(db as unknown as AccountingDb, projectId);
     capacity = `本机并发 ${c.running}/${c.limit}（余 ${c.available}）`;
   } catch { /* 读不到并发不改变派单判据，如实回退 */ }
+
+  // A2：派发方向 / 自动派发模式 / Team 闸——三行都是**事实**（与真派同一读口），不是建议。
+  const participateOut = (() => {
+    try { return effectiveNodeParticipateOut(db as unknown as NodeSettingDb); } catch { return null; }
+  })();
+  const participateText = participateOut === null
+    ? '读不到（按允许派发处理）'
+    : participateOut ? '允许把活派出去' : '已关闭（只在本机跑）';
+  const modeText = (() => {
+    const policy = autoDispatchPolicy(db as unknown as NodeSettingDb & LicenseSettingDb);
+    const capability = effectiveCapabilityMode(db, projectId);
+    return `自动派发${policy.enabled ? '开' : '关'}（${policy.reason}）· 能力优先${capability ? '生效' : '未生效'}`;
+  })();
+  const teamText = (() => {
+    try {
+      return teamFeatureRefusal(db as unknown as LicenseSettingDb, 'multi_node') === null
+        ? '已解锁' : '未解锁（多机协同需团队版）';
+    } catch { return '读不到'; }
+  })();
 
   const depsText = facts.hasDependencies ? DEP_STATE_LABEL[facts.depState ?? 'unresolved'] : '无前置依赖';
   const parentLine = parentReasonLine(db, taskId);
@@ -1003,6 +1028,9 @@ export function dispatchReasonForTask(db: Database.Database, taskId: string): Di
     category: decision.category,
     lines: [
       { key: 'role', label: '角色/权重', value: roleText },
+      { key: 'participate', label: '派发方向', value: participateText },
+      { key: 'mode', label: '派发模式', value: modeText },
+      { key: 'team', label: 'Team 闸', value: teamText },
       { key: 'capacity', label: '机器余力', value: capacity },
       { key: 'deps', label: '依赖状态', value: depsText },
       ...(parentLine ? [parentLine] : []),
@@ -1043,19 +1071,32 @@ export interface DispatchBoardItem {
   label: string;
 }
 
-/** 协同面板三分组读数（`scanned` 为本拍扫过的 pending 件数，供如实计数）。 */
+/** 协同面板四分组读数（`scanned` 为本拍扫过的 pending 件数，供如实计数）。 */
 export interface DispatchBoardPayload {
   enabled: boolean;
   eligible: DispatchBoardItem[];
   waiting: DispatchBoardItem[];
   dead: DispatchBoardItem[];
+  /**
+   * zx_20261126_2 A3「契」：**留在本机**的 pending 件及其理由（有界 20 条）。
+   *   此前"本来就不外派"的理由整类不上屏，用户只看到"可派"为空，却不知道是"关了 / 满了 / 要本机目录"。
+   *   `localTotal` 是真实总数（可能 > `local.length`），界面据此说"还有 N 件未列出"，不假装列全。
+   */
+  local: DispatchBoardItem[];
+  localTotal: number;
   scanned: number;
 }
 
+/** 协同面板「留在本机」组的上屏条数上限（其余只计数，不刷屏）。 */
+export const DISPATCH_BOARD_LOCAL_MAX = 20;
+
 /**
  * 协同面板的分组视图：本项目/全部项目的 pending 任务，按**同一把尺**分成
- * 「可派 / 等待依赖 / 上游已死」三组；其余"本来就不外派"的理由（有父、附件、工作目录…）
- * 不在此列出——它们是本机工作的常态，不是待办。
+ * 「可派 / 等待依赖 / 上游已死 / 留在本机」四组。
+ *
+ * zx_20261126_2 A3：第四组是**新增的可见性**——不是新的判定，只是把 `decideCreateDispatch`
+ *   已经算出的第一个不满足项摆出来（关外派 / 关派发 / 本机未入网 / 本机有余力 / 需本机目录…）。
+ *   有界 20 条 + `localTotal` 如实计数；其余三类一个都不删。
  * ⚠ 开关关/档位锁/未入网时 `eligible` 为空：判据本身就是"此刻不能派"，面板不假装能派。
  */
 export function dispatchBoard(db: Database.Database, limit = 50): DispatchBoardPayload {
@@ -1064,6 +1105,8 @@ export function dispatchBoard(db: Database.Database, limit = 50): DispatchBoardP
     eligible: [],
     waiting: [],
     dead: [],
+    local: [],
+    localTotal: 0,
     scanned: 0,
   };
   let rows: Array<{ id?: unknown; title?: unknown; project_id?: unknown; project_name?: unknown; context_json?: unknown }>;
@@ -1098,8 +1141,13 @@ export function dispatchBoard(db: Database.Database, limit = 50): DispatchBoardP
         : depState === 'waiting' ? 'waiting'
           : decision.eligible ? 'eligible'
             : null;
-    if (!group) continue;
-    const label = group === 'dead' ? DEP_STATE_LABEL.dead : group === 'waiting' ? DEP_STATE_LABEL.waiting : CREATE_DISPATCH_REASON_LABEL.eligible;
+    const label = group === 'dead'
+      ? DEP_STATE_LABEL.dead
+      : group === 'waiting'
+        ? DEP_STATE_LABEL.waiting
+        : group === 'eligible'
+          ? CREATE_DISPATCH_REASON_LABEL.eligible
+          : CREATE_DISPATCH_REASON_LABEL[decision.reason];
     const item: DispatchBoardItem = {
       taskId,
       title: String(r.title ?? ''),
@@ -1108,6 +1156,12 @@ export function dispatchBoard(db: Database.Database, limit = 50): DispatchBoardP
       reason: decision.reason,
       label,
     };
+    if (!group) {
+      // A3：判据说"不外派"且不属依赖两类 ⇒ 留在本机；理由取**首个不满足项**（与真派同一顺序）。
+      out.localTotal++;
+      if (out.local.length < DISPATCH_BOARD_LOCAL_MAX) out.local.push(item);
+      continue;
+    }
     out[group].push(item);
   }
   return out;

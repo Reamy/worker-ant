@@ -1502,9 +1502,11 @@ CREATE TABLE wa_jobs (
     //   zx_20261112_2 B2：IM 意图补漏改用本档（services/im-router.ts 1 处）
     //   ⇒ 总量 22→23（定义仍 1、调用 22）、文件数 10→11；**"零手写 exclude"这一定钉不变**
     //   （本轮正是把 im-router 手写的 exclude 换成 `auxModelRequest()` 才让这条保持 0）。
-    crit('M6', totalHits === 23 && defHits === 1 && callFiles.length === 11 && handWritten.length === 0,
-      'M6-4 **档的唯一真源**：去注释面 `auxModelRequest(` 全 `src/main` 恰 **23** 处 = **1 定义 + 22 调用**，'
-      + '调用点落在 **11 个文件**（agent-executor 2 / exec-acceptance 1 / memory-consolidation 2 / memory-kg 1 / memory-manager 10 / output-validator 1 / jobs 1 / task-decompose 1 / project-brief-job 1 / intent-model-plan 1 / im-router 1），'
+    //   zx_20261128_2 B3b：新增模型候选改进方案作业（core/self-evolve-propose-job.ts 1 处）
+    //   ⇒ 总量 23→24（定义仍 1、调用 23）、文件数 11→12；**"零手写 exclude"不变**。
+    crit('M6', totalHits === 24 && defHits === 1 && callFiles.length === 12 && handWritten.length === 0,
+      'M6-4 **档的唯一真源**：去注释面 `auxModelRequest(` 全 `src/main` 恰 **24** 处 = **1 定义 + 23 调用**，'
+      + '调用点落在 **12 个文件**（agent-executor 2 / exec-acceptance 1 / memory-consolidation 2 / memory-kg 1 / memory-manager 10 / output-validator 1 / jobs 1 / task-decompose 1 / project-brief-job 1 / intent-model-plan 1 / im-router 1 / self-evolve-propose-job 1），'
       + '且**除档自身外零处**手写 `excludeCapabilities: [\'reasoning\']`——病根正是这些调用处曾各写一份、'
       + '与主路口径互斥；**数字是钉**：新加调用点会让此处变红，逼人回来确认它确实走了本档',
       `扫描面 ${m6src.length} 个 .ts；总命中 ${totalHits}（定义 ${defHits} + 调用 ${totalHits - defHits}）；`

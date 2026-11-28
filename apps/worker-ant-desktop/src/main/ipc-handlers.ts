@@ -35,6 +35,24 @@ function decrypt(buffer: Buffer): string {
   return buffer.toString('utf-8');
 }
 
+/**
+ * zx_20261125_1 批5「知·我」：解 JWT payload（第二段）。**只解码，不验签**——
+ * 鉴权仍在 ANS/main；这里只回答"当前 token 声称是谁"。坏 token ⇒ null（不猜）。
+ */
+function decodeTokenPayload(token: string | null): Record<string, unknown> | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const raw = Buffer.from(parts[1] ?? '', 'base64url').toString('utf-8');
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 // ANS 代理 — 单例 AnsClient，配置从数据库读取
 let _ansClient: AnsClient | null = null;
 let _dbForAns: unknown = null;
@@ -218,6 +236,24 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('auth:getToken', async () => {
     if (_cachedToken) return _cachedToken;
     return null;
+  });
+
+  // zx_20261125_1 批5：当前用户身份（给偏好页等"我需要知道我是谁"的只读口）。
+  //   与 `auth:getToken` 同源（`_cachedToken`）；无 token / 解不出 id ⇒ `{ user: null }`。
+  ipcMain.handle('auth:me', async () => {
+    const claims = decodeTokenPayload(_cachedToken);
+    if (!claims) return { user: null };
+    const pick = (...keys: string[]): string => {
+      for (const key of keys) {
+        const v = claims[key];
+        if (typeof v === 'string' && v.trim() !== '') return v.trim();
+        if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+      }
+      return '';
+    };
+    const id = pick('sub', 'id', 'userId');
+    if (!id) return { user: null };
+    return { user: { id, email: pick('email'), name: pick('name'), role: pick('role') } };
   });
 
   ipcMain.handle('auth:getRefreshToken', async () => {

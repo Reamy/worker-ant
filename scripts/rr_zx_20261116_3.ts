@@ -370,7 +370,9 @@ async function groupE(): Promise<void> {
   );
   eq(depInfo.state, 'dead', 'E3 暂停前置归 dead');
   ok(depInfo.text.includes('暂停') || depInfo.text.includes('验收'), 'E3 因由文案点名', depInfo.text);
-  const detailSrc = fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf8');
+  // 2026-11-28 zx_20261128_1 片 10：「恢复前置」入口随依赖面板搬进 TaskDepsCard ⇒ 页面 + 组件合计判
+  const detailSrc = fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf8')
+    + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskDepsCard.tsx'), 'utf8');
   ok(detailSrc.includes('恢复前置'), 'E3 任务详情含「恢复前置」入口');
 
   // E4 步数估算下限

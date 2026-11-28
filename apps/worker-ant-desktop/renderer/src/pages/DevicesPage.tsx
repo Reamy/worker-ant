@@ -16,6 +16,8 @@
  * zx_20261029_2 M6（阶梯）：拆成两道闸——**发现/渠道接入归 Pro**（`discoveryGate`，`pro-gate.ts`），
  *   **控制归 Team**（`gate`，`team-gate.ts`）。顶部按缺哪档分别提示，"开始发现"看 Pro，授权/控制看 Team。
  */
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
 import { useState, useEffect, useCallback } from 'react';
 import {
   devices as devicesApi,
@@ -29,6 +31,7 @@ import {
   type RulePreview,
   type RuleRunRow,
 } from '../lib/ipc';
+import { confirmDialog } from '../lib/dialog';
 import { useLiveQuery } from '../lib/useLiveQuery';
 // zx_20261029_2 M2：布尔 setting 判据取 main 侧**零依赖**真源（settings-bool 不引 electron/sqlite），
 //   界面与引擎读同一个口——不在渲染层另抄一份「'false' 才算关」。
@@ -101,13 +104,13 @@ function deviceSourceLabel(dev: AnsDevice): string {
 function TestResultLine({ r }: { r: DeviceTestResult | null }) {
   if (!r) return null;
   return (
-    <div className={`mt-1.5 text-[11px] ${r.ok ? 'text-emerald-600' : 'text-amber-600'}`}>
-      {r.ok ? '连接成功' : '连接失败'} · {r.protocol.toUpperCase()} · <span className="font-mono text-gray-600">{r.endpoint}</span>
-      {r.latencyMs > 0 && <span className="text-gray-400"> · {r.latencyMs}ms</span>}
-      {r.discoveryTopics != null && <span className="text-gray-400"> · 测试窗口收到 {r.discoveryTopics} 条保留消息</span>}
-      {r.deviceCount != null && <span className="text-gray-400"> · 账号下 {r.deviceCount} 台设备</span>}
-      {r.statusCode != null && <span className="text-gray-400"> · HTTP {r.statusCode}</span>}
-      <div className="text-gray-500">{r.detail}</div>
+    <div className={`mt-1.5 text-mini ${r.ok ? 'text-ok' : 'text-warn'}`}>
+      {r.ok ? '连接成功' : '连接失败'} · {r.protocol.toUpperCase()} · <span className="font-mono text-ink-soft">{r.endpoint}</span>
+      {r.latencyMs > 0 && <span className="text-ink-mute"> · {r.latencyMs}ms</span>}
+      {r.discoveryTopics != null && <span className="text-ink-mute"> · 测试窗口收到 {r.discoveryTopics} 条保留消息</span>}
+      {r.deviceCount != null && <span className="text-ink-mute"> · 账号下 {r.deviceCount} 台设备</span>}
+      {r.statusCode != null && <span className="text-ink-mute"> · HTTP {r.statusCode}</span>}
+      <div className="text-ink-mute">{r.detail}</div>
     </div>
   );
 }
@@ -117,11 +120,11 @@ function TestResultLine({ r }: { r: DeviceTestResult | null }) {
  * ⚠ **不**用 `last_seen`（"我们何时见过它"）冒充"它此刻在"——没见过可用性上报就如实显"未知"。
  */
 function OnlineBadge({ online }: { online: boolean | null }) {
-  const [cls, label] = online === true ? ['bg-emerald-50 text-emerald-600', '在']
-    : online === false ? ['bg-red-50 text-red-600', '不在']
-    : ['bg-gray-100 text-gray-500', '未知'];
+  const [cls, label] = online === true ? ['bg-ok-soft text-ok', '在']
+    : online === false ? ['bg-bad-soft text-bad', '不在']
+    : ['bg-paper text-ink-mute', '未知'];
   return (
-    <span className={`text-[10px] px-1.5 py-0.5 rounded ${cls}`}
+    <span className={`text-micro px-1.5 py-0.5 rounded ${cls}`}
       title={online === null ? '设备尚未上报可用性（LWT/avty）——未知，不等于「不在」' : '来自设备可用性事件（LWT/avty 主题），非发现载荷推断'}>
       在线：{label}
     </span>
@@ -130,10 +133,10 @@ function OnlineBadge({ online }: { online: boolean | null }) {
 
 /** 结果徽标：`ok`/`denied`/`error` 三态各一色（被拒**可见**——"全量留痕"含拒绝件）。 */
 function ResultBadge({ result }: { result: string }) {
-  const cls = result === 'ok' ? 'bg-emerald-50 text-emerald-600'
-    : result === 'denied' ? 'bg-amber-50 text-amber-600'
-    : 'bg-red-50 text-red-600';
-  return <span className={`text-[10px] px-1.5 py-0.5 rounded ${cls}`}>{result}</span>;
+  const cls = result === 'ok' ? 'bg-ok-soft text-ok'
+    : result === 'denied' ? 'bg-warn-soft text-warn'
+    : 'bg-bad-soft text-bad';
+  return <span className={`text-micro px-1.5 py-0.5 rounded ${cls}`}>{result}</span>;
 }
 
 /** zx_20261101_2 M2: 台账行 + main 现算的影子（`devices:list` 回包）。 */
@@ -224,47 +227,47 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
   }
 
   return (
-    <div className="rounded-lg border bg-white p-3">
+    <Section padded={false} className="p-3">
       <div className="flex items-center gap-2 flex-wrap">
         {/* zx_20261029_2 M5: 多选批量指派房间——行内只上报，写口仍只走 `devices:set_room`。 */}
         <input type="checkbox" checked={selected} onChange={onToggleSelect}
           className="accent-[var(--color-accent)]" title="选中后可批量指派房间" />
-        <Router className="w-4 h-4 text-gray-400" />
-        <span className="font-medium text-sm text-gray-800">{callName}</span>
+        <Router className="w-4 h-4 text-ink-mute" />
+        <span className="font-medium text-sm text-ink">{callName}</span>
         {/* 别名在场时附一枚"自述名"小字——两件事并陈，读的人分得清哪个是设备自称、哪个是我们的叫法。 */}
-        {dev.alias && dev.name && <span className="text-[10px] text-gray-400" title={`设备自述名：${dev.name}`}>自述：{dev.name}</span>}
-        <button onClick={() => { setAliasDraft(dev.alias ?? ''); setRenaming(v => !v); }} disabled={busy != null}
-          className="p-0.5 rounded text-gray-300 hover:text-gray-600 hover:bg-gray-100 disabled:opacity-40"
+        {dev.alias && dev.name && <span className="text-micro text-ink-mute" title={`设备自述名：${dev.name}`}>自述：{dev.name}</span>}
+        <button aria-label="编辑" onClick={() => { setAliasDraft(dev.alias ?? ''); setRenaming(v => !v); }} disabled={busy != null}
+          className="p-0.5 rounded text-ink-mute hover:text-ink-soft hover:bg-paper disabled:opacity-40"
           title={dev.alias ? `重命名（当前别名：${dev.alias}）` : '给这台设备起个名字（后续人工/AI 按此名控制）'}>
           <Pencil className="w-3 h-3" />
         </button>
         {/* zx_20261029_2 M5: 三件事各占一处——**品类（人话）** / **自述 kind（原文）** / **判定来源**。
             品类是派生列（不覆盖设备自述）；自述是设备原话；来源说明这条品类依据哪条协议元数据。 */}
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700"
+        <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft"
           title={`品类：${kindClassLabel(kindClass)}（由协议自述归一，不覆盖设备自述 kind）`}>
           {kindClassLabel(kindClass)}
         </span>
-        <span className="text-[10px] text-gray-400" title={`设备自述 kind（原文）：${dev.kind || '（空）'}`}>自述：{dev.kind || '—'}</span>
-        <span className="text-[10px] text-gray-400" title={`品类判定依据：${deviceSourceLabel(dev)}`}>来源：{deviceSourceLabel(dev)}</span>
+        <span className="text-micro text-ink-mute" title={`设备自述 kind（原文）：${dev.kind || '（空）'}`}>自述：{dev.kind || '—'}</span>
+        <span className="text-micro text-ink-mute" title={`品类判定依据：${deviceSourceLabel(dev)}`}>来源：{deviceSourceLabel(dev)}</span>
         {/* zx_20261018_1 批三: 房间是**人指派的显式数据**；空 ⇒ 「未分配」，不显示发现提示冒充。 */}
         <button onClick={() => { setRoomDraft(dev.room ?? ''); setEditingRoom(v => !v); }} disabled={busy != null}
-          className="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft text-accent hover:bg-accent-soft inline-flex items-center gap-0.5 disabled:opacity-40"
+          className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent hover:bg-accent-soft inline-flex items-center gap-0.5 disabled:opacity-40"
           title={dev.room ? `房间：${dev.room}（点击修改）` : '未分配房间——点击指派（发现提示只填空、不覆盖人设的值）'}>
           <Home className="w-3 h-3" />{dev.room || '未分配'}
         </button>
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft text-accent">{PROTOCOL_LABEL[dev.protocol] ?? dev.protocol}</span>
-        <span className="text-[11px] text-gray-500 font-mono">{dev.address}{dev.port ? `:${dev.port}` : ''}</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">{PROTOCOL_LABEL[dev.protocol] ?? dev.protocol}</span>
+        <span className="text-mini text-ink-mute font-mono">{dev.address}{dev.port ? `:${dev.port}` : ''}</span>
         {/* 自述能力提示（如实呈现字段，非裁决）：可控 / 已授权。 */}
-        <span className={`text-[10px] px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 ${dev.controllable ? 'bg-emerald-50 text-emerald-600' : 'bg-gray-100 text-gray-500'}`}>
+        <span className={`text-micro px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 ${dev.controllable ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>
           {dev.controllable ? <><ShieldCheck className="w-3 h-3" />自述可控</> : <><ShieldOff className="w-3 h-3" />仅只读</>}
         </span>
-        <span className={`text-[10px] px-1.5 py-0.5 rounded ${dev.authorized ? 'bg-accent-soft text-accent' : 'bg-gray-100 text-gray-500'}`}>{dev.authorized ? '已授权控制' : '未授权'}</span>
+        <span className={`text-micro px-1.5 py-0.5 rounded ${dev.authorized ? 'bg-accent-soft text-accent' : 'bg-paper text-ink-mute'}`}>{dev.authorized ? '已授权控制' : '未授权'}</span>
         {/* zx_20261112_2 B3：**本机有没有可用传动**与"自述可控"是两件事——没有传动就明说仅发现。 */}
         {(() => {
           const ch = deviceControlChannel(dev);
           return (
             <span
-              className={`text-[10px] px-1.5 py-0.5 rounded ${ch === 'none' ? 'bg-amber-50 text-amber-700' : 'bg-gray-50 text-gray-500'}`}
+              className={`text-micro px-1.5 py-0.5 rounded ${ch === 'none' ? 'bg-warn-soft text-warn' : 'bg-paper text-ink-mute'}`}
               title="本机对这台设备的可用传动（只看协议；与授权/在线是两件事）"
             >
               {ch === 'none' ? '仅发现' : `传动：${DEVICE_CONTROL_CHANNEL_LABEL[ch]}`}
@@ -272,7 +275,7 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
           );
         })()}
         <OnlineBadge online={dev.online} />
-        <span className="text-[11px] text-gray-400 ml-auto">最近见到 {formatDbTime(dev.last_seen)}</span>
+        <span className="text-mini text-ink-mute ml-auto">最近见到 {formatDbTime(dev.last_seen)}</span>
       </div>
 
       {renaming && (
@@ -283,14 +286,14 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
               else if (e.key === 'Escape') setRenaming(false);
             }}
             placeholder="给这台设备起个名字（留空 = 清除，回到自述名）"
-            className="text-xs px-2 py-1 rounded border border-gray-300 w-64" />
+            className="text-xs px-2 py-1 rounded border border-line-strong w-[16rem]" />
           <button onClick={() => void saveAlias()} disabled={busy === 'rename'}
-            className="text-[11px] px-2 py-0.5 bg-slate-700 text-white rounded hover:bg-slate-800 disabled:opacity-50">
+            className="text-mini px-2 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">
             {busy === 'rename' ? '保存中…' : '保存'}
           </button>
           <button onClick={() => setRenaming(false)} disabled={busy === 'rename'}
-            className="text-[11px] px-2 py-0.5 border border-gray-300 rounded hover:bg-gray-50 disabled:opacity-50">取消</button>
-          <span className="text-[10px] text-gray-400">回车保存 · Esc 取消；后续人工/AI 任务按此名使唤（发现不会覆写它）</span>
+            className="text-mini px-2 py-0.5 border border-line-strong rounded hover:bg-paper disabled:opacity-50">取消</button>
+          <span className="text-micro text-ink-mute">回车保存 · Esc 取消；后续人工/AI 任务按此名使唤（发现不会覆写它）</span>
         </div>
       )}
 
@@ -302,43 +305,43 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
               else if (e.key === 'Escape') setEditingRoom(false);
             }}
             placeholder="房间名（如 客厅；留空 = 清除，回到未分配）"
-            className="text-xs px-2 py-1 rounded border border-gray-300 w-64" />
+            className="text-xs px-2 py-1 rounded border border-line-strong w-[16rem]" />
           <button onClick={() => void saveRoom()} disabled={busy === 'room'}
-            className="text-[11px] px-2 py-0.5 bg-slate-700 text-white rounded hover:bg-slate-800 disabled:opacity-50">
+            className="text-mini px-2 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">
             {busy === 'room' ? '保存中…' : '保存'}
           </button>
           <button onClick={() => setEditingRoom(false)} disabled={busy === 'room'}
-            className="text-[11px] px-2 py-0.5 border border-gray-300 rounded hover:bg-gray-50 disabled:opacity-50">取消</button>
-          <span className="text-[10px] text-gray-400">回车保存 · Esc 取消；房间按名称精确匹配，发现提示不会覆盖你设的值</span>
+            className="text-mini px-2 py-0.5 border border-line-strong rounded hover:bg-paper disabled:opacity-50">取消</button>
+          <span className="text-micro text-ink-mute">回车保存 · Esc 取消；房间按名称精确匹配，发现提示不会覆盖你设的值</span>
         </div>
       )}
 
       {dev.capabilities.length > 0 && (
-        <div className="mt-1.5 text-[11px] text-gray-400 truncate" title={dev.capabilities.join(' · ')}>自述能力：{dev.capabilities.join(' · ')}</div>
+        <div className="mt-1.5 text-mini text-ink-mute truncate" title={dev.capabilities.join(' · ')}>自述能力：{dev.capabilities.join(' · ')}</div>
       )}
 
       {/* zx_20261022_3 批三: 设备**此刻说自己是什么状态**（上行原文 + 采集时刻 + 来源），
           「最近动作」是**指令留下**的快照——两件事分名两行，不让读的人把旧快照当实时态。 */}
       {live
         ? (
-          <div className="mt-1.5 text-[11px] text-gray-600">
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 mr-1">实时</span>
+          <div className="mt-1.5 text-mini text-ink-soft">
+            <span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok mr-1">实时</span>
             {liveStateSummary(live)}
-            <span className="text-gray-400 ml-2">{liveSourceLabel(live.source)}{live.at ? ` · 采集于 ${formatDbTime(live.at)}` : ''}</span>
+            <span className="text-ink-mute ml-2">{liveSourceLabel(live.source)}{live.at ? ` · 采集于 ${formatDbTime(live.at)}` : ''}</span>
           </div>
         )
         : (
-          <div className="mt-1.5 text-[11px] text-gray-400" title="没有收到过设备上行消息（state/jattr 主题）——「最近动作」只是我们下过命令留下的快照。">
+          <div className="mt-1.5 text-mini text-ink-mute" title="没有收到过设备上行消息（state/jattr 主题）——「最近动作」只是我们下过命令留下的快照。">
             未收到设备上行状态——只有最近一次控制快照（若有）。
           </div>
         )}
 
       {status && (
-        <div className="mt-1.5 text-[11px] text-gray-500">
+        <div className="mt-1.5 text-mini text-ink-mute">
           最近动作 <span className="font-mono">{status.last_action ?? '—'}</span>
           {status.last_ok != null && <ResultBadge result={status.last_ok ? 'ok' : 'error'} />}
-          {status.at && <span className="text-gray-300 ml-2">@{formatDbTime(status.at)}</span>}
-          {status.last_result && <div className="text-gray-400 truncate mt-0.5" title={status.last_result}>{status.last_result}</div>}
+          {status.at && <span className="text-ink-mute ml-2">@{formatDbTime(status.at)}</span>}
+          {status.last_result && <div className="text-ink-mute truncate mt-0.5" title={status.last_result}>{status.last_result}</div>}
         </div>
       )}
 
@@ -346,12 +349,12 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
           判「相符/未跟到/未核验」由 main 的 `deviceShadow` 现算（本页不另判一套），
           这里只按它给的三态上屏：true=对上了 / false=实况没跟上 / null=没得比（如实说不比）。 */}
       {dev.shadow?.desired && (
-        <div className="mt-1.5 text-[11px] text-gray-600">
+        <div className="mt-1.5 text-mini text-ink-soft">
           {(() => {
             const d = dev.shadow!.desired!;
-            const [cls, label] = dev.shadow!.match === true ? ['bg-emerald-50 text-emerald-600', '实况相符']
-              : dev.shadow!.match === false ? ['bg-amber-50 text-amber-700', '实况未跟到']
-              : ['bg-gray-100 text-gray-500', '已下发·实况未核验'];
+            const [cls, label] = dev.shadow!.match === true ? ['bg-ok-soft text-ok', '实况相符']
+              : dev.shadow!.match === false ? ['bg-warn-soft text-warn', '实况未跟到']
+              : ['bg-paper text-ink-mute', '已下发·实况未核验'];
             const why = dev.shadow!.match === false
               ? `实况（${formatDbTime(dev.shadow!.reportedAt ?? '') || '未知时刻'}）不是期望态`
               : dev.shadow!.match === null && d.verify_error ? d.verify_error
@@ -359,16 +362,16 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
               : dev.shadow!.match === null ? '实况与动作无法直接比对（这个动作没有可比的状态词）' : '';
             return (
               <>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded mr-1 ${cls}`}>{label}</span>
+                <span className={`text-micro px-1.5 py-0.5 rounded mr-1 ${cls}`}>{label}</span>
                 期望 <span className="font-mono">{d.action}</span>
-                <span className="text-gray-300 ml-2">@{formatDbTime(d.at)}</span>
-                {why && <span className="text-gray-400 block mt-0.5">{why}</span>}
+                <span className="text-ink-mute ml-2">@{formatDbTime(d.at)}</span>
+                {why && <span className="text-ink-mute block mt-0.5">{why}</span>}
               </>
             );
           })()}
           <details className="mt-1">
-            <summary className="cursor-pointer text-[10px] text-gray-400">查看原始 期望/实况</summary>
-            <div className="mt-1 rounded bg-gray-50 px-2 py-1 font-mono text-[10px] text-gray-500 break-all whitespace-pre-wrap">
+            <summary className="cursor-pointer text-micro text-ink-mute">查看原始 期望/实况</summary>
+            <div className="mt-1 rounded bg-paper px-2 py-1 font-mono text-micro text-ink-mute break-all whitespace-pre-wrap">
               期望：{JSON.stringify(dev.shadow.desired)}
               {'\n'}实况：{JSON.stringify(live ?? null)}
             </div>
@@ -377,31 +380,31 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
       )}
 
       <div className="mt-2 pt-2 border-t flex items-center gap-3 flex-wrap">
-        <label className="text-[11px] text-gray-500 inline-flex items-center gap-1 cursor-pointer">
+        <label className="text-mini text-ink-mute inline-flex items-center gap-1 cursor-pointer">
           <input type="checkbox" checked={dev.authorized} disabled={busy === 'auth' || locked} onChange={e => void toggleAuth(e.target.checked)} />
           允许控制
         </label>
         <button onClick={() => void control('turn_on')} disabled={busy != null || locked}
-          className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">
+          className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50">
           <Power className="w-3 h-3" />{busy === 'turn_on' ? '下发中…' : '开'}
         </button>
         <button onClick={() => void control('turn_off')} disabled={busy != null || locked}
-          className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 bg-gray-600 text-white rounded hover:bg-gray-700 disabled:opacity-50">
+          className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">
           <PowerOff className="w-3 h-3" />{busy === 'turn_off' ? '下发中…' : '关'}
         </button>
         {/* zx_20261022_3 批三: 逐设备探活（只有 http 设备有这一问；诊断不是控制，不受授权闸约束）。 */}
         {dev.protocol === 'http' && (
           <button onClick={() => void testHttp()} disabled={busy != null}
-            className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 border border-gray-300 rounded hover:bg-gray-50 disabled:opacity-50"
+            className="inline-flex items-center gap-1 text-mini px-2 py-0.5 border border-line-strong rounded hover:bg-paper disabled:opacity-50"
             title="对该设备的 HTTP 端点发一次有界 GET，看它答不答、答什么状态码">
             <Radio className="w-3 h-3" />{busy === 'test' ? '测试中…' : '测试连接'}
           </button>
         )}
-        <span className="text-[10px] text-gray-400">能否下发由服务端授权闸裁定；门锁/安防类本轮不开放写操作</span>
+        <span className="text-micro text-ink-mute">能否下发由服务端授权闸裁定；门锁/安防类本轮不开放写操作</span>
       </div>
       <TestResultLine r={testResult} />
-      {msg && <div className={`mt-1.5 text-[11px] ${msg.ok ? 'text-emerald-600' : 'text-amber-600'}`}>{msg.text}</div>}
-    </div>
+      {msg && <div className={`mt-1.5 text-mini ${msg.ok ? 'text-ok' : 'text-warn'}`}>{msg.text}</div>}
+    </Section>
   );
 }
 
@@ -419,11 +422,11 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
  */
 function SourceChip({ a, taskRef, terminalName }: { a: DeviceActionRow; taskRef?: TaskRef; terminalName?: string }) {
   if (a.actor_kind === 'panel') {
-    return <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 shrink-0">面板手动</span>;
+    return <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute shrink-0">面板手动</span>;
   }
   if (a.actor_kind === 'external') {
     return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-600 shrink-0 inline-flex items-center">
+      <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent shrink-0 inline-flex items-center">
         {terminalName !== undefined
           ? <span className="truncate max-w-[14rem]" title={`终端 id：${a.actor_ref}`}>外部终端「{terminalName}」</span>
           : <span className="font-mono truncate max-w-[8rem]" title={`终端已不在库：${a.actor_ref}`}>外部终端 {a.actor_ref.slice(0, 8)}</span>}
@@ -431,11 +434,11 @@ function SourceChip({ a, taskRef, terminalName }: { a: DeviceActionRow; taskRef?
     );
   }
   if (a.actor_kind === 'rule') {
-    return <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 shrink-0" title={`规则 id：${a.actor_ref}`}>联动规则</span>;
+    return <span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok shrink-0" title={`规则 id：${a.actor_ref}`}>联动规则</span>;
   }
   if (a.actor_kind === 'task') {
     return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft text-accent shrink-0 inline-flex items-center">
+      <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent shrink-0 inline-flex items-center">
         {taskRef
           ? <span className="truncate max-w-[16rem]" title={`任务 id：${a.actor_ref}`}>任务「{taskRef.title}」{taskRef.projectName ? ` · 项目「${taskRef.projectName}」` : ''}</span>
           : <span className="font-mono truncate max-w-[8rem]" title={`任务已不在库：${a.actor_ref}`}>任务 {a.actor_ref.slice(0, 8)}</span>}
@@ -456,14 +459,14 @@ function SourceChip({ a, taskRef, terminalName }: { a: DeviceActionRow; taskRef?
  */
 function AuditRow({ a, dev, taskRef, terminalName }: { a: DeviceActionRow; dev?: AnsDevice; taskRef?: TaskRef; terminalName?: string }) {
   return (
-    <div className="flex items-center gap-2 text-[11px] text-gray-500 py-1 border-b border-gray-50 last:border-0">
+    <div className="flex items-center gap-2 text-mini text-ink-mute py-1 border-b border-line last:border-0">
       <SourceChip a={a} taskRef={taskRef} terminalName={terminalName} />
       <ResultBadge result={a.result} />
-      <span className="font-mono text-gray-700">{a.action}</span>
+      <span className="font-mono text-ink-soft">{a.action}</span>
       {dev
-        ? <span className="text-gray-600 truncate max-w-[12rem]" title={`${deviceCallName(dev)}（设备 id：${a.device_id}）`}>{deviceCallName(dev)}</span>
-        : <span className="text-gray-400 font-mono truncate max-w-[10rem]" title={`设备已不在台账：${a.device_id}`}>{a.device_id.slice(0, 8)}</span>}
-      <span className="ml-auto text-gray-300">{formatDbTime(a.created_at)}</span>
+        ? <span className="text-ink-soft truncate max-w-[12rem]" title={`${deviceCallName(dev)}（设备 id：${a.device_id}）`}>{deviceCallName(dev)}</span>
+        : <span className="text-ink-mute font-mono truncate max-w-[10rem]" title={`设备已不在台账：${a.device_id}`}>{a.device_id.slice(0, 8)}</span>}
+      <span className="ml-auto text-ink-mute">{formatDbTime(a.created_at)}</span>
     </div>
   );
 }
@@ -551,47 +554,47 @@ function MqttConfigBlock({ locked }: { locked: boolean }) {
   }
 
   return (
-    <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
+    <div className="mb-4 rounded-control border border-line bg-paper px-4 py-3">
       <div className="flex items-center gap-2 mb-1.5">
-        <Radio className="w-4 h-4 text-slate-500" />
-        <span className="text-sm font-medium text-gray-800">MQTT 设备接入</span>
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">Beta</span>
+        <Radio className="w-4 h-4 text-ink-mute" />
+        <span className="text-sm font-medium text-ink">MQTT 设备接入</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-line text-ink-soft">Beta</span>
         {status && (
-          <span className={`text-[10px] px-1.5 py-0.5 rounded ${status.clientAvailable ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'}`}>
+          <span className={`text-micro px-1.5 py-0.5 rounded ${status.clientAvailable ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
             {status.clientAvailable ? 'MQTT 客户端已安装' : 'MQTT 客户端未安装'}
           </span>
         )}
       </div>
-      <p className="text-[11px] text-slate-500 mb-2">
+      <p className="text-mini text-ink-mute mb-2">
         连上局域网 MQTT broker 后，设备在「发现主题」上**保留发布**自述 JSON，即可被本机发现、授权与控制。
         <b>默认关闭</b>——连 broker 是可被察觉的网络行为；设备能力一律取它自述，发现不等于授权。
       </p>
       {locked && (
-        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mb-2">
+        <p className="text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1 mb-2">
           当前档位不可保存渠道配置（「设备发现」归专业版）。**清空仍可用**——避免历史残留清不掉。
         </p>
       )}
       <div className="flex items-center gap-2 flex-wrap mb-1.5">
         <input value={broker} onChange={e => setBroker(e.target.value)} placeholder="192.168.1.9:1883"
-          className="text-xs px-2 py-1 rounded border border-gray-300 w-52 font-mono" />
+          className="text-xs px-2 py-1 rounded border border-line-strong w-52 font-mono" />
         <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="workerant/discovery/#"
-          className="text-xs px-2 py-1 rounded border border-gray-300 w-56 font-mono" />
-        <label className="text-[11px] text-gray-600 inline-flex items-center gap-1 cursor-pointer">
+          className="text-xs px-2 py-1 rounded border border-line-strong w-[14rem] font-mono" />
+        <label className="text-mini text-ink-soft inline-flex items-center gap-1 cursor-pointer">
           <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
           启用 MQTT 发现
         </label>
       </div>
       <div className="flex items-center gap-2 flex-wrap">
         <input value={username} onChange={e => setUsername(e.target.value)} placeholder="用户名（可选）" autoComplete="off"
-          className="text-xs px-2 py-1 rounded border border-gray-300 w-40 font-mono" />
+          className="text-xs px-2 py-1 rounded border border-line-strong w-40 font-mono" />
         <input type="password" value={password} onChange={e => setPassword(e.target.value)}
           placeholder={status?.passwordSet ? '密码已配置（留空不修改）' : '密码（可选）'}
-          className="text-xs px-2 py-1 rounded border border-gray-300 w-48 font-mono" autoComplete="new-password" />
-        <label className="text-[11px] text-gray-600 inline-flex items-center gap-1 cursor-pointer" title="broker 走 TLS（mqtts://；缺端口时用 8883）">
+          className="text-xs px-2 py-1 rounded border border-line-strong w-48 font-mono" autoComplete="new-password" />
+        <label className="text-mini text-ink-soft inline-flex items-center gap-1 cursor-pointer" title="broker 走 TLS（mqtts://；缺端口时用 8883）">
           <input type="checkbox" checked={tls} onChange={e => setTls(e.target.checked)} />
           TLS
         </label>
-        <label className={`text-[11px] inline-flex items-center gap-1 ${tls ? 'text-gray-600 cursor-pointer' : 'text-gray-300'}`}
+        <label className={`text-mini inline-flex items-center gap-1 ${tls ? 'text-ink-soft cursor-pointer' : 'text-ink-mute'}`}
           title="TLS 下是否校验 broker 证书；缺省校验，关掉须你显式勾选（自签名证书才需要）">
           <input type="checkbox" checked={rejectUnauthorized} disabled={!tls}
             onChange={e => setRejectUnauthorized(e.target.checked)} />
@@ -599,22 +602,22 @@ function MqttConfigBlock({ locked }: { locked: boolean }) {
         </label>
         <button onClick={() => void save()} disabled={busy != null || locked}
           title={locked ? '专业版能力：当前档位不可保存渠道配置（清空仍可用）' : '保存 MQTT 配置'}
-          className="text-[11px] px-2.5 py-1 rounded bg-slate-700 text-white hover:bg-slate-800 disabled:opacity-50">
+          className="text-mini px-2.5 py-1 rounded bg-sidebar text-sidebar-ink hover:bg-sidebar disabled:opacity-50">
           {busy === 'save' ? '保存中…' : '保存'}
         </button>
         <button onClick={() => void clearAll()} disabled={busy != null}
           title="清空 MQTT 渠道配置（清空不受档位限制）"
-          className="text-[11px] px-2.5 py-1 rounded border border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50">
+          className="text-mini px-2.5 py-1 rounded border border-line-strong text-ink-soft hover:bg-paper disabled:opacity-50">
           清空
         </button>
         <button onClick={() => void test()} disabled={busy != null || locked || status?.broker == null}
-          className="text-[11px] px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          className="text-mini px-2.5 py-1 rounded border border-line-strong text-ink-soft hover:bg-paper disabled:opacity-50"
           title={locked ? '专业版能力：当前档位不可测试渠道' : status?.broker == null ? '请先填写 broker 并保存' : '用已保存的配置连一次 broker（不产生设备改动）'}>
           {busy === 'test' ? '测试中…' : '测试连接'}
         </button>
       </div>
       <TestResultLine r={testResult} />
-      {msg && <div className="mt-1.5 text-[11px] text-slate-600">{msg}</div>}
+      {msg && <div className="mt-1.5 text-mini text-ink-soft">{msg}</div>}
     </div>
   );
 }
@@ -682,48 +685,48 @@ function HaConfigBlock({ locked }: { locked: boolean }) {
   }
 
   return (
-    <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
+    <div className="mb-4 rounded-control border border-ok/30 bg-ok-soft px-4 py-3">
       <div className="flex items-center gap-2 mb-1.5">
-        <Home className="w-4 h-4 text-emerald-600" />
-        <span className="text-sm font-medium text-gray-800">Home Assistant 标准桥</span>
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-200 text-emerald-800">HA</span>
-        {broker == null && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-600">未配置 broker（须先在上方 MQTT 卡填写）</span>}
+        <Home className="w-4 h-4 text-ok" />
+        <span className="text-sm font-medium text-ink">Home Assistant 标准桥</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">HA</span>
+        {broker == null && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">未配置 broker（须先在上方 MQTT 卡填写）</span>}
       </div>
-      <p className="text-[11px] text-emerald-700 mb-2">
+      <p className="text-mini text-ok mb-2">
         连上**用户自己的** Home Assistant（MQTT Discovery 标准协议）后，HA 已接入的**数百品牌**设备自动出现在台账——
         一条缝，零厂商对接。前缀缺省 <code className="font-mono">homeassistant</code>。
         <b>默认关闭</b>，broker 与上方 MQTT 卡共用；在线态只由设备可用性事件（LWT）回填，**不**从发现载荷推断。
       </p>
       {locked && (
-        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mb-2">
+        <p className="text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1 mb-2">
           当前档位不可保存渠道配置（「设备发现」归专业版）。**清空/停用仍可用**。
         </p>
       )}
       <div className="flex items-center gap-2 flex-wrap">
         <input value={prefix} onChange={e => setPrefix(e.target.value)} placeholder="homeassistant"
-          className="text-xs px-2 py-1 rounded border border-gray-300 w-48 font-mono" />
-        <label className="text-[11px] text-gray-600 inline-flex items-center gap-1 cursor-pointer">
+          className="text-xs px-2 py-1 rounded border border-line-strong w-48 font-mono" />
+        <label className="text-mini text-ink-soft inline-flex items-center gap-1 cursor-pointer">
           <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
           启用 HA 桥
         </label>
         <button onClick={() => void save()} disabled={busy != null || locked}
           title={locked ? '专业版能力：当前档位不可保存渠道配置（清空仍可用）' : '保存 HA 桥配置'}
-          className="text-[11px] px-2.5 py-1 rounded bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50">
+          className="text-mini px-2.5 py-1 rounded bg-ok text-paper hover:bg-ok disabled:opacity-50">
           {busy === 'save' ? '保存中…' : '保存'}
         </button>
         <button onClick={() => void clearAll()} disabled={busy != null}
           title="清空并停用 HA 桥配置（清空不受档位限制）"
-          className="text-[11px] px-2.5 py-1 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50">
+          className="text-mini px-2.5 py-1 rounded border border-ok/30 text-ok hover:bg-ok-soft disabled:opacity-50">
           清空
         </button>
         <button onClick={() => void test()} disabled={busy != null || locked || broker == null}
-          className="text-[11px] px-2.5 py-1 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+          className="text-mini px-2.5 py-1 rounded border border-ok/30 text-ok hover:bg-ok-soft disabled:opacity-50"
           title={locked ? '专业版能力：当前档位不可测试渠道' : broker == null ? '请先在上方 MQTT 卡填写 broker' : '用共用 broker 连一次并订阅 HA 发现主题'}>
           {busy === 'test' ? '测试中…' : '测试连接'}
         </button>
       </div>
       <TestResultLine r={testResult} />
-      {msg && <div className="mt-1.5 text-[11px] text-emerald-800">{msg}</div>}
+      {msg && <div className="mt-1.5 text-mini text-ok">{msg}</div>}
     </div>
   );
 }
@@ -833,7 +836,7 @@ function CloudConfigBlock({ locked }: { locked: boolean }) {
   }
 
   async function remove(account: CloudAccountView) {
-    if (!window.confirm(`删除账号「${account.label}」？该账号下的设备与设备审计会一并移除（不影响其它账号）。`)) return;
+    if (!(await confirmDialog({ title: `删除账号「${account.label}」`, danger: true, confirmText: '删除', body: '该账号下的设备与设备审计会一并移除（不影响其它账号）。' }))) return;
     setBusy(`delete:${account.id}`); setMsg(null);
     try {
       const r = await devicesApi.cloudAccountDelete(account.id);
@@ -849,81 +852,81 @@ function CloudConfigBlock({ locked }: { locked: boolean }) {
   const gateLocked = locked || (payload?.gate != null && !payload.gate.unlocked);
 
   return (
-    <div className="mb-4 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3">
+    <div className="mb-4 rounded-control border border-accent/30 bg-accent-soft px-4 py-3">
       <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-        <Cloud className="w-4 h-4 text-sky-600" />
-        <span className="text-sm font-medium text-gray-800">设备云账号</span>
+        <Cloud className="w-4 h-4 text-accent" />
+        <span className="text-sm font-medium text-ink">设备云账号</span>
         {capacity && (
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-700">
+          <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">
             已用 {capacity.used}/{capacity.limit === 0 ? '不限' : capacity.limit} 个
           </span>
         )}
         <div className="ml-auto flex items-center gap-1.5">
           <button onClick={() => startCreate('tuya')} disabled={gateLocked || busy != null}
-            className="text-[11px] px-2.5 py-1 rounded border border-sky-300 text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+            className="text-mini px-2.5 py-1 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
             title={gateLocked ? '专业版能力：当前档位不可新增云账号' : '新增涂鸦云账号'}>
             新增涂鸦账号
           </button>
           <button onClick={() => startCreate('homeassistant')} disabled={gateLocked || busy != null}
-            className="text-[11px] px-2.5 py-1 rounded border border-sky-300 text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+            className="text-mini px-2.5 py-1 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
             title={gateLocked ? '专业版能力：当前档位不可新增云账号' : '新增 Home Assistant 账号（REST 长期令牌）'}>
             新增 HA
           </button>
         </div>
       </div>
-      <p className="text-[11px] text-sky-700 mb-2">
+      <p className="text-mini text-accent mb-2">
         一个账号一个 Provider，凭据各自加密、互不串用。同步只把设备**读进台账**；控制仍走本机授权闸（K-6：未授权只读、门锁/安防不开放写）。
         涂鸦请求只发官方区域端点；Home Assistant 连你自己的地址（只认 http/https，不收 URL 内嵌账号密码）。
         <b>本轮已落地：涂鸦云 + Home Assistant</b>；其它厂商按 Provider 增量接入，未接入的不显示为可用。
       </p>
       {gateLocked && (
-        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mb-2">
+        <p className="text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1 mb-2">
           当前档位不可新增/测试/同步云账号（「设备发现」归专业版）。已有账号仍可查看与删除。
         </p>
       )}
       {accounts.length === 0 && !editing && (
-        <p className="text-[11px] text-gray-500">
+        <p className="text-mini text-ink-mute">
           还没有设备云账号。点右上「新增涂鸦账号」或「新增 HA」开始接入；本机局域网发现不依赖云账号。
         </p>
       )}
       <div className="space-y-2">
         {accounts.map(account => (
-          <div key={account.id} className="rounded border border-sky-200 bg-white px-3 py-2">
+          <div key={account.id} className="rounded border border-accent/30 bg-surface px-3 py-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-medium text-gray-800">{CLOUD_ACCOUNT_PROVIDER_NAME[account.provider] ?? account.provider}</span>
-              <span className="text-xs text-gray-500">{account.label}</span>
-              {!account.enabled && <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">已停用</span>}
-              {!account.secretSet && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-600">未配置凭据</span>}
-              {account.configProblem && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-600">{account.configProblem}</span>}
-              {account.deviceCount > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-700">台账内 {account.deviceCount} 台</span>}
+              <span className="text-sm font-medium text-ink">{CLOUD_ACCOUNT_PROVIDER_NAME[account.provider] ?? account.provider}</span>
+              <span className="text-xs text-ink-mute">{account.label}</span>
+              {!account.enabled && <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute">已停用</span>}
+              {!account.secretSet && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">未配置凭据</span>}
+              {account.configProblem && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">{account.configProblem}</span>}
+              {account.deviceCount > 0 && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">台账内 {account.deviceCount} 台</span>}
               <div className="ml-auto flex items-center gap-1.5">
                 <button onClick={() => void test(account)} disabled={busy != null || gateLocked || !account.secretSet}
-                  className="text-[11px] px-2 py-0.5 rounded border border-sky-300 text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+                  className="text-mini px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
                   title={gateLocked ? '专业版能力：当前档位不可测试' : !account.secretSet ? '请先配置凭据' : '用已保存的凭据只读测一次连接（不写台账）'}>
                   {busy === `test:${account.id}` ? '测试中…' : '测试'}
                 </button>
                 <button onClick={() => void sync(account)} disabled={busy != null || gateLocked || !account.enabled}
-                  className="text-[11px] px-2 py-0.5 rounded border border-sky-300 text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+                  className="text-mini px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
                   title={gateLocked ? '专业版能力：当前档位不可同步' : !account.enabled ? '账号已停用' : '拉取该账号的设备并幂等入账'}>
                   {busy === `sync:${account.id}` ? '同步中…' : '同步'}
                 </button>
                 <button onClick={() => startEdit(account)}
-                  className="text-[11px] px-2 py-0.5 rounded border border-gray-300 text-gray-600 hover:bg-gray-50">
+                  className="text-mini px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">
                   编辑
                 </button>
                 <button onClick={() => void remove(account)} disabled={busy != null}
-                  className="text-[11px] px-2 py-0.5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50">
+                  className="text-mini px-2 py-0.5 rounded border border-bad/30 text-bad hover:bg-bad-soft disabled:opacity-50">
                   {busy === `delete:${account.id}` ? '删除中…' : '删除'}
                 </button>
               </div>
             </div>
-            <div className="mt-1 text-[11px] text-gray-500 break-all">
+            <div className="mt-1 text-mini text-ink-mute break-all">
               {account.provider === 'tuya'
                 ? `区域 ${String(account.config.region ?? '—')}${account.config.access_id ? ` · Access ID ${String(account.config.access_id)}` : ''}`
                 : `地址 ${String(account.config.base_url ?? '—')}`}
               {/* zx_20261115_2：`formatDbTime` 输出的已是**本地时间**，再缀「UTC」即两种口径混写——去掉。 */}
-              <span className="text-gray-400"> · 最近同步 {account.lastSyncAt ? (formatDbTime(account.lastSyncAt) || account.lastSyncAt) : '从未'}</span>
-              {account.lastSyncError && <span className="text-amber-600"> · 上次失败：{account.lastSyncError}</span>}
+              <span className="text-ink-mute"> · 最近同步 {account.lastSyncAt ? (formatDbTime(account.lastSyncAt) || account.lastSyncAt) : '从未'}</span>
+              {account.lastSyncError && <span className="text-warn"> · 上次失败：{account.lastSyncError}</span>}
             </div>
             <TestResultLine r={testResults[account.id] ?? null} />
           </div>
@@ -931,58 +934,58 @@ function CloudConfigBlock({ locked }: { locked: boolean }) {
       </div>
 
       {editing && (
-        <div className="mt-3 rounded border border-sky-300 bg-white px-3 py-2">
-          <div className="text-xs font-medium text-gray-800 mb-2">
+        <div className="mt-3 rounded border border-accent/30 bg-surface px-3 py-2">
+          <div className="text-xs font-medium text-ink mb-2">
             {editing.id ? '编辑' : '新增'} · {CLOUD_ACCOUNT_PROVIDER_NAME[editing.provider]}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <input value={label} onChange={e => setLabel(e.target.value)}
               placeholder={editing.provider === 'tuya' ? '账号名称（如 家里涂鸦）' : '账号名称（如 客厅 HA）'}
-              className="text-xs px-2 py-1 rounded border border-gray-300 w-48" />
+              className="text-xs px-2 py-1 rounded border border-line-strong w-48" />
             {editing.provider === 'tuya' ? (
               <>
                 <select value={region} onChange={e => setRegion(e.target.value)}
-                  className="text-xs px-2 py-1 rounded border border-gray-300 bg-white">
+                  className="text-xs px-2 py-1 rounded border border-line-strong bg-surface">
                   {TUYA_REGIONS.map(r => <option key={r} value={r}>{TUYA_REGION_LABEL[r]}（{r}）</option>)}
                 </select>
                 <input value={accessId} onChange={e => setAccessId(e.target.value)} placeholder="Access ID / Client ID"
-                  className="text-xs px-2 py-1 rounded border border-gray-300 w-56 font-mono" />
+                  className="text-xs px-2 py-1 rounded border border-line-strong w-[14rem] font-mono" />
                 <input type="password" value={secret} onChange={e => setSecret(e.target.value)}
                   placeholder={editing.id ? 'Access Secret 已配置（留空不修改）' : 'Access Secret'}
-                  className="text-xs px-2 py-1 rounded border border-gray-300 w-56 font-mono" autoComplete="off" />
+                  className="text-xs px-2 py-1 rounded border border-line-strong w-[14rem] font-mono" autoComplete="off" />
               </>
             ) : (
               <>
                 <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)}
                   placeholder="http://homeassistant.local:8123"
-                  className="text-xs px-2 py-1 rounded border border-gray-300 w-64 font-mono" />
+                  className="text-xs px-2 py-1 rounded border border-line-strong w-[16rem] font-mono" />
                 <input type="password" value={secret} onChange={e => setSecret(e.target.value)}
                   placeholder={editing.id ? '长期访问令牌已配置（留空不修改）' : '长期访问令牌（Long-Lived Access Token）'}
-                  className="text-xs px-2 py-1 rounded border border-gray-300 w-64 font-mono" autoComplete="off" />
+                  className="text-xs px-2 py-1 rounded border border-line-strong w-[16rem] font-mono" autoComplete="off" />
               </>
             )}
-            <label className="text-[11px] text-gray-600 inline-flex items-center gap-1 cursor-pointer">
+            <label className="text-mini text-ink-soft inline-flex items-center gap-1 cursor-pointer">
               <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
               启用
             </label>
             <button onClick={() => void save()} disabled={busy != null || gateLocked}
               title={gateLocked ? '专业版能力：当前档位不可保存云账号配置' : '保存云账号配置'}
-              className="text-[11px] px-2.5 py-1 rounded bg-sky-700 text-white hover:bg-sky-800 disabled:opacity-50">
+              className="text-mini px-2.5 py-1 rounded bg-accent text-paper hover:bg-accent disabled:opacity-50">
               {busy === 'save' ? '保存中…' : '保存'}
             </button>
             <button onClick={() => { setEditing(null); setMsg(null); }} disabled={busy != null}
-              className="text-[11px] px-2.5 py-1 rounded border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+              className="text-mini px-2.5 py-1 rounded border border-line-strong text-ink-soft hover:bg-paper disabled:opacity-50">
               取消
             </button>
           </div>
-          <div className="mt-1 text-[10px] text-gray-400">
+          <div className="mt-1 text-micro text-ink-mute">
             {editing.provider === 'tuya'
               ? 'Access ID / Secret 来自涂鸦开发者平台；Secret 只写不读，保存后界面只显示「已配置」。'
               : '令牌在 HA 个人资料 → 长期访问令牌里创建；地址只认 http/https，URL 里不要带账号密码。'}
           </div>
         </div>
       )}
-      {msg && <div className={`mt-1.5 text-[11px] ${msg.ok ? 'text-sky-800' : 'text-amber-700'}`}>{msg.text}</div>}
+      {msg && <div className={`mt-1.5 text-mini ${msg.ok ? 'text-accent' : 'text-warn'}`}>{msg.text}</div>}
     </div>
   );
 }
@@ -1083,33 +1086,33 @@ function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: b
   }
 
   return (
-    <div className="mb-4 rounded-lg border border-fuchsia-200 bg-fuchsia-50 px-4 py-3">
+    <div className="mb-4 rounded-control border border-plum/30 bg-plum-soft px-4 py-3">
       <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-        <Home className="w-4 h-4 text-fuchsia-600" />
-        <span className="text-sm font-medium text-gray-800">意图演练</span>
+        <Home className="w-4 h-4 text-plum" />
+        <span className="text-sm font-medium text-ink">意图演练</span>
         {INTENT_SCENES.map(s => (
           <button key={s.id} onClick={() => switchScene(s.id)} disabled={busy != null}
-            className={`text-[10px] px-2 py-0.5 rounded border ${scene === s.id
-              ? 'border-fuchsia-400 bg-fuchsia-700 text-white'
-              : 'border-fuchsia-200 bg-white text-fuchsia-700 hover:bg-fuchsia-100'}`}>
+            className={`text-micro px-2 py-0.5 rounded border ${scene === s.id
+              ? 'border-plum/30 bg-plum text-paper'
+              : 'border-plum/30 bg-surface text-plum hover:bg-plum-soft'}`}>
             {s.label}
           </button>
         ))}
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-fuchsia-200 text-fuchsia-800">{scene}</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-plum-soft text-plum">{scene}</span>
         {scene === 'home.comfort' ? (
           <button onClick={() => void toggleModelFallback()}
-            className={`ml-auto text-[10px] px-2 py-0.5 rounded border ${modelFallbackOn ? 'border-fuchsia-300 text-fuchsia-700 bg-white' : 'border-gray-300 text-gray-500 bg-gray-50'}`}
+            className={`ml-auto text-micro px-2 py-0.5 rounded border ${modelFallbackOn ? 'border-plum/30 text-plum bg-surface' : 'border-line-strong text-ink-mute bg-paper'}`}
             title="规则排不出、且房间里有可担保的设备时，让模型补一份计划（仍逐个过安全闸）；关掉则只用规则表">
             模型辅助解析：{modelFallbackOn ? '开' : '关'}
           </button>
         ) : (
-          <span className="ml-auto text-[10px] px-2 py-0.5 rounded border border-gray-300 text-gray-500 bg-gray-50"
+          <span className="ml-auto text-micro px-2 py-0.5 rounded border border-line-strong text-ink-mute bg-paper"
             title="离家是安全动作：只按确定性规则表执行，不交给模型自由发挥">
             离家只走规则
           </span>
         )}
       </div>
-      <p className="text-[11px] text-fuchsia-700 mb-2">
+      <p className="text-mini text-plum mb-2">
         {scene === 'home.comfort'
           ? '说一句"哪个房间、什么感受"，先看**排好的步骤与理由**，再决定执行。只动**同房间**且**已授权**的设备；其余设备如实列在「已略过」里。'
           : '离家：关灯 → 关空调 → 关风扇 → 关窗帘；**不动开关/插座**（避免误关冰箱等）。房间留空＝全屋。'}
@@ -1118,35 +1121,35 @@ function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: b
       <div className="flex items-center gap-2 flex-wrap">
         <input value={room} onChange={e => setRoom(e.target.value)} list="intent-room-options"
           placeholder={scene === 'home.comfort' ? '房间（如 客厅）' : '房间（留空＝全屋）'}
-          className="text-xs px-2 py-1 rounded border border-gray-300 w-40" />
+          className="text-xs px-2 py-1 rounded border border-line-strong w-40" />
         <datalist id="intent-room-options">
           {rooms.map(r => <option key={r} value={r} />)}
         </datalist>
         {scene === 'home.comfort' && (
           <select value={feeling} onChange={e => setFeeling(e.target.value as typeof feeling)}
-            className="text-xs px-2 py-1 rounded border border-gray-300 bg-white">
+            className="text-xs px-2 py-1 rounded border border-line-strong bg-surface">
             {FEELING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         )}
         <button onClick={() => void preview()} disabled={busy != null}
-          className="text-[11px] px-2.5 py-1 rounded bg-fuchsia-700 text-white hover:bg-fuchsia-800 disabled:opacity-50">
+          className="text-mini px-2.5 py-1 rounded bg-plum text-paper hover:bg-plum disabled:opacity-50">
           {busy === 'preview' ? '规划中…' : '预览计划'}
         </button>
         <button onClick={() => void execute()} disabled={busy != null || locked || !plan}
-          className="text-[11px] px-2.5 py-1 rounded border border-fuchsia-300 text-fuchsia-700 hover:bg-fuchsia-100 disabled:opacity-50"
+          className="text-mini px-2.5 py-1 rounded border border-plum/30 text-plum hover:bg-plum-soft disabled:opacity-50"
           title={locked ? '团队版能力：当前档位不可执行' : plan ? '执行这份计划（只执行一次）' : '先预览取得计划'}>
           {busy === 'execute' ? '执行中…' : '执行计划'}
         </button>
       </div>
 
       {plan && (
-        <div className="mt-2 rounded border border-fuchsia-200 bg-white px-3 py-2">
-          <div className="text-[11px] text-gray-500 mb-1">
+        <div className="mt-2 rounded border border-plum/30 bg-surface px-3 py-2">
+          <div className="text-mini text-ink-mute mb-1">
             命中 {plan.steps.length} 台设备，将按下列顺序执行（计划 {plan.expiresIn} 秒内有效）
             {/* zx_20261029_2 M2/M5: 计划由谁排出，标注取 main 回包的 `sourceLabel`（本页不另造词表）。
                 模型兜底时这里显示「模型辅助解析」；模型排出的步骤仍逐个过安全闸。 */}
             {plan.sourceLabel && (
-              <span className="ml-1 text-fuchsia-700"
+              <span className="ml-1 text-plum"
                 title="计划由规则表或模型辅助解析给出；模型排出的步骤仍逐个过设备安全闸">
                 · {plan.sourceLabel}
               </span>
@@ -1154,16 +1157,16 @@ function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: b
           </div>
           <ol className="list-decimal pl-5 space-y-0.5">
             {plan.steps.map((s, i) => (
-              <li key={`${s.call_name}-${i}`} className="text-[11px] text-gray-700">
+              <li key={`${s.call_name}-${i}`} className="text-mini text-ink-soft">
                 <span className="font-medium">{s.call_name}</span>
-                <span className="font-mono text-gray-500 ml-1">{s.action}</span>
-                {s.args && <span className="text-gray-400 ml-1">{JSON.stringify(s.args)}</span>}
-                {s.reason && <div className="text-gray-400">{s.reason}</div>}
+                <span className="font-mono text-ink-mute ml-1">{s.action}</span>
+                {s.args && <span className="text-ink-mute ml-1">{JSON.stringify(s.args)}</span>}
+                {s.reason && <div className="text-ink-mute">{s.reason}</div>}
               </li>
             ))}
           </ol>
           {plan.skipped.length > 0 && (
-            <div className="mt-1.5 text-[11px] text-amber-600">
+            <div className="mt-1.5 text-mini text-warn">
               已略过：{plan.skipped.map((s, i) => <div key={`${s.call_name}-${i}`}>· {s.call_name}：{s.reason}</div>)}
             </div>
           )}
@@ -1171,27 +1174,27 @@ function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: b
       )}
 
       {planNext && (
-        <div className="mt-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+        <div className="mt-2 rounded border border-warn/30 bg-warn-soft px-3 py-2 text-mini text-warn">
           <div className="font-medium mb-0.5">这次没能排出计划 · 下一步</div>
           <div>{planNext}</div>
         </div>
       )}
 
       {results && (
-        <div className="mt-2 rounded border border-gray-200 bg-white px-3 py-2">
-          <div className="text-[11px] text-gray-500 mb-1">执行结果（逐步如实）</div>
+        <div className="mt-2 rounded border border-line bg-surface px-3 py-2">
+          <div className="text-mini text-ink-mute mb-1">执行结果（逐步如实）</div>
           {results.map((r, i) => (
-            <div key={`${r.call_name}-${i}`} className="text-[11px] flex items-center gap-2">
+            <div key={`${r.call_name}-${i}`} className="text-mini flex items-center gap-2">
               <ResultBadge result={r.ok ? 'ok' : 'error'} />
               <span className="font-medium">{r.call_name}</span>
-              <span className="font-mono text-gray-500">{r.action}</span>
-              <span className="text-gray-400 truncate" title={r.result ?? r.error ?? ''}>{r.result ?? r.error ?? ''}</span>
+              <span className="font-mono text-ink-mute">{r.action}</span>
+              <span className="text-ink-mute truncate" title={r.result ?? r.error ?? ''}>{r.result ?? r.error ?? ''}</span>
             </div>
           ))}
         </div>
       )}
 
-      {msg && <div className={`mt-1.5 text-[11px] ${msg.ok ? 'text-emerald-600' : 'text-amber-600'}`}>{msg.text}</div>}
+      {msg && <div className={`mt-1.5 text-mini ${msg.ok ? 'text-ok' : 'text-warn'}`}>{msg.text}</div>}
     </div>
   );
 }
@@ -1254,7 +1257,7 @@ function DeviceRulesSection({ devices, locked }: { devices: AnsDevice[]; locked:
     catch (e) { setErr((e as Error)?.message || String(e)); }
   }
   async function remove(r: DeviceRule): Promise<void> {
-    if (!confirm(`删除联动规则「${r.name}」？`)) return;
+    if (!(await confirmDialog({ title: `删除联动规则「${r.name}」？` }))) return;
     try { await devicesApi.ruleDelete(r.id); await load(); }
     catch (e) { setErr((e as Error)?.message || String(e)); }
   }
@@ -1264,20 +1267,20 @@ function DeviceRulesSection({ devices, locked }: { devices: AnsDevice[]; locked:
     : `${deviceName(r.trigger.deviceId)} ${r.trigger.key || 'state'} ${r.trigger.op} ${r.trigger.value}`;
 
   return (
-    <div className="bg-white rounded-lg border p-4">
+    <Section padded={false} className="p-4">
       <div className="flex items-center justify-between mb-2">
-        <h3 className="font-semibold flex items-center gap-2"><Router className="w-4 h-4 text-emerald-600"/>联动规则 <span className="text-xs font-normal text-gray-400">（{rules.filter(r => r.enabled).length}/{rules.length} 启用）</span></h3>
-        <button type="button" onClick={() => setOpen(v => !v)} disabled={locked} className="text-xs px-2 py-1 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50">{open ? '收起' : '新建规则'}</button>
+        <h3 className="font-semibold flex items-center gap-2"><Router className="w-4 h-4 text-ok"/>联动规则 <span className="text-xs font-normal text-ink-mute">（{rules.filter(r => r.enabled).length}/{rules.length} 启用）</span></h3>
+        <button type="button" onClick={() => setOpen(v => !v)} disabled={locked} className="text-xs px-2 py-1 rounded bg-ok-soft text-ok hover:bg-ok-soft disabled:opacity-50">{open ? '收起' : '新建规则'}</button>
       </div>
-      <p className="text-[11px] text-gray-400 mb-2">状态/属性变化或每天定时 → 控制一台设备。动作仍走设备控制闸（未授权/高危/离线会被拒并留痕）；冷却内不重复执行。</p>
-      {locked && <p className="text-[11px] text-amber-700 mb-2">团队版能力：升级后可启用联动规则。</p>}
-      {err && <p className="text-[11px] text-red-600 mb-2">{err}</p>}
+      <p className="text-mini text-ink-mute mb-2">状态/属性变化或每天定时 → 控制一台设备。动作仍走设备控制闸（未授权/高危/离线会被拒并留痕）；冷却内不重复执行。</p>
+      {locked && <p className="text-mini text-warn mb-2">团队版能力：升级后可启用联动规则。</p>}
+      {err && <p className="text-mini text-bad mb-2">{err}</p>}
 
       {open && !locked && (
-        <div className="mb-3 rounded border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-1.5 text-[11px]">
-          <div className="flex items-center gap-2"><label className="w-12 text-gray-500">名称</label><input value={name} onChange={e => setName(e.target.value)} placeholder="如：热了开空调" className="flex-1 border rounded px-1.5 py-0.5" /></div>
+        <div className="mb-3 rounded border border-ok/30 bg-ok-soft/40 p-2.5 space-y-1.5 text-mini">
+          <div className="flex items-center gap-2"><label className="w-12 text-ink-mute">名称</label><input value={name} onChange={e => setName(e.target.value)} placeholder="如：热了开空调" className="flex-1 border rounded px-1.5 py-0.5" /></div>
           <div className="flex items-center gap-2 flex-wrap">
-            <label className="w-12 text-gray-500">触发</label>
+            <label className="w-12 text-ink-mute">触发</label>
             <label className="inline-flex items-center gap-1"><input type="radio" checked={kind === 'device_state'} onChange={() => setKind('device_state')} />设备状态</label>
             <label className="inline-flex items-center gap-1"><input type="radio" checked={kind === 'time'} onChange={() => setKind('time')} />每天时刻</label>
           </div>
@@ -1295,11 +1298,11 @@ function DeviceRulesSection({ devices, locked }: { devices: AnsDevice[]; locked:
           ) : (
             <div className="flex items-center gap-2 flex-wrap">
               <input type="time" value={at} onChange={e => setAt(e.target.value)} className="border rounded px-1.5 py-0.5" />
-              <input value={days} onChange={e => setDays(e.target.value)} placeholder="星期 0=周日，逗号分隔（空=每天）" className="w-56 border rounded px-1.5 py-0.5" />
+              <input value={days} onChange={e => setDays(e.target.value)} placeholder="星期 0=周日，逗号分隔（空=每天）" className="w-[14rem] border rounded px-1.5 py-0.5" />
             </div>
           )}
           <div className="flex items-center gap-2 flex-wrap">
-            <label className="w-12 text-gray-500">动作</label>
+            <label className="w-12 text-ink-mute">动作</label>
             <select value={actionId} onChange={e => { setActionId(e.target.value); setAction(''); }} className="border rounded px-1.5 py-0.5">
               {devices.map(d => <option key={d.id} value={d.id}>{d.name}{d.room ? `（${d.room}）` : ''}{d.authorized ? '' : ' · 未授权'}</option>)}
             </select>
@@ -1311,58 +1314,58 @@ function DeviceRulesSection({ devices, locked }: { devices: AnsDevice[]; locked:
             ) : (
               <input value={action} onChange={e => setAction(e.target.value)} placeholder="动作名（设备未自述能力）" className="w-40 border rounded px-1.5 py-0.5" />
             )}
-            <label className="text-gray-500">冷却</label>
+            <label className="text-ink-mute">冷却</label>
             <input value={cooldown} onChange={e => setCooldown(e.target.value)} className="w-16 border rounded px-1.5 py-0.5" />秒
           </div>
           {preview && (
-            <p className={`rounded px-2 py-1 ${preview.wouldRun ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+            <p className={`rounded px-2 py-1 ${preview.wouldRun ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
               试运行：{preview.wouldRun ? '会触发' : '不会触发'} — {preview.reason}
               {preview.wouldRun && preview.deviceName ? `；目标「${preview.deviceName}」 ${preview.action}（${preview.verdict}）` : ''}
             </p>
           )}
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => void test()} disabled={busy} className="px-2.5 py-0.5 border rounded text-gray-700 hover:bg-white disabled:opacity-50">试运行（不写库）</button>
-            <button type="button" onClick={() => void create()} disabled={busy || !actionId || !action.trim()} className="px-2.5 py-0.5 bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">{busy ? '保存中…' : '保存规则'}</button>
-            <button type="button" onClick={() => { setOpen(false); setPreview(null); }} className="px-2.5 py-0.5 border rounded text-gray-600 hover:bg-white">取消</button>
+            <button type="button" onClick={() => void test()} disabled={busy} className="px-2.5 py-0.5 border rounded text-ink-soft hover:bg-surface disabled:opacity-50">试运行（不写库）</button>
+            <button type="button" onClick={() => void create()} disabled={busy || !actionId || !action.trim()} className="px-2.5 py-0.5 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50">{busy ? '保存中…' : '保存规则'}</button>
+            <button type="button" onClick={() => { setOpen(false); setPreview(null); }} className="px-2.5 py-0.5 border rounded text-ink-soft hover:bg-surface">取消</button>
           </div>
         </div>
       )}
 
       {rules.length === 0 ? (
-        <p className="text-xs text-gray-400 py-1">{locked ? '升级后可建规则。' : '暂无联动规则——点「新建规则」写第一条。'}</p>
+        <p className="text-xs text-ink-mute py-1">{locked ? '升级后可建规则。' : '暂无联动规则——点「新建规则」写第一条。'}</p>
       ) : (
         <div className="space-y-1.5">
           {rules.map(r => (
-            <div key={r.id} className="rounded border bg-gray-50 px-2.5 py-1.5 flex items-center gap-2 flex-wrap text-[11px]">
+            <div key={r.id} className="rounded border bg-paper px-2.5 py-1.5 flex items-center gap-2 flex-wrap text-mini">
               <label className="inline-flex items-center gap-1">
                 <input type="checkbox" checked={r.enabled} onChange={() => void toggle(r)} disabled={locked} />
-                <span className="font-medium text-gray-800">{r.name}</span>
+                <span className="font-medium text-ink">{r.name}</span>
               </label>
-              <span className="text-gray-500">当 {triggerText(r)}</span>
-              <span className="text-gray-500">→ {deviceName(r.action.deviceId)} {r.action.action}</span>
-              <span className="text-gray-400">冷却 {r.cooldownSec}s</span>
-              <span className="text-gray-400 ml-auto">{r.lastRunAt ? `上次 ${formatDbTime(r.lastRunAt)}` : '未运行'}</span>
-              <button type="button" onClick={() => void remove(r)} disabled={locked} className="text-red-500 hover:underline disabled:opacity-50">删除</button>
+              <span className="text-ink-mute">当 {triggerText(r)}</span>
+              <span className="text-ink-mute">→ {deviceName(r.action.deviceId)} {r.action.action}</span>
+              <span className="text-ink-mute">冷却 {r.cooldownSec}s</span>
+              <span className="text-ink-mute ml-auto">{r.lastRunAt ? `上次 ${formatDbTime(r.lastRunAt)}` : '未运行'}</span>
+              <button type="button" onClick={() => void remove(r)} disabled={locked} className="text-bad hover:underline disabled:opacity-50">删除</button>
             </div>
           ))}
         </div>
       )}
 
       {runs.length > 0 && (
-        <div className="mt-2 pt-2 border-t border-gray-100">
-          <p className="text-[10px] text-gray-400 mb-1">最近运行</p>
+        <div className="mt-2 pt-2 border-t border-line">
+          <p className="text-micro text-ink-mute mb-1">最近运行</p>
           <div className="space-y-0.5 max-h-32 overflow-y-auto">
             {runs.slice(0, 12).map(run => (
-              <div key={run.id} className="flex items-center gap-2 text-[10px]">
-                <span className={`px-1 rounded ${run.result === 'ok' ? 'bg-emerald-50 text-emerald-700' : run.result === 'skipped' ? 'bg-gray-100 text-gray-500' : 'bg-red-50 text-red-600'}`}>{run.result}</span>
-                <span className="text-gray-500">{String(run.detail.reason || '')}</span>
-                <span className="text-gray-400 ml-auto">{formatDbTime(run.createdAt)}</span>
+              <div key={run.id} className="flex items-center gap-2 text-micro">
+                <span className={`px-1 rounded ${run.result === 'ok' ? 'bg-ok-soft text-ok' : run.result === 'skipped' ? 'bg-paper text-ink-mute' : 'bg-bad-soft text-bad'}`}>{run.result}</span>
+                <span className="text-ink-mute">{String(run.detail.reason || '')}</span>
+                <span className="text-ink-mute ml-auto">{formatDbTime(run.createdAt)}</span>
               </div>
             ))}
           </div>
         </div>
       )}
-    </div>
+    </Section>
   );
 }
 
@@ -1577,9 +1580,9 @@ export default function DevicesPage() {
   }
 
   /** 筛选 chip 的统一外观（选中/未选两种，沿用本页既有的灰色系，不做视觉重设计）。 */
-  const chipClass = (active: boolean): string => `text-[11px] px-2 py-0.5 rounded-full border ${active
-    ? 'border-slate-400 bg-slate-100 text-slate-700'
-    : 'border-gray-200 text-gray-500 hover:bg-gray-50'}`;
+  const chipClass = (active: boolean): string => `text-mini px-2 py-0.5 rounded-full border ${active
+    ? 'border-line-strong bg-paper text-ink-soft'
+    : 'border-line text-ink-mute hover:bg-paper'}`;
   // 留痕按 `device_id` 现查台账取名（zx_20261014_1 批一）——名字来自**当前**台账，非冗余快照。
   const deviceById = new Map(devices.map(d => [d.id, d]));
   // 留痕按 `task_id` 现查任务引用（zx_20261014_3 批一）——标题/项目名由 main 读时查，同样非快照。
@@ -1616,7 +1619,7 @@ export default function DevicesPage() {
       />
 
       {(discoveryLocked || locked) && (
-        <div className="mb-4 rounded-lg border border-accent/25 bg-accent-soft px-4 py-3 space-y-1">
+        <div className="mb-4 rounded-control border border-accent/25 bg-accent-soft px-4 py-3 space-y-1">
           {discoveryLocked && (
             <>
               <div className="text-sm font-medium text-accent">「设备发现」属于专业版能力</div>
@@ -1634,7 +1637,7 @@ export default function DevicesPage() {
 
       {/* zx_20261030_1 M5「限」：容量只拦**新登记**——已用/上限/被挡数如实分开说，旧台账一条不动。 */}
       {data?.capacity && (
-        <div className="mb-2 text-[11px] text-gray-500 tnum">
+        <div className="mb-2 text-mini text-ink-mute tnum">
           设备登记：已用 {data.capacity.used}/{data.capacity.limit === 0 ? '不限' : data.capacity.limit} 台
           {data.capacityRefusals && data.capacityRefusals.count > 0 && (
             /* zx_20261115_2：`lastAt` 是 main 侧的 UTC 串（不带 `Z`），此处并入 `formatDbTime` 统一转本地时间；
@@ -1645,49 +1648,49 @@ export default function DevicesPage() {
       )}
 
       {/* 把"发现是显式动作 + 未授权只读"如实声明——不让用户误以为设备已被自动纳管/已可随意控制。 */}
-      <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+      <div className="mb-4 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
         「开始发现」才会在**局域网**内扫描（mDNS + SSDP + 米家 miIO + 已配置的 MQTT）；发现**不等于授权**——须逐设备打开「允许控制」才能真正下发命令。
         门锁/安防类高危设备本轮**不开放写操作**（只读状态）。
       </div>
 
       {/* zx_20261022_3 批三: 发现过程的 MQTT 告警——一条汇总 + 可展开的去重明细（不吞第一条也不刷屏）。 */}
       {discoveryErr.count > 0 && (
-        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        <div className="mb-4 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
           <div>{discoveryErr.summary}</div>
           <details className="mt-1">
-            <summary className="cursor-pointer text-[11px] text-amber-700">查看明细（{discoveryErr.unique.length} 类）</summary>
+            <summary className="cursor-pointer text-mini text-warn">查看明细（{discoveryErr.unique.length} 类）</summary>
             <ul className="mt-1 space-y-0.5 pl-4 list-disc">
               {discoveryErr.unique.map((e, i) => <li key={i} className="font-mono break-all">{e}</li>)}
             </ul>
           </details>
-          <div className="mt-1 text-[10px] text-amber-600">发现仍在进行；以上告警只说明某一路（MQTT/HA 订阅）没接上，mDNS/SSDP 结果照常。</div>
+          <div className="mt-1 text-micro text-warn">发现仍在进行；以上告警只说明某一路（MQTT/HA 订阅）没接上，mDNS/SSDP 结果照常。</div>
         </div>
       )}
 
       {/* zx_20261115_2: 失败如实上屏——台账**读**失败（有旧数据时的增量刷新失败）与**动作**失败分两处说。 */}
       {q.error && data != null && (
-        <div className="mb-3 text-[11px] text-amber-700">
+        <div className="mb-3 text-mini text-warn">
           最近一次刷新台账失败：<span className="font-mono break-all">{q.error}</span>（下方是上一次读到的内容，可能已过期）
-          <button onClick={() => void q.reload()} className="ml-1 underline hover:text-amber-900">重试</button>
+          <button onClick={() => void q.reload()} className="ml-1 underline hover:text-warn">重试</button>
         </div>
       )}
       {opError && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+        <div className="mb-4 rounded-control border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-medium">{opError.text}</span>
             <div className="ml-auto flex items-center gap-1.5">
               <button onClick={retryOpError}
-                className="text-[11px] px-2 py-0.5 rounded border border-red-300 text-red-700 hover:bg-red-100">重试</button>
+                className="text-mini px-2 py-0.5 rounded border border-bad/30 text-bad hover:bg-bad-soft">重试</button>
               <button onClick={() => setOpError(null)}
-                className="text-[11px] px-2 py-0.5 rounded border border-gray-300 text-gray-600 hover:bg-white">关闭</button>
+                className="text-mini px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-surface">关闭</button>
             </div>
           </div>
           {opError.kind === 'poll' && (
-            <div className="mt-0.5 text-[10px] text-red-600">（每 30 秒自动重试一次；页面不可见时暂停）</div>
+            <div className="mt-0.5 text-micro text-bad">（每 30 秒自动重试一次；页面不可见时暂停）</div>
           )}
           {opError.detail.length > 0 && (
             <details className="mt-1">
-              <summary className="cursor-pointer text-[11px] text-red-700">逐台明细（{opError.detail.length} 条）</summary>
+              <summary className="cursor-pointer text-mini text-bad">逐台明细（{opError.detail.length} 条）</summary>
               <ul className="mt-1 space-y-0.5 pl-4 list-disc">
                 {opError.detail.map((d, i) => <li key={i} className="font-mono break-all">{d}</li>)}
               </ul>
@@ -1697,12 +1700,12 @@ export default function DevicesPage() {
       )}
 
       {data?.discoveryRunning && (
-        <div className="mb-3 text-[11px] text-emerald-600 inline-flex items-center gap-1"><Radar className="w-3.5 h-3.5 animate-pulse" />正在发现中…（新设备会实时出现在下方）</div>
+        <div className="mb-3 text-mini text-ok inline-flex items-center gap-1"><Radar className="w-3.5 h-3.5 animate-pulse" />正在发现中…（新设备会实时出现在下方）</div>
       )}
 
       {/* zx_20261115_2: **台账是第一眼**——标题行直接给四个真数（全部派生自本页已读到的行，不另调接口）。 */}
       <div className="mb-1.5 flex items-center gap-2 flex-wrap">
-        <span className="text-sm font-semibold text-gray-700">设备台账</span>
+        <span className="text-sm font-semibold text-ink-soft">设备台账</span>
         <Pill tone="neutral">设备 <span className="tnum">{devices.length}</span></Pill>
         <Pill tone="ok" title="只算设备明确上报「在」的；未上报可用性的算未知，不并入。">在线 <span className="tnum">{onlineDevices.length}</span></Pill>
         <Pill tone="accent" title="已打开「允许控制」的设备数">已授权 <span className="tnum">{authorizedDevices.length}</span></Pill>
@@ -1714,17 +1717,17 @@ export default function DevicesPage() {
       {devices.length > 0 && (
         <div className="mb-2 space-y-1.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <Search className="w-3.5 h-3.5 text-gray-400" />
+            <Search className="w-3.5 h-3.5 text-ink-mute" />
             <input value={search} onChange={e => setSearch(e.target.value)}
               placeholder="搜索名称 / 别名 / 房间 / 地址"
-              className="text-xs px-2 py-1 rounded border border-gray-300 w-64" />
+              className="text-xs px-2 py-1 rounded border border-line-strong w-[16rem]" />
             {search !== '' && (
               <button onClick={() => setSearch('')}
-                className="text-[11px] px-2 py-0.5 border border-gray-300 rounded hover:bg-gray-50">清除搜索</button>
+                className="text-mini px-2 py-0.5 border border-line-strong rounded hover:bg-paper">清除搜索</button>
             )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[11px] text-gray-500">筛选</span>
+            <span className="text-mini text-ink-mute">筛选</span>
             <button onClick={() => { setRoomView('all'); setStatusView('all'); }}
               className={chipClass(roomView === 'all' && statusView === 'all')}>
               全部（{devices.length}）
@@ -1751,30 +1754,30 @@ export default function DevicesPage() {
             </button>
             {roomView === 'unassigned' && visibleDevices.length > 0 && (
               <button onClick={() => setSelectedIds(new Set(visibleDevices.map(d => d.id)))} disabled={batchBusy}
-                className="text-[11px] px-2 py-0.5 rounded border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                className="text-mini px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper disabled:opacity-50"
                 title="把当前筛选下看得见的设备全部选中（再按需批量指派房间）">
                 全选当前可见
               </button>
             )}
             {selectedIds.size > 0 && (
               <div className="ml-auto flex items-center gap-2 flex-wrap">
-                <span className="text-[11px] text-gray-500 tnum">已选 {selectedIds.size} 台</span>
+                <span className="text-mini text-ink-mute tnum">已选 {selectedIds.size} 台</span>
                 <input value={batchRoom} onChange={e => setBatchRoom(e.target.value)}
                   onKeyDown={e => { if (e.key === 'Enter') void batchAssignRoom(); }}
                   placeholder="批量指派到房间（如 客厅）"
-                  className="text-xs px-2 py-1 rounded border border-gray-300 w-48" />
+                  className="text-xs px-2 py-1 rounded border border-line-strong w-48" />
                 <button onClick={() => void batchAssignRoom()} disabled={batchBusy}
-                  className="text-[11px] px-2.5 py-1 rounded bg-accent text-white hover:bg-accent/90 disabled:opacity-50">
+                  className="text-mini px-2.5 py-1 rounded bg-accent text-paper hover:bg-accent/90 disabled:opacity-50">
                   {batchBusy ? '指派中…' : '批量设房间'}
                 </button>
                 <button onClick={() => setSelectedIds(new Set())} disabled={batchBusy}
-                  className="text-[11px] px-2 py-0.5 border border-gray-300 rounded hover:bg-gray-50 disabled:opacity-50">清除选择</button>
+                  className="text-mini px-2 py-0.5 border border-line-strong rounded hover:bg-paper disabled:opacity-50">清除选择</button>
               </div>
             )}
           </div>
         </div>
       )}
-      {batchMsg && <div className={`mb-2 text-[11px] ${batchMsg.ok ? 'text-emerald-600' : 'text-amber-600'}`}>{batchMsg.text}</div>}
+      {batchMsg && <div className={`mb-2 text-mini ${batchMsg.ok ? 'text-ok' : 'text-warn'}`}>{batchMsg.text}</div>}
 
       {/* zx_20261115_2: 空态分三种，不混为一谈——读失败已在上面单独成块；
           这里只区分「真的一台都没有」与「筛选后没有匹配」。 */}
@@ -1793,18 +1796,18 @@ export default function DevicesPage() {
           ))}</div>}
 
       <div>
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5 inline-flex items-center gap-1 tnum"><Lock className="w-3 h-3" />控制留痕（最近 {actions.length} 条）</p>
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5 inline-flex items-center gap-1 tnum"><Lock className="w-3 h-3" />控制留痕（最近 {actions.length} 条）</p>
         {actions.length === 0
-          ? <p className="text-gray-300 text-xs py-2">尚无控制记录。每次控制（**含被拒**）都会留一行。</p>
-          : <div className="rounded-lg border bg-white px-3 py-1">{actions.map(a => <AuditRow key={a.id} a={a} dev={deviceById.get(a.device_id)} taskRef={taskRefs[a.task_id]} terminalName={a.actor_kind === 'external' ? terminalRefs[a.actor_ref] : undefined} />)}</div>}
+          ? <p className="text-ink-mute text-xs py-2">尚无控制记录。每次控制（**含被拒**）都会留一行。</p>
+          : <Section padded={false} className="px-3 py-1">{actions.map(a => <AuditRow key={a.id} a={a} dev={deviceById.get(a.device_id)} taskRef={taskRefs[a.task_id]} terminalName={a.actor_kind === 'external' ? terminalRefs[a.actor_ref] : undefined} />)}</Section>}
       </div>
 
       {/* zx_20261115_2: 接入与渠道**默认折叠**——台账是第一眼，配置只在"控不了 / 没接上"时才要找。
           四块配置 + 局域网说明 + 意图演练整体收进来（顺序与内容原样保留）。 */}
-      <details className="mt-6 rounded-lg border bg-white px-3 py-2">
-        <summary className="cursor-pointer text-sm font-medium text-gray-700">
+      <details className="mt-6 rounded-control border bg-surface px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium text-ink-soft">
           接入与渠道
-          <span className="ml-2 text-[11px] font-normal text-gray-400">控不了 / 没接上时在这里配（MQTT、Home Assistant、设备云账号、局域网直连、意图演练）</span>
+          <span className="ml-2 text-mini font-normal text-ink-mute">控不了 / 没接上时在这里配（MQTT、Home Assistant、设备云账号、局域网直连、意图演练）</span>
         </summary>
         <div className="mt-3">
           <MqttConfigBlock locked={discoveryLocked} />
@@ -1813,10 +1816,10 @@ export default function DevicesPage() {
 
           <CloudConfigBlock locked={discoveryLocked} />
 
-          <div className="mb-3 rounded-lg border bg-white px-3 py-2 text-[11px] text-gray-600">
+          <Section padded={false} className="mb-3 px-3 py-2 text-mini text-ink-soft">
             <b>局域网直连</b>：发现会浏览 mDNS（http / hap / esphomelib / home-assistant）并解析 SSDP 描述；
             设备自述可控且已授权后，控制经私网 HTTP JSON 或米家 miIO 下发。只向私网地址出站，不触公网。
-          </div>
+          </Section>
 
           <IntentSceneBlock devices={devices} locked={locked} />
 

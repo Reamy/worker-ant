@@ -42,7 +42,9 @@ console.log('S3 1a/1c 成本如实（并账 + 透出 静态防回归）');
 ok(exe.includes('sideAtFirstPersist'), '收口首次并账 sideAtFirstPersist 存在');
 ok(exe.includes('sideNow > sideAtFirstPersist'), '收口内容门后 reconcile 增量并账存在');
 ok(exe.includes('ce.sideTokens = sideAtFirstPersist'), 'cost_estimate.sideTokens 落账存在');
-const tdp = fs.readFileSync(path.join(__dirname, '../apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx'), 'utf-8');
+// zx_20261128_1 片6：收口元信息已搬到 TaskCloseMeta.tsx —— 判据按两处合计。
+const tdp = fs.readFileSync(path.join(__dirname, '../apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')
+  + '\n' + fs.readFileSync(path.join(__dirname, '../apps/worker-ant-desktop/renderer/src/components/task/TaskCloseMeta.tsx'), 'utf-8');
 ok(tdp.includes('sideTokensCe') && tdp.includes('bg_review_usage'), 'TaskDetail 渲染 sideTokens(1a) 与 bg_review_usage(1c)');
 ok(tdp.includes('· 旁路~') && tdp.includes('· 复盘~'), 'TaskDetail 展示 旁路~/复盘~ 徽标');
 

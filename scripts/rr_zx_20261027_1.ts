@@ -539,13 +539,15 @@ async function main(): Promise<void> {
     const ta = CODE(`${A}/src/main/core/task-accounting.ts`);
     const cf1 = CODE(`${A}/src/main/core/tools/control-finalize.ts`);
     const ad = CODE(`${A}/src/main/ipc/admin.ipc.ts`);
-    const legacy = 'M\\d+';
+    // zx_20261127_11：词形由 `M\d+` 收紧为 `M\d{1,2}(?:\.\d)?`（3 位以上不是里程碑），
+    //   两个回填入口改走统一取号口 `collectMilestones` ⇒ 锚点按**符号**重定向到新真源，判据更强（不是放宽）。
+    const legacy = 'M\\d{1,2}';
     eq([ta.split(legacy).length - 1, cf1.split(legacy).length - 1, ad.split(legacy).length - 1], [1, 0, 0],
       'S-4 ★里程碑号词形只剩 task-accounting 一处真源（其余调用点零旧写法）');
-    ok(ta.includes('MILESTONE_NUM_SOURCE = String.raw`M\\d+(?:\\.\\d+)?`'),
-      'S-4b ★真源支持可选小数段');
-    ok(cf1.includes('const re = milestoneTokenRegex();') && ad.includes('const re = milestoneTokenRegex();'),
-      'S-4c ★两个历史回填入口改用工厂（不共享 lastIndex）');
+    ok(ta.includes('MILESTONE_NUM_SOURCE = String.raw`M\\d{1,2}(?:\\.\\d)?`'),
+      'S-4b ★真源为 1–2 位 + 可选小数段（3 位以上一律不是里程碑）');
+    ok(cf1.includes('collectMilestones(c)') && ad.includes('collectMilestones(c)'),
+      'S-4c ★两个历史回填入口走**统一取号口** collectMilestones（不再各自建正则）');
   }
 }
 

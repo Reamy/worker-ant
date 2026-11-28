@@ -274,6 +274,24 @@ export function taskStatusWord(status: string): string {
  * - `kind` 只决定句子框架与该带什么附带信息；
  * - `extra.detail`：完成时是成果摘要、失败时是错误原因、暂停时是补充说明（可选）。
  */
+/**
+ * zx_20261126_3「承」：收口摘要（`context_json.completion_summary`）——完成通知「做了什么」的**账上回退源**。
+ *
+ * 病根（真标本 2026-11-26）：6/6 完成通知都写「本轮未附摘要」，而 6 个任务的
+ * `completion_summary` 均在账上（`control-finalize.ts` 写入）。根因是 `completed` 订阅不传 detail，
+ * 本函数此前也不回退读账 ⇒ 摘要只写进了任务详情，没进通知。
+ * 优先级：调用方 detail > 账上 completion_summary；两者都空才如实说「未附摘要」。
+ */
+function completionSummaryOf(ctxJson: string | null): string {
+  if (!ctxJson) return '';
+  try {
+    const o = JSON.parse(ctxJson) as { completion_summary?: unknown };
+    return typeof o.completion_summary === 'string' ? o.completion_summary.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function buildTaskNotice(
   db: TaskNoticeDb,
   taskId: string,
@@ -356,7 +374,8 @@ export function buildTaskNotice(
       } else {
         const score = done ? qualityScoreOf(ctxJson) : null;
         const via = done ? qualityViaOf(ctxJson) : null;
-        const points = extractKeyPoints(detail, 3);
+        // zx_20261126_3「承」：detail（调用方转述）优先；没有则回退账上的 completion_summary。
+        const points = extractKeyPoints(detail || completionSummaryOf(ctxJson), 3);
         // zx_20261118_2 M7：`finalize_task` 的分是收口方自评——通知里必须写「自评」，
         // 不能与引擎六维分同形（旧文案恒为「质量 N/100」）。
         const lines = [`任务「${name}」${word}${score !== null ? `（${qualityLabel(score, via)}）` : ''}。`];

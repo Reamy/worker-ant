@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow } from 'electron';
+import { app, ipcMain, BrowserWindow } from 'electron';
 import type Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 // zx_20261118_1 「回」：完成态回看文件变更的**唯一取数面**（只读事件日志，不新增存储）。
@@ -8,7 +8,7 @@ import { getToolFrequencyStats, getFailureClusters } from '../core/observability
 import { eventBus } from '../core/event-bus.js';
 import type { MemoryManager, MemoryEntry } from '../core/memory-manager.js';
 import { projectQualityStats, buildPlanMilestoneLine } from '../core/project-analytics.js';
-import { resolveTaskMilestoneLink, resolveMilestoneImplementer, backfillDescendantSchemeRef, milestoneTokenRegex } from '../core/task-accounting.js';
+import { resolveTaskMilestoneLink, resolveMilestoneImplementer, backfillDescendantSchemeRef, milestoneTokenRegex, collectMilestones } from '../core/task-accounting.js';
 import { imChannelEnabledSql } from '../core/im/im-channel-status.js';
 // zx_20260914 M2-3①(罗尔斯·同一把尺): doc 探针判据的**唯一实现**（方案原文称之为"第三份手抄"，
 //   实测为两处内联拷贝 :52/:176）——本文件改为引用，不再自带副本。
@@ -33,14 +33,32 @@ import { readRecentHealingLogs, logHealthTransitions, logInvariantTransitions } 
 import { utcSql } from '../core/sql-time.js';
 // zx_20261016_3 批四（M34）：自产提案的人工闸。**核心零依赖**（只 import better-sqlite3/crypto）
 //   ⇒ 判断逻辑全在 core，本层只转发——面板与回归同引那一份（第二落点会漂）。
-import { listProposals, decideProposal, PROPOSAL_DECISIONS } from '../core/self-evolve.js';
+import { listProposals, decideProposal, PROPOSAL_DECISIONS, verifyAppliedProposal } from '../core/self-evolve.js';
+// zx_20261128_2 B3c：回归门真 runner（零 electron；repo root 由本文件传入）。
+import { runVerifyCmds } from '../core/self-evolve-verify-runner.js';
 // zx_20261122_1 M1「省·账」：模型实绩的只读出口（本文件只做壳；聚合在 core）。
-import { collectModelPerformance } from '../core/model-performance.js';
+import { collectModelPerformance, collectNodeModelPerformance } from '../core/model-performance.js';
+// zx_20261124_1「准·常」：模型配置建议——读台账 / 手动扫码 / 接受后落地。
+import {
+  applyModelAdvice,
+  decideAdviceRecord,
+  readAdvisories,
+  runModelAdvisorScan,
+  type AdviceClient,
+} from '../core/model-advisor.js';
+import { readBoolSetting, readBoolSettingDefaultOff } from '../core/settings-bool.js';
 // zx_20261121_3 M4「见·首」：提案决定后发瞬态线（待办中心/铃铛随之刷新）。
-import { emitKnowledgeChanged } from '../core/refresh-events.js';
+import { emitKnowledgeChanged, emitModelAdvisorChanged } from '../core/refresh-events.js';
+// zx_20261125_1 批5「知·我」：项目/岗位/用户三视角只读知识总账 + 用户习惯建议（实现全在 core）。
+import { knowledgeLedger, type LedgerScope } from '../core/knowledge-ledger.js';
+import { habitSuggestions } from '../core/user-habits.js';
+// zx_20261123_1「创·限」：通用 settings:set 若写入创始人模式键，须即时刷新判据（防绕过专用写口）。
+import { FOUNDER_MODE_SETTING_KEY, refreshFounderMode } from '../core/founder-mode.js';
 // zx_20260930 M14-3（观卦·观国之光）：真健康自检。此前 `admin:health` 只数行数、用
 //   `runningTasks > 0` **猜**一个 status——名字叫健康检查、看的却是业务量。
 import { runHealthCheck, type HealthReport } from '../core/health-check.js';
+import { findRepoRoot } from '../core/ans-supervisor.js';
+import { readEngineBuildInfo } from '../core/engine-build-info.js';
 // zx_20260930 M9: 到 ANS 的签名请求**唯一出路**（三个认证头在此一处构造）。
 import { ansSignedRequest, resolveAnsCreds } from '../core/ans-signed-request.js';
 // zx_20261022_3 批四: 密钥类设置的**唯一词表**——读口脱敏 / 写口挡回 / 广播脱敏 / 已配置状态同引一份。
@@ -79,9 +97,23 @@ export interface AdminHealthDeps {
   getScheduler?: () => { isRunning(): boolean; lastTickAt(): number } | null;
   /** 磁盘水位要在哪个卷上量。 */
   dataDir?: string;
+  /**
+   * zx_20261124_1：模型配置建议落地用的 ANS 客户端（惰性取用）。
+   * 由 `main/index.ts` 传入 `ipc-handlers.getAnsClient` 的缓存；不传 ⇒ 接受建议时报「未就绪」，不静默。
+   */
+  getAnsClient?: () => Promise<AdviceClient>;
 }
 
 export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps = {}): void {
+  // zx_20261125_3 B2「陈」：当前进程是否早于源码/产物（dev 下可判定；打包版如实 unknown）。
+  ipcMain.handle('engine:buildInfo', async () => {
+    try {
+      const repoRoot = app.isPackaged ? null : findRepoRoot(__dirname);
+      return { data: readEngineBuildInfo({ repoRoot, processStartedAtMs: Date.now() - process.uptime() * 1000 }) };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
   // zx_20260904_7 白屏排查：renderer 渲染错误上报落库（ErrorBoundary + 全局 error/unhandledrejection）
   ipcMain.handle('diag:renderError', async (_event, payload: { url?: string; message?: string; stack?: string }) => {
     try {
@@ -143,6 +175,14 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };
     }
+  });
+
+  // zx_20261127_10 RSI-5：记分卡（只读派生，五格；未采集写 null，绝不写 0）
+  ipcMain.handle('metrics:scorecard', async () => {
+    try {
+      const { computeScorecard } = await import('../core/scorecard.js');
+      return { data: computeScorecard(db) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
   ipcMain.handle('admin:stats', async () => {
@@ -493,8 +533,8 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
         if (!d.file_path) continue;
         let c = '';
         try { c = fs.readFileSync(d.file_path, 'utf-8'); } catch { continue; }
-        const re = milestoneTokenRegex(); let mm;
-        while ((mm = re.exec(c)) !== null) found.add(mm[0]);
+        // zx_20261127_11：与收口侧同一个取号口（收紧 + 声明式号段）。
+        for (const ms of collectMilestones(c)) found.add(ms);
       }
       const msList = [...found].sort();
       const ins = db.prepare("INSERT OR IGNORE INTO wa_plan_milestones (id, project_id, plan_task_id, milestone, status, updated_at) VALUES (?, ?, ?, ?, 'pending', datetime('now'))");
@@ -716,6 +756,57 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
+  // zx_20261125_1 批5：旧版占位用户 `'default'` 的**未归属偏好**（真库当前 0 条）。
+  //   只认「semantic ∧ project NULL」——其他行（项目记忆/墓碑）不在此账内，也不许被迁走。
+  const LEGACY_PREFERENCE_USER_ID = 'default';
+  ipcMain.handle('preferences:legacyCount', async () => {
+    try {
+      const row = db.prepare(
+        `SELECT COUNT(*) AS c FROM wa_memories
+          WHERE user_id = ? AND memory_type = 'semantic' AND project_id IS NULL AND ${MEM_LIVE_SQL}`,
+      ).get(LEGACY_PREFERENCE_USER_ID) as { c?: unknown } | undefined;
+      const n = Number(row?.c);
+      return { data: { count: Number.isFinite(n) && n > 0 ? Math.floor(n) : 0 } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // 用户确认后把旧占位 id 的全局偏好改到当前用户；**只改这一种行**，返回实际迁移条数。
+  ipcMain.handle('preferences:claimLegacyDefault', async (_event, { userId }: { userId?: unknown }) => {
+    try {
+      const target = typeof userId === 'string' ? userId.trim() : '';
+      if (!target || target === LEGACY_PREFERENCE_USER_ID) {
+        return { error: { code: 'INVALID_REQUEST', message: '需要当前登录用户 id（不能是旧占位用户）' } };
+      }
+      const res = db.prepare(
+        `UPDATE wa_memories SET user_id = ?, updated_at = datetime('now')
+          WHERE user_id = ? AND memory_type = 'semantic' AND project_id IS NULL AND ${MEM_LIVE_SQL}`,
+      ).run(target, LEGACY_PREFERENCE_USER_ID);
+      return { data: { claimed: res.changes } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261125_1 批5：用户习惯建议（只读派生；样本不足不出；**不写库**）。
+  ipcMain.handle('preferences:habits', async (_event, { userId }: { userId?: unknown }) => {
+    try {
+      const id = typeof userId === 'string' ? userId.trim() : '';
+      if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少用户 id' } };
+      return { data: habitSuggestions(db as never, id) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261125_1 批5：项目/岗位/用户三视角只读知识总账（不新增表、不写库；读不到 available=false）。
+  ipcMain.handle('knowledge:ledger', async (_event, input?: { scope?: unknown; id?: unknown }) => {
+    try {
+      const scope = input?.scope;
+      const id = typeof input?.id === 'string' ? input.id.trim() : '';
+      if (scope !== 'project' && scope !== 'position' && scope !== 'user') {
+        return { error: { code: 'INVALID_REQUEST', message: 'scope 须为 project/position/user' } };
+      }
+      if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少 id' } };
+      return { data: knowledgeLedger(db as never, scope as LedgerScope, id) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
   ipcMain.handle('admin:toolStats', async () => {
     try {
       // zx_20261002 M16-①（维特根斯坦·意义即使用）: 此前查 `tool_name` 列——`wa_task_conversations` 里
@@ -836,7 +927,20 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       const r = decideProposal(db, { id: String(payload?.id ?? ''), decision: payload.decision, by: payload?.by });
       if (!r.ok) return { error: { code: 'DECIDE_REJECTED', message: r.detail || r.reason || '未生效' } };
       emitKnowledgeChanged('self_evolve.decide', { id: payload.id, decision: payload.decision });
-      return { data: { id: payload.id, status: r.status, detail: r.detail ?? '' } };
+      // zx_20261128_2 B3c：人工闸成功后，若开关开且确为 applied，跑一次回归门；
+      //   失败即由 `verifyAppliedProposal` 复用既有回滚分支推 rolled_back（人工闸本身不被绕过）。
+      let verify: { ok: boolean; status: string | null; skipped?: string; failedCmd?: string; tail?: string } | null = null;
+      if (r.status === 'applied' && readBoolSettingDefaultOff(db, 'engine.self_evolve_verify_on')) {
+        try {
+          const repoRoot = findRepoRoot(app.getAppPath());
+          const vr = await verifyAppliedProposal(db, String(payload.id), (cmds) => runVerifyCmds(cmds, { repoRoot }), { by: payload?.by });
+          verify = { ok: vr.ok, status: vr.status, ...(vr.failed ? { failedCmd: vr.failed.cmd, tail: vr.failed.tail } : {}) };
+        } catch (err) {
+          // 回归门自身出错不推翻人工闸结论，但如实回传。
+          verify = { ok: false, status: r.status, skipped: `runner_error: ${(err as Error).message}` };
+        }
+      }
+      return { data: { id: payload.id, status: verify?.status ?? r.status, detail: r.detail ?? '', verify } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -897,6 +1001,9 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     } else {
       db.prepare('INSERT OR REPLACE INTO wa_settings (key,value,updated_at) VALUES (?,?,datetime(\'now\'))').run(key, value);
     }
+    // zx_20261123_1「创·限」：通用写口写入该键时同样即时刷新（专用写口之外的第二条路，
+    //   判据仍是 core/founder-mode.ts 那一份；打包版 refresh 会把它压回关）。
+    if (key === FOUNDER_MODE_SETTING_KEY) refreshFounderMode(db);
     // ANS 配置变更时清除 AnsClient 缓存
     if (key.startsWith('ans_')) {
       const { clearAnsClient } = await import('../ipc-handlers.js');
@@ -910,6 +1017,93 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     } catch { /* 广播失败不影响主流程 */ }
     return { data: { key, value: emitted } };
   });
+
+  // zx_20261124_1「准·常」：模型配置建议——只读台账 / 手动扫码 / 接受或忽略。
+  //   `apply_mode='auto'` 只表示「接受后无需再填 Key」，**不是**系统自行执行；必须用户点接受。
+  const readSettingText = (key: string): string => {
+    try {
+      const row = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(key) as { value?: unknown } | undefined;
+      return typeof row?.value === 'string' ? row.value : '';
+    } catch { return ''; }
+  };
+  const adviceSnapshot = () => ({
+    items: readAdvisories(db, 'pending'),
+    lastScan: readSettingText('model.advisor.last_scan_at'),
+    lastError: readSettingText('model.advisor.last_error'),
+    enabled: readBoolSetting(db, 'model.advisor_on'),
+  });
+
+  ipcMain.handle('models:advice', async () => {
+    try { return { data: adviceSnapshot() }; }
+    catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  ipcMain.handle('models:adviceScan', async () => {
+    try {
+      const client = healthDeps.getAnsClient ? await healthDeps.getAnsClient() : null;
+      if (!client) return { error: { code: 'ANS_UNAVAILABLE', message: 'ANS 客户端未就绪，无法复盘' } };
+      const r = await runModelAdvisorScan({ db, client });
+      emitModelAdvisorChanged('model_advisor.manual', { count: r.advisories.length, scanId: r.scanId });
+      return {
+        data: {
+          ...adviceSnapshot(),
+          lastError: r.lastError || adviceSnapshot().lastError,
+          scan: r.result,
+        },
+      };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  ipcMain.handle('models:adviceDecide', async (_event, input?: { id?: unknown; decision?: unknown; apiKey?: unknown }) => {
+    try {
+      const id = typeof input?.id === 'string' ? input.id : '';
+      const decision = input?.decision === 'accept' || input?.decision === 'dismiss' ? input.decision : '';
+      if (!id || !decision) return { error: { code: 'INVALID_INPUT', message: '缺少 id 或 decision' } };
+      const item = readAdvisories(db, 'all').find((x) => x.id === id);
+      if (!item) return { error: { code: 'NOT_FOUND', message: '建议不存在' } };
+      if (item.status !== 'pending') {
+        return { error: { code: 'ALREADY_DECIDED', message: `建议已处理（${item.status}）` } };
+      }
+      if (decision === 'dismiss') {
+        decideAdviceRecord(db, id, 'dismissed', '用户忽略');
+        emitModelAdvisorChanged('model_advisor.dismiss', { id });
+        return { data: { applied: false, message: '已忽略', item: { ...item, status: 'dismissed' } } };
+      }
+      const client = healthDeps.getAnsClient ? await healthDeps.getAnsClient() : null;
+      if (!client) return { error: { code: 'ANS_UNAVAILABLE', message: 'ANS 客户端未就绪，未落地' } };
+      const apiKey = typeof input?.apiKey === 'string' ? input.apiKey : '';
+      const r = await applyModelAdvice(client, item, apiKey);
+      if (!r.ok) {
+        // 缺 Key 的加端点：保留 pending，等用户补 Key 再点一次（不是失败）。
+        if (item.kind === 'add_endpoint' && /API Key/.test(r.message)) {
+          return { error: { code: 'NEEDS_KEY', message: r.message } };
+        }
+        decideAdviceRecord(db, id, 'failed', r.message);
+        emitModelAdvisorChanged('model_advisor.failed', { id });
+        return { error: { code: 'APPLY_FAILED', message: r.message } };
+      }
+      // 回读核对：只对端点 priority/weight 调整；核对不上就如实说，不把「已提交」说成「已核对」。
+      let verify = '';
+      if ((item.kind === 'set_priority' || item.kind === 'set_weight') && item.endpoint_id) {
+        try {
+          const body = await client.get<{ data?: Array<Record<string, unknown>> }>('/api/v1/models/endpoints');
+          const row = (body.data ?? []).find((e) => String(e.id ?? '') === item.endpoint_id);
+          if (!row) verify = '；回读未找到该端点，未能核对';
+          else {
+            const wantP = Number(item.proposed.priority ?? item.current.priority ?? NaN);
+            const wantW = Number(item.proposed.weight ?? item.current.weight ?? NaN);
+            const okP = !Number.isFinite(wantP) || Number(row.priority) === wantP;
+            const okW = !Number.isFinite(wantW) || Math.abs(Number(row.weight) - wantW) < 1e-6;
+            verify = okP && okW ? '；回读已核对' : `；回读不一致（P=${row.priority} W=${row.weight}）`;
+          }
+        } catch { verify = '；回读失败，未能核对'; }
+      }
+      decideAdviceRecord(db, id, 'applied', `${r.message}${verify}`);
+      emitModelAdvisorChanged('model_advisor.apply', { id });
+      return { data: { applied: true, message: `${r.message}${verify}`, item: { ...item, status: 'applied' } } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
 
   console.log('[IPC] Admin handlers registered');
 }
@@ -1063,6 +1257,14 @@ export function initMemoryIpc(db: Database.Database, memory: MemoryManager): voi
       const projectId = typeof input?.projectId === 'string' && input.projectId ? input.projectId : null;
       const windowDays = typeof input?.windowDays === 'number' ? input.windowDays : undefined;
       return { data: collectModelPerformance(db, { projectId, windowDays }) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261122_3 M7「实」：跨机实绩（按节点，只读）——数据源是远端回传的 metrics；无则不报假 0。
+  ipcMain.handle('models:nodePerformance', async (_event, input?: { windowDays?: unknown }) => {
+    try {
+      const windowDays = typeof input?.windowDays === 'number' ? input.windowDays : undefined;
+      return { data: collectNodeModelPerformance(db, { windowDays }) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 

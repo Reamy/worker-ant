@@ -87,7 +87,8 @@ ok(executor.includes("ic.injected_memories = merged.slice(0, 40)") && executor.i
   'executor 注入点持久化 injected_memories 快照(cap40, 沿用 context_json)');
 ok(tdPage.includes('injected_memories') && tdPage.includes('setMemoryInjection(prev => (prev.length > 0 ? prev : injected))'),
   'TaskDetail loadProject 从 context_json.injected_memories 复水（live 事件已置位不覆盖）');
-ok(/\)\.requirement_card && \(\s*$/.test(tdPage.split('zx_20260904_4 T1')[1]?.split('</details>')[0] ?? '') === false && tdPage.includes('📋 需求理解卡'),
+ok(/\)\.requirement_card && \(\s*$/.test(tdPage.split('zx_20260904_4 T1')[1]?.split('</details>')[0] ?? '') === false // zx_20261128_1 §36 目视后置化：标题前的 emoji 换成 lucide 图标（ClipboardList），锚点改为「图标+标题」
+  && tdPage.includes('/>需求理解卡'),
   '需求理解卡无"仅执行中"状态条件（常驻可复盘）');
 
 console.log('S3 (3b/3e) 产出物↔任务 + retired 接线');

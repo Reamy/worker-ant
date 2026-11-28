@@ -463,11 +463,19 @@ function sectionI(): void {
     `${derived.softMsg.slice(0, 24)}… / ${derived.hardMsg.slice(0, 28)}…`);
   ok(!derived.softMsg.includes('已调用 12 次') && !derived.hardMsg.includes('已调用 20 次'),
     'I-9 反证：小预算下文案**不再**出现静态 12/20');
+  // zx_20261124_3 批5：硬线按原型分档（code/configuration=30，其它=20）——
+  //   旧断言「≥40 步一律等于静态 12/20」已按新真源重钉：document 仍与静态 meta 一致，
+  //   code 显式更宽；不是放宽，而是把「分档」这件事两侧都钉住。
   const big = deriveShellExploreQuota(60, 'code');
-  eq([big.soft, big.hard], [SHELL_EXPLORE_QUOTA.soft, SHELL_EXPLORE_QUOTA.hard],
-    'I-10 ≥40 步派生值与静态 meta 数字一致（静态对象继续给无步数上下文的调用方用）');
-  eq([big.softMsg, big.hardMsg], [SHELL_EXPLORE_QUOTA.softMsg, SHELL_EXPLORE_QUOTA.hardMsg],
-    'I-11 且文案逐字一致——大预算下没有为派生而改写措辞');
+  eq([big.soft, big.hard], [12, 30],
+    'I-10 ≥40 步 code 派生 12/30（新分档；静态 12/20 只留给无步数上下文的调用方）');
+  ok(big.hardMsg.includes('已调用 30 次') && !big.hardMsg.includes('已调用 20 次'),
+    'I-11 code 大预算文案带派生值 30（不再谎报 20）');
+  const bigDoc = deriveShellExploreQuota(60, 'document');
+  eq([bigDoc.soft, bigDoc.hard], [SHELL_EXPLORE_QUOTA.soft, SHELL_EXPLORE_QUOTA.hard],
+    'I-10b ≥40 步 document 仍与静态 meta 12/20 一致');
+  eq([bigDoc.softMsg, bigDoc.hardMsg], [SHELL_EXPLORE_QUOTA.softMsg, SHELL_EXPLORE_QUOTA.hardMsg],
+    'I-11b document 大预算文案仍逐字一致——没有为分档而改写措辞');
 
   const execStep = readCode('apps/worker-ant-desktop/src/main/core/exec-step.ts');
   ok(execStep.includes(`toolRegistry.quotaKeyOf(tc.toolName) === SHELL_EXPLORE_QUOTA_KEY`)
@@ -708,7 +716,8 @@ async function sectionL(): Promise<void> {
 
 function sectionM(): void {
   console.log('\n【M】M8：达成凭据四态 + 被迫收尾标记上屏');
-  const td = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // 2026-11-28 zx_20261128_1 片 12：达成凭据块已搬进 TaskCompletionReport ⇒ 页面 + 组件合计判
+  const td = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskCompletionReport.tsx`);
   ok(td.includes('goal_evidence') && td.includes('premature'),
     'M-1 任务详情读引擎落的 `goal_evidence` / `premature`（不从分数二次推断）');
   ok(td.includes("ev === 'acceptance_passed' ? '已验收达成'"), 'M-2 验收全过 ⇒ 已验收达成');

@@ -264,6 +264,16 @@ export function runHealthScan(db: Database.Database): void {
       }
     }
 
+    // 4.7（zx_20261127_4 B4-b）：**待答过久提醒一次**。等人不是卡死（`awaiting_input` 属"等人"），
+    //   自愈扫描此前对它一句话都没有 ⇒ 真标本 `079b84af` 从 15:43 挂到用户发现为止，整棵任务树静默停摆。
+    //   只提醒、**不自动恢复**（答什么必须由人决定）；每笔等待只提醒一次（标记按 `asked_at` 去重）。
+    {
+      const rec = noticeStaleAwaitingInput(db);
+      for (const id of rec.notified) {
+        findings.push({ anomaly: `待答过久: ${id}`, action: '提醒一次', outcome: 'recorded' });
+      }
+    }
+
     // 5.（已删除，zx_20261002 M16-②）原先此处查 `ans_audit_logs.action = 'circuit_breaker_open'`——
     //   那条查询**本库永远跑不通、也不该跑**，理由写死在此，防下一轮当缺陷复述：
     //     · `ans_audit_logs` 是 **ANS 侧**的表（建表见 `apps/ans-server/src/db/schema.ts`），
@@ -640,6 +650,7 @@ const STALL_TERMINAL_STATUSES: readonly string[] = ['completed', 'failed', 'arch
  *
  * 导出供 rr 直引真实现（同 `reconcileStalledSubtasks` / `noticeStalledWaitingParents` 的既有手法）。
  */
+
 export function reconcileStaleChildrenFailedReasons(db: Database.Database): { repaired: string[] } {
   const repaired: string[] = [];
   try {
@@ -668,6 +679,61 @@ export function reconcileStaleChildrenFailedReasons(db: Database.Database): { re
     logger.warn({ err: String(err) }, '[自愈] 暂停因由巡检失败（跳过本轮）');
   }
   return { repaired };
+}
+
+export const AWAIT_REMIND_AFTER_MS = 4 * 60 * 60_000;
+
+/**
+ * zx_20261127_4 B4-b「洁」：**待答过久提醒一次**（不自动恢复）。
+ *
+ * 病根（真标本 `5816c0c7` 树）：父 `paused(children_incomplete)`、子 `paused(awaiting_input)`，
+ * `awaiting_input` 被判为"等人"而非"卡死"，自愈扫描不报；只有事件当刻那条推送，
+ * 用户过了几小时回来，看不出来"还有一件事在等我"。
+ *
+ * 判据：`status='paused'` ∧ `pause_reason='awaiting_input'` ∧ `awaiting_input.asked_at` 距今 ≥ `afterMs`。
+ * 去重：`context_json.await_expired_notified` 存**那一次的 asked_at**——同一次等待只提醒一次；
+ *   任务恢复后再次暂停属于**新的一笔等待**（asked_at 变了），会再提醒。
+ * 幂等可直跑：`now` 可注入，受控回归不依赖墙钟。
+ */
+export function noticeStaleAwaitingInput(
+  db: Database.Database,
+  opts: { now?: number; afterMs?: number } = {},
+): { notified: string[] } {
+  const notified: string[] = [];
+  const now = Number.isFinite(opts.now) ? (opts.now as number) : Date.now();
+  const afterMs = Number.isFinite(opts.afterMs) && (opts.afterMs as number) > 0 ? (opts.afterMs as number) : AWAIT_REMIND_AFTER_MS;
+  try {
+    const rows = db.prepare(
+      `SELECT id, project_id, title, context_json FROM wa_tasks
+        WHERE status = 'paused' AND json_extract(context_json, '$.pause_reason') = 'awaiting_input'`,
+    ).all() as Array<{ id: string; project_id?: string | null; title?: string | null; context_json?: string | null }>;
+    for (const r of rows) {
+      let ctx: Record<string, unknown> = {};
+      try { ctx = JSON.parse(String(r.context_json ?? '{}')) as Record<string, unknown>; } catch { continue; }
+      const ai = ctx.awaiting_input as { question?: unknown; asked_at?: unknown } | undefined;
+      const askedAt = String(ai?.asked_at ?? '').trim();
+      if (!askedAt) continue;
+      if (String(ctx.await_expired_notified ?? '') === askedAt) continue;
+      const t = Date.parse(askedAt);
+      if (!Number.isFinite(t) || now - t < afterMs) continue;
+      const hours = Math.max(1, Math.round((now - t) / 3_600_000));
+      try {
+        db.prepare(
+          "INSERT INTO wa_notifications (id, type, task_id, project_id, title, body, created_at) VALUES (?,?,?,?,?,?,datetime('now'))",
+        ).run(
+          randomUUID(), 'task.awaiting_input', r.id, r.project_id ?? null,
+          `有一个问题等了你 ${hours} 小时`,
+          `任务「${r.title ?? r.id.slice(0, 8)}」仍停在等待回复，未自动处理。问题：${String(ai?.question ?? '').slice(0, 200)}`,
+        );
+      } catch { /* 通知表缺失 ⇒ 只留标记，不发 */ }
+      try {
+        db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.await_expired_notified', json_quote(?)) WHERE id = ?")
+          .run(askedAt, r.id);
+      } catch { /* 标记失败 ⇒ 下轮再提醒一次（宁可多提醒，不可永不提醒） */ }
+      notified.push(r.id);
+    }
+  } catch { /* 读不到 ⇒ 无提醒 */ }
+  return { notified };
 }
 
 /**

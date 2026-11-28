@@ -114,34 +114,34 @@ export default function NodeDivisionCard({ projectId }: { projectId: string }) {
   const resolvedLabel = { off: '关闭', overflow: '溢出外派', capability: '能力优先' } as const;
 
   return (
-    <div className="mt-3 bg-white rounded-lg border p-4">
+    <div className="mt-3 bg-surface rounded-control border p-4">
       <div className="flex items-center justify-between mb-2 gap-2">
-        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-gray-700">
+        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-ink-soft">
           <Network className="w-4 h-4 text-accent" />节点分工
           {payload?.configured && (
-            <span className="text-[10px] font-normal px-1.5 py-0.5 rounded-full bg-accent-soft text-accent border border-accent/25">
+            <span className="text-micro font-normal px-1.5 py-0.5 rounded-full bg-accent-soft text-accent border border-accent/25">
               已登记显式分工
             </span>
           )}
         </h3>
-        <button type="button" onClick={() => void load()} title="刷新" className="p-1 rounded hover:bg-gray-100">
-          <RefreshCw className="w-3.5 h-3.5 text-gray-400" />
+        <button aria-label="刷新" type="button" onClick={() => void load()} title="刷新" className="p-1 rounded hover:bg-paper">
+          <RefreshCw className="w-3.5 h-3.5 text-ink-mute" />
         </button>
       </div>
 
       {locked && (
-        <div className="rounded-lg border border-accent/25 bg-accent-soft px-3 py-2 mb-2">
+        <div className="rounded-control border border-accent/25 bg-accent-soft px-3 py-2 mb-2">
           <div className="text-xs font-medium text-accent mb-0.5">「多机协同」是团队版旗舰能力</div>
-          <div className="text-[11px] text-accent">{gate?.detail}</div>
-          <div className="text-[11px] text-accent mt-1">
+          <div className="text-mini text-accent">{gate?.detail}</div>
+          <div className="text-mini text-accent mt-1">
             专业版仍为单机（并发与项目照常，不跨机派活）；团队授权包覆盖最多 20 台协同节点。
           </div>
         </div>
       )}
 
-      <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 mb-2">
+      <div className="rounded-control border border-line bg-paper px-3 py-2 mb-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-medium text-gray-700">派发模式</div>
+          <div className="text-xs font-medium text-ink-soft">派发模式</div>
           <select
             value={dispatch?.project_mode ?? ''}
             disabled={dispatchSaving || locked}
@@ -158,24 +158,24 @@ export default function NodeDivisionCard({ projectId }: { projectId: string }) {
           </select>
         </div>
         {dispatch && (
-          <div className="text-[11px] text-gray-500 mt-1">
-            生效：<span className="font-medium text-gray-700">{resolvedLabel[dispatch.resolved.mode]}</span>
+          <div className="text-mini text-ink-mute mt-1">
+            生效：<span className="font-medium text-ink-soft">{resolvedLabel[dispatch.resolved.mode]}</span>
             {' · '}{dispatch.resolved.reason}
           </div>
         )}
         {dispatch && (
-          <div className="text-[10px] text-gray-400 mt-0.5">
+          <div className="text-micro text-ink-mute mt-0.5">
             档位 {dispatch.tier}{dispatch.enrolled ? ' · 已入网' : ' · 未入网'} · 在线他机 {dispatch.online_peers} 台
           </div>
         )}
-        {dispatchError && <div className="text-[11px] text-red-600 mt-1">派发模式读取失败：{dispatchError}</div>}
+        {dispatchError && <div className="text-mini text-bad mt-1">派发模式读取失败：{dispatchError}</div>}
       </div>
 
-      {error && <p className="text-xs text-red-600">分工读取失败：{error}</p>}
-      {!error && payload?.error && <p className="text-xs text-red-600">读不到节点台账：{payload.error}</p>}
+      {error && <p className="text-xs text-bad">分工读取失败：{error}</p>}
+      {!error && payload?.error && <p className="text-xs text-bad">读不到节点台账：{payload.error}</p>}
 
       {!error && !locked && rows.length === 0 && (
-        <p className="text-xs text-gray-400">台账里还没有其他节点——加入协同网络后，这里可以指定谁参与本项目。</p>
+        <p className="text-xs text-ink-mute">台账里还没有其他节点——加入协同网络后，这里可以指定谁参与本项目。</p>
       )}
 
       {!locked && rows.length > 0 && (
@@ -183,7 +183,7 @@ export default function NodeDivisionCard({ projectId }: { projectId: string }) {
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
-                <tr className="text-gray-400 text-left">
+                <tr className="text-ink-mute text-left">
                   <th className="font-normal py-1 pr-2">节点</th>
                   <th className="font-normal py-1 pr-2">平台</th>
                   <th className="font-normal py-1 pr-2">在线</th>
@@ -198,14 +198,14 @@ export default function NodeDivisionCard({ projectId }: { projectId: string }) {
                   const d = draft[r.node_id] ?? { participate: r.participate, role: r.role, weight: r.weight };
                   const isLocal = r.node_id === localId;
                   return (
-                    <tr key={r.node_id} className={`border-t ${isLocal ? 'bg-gray-50 text-gray-400' : ''}`}>
+                    <tr key={r.node_id} className={`border-t ${isLocal ? 'bg-paper text-ink-mute' : ''}`}>
                       <td className="py-1 pr-2 max-w-[16rem] truncate" title={`${r.name || r.node_id}（${r.node_id}）`}>
                         {r.name || r.node_id}
-                        {isLocal && <span className="ml-1 text-[10px] px-1 rounded bg-gray-200 text-gray-600">本机</span>}
+                        {isLocal && <span className="ml-1 text-micro px-1 rounded bg-line text-ink-soft">本机</span>}
                       </td>
                       <td className="py-1 pr-2">{r.platform || '—'}</td>
                       <td className="py-1 pr-2">
-                        <span className={`inline-block w-1.5 h-1.5 rounded-full ${r.online ? 'bg-green-500' : 'bg-gray-300'}`} />
+                        <span className={`inline-block w-1.5 h-1.5 rounded-full ${r.online ? 'bg-ok' : 'bg-line-strong'}`} />
                         <span className="ml-1">{r.online ? '在线' : '离线'}</span>
                       </td>
                       <td className="py-1 pr-2">{roleLabel(r.global_role)}</td>
@@ -255,7 +255,7 @@ export default function NodeDivisionCard({ projectId }: { projectId: string }) {
               type="button"
               onClick={() => void save()}
               disabled={saving}
-              className="text-xs px-2.5 py-1 rounded bg-accent text-white hover:bg-accent/90 disabled:opacity-50"
+              className="text-xs px-2.5 py-1 rounded bg-accent text-paper hover:bg-accent/90 disabled:opacity-50"
             >
               {saving ? '保存中…' : '保存分工'}
             </button>
@@ -263,16 +263,16 @@ export default function NodeDivisionCard({ projectId }: { projectId: string }) {
               type="button"
               onClick={() => void clearAll()}
               disabled={saving || !payload?.configured}
-              className="text-xs px-2.5 py-1 rounded border text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+              className="text-xs px-2.5 py-1 rounded border text-ink-soft hover:bg-paper disabled:opacity-50"
               title="清空登记 = 本项目回到交给 ANS 按余力自动选"
             >
               清空（跟随全局）
             </button>
             {saveNote && (
-              <span className={`text-[11px] ${saveNote.ok ? 'text-green-600' : 'text-red-600'}`}>{saveNote.text}</span>
+              <span className={`text-mini ${saveNote.ok ? 'text-ok' : 'text-bad'}`}>{saveNote.text}</span>
             )}
           </div>
-          <p className="text-[10px] text-gray-400 mt-1">
+          <p className="text-micro text-ink-mute mt-1">
             保存即生效；不设置 = 交给 ANS 按余力自动选。未登记的节点跟随全局。
           </p>
         </>

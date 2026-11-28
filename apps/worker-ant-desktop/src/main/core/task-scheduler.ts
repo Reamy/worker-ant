@@ -28,7 +28,7 @@ import { chainBlockReason } from './task-chain.js';
 // zx_20260929 M5-d（管子·度量衡）：项目并发口径取既有真源（`task-accounting.resolveProjectConcurrency`），
 // 与硬闸 `jobs/ai-task.ts` 读**同一函数、同一数**——此前本处写 `rhythm.maxConcurrency ?? 2` 且只数 executing。
 // zx_20260930 M11-7: 「该不该扫这个项目」同取真源（`projectScanVerdict`：项目状态 + 活跃时段窗口两条件合一）。
-import { resolveProjectConcurrency, JOB_BATCH_SIZE, projectScanVerdict } from './task-accounting.js';
+import { resolveProjectConcurrency, positionSlotOpen, JOB_BATCH_SIZE, projectScanVerdict } from './task-accounting.js';
 // zx_20260930 M11-3: 执行态无心跳的**唯一裁定者**（判据与处置同处，与自愈监视器共用）。
 import { findStaleExecutingTasks, reclaimStaleExecutingTask } from './self-healing-monitor.js';
 // zx_20261022_2 批三: 「孤立刻 running」查找器（只找不动）——启动/周期两条路共用。
@@ -372,6 +372,8 @@ export class TaskScheduler {
     this._scanTimer = setInterval(() => {
       // zx_20261022_3 批十二：撞顶续额自动续跑（先于 scanReadyTasks，使其见得到本任务已在队）。
       try { this.autoResumeStepCapPaused(); } catch (e) { logger.warn({ err: e }, '撞顶续额自动续跑失败'); }
+      // zx_20261125_2 B2「等」：后台作业退出 ⇒ 自动恢复等待中的任务。
+      try { this.watchBackgroundJobs(); } catch (e) { logger.warn({ err: e }, '后台作业恢复扫描失败'); }
       this.scanReadyTasks();
       this.reapGhostExecutionJobs();
       try {
@@ -595,6 +597,52 @@ export class TaskScheduler {
     }
   }
 
+  /**
+   * zx_20261125_2 B2「等」：**后台作业退出 ⇒ 自动恢复等待中的任务**。
+   *
+   * 只认三重一致：`wa_background_jobs` 已到终态 ∧ 任务 `paused` ∧ `pause_reason=waiting_background_job`
+   * ∧ `context_json.background_wait.jobId` 就是这一行。恢复前 CAS 清掉 `background_wait`（防每 10s 重复 resume）。
+   * `leftover/stopped/unsupported` 也恢复，但文案如实说明「未正常结束」，让模型自己读输出并处置。
+   */
+  private watchBackgroundJobs(): void {
+    const rows = this.db.prepare(
+      `SELECT j.id AS job_id, j.task_id, j.status, j.exit_code,
+              t.project_id, t.context_json
+         FROM wa_background_jobs j
+         JOIN wa_tasks t ON t.id = j.task_id
+        WHERE j.status IN ('exited','leftover','stopped','unsupported')
+          AND t.status = 'paused'
+          AND json_extract(t.context_json, '$.pause_reason') = 'waiting_background_job'
+          AND json_extract(t.context_json, '$.background_wait.jobId') = j.id`,
+    ).all() as Array<{ job_id: string; task_id: string; status: string; exit_code: number | null; project_id: string; context_json: string | null }>;
+    for (const r of rows) {
+      let ctx: Record<string, unknown>;
+      try { ctx = JSON.parse(r.context_json || '{}') as Record<string, unknown>; } catch { continue; }
+      const wait = ctx.background_wait as { jobId?: string; label?: string } | undefined;
+      if (wait?.jobId !== r.job_id) continue;
+      delete ctx.background_wait;
+      ctx.background_wait_done = { jobId: r.job_id, status: r.status, exitCode: r.exit_code, at: new Date().toISOString() };
+      const changed = this.db.prepare(
+        `UPDATE wa_tasks SET context_json = ?, updated_at = datetime('now')
+          WHERE id = ? AND status = 'paused'
+            AND json_extract(context_json, '$.pause_reason') = 'waiting_background_job'`,
+      ).run(JSON.stringify(ctx), r.task_id).changes;
+      if (!changed) continue;
+      const ok = r.status === 'exited' && r.exit_code === 0;
+      const message = ok
+        ? `[后台作业完成] ${r.job_id} 已退出（exit_code=0）。请用 wait_background_job 读取结果并继续；如已收口请 finalize_task。`
+        : `[后台作业结束] ${r.job_id} 状态=${r.status}，exit_code=${r.exit_code ?? '未知'}。请用 wait_background_job 读取输出并如实处置（失败则报告，不假装成功）。`;
+      eventBus.emit('task.execution_signal', {
+        taskId: r.task_id, task_id: r.task_id, projectId: r.project_id,
+        signalType: 'background_job_done', message,
+      }).catch(() => {});
+      this.enqueue('resume-ai-task', { taskId: r.task_id, projectId: r.project_id, message }).catch((e) => {
+        logger.warn({ err: e, taskId: r.task_id.slice(0, 8), jobId: r.job_id }, '后台作业退出后恢复任务入队失败');
+      });
+      logger.info({ taskId: r.task_id.slice(0, 8), jobId: r.job_id, status: r.status, exitCode: r.exit_code }, '后台作业已退出，任务已入队恢复');
+    }
+  }
+
   /** 9.6: 扫描所有项目的就绪任务，自动入队并行执行（每项目上限见 `resolveProjectConcurrency`） */
   private scanReadyTasks(): void {
     const now = new Date();
@@ -637,11 +685,23 @@ export class TaskScheduler {
           }
           // 本批次已入队者——链上至多一个在跑（zx_20260917 M5-1）：现有循环一次可同时选中 pending 父与其 pending 子
           const selectedThisPass = new Set<string>();
+          // zx_20261127_10 DSP-5：本批已选的**同岗位**件数——不这样计，一次选批里同岗两件会同时过闸。
+          const posSelected = new Map<string, number>();
           for (const task of ready) {
             if (selectedThisPass.size >= conc.available) break;
             const taskId = task.id as string;
             // zx_20261028_1 M1：「已排队」与「正在跑」同等对待——后者此前不在 `pending` 里，被当成空闲而二次入队。
             if (this.pending.has(taskId) || this.inflight.has(taskId)) continue;
+            // zx_20261127_10 DSP-5：**岗位并发**——同岗位在办数（+本批已选）到上限就跳过这件；
+            //   不同岗位各自计数，互不影响（无岗位任务不设限，归项目并发管）。
+            {
+              const posId = String((task as unknown as { position_id?: unknown }).position_id ?? '').trim();
+              if (!positionSlotOpen(this.db, proj.id, posId, posSelected.get(posId) ?? 0)) {
+                logger.debug({ taskId, positionId: posId }, '岗位并发已满，跳过本轮自动拉起');
+                continue;
+              }
+              if (posId) posSelected.set(posId, (posSelected.get(posId) ?? 0) + 1);
+            }
             // A2 (2026-09-03_3): 祖先链有 paused/failed/archived 时不自动拉起（防"暂停后依赖链又自动执行"）
             if (this.chainStalled(taskId)) continue;
             // zx_20260917 M5-1: 「链上至多一个在跑」——直接父在跑 / 名下有后代在跑或已排作业 / 本批次已选中链上亲属

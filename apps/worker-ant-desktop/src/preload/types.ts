@@ -4,6 +4,8 @@ export interface ElectronAPI {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
   invoke(channel: string, arg1: unknown, arg2: unknown): Promise<unknown>;
   getToken(): Promise<string | null>;
+  /** zx_20261125_1 批5：当前用户身份（与 getToken 同源 `_cachedToken`；无 token ⇒ user=null）。 */
+  me(): Promise<{ user: { id: string; email: string; name: string; role: string } | null }>;
   getRefreshToken(): Promise<string | null>;
   setToken(token: string): Promise<void>;
   setRefreshToken(token: string): Promise<void>;

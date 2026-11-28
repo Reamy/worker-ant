@@ -14,7 +14,10 @@
  *   「我派出去的活」出站台账（`nodes:dispatches` + 有界轮询 `nodes:dispatch-result` 读回终态）。
  *   派发本身是**对等**的：本机也须已入网（有身份才有读回凭据），失败一律如实上屏。
  */
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Card, Section } from '../components/ui/Card';
 import { useEffect, useState } from 'react';
+import { confirmDialog } from '../lib/dialog';
 import { invoke, nodes as nodesApi, external as externalApi, type NodesClusterPayload, type ClusterNode, type TerminalGrant } from '../lib/ipc';
 import { useLiveQuery } from '../lib/useLiveQuery';
 // zx_20261018_2 批六「见新」：门态/留痕以事件驱动为主，轮询只作兜底——节拍一处真源。
@@ -66,15 +69,15 @@ function canDispatchNow(node: AnsNode, nowMs: number): boolean {
 
 function OnlineDot({ online }: { online: boolean }) {
   return (
-    <span className={`inline-flex items-center gap-1 text-[11px] ${online ? 'text-emerald-600' : 'text-gray-400'}`}>
-      <span className={`w-2 h-2 rounded-full ${online ? 'bg-emerald-500' : 'bg-gray-300'}`} />
+    <span className={`inline-flex items-center gap-1 text-mini ${online ? 'text-ok' : 'text-ink-mute'}`}>
+      <span className={`w-2 h-2 rounded-full ${online ? 'bg-ok' : 'bg-line-strong'}`} />
       {online ? '在线' : '离线'}
     </span>
   );
 }
 
 function EnvLine({ env }: { env: NodeEnvView | null }) {
-  if (!env) return <span className="text-xs text-gray-400">尚无环境快照（从未心跳）</span>;
+  if (!env) return <span className="text-xs text-ink-mute">尚无环境快照（从未心跳）</span>;
   const memUsed = env.total_mem != null && env.free_mem != null ? env.total_mem - env.free_mem : null;
   const fill = dispatchFillView(env);
   const disk = diskUsageView(env);
@@ -83,7 +86,7 @@ function EnvLine({ env }: { env: NodeEnvView | null }) {
     .filter(Boolean).join('；');
   return (
     <>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-mute">
         {/* M1：先示**真 CPU 利用率**；load 只作旁证（Windows 无此数 ⇒ '—'，不显假的 0.00）。 */}
         <span className="inline-flex items-center gap-1" title={cpuTitle}>
           <Cpu className="w-3.5 h-3.5" />{env.cpu_count ?? '?'} 核 · CPU {env.cpu_usage_percent != null ? `${env.cpu_usage_percent}%` : '—'} · 负载 {env.load_avg1 != null ? env.load_avg1.toFixed(2) : '—'}
@@ -98,15 +101,15 @@ function EnvLine({ env }: { env: NodeEnvView | null }) {
           <Gauge className="w-3.5 h-3.5" />槽位 {env.running_tasks != null && env.machine_limit != null ? `${env.running_tasks} / ${env.machine_limit}` : '—'}
           {env.free_slots != null ? `（空 ${env.free_slots}）` : ''}
         </span>
-        <span className="text-gray-400" title="派单作业数 ÷ 项目缺省并发——不是机器槽位">作业 {fill.label}</span>
+        <span className="text-ink-mute" title="派单作业数 ÷ 项目缺省并发——不是机器槽位">作业 {fill.label}</span>
         {env.platform && (
-          <span className="text-gray-400">
+          <span className="text-ink-mute">
             {env.platform}/{env.arch} · OS {env.os_release ?? '未知'}{env.hostname ? ` · ${env.hostname}` : ''}
           </span>
         )}
       </div>
       {/* zx_20261108_1 B2：余力取严的**瓶颈一句**——无瓶颈数据就不说（不编）。 */}
-      {bottleneck && <div className="mt-0.5 text-[10px] text-amber-700">{bottleneck}</div>}
+      {bottleneck && <div className="mt-0.5 text-micro text-warn">{bottleneck}</div>}
     </>
   );
 }
@@ -122,23 +125,23 @@ function CardLine({ node }: { node: AnsNode }) {
   return (
     <div className="mt-1.5 space-y-1">
       {cats.length > 0 && (
-        <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-gray-400">
+        <div className="flex items-center gap-1.5 flex-wrap text-micro text-ink-mute">
           <span>能做</span>
           {cats.map(c => (
             <span key={c} className="px-1.5 py-0.5 rounded bg-accent-soft text-accent">{NODE_CARD_CATEGORY_LABEL[c]}</span>
           ))}
         </div>
       )}
-      <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-gray-400">
+      <div className="flex items-center gap-1.5 flex-wrap text-micro text-ink-mute">
         <span>岗位</span>
         {!pos.reported ? (
-          <span className="text-gray-400">未上报</span>
+          <span className="text-ink-mute">未上报</span>
         ) : pos.items.length === 0 ? (
-          <span className="text-gray-400">（无）</span>
+          <span className="text-ink-mute">（无）</span>
         ) : (
           pos.items.map(p => (
             <span key={p.id} title={`${p.id} · v${p.version}`}
-              className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">{p.name}</span>
+              className="px-1.5 py-0.5 rounded bg-ok-soft text-ok">{p.name}</span>
           ))
         )}
       </div>
@@ -153,10 +156,10 @@ function CardLine({ node }: { node: AnsNode }) {
 function ClassLoadStrip({ env }: { env: NodeEnvView | null }) {
   const rows = classLoadView(env);
   return (
-    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[10px] text-gray-500">
-      <span className="text-gray-400">类目在飞</span>
+    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-micro text-ink-mute">
+      <span className="text-ink-mute">类目在飞</span>
       {rows.map(r => (
-        <span key={r.category} className="px-1.5 py-0.5 rounded bg-gray-50">
+        <span key={r.category} className="px-1.5 py-0.5 rounded bg-paper">
           {r.label} {r.running == null ? '未知' : r.running}
         </span>
       ))}
@@ -168,8 +171,8 @@ function Bar({ label, text, ratio, color }: { label: string; text: string; ratio
   const pct = ratio == null ? 0 : Math.min(100, Math.round(ratio * 100));
   return (
     <div className="flex items-center gap-2">
-      <span className="text-[11px] text-gray-400 w-16 shrink-0">{label} {text}</span>
-      <div className="h-1.5 w-28 rounded-full bg-gray-100 overflow-hidden">
+      <span className="text-mini text-ink-mute w-16 shrink-0">{label} {text}</span>
+      <div className="h-1.5 w-28 rounded-full bg-paper overflow-hidden">
         <div className={`h-full ${color(ratio)}`} style={{ width: `${pct}%` }} />
       </div>
     </div>
@@ -185,7 +188,7 @@ function LoadBars({ env }: { env: NodeEnvView | null }) {
   const slots = slotFillView(env);
   const cap = capacityView(env);
   return (
-    <div className="flex items-center gap-4 flex-wrap">
+    <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
       <Bar label="机器槽位" text={slots.label} ratio={slots.ratio} color={fillColor} />
       <Bar label="机器余力" text={cap.label} ratio={cap.ratio} color={capacityColor} />
     </div>
@@ -218,36 +221,36 @@ function resultTaskStatus(result: Record<string, unknown> | null): string {
 }
 
 function CallRecordRow({ rec }: { rec: NodeCallRecord }) {
-  const tone = rec.status === 'done' ? 'bg-emerald-50 text-emerald-600'
-    : rec.status === 'error' ? 'bg-red-50 text-red-600'
-      : rec.status === 'cancelled' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-600';
+  const tone = rec.status === 'done' ? 'bg-ok-soft text-ok'
+    : rec.status === 'error' ? 'bg-bad-soft text-bad'
+      : rec.status === 'cancelled' ? 'bg-paper text-ink-soft' : 'bg-warn-soft text-warn';
   const brief = resultBrief(rec.result);
   const asked = requestBrief(rec.requestPayload);
   const taskStatus = resultTaskStatus(rec.result);
   return (
-    <div className="rounded-lg border bg-white p-3">
+    <Section padded={false} className="p-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{rec.category || '未分类'}</span>
-        <span className={`text-[10px] px-1.5 py-0.5 rounded ${tone}`}>{CALL_STATUS_LABEL[rec.status]}</span>
-        <span className="text-[11px] text-gray-500 font-mono" title="请求方（AI 终端）key 前缀">{rec.requesterKeyPrefix || '—'}</span>
-        <span className="text-[11px] text-gray-400 ml-auto">耗时 {formatDuration(rec.durationMs)}</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft">{rec.category || '未分类'}</span>
+        <span className={`text-micro px-1.5 py-0.5 rounded ${tone}`}>{CALL_STATUS_LABEL[rec.status]}</span>
+        <span className="text-mini text-ink-mute font-mono" title="请求方（AI 终端）key 前缀">{rec.requesterKeyPrefix || '—'}</span>
+        <span className="text-mini text-ink-mute ml-auto">耗时 {formatDuration(rec.durationMs)}</span>
       </div>
-      <div className="mt-1 flex items-center gap-3 flex-wrap text-[10px] text-gray-400">
+      <div className="mt-1 flex items-center gap-3 flex-wrap text-micro text-ink-mute">
         <span>到场 {formatDbTime(rec.receivedAt) || '—'}</span>
         {rec.completedAt && <span>收口 {formatDbTime(rec.completedAt)}</span>}
-        <span className="font-mono text-[11px] text-gray-300">{rec.requestId.slice(0, 8)}</span>
+        <span className="font-mono text-mini text-ink-mute">{rec.requestId.slice(0, 8)}</span>
       </div>
       {asked && (
-        <div className="mt-1.5 text-xs text-gray-700 whitespace-pre-wrap break-words line-clamp-2">
-          <span className="text-[10px] text-gray-400 mr-1">请求内容</span>{asked}
+        <div className="mt-1.5 text-xs text-ink-soft whitespace-pre-wrap break-words line-clamp-2">
+          <span className="text-micro text-ink-mute mr-1">请求内容</span>{asked}
         </div>
       )}
       {brief && (
-        <div className="mt-1 text-xs text-gray-600 whitespace-pre-wrap break-words line-clamp-3">
-          <span className="text-[10px] text-gray-400 mr-1">执行结果{taskStatus ? `（任务 ${taskStatus}）` : ''}</span>{brief}
+        <div className="mt-1 text-xs text-ink-soft whitespace-pre-wrap break-words line-clamp-3">
+          <span className="text-micro text-ink-mute mr-1">执行结果{taskStatus ? `（任务 ${taskStatus}）` : ''}</span>{brief}
         </div>
       )}
-    </div>
+    </Section>
   );
 }
 
@@ -273,13 +276,13 @@ function QuestionBlock({ rec, onDone }: { rec: NodeDispatchRecord; onDone: () =>
     finally { setBusy(false); }
   }
   return (
-    <div className="mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5">
-      <div className="text-[10px] text-amber-700 mb-0.5">执行方提问（待你作答）</div>
-      <div className="text-xs text-gray-800 whitespace-pre-wrap break-words">{q.question}</div>
+    <div className="mt-2 rounded border border-warn/30 bg-warn-soft px-2 py-1.5">
+      <div className="text-micro text-warn mb-0.5">执行方提问（待你作答）</div>
+      <div className="text-xs text-ink whitespace-pre-wrap break-words">{q.question}</div>
       {q.options && q.options.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
           {q.options.map(o => (
-            <button key={o} onClick={() => setDraft(o)} className="text-[10px] px-1.5 py-0.5 border border-amber-400 text-amber-700 rounded hover:bg-amber-100">{o}</button>
+            <button key={o} onClick={() => setDraft(o)} className="text-micro px-1.5 py-0.5 border border-warn/30 text-warn rounded hover:bg-warn-soft">{o}</button>
           ))}
         </div>
       )}
@@ -287,11 +290,11 @@ function QuestionBlock({ rec, onDone }: { rec: NodeDispatchRecord; onDone: () =>
         <input value={draft} onChange={e => setDraft(e.target.value)} placeholder="作答…"
           className="flex-1 min-w-[10rem] px-2 py-1 border rounded text-xs" />
         <button onClick={() => void answer()} disabled={busy || !draft.trim()}
-          className="text-xs px-2 py-1 bg-amber-600 text-white rounded hover:bg-amber-700 disabled:opacity-50">
+          className="text-xs px-2 py-1 bg-warn text-paper rounded hover:bg-warn disabled:opacity-50">
           {busy ? '提交中…' : '作答'}
         </button>
       </div>
-      {err && <p className="mt-1 text-[11px] text-red-600">{err}</p>}
+      {err && <p className="mt-1 text-mini text-bad">{err}</p>}
     </div>
   );
 }
@@ -308,7 +311,7 @@ function QuestionBlock({ rec, onDone }: { rec: NodeDispatchRecord; onDone: () =>
 function DispatchProgressLine({ rec }: { rec: NodeDispatchRecord }) {
   const p = rec.progress;
   if (!p) {
-    return <p className="mt-1.5 text-[10px] text-gray-400">对方未上报进度（对端为旧版本，或尚未走到第一步）。</p>;
+    return <p className="mt-1.5 text-micro text-ink-mute">对方未上报进度（对端为旧版本，或尚未走到第一步）。</p>;
   }
   const started = Date.parse(rec.dispatchedAt);
   const elapsedMs = Number.isFinite(started) ? Math.max(0, Date.now() - started) : null;
@@ -316,12 +319,12 @@ function DispatchProgressLine({ rec }: { rec: NodeDispatchRecord }) {
     ? `第 ${Math.min(p.step, p.total)}/${p.total} 步${p.step > p.total ? '（已超出估时）' : ''}`
     : `已进行 ${formatDuration(elapsedMs)}`;
   return (
-    <div className="mt-1.5 flex items-start gap-1.5 text-[11px] text-amber-700">
-      <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 mt-1.5 animate-pulse shrink-0" />
+    <div className="mt-1.5 flex items-start gap-1.5 text-mini text-warn">
+      <span className="inline-block w-1.5 h-1.5 rounded-full bg-warn mt-1.5 animate-pulse shrink-0" />
       <span className="break-all">
         {head}
-        {p.note ? <span className="text-gray-500"> · 最近一步：{p.note}</span> : null}
-        <span className="text-gray-400"> · 更新于 {formatDbTime(p.at) || p.at}</span>
+        {p.note ? <span className="text-ink-mute"> · 最近一步：{p.note}</span> : null}
+        <span className="text-ink-mute"> · 更新于 {formatDbTime(p.at) || p.at}</span>
       </span>
     </div>
   );
@@ -330,9 +333,9 @@ function DispatchProgressLine({ rec }: { rec: NodeDispatchRecord }) {
 function DispatchRow({ rec, nameOf, onDone }: { rec: NodeDispatchRecord; nameOf: (id: string) => string; onDone: () => void }) {
   const [stopBusy, setStopBusy] = useState(false);
   const [stopNote, setStopNote] = useState('');
-  const tone = rec.status === 'done' ? 'bg-emerald-50 text-emerald-600'
-    : rec.status === 'error' ? 'bg-red-50 text-red-600'
-      : rec.status === 'cancelled' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-600';
+  const tone = rec.status === 'done' ? 'bg-ok-soft text-ok'
+    : rec.status === 'error' ? 'bg-bad-soft text-bad'
+      : rec.status === 'cancelled' ? 'bg-paper text-ink-soft' : 'bg-warn-soft text-warn';
   const brief = resultBrief(rec.result);
   const asked = requestBrief(rec.requestPayload);
   const taskStatus = resultTaskStatus(rec.result);
@@ -355,22 +358,22 @@ function DispatchRow({ rec, nameOf, onDone }: { rec: NodeDispatchRecord; nameOf:
     finally { setStopBusy(false); }
   }
   return (
-    <div className="rounded-lg border bg-white p-3">
+    <Section padded={false} className="p-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{rec.category || '未分类'}</span>
-        <span className={`text-[10px] px-1.5 py-0.5 rounded ${tone}`}>{DISPATCH_STATUS_LABEL[rec.status]}</span>
-        {rec.questionStatus === 'asked' && rec.status === 'pending' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">待作答</span>}
-        <span className="text-[11px] text-gray-500">→ {target}</span>
-        <span className="text-[11px] text-gray-400 ml-auto">耗时 {formatDuration(rec.durationMs)}</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft">{rec.category || '未分类'}</span>
+        <span className={`text-micro px-1.5 py-0.5 rounded ${tone}`}>{DISPATCH_STATUS_LABEL[rec.status]}</span>
+        {rec.questionStatus === 'asked' && rec.status === 'pending' && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">待作答</span>}
+        <span className="text-mini text-ink-mute">→ {target}</span>
+        <span className="text-mini text-ink-mute ml-auto">耗时 {formatDuration(rec.durationMs)}</span>
       </div>
-      <div className="mt-1 flex items-center gap-3 flex-wrap text-[10px] text-gray-400">
+      <div className="mt-1 flex items-center gap-3 flex-wrap text-micro text-ink-mute">
         <span>派出 {formatDbTime(rec.dispatchedAt) || '—'}</span>
         {rec.resultAt && <span>收口 {formatDbTime(rec.resultAt)}</span>}
-        <span className="font-mono text-[11px] text-gray-300">{rec.requestId.slice(0, 8)}</span>
+        <span className="font-mono text-mini text-ink-mute">{rec.requestId.slice(0, 8)}</span>
       </div>
       {/* zx_20261104_3 M2：每一次派单都答得出「为什么派给它」（ANS 择机理由原样转述）。 */}
-      <div className="mt-1 text-[10px] text-gray-500 break-words">
-        <span className="text-gray-400 mr-1">派单理由</span>{selectionReasonOf(rec.selection)}
+      <div className="mt-1 text-micro text-ink-mute break-words">
+        <span className="text-ink-mute mr-1">派单理由</span>{selectionReasonOf(rec.selection)}
       </div>
       {/* M2：未收口才谈得上"进行中"——收口后由结果行说话。 */}
       {rec.status === 'pending' && <DispatchProgressLine rec={rec} />}
@@ -378,15 +381,15 @@ function DispatchRow({ rec, nameOf, onDone }: { rec: NodeDispatchRecord; nameOf:
       {rec.status === 'pending' && (
         <div className="mt-1.5 flex items-start gap-2 flex-wrap">
           <button onClick={() => void onStop()} disabled={stopBusy}
-            className="text-[10px] px-2 py-0.5 border border-red-300 text-red-600 rounded hover:bg-red-50 disabled:opacity-50 shrink-0">
+            className="text-micro px-2 py-0.5 border border-bad/30 text-bad rounded hover:bg-bad-soft disabled:opacity-50 shrink-0">
             {stopBusy ? '叫停中…' : '停止'}
           </button>
-          {stopNote && <span className="text-[10px] text-gray-500 break-all">{stopNote}</span>}
+          {stopNote && <span className="text-micro text-ink-mute break-all">{stopNote}</span>}
         </div>
       )}
       {asked && (
-        <div className="mt-1.5 text-xs text-gray-700 whitespace-pre-wrap break-words line-clamp-2">
-          <span className="text-[10px] text-gray-400 mr-1">派单内容</span>{asked}
+        <div className="mt-1.5 text-xs text-ink-soft whitespace-pre-wrap break-words line-clamp-2">
+          <span className="text-micro text-ink-mute mr-1">派单内容</span>{asked}
         </div>
       )}
       {/* M4: 执行方的一问（在问时给作答框；答过则只留答案痕迹）。 */}
@@ -395,7 +398,7 @@ function DispatchRow({ rec, nameOf, onDone }: { rec: NodeDispatchRecord; nameOf:
           作答（D10 闸），故此处**不再提供死动作**，只如实说明这一问已过期。旧版（M1）承诺"作答后会重跑"
           是一条**已被堵死**的路（作答只会被 400 拒绝），名实不符。 */}
       {rec.questionStatus === 'asked' && rec.status !== 'pending' && (
-        <p className="mt-1.5 text-[10px] text-amber-700">
+        <p className="mt-1.5 text-micro text-warn">
           本单已收口（{DISPATCH_STATUS_LABEL[rec.status]}）——未获作答即收口
           {rec.status === 'cancelled'
             ? '：已叫停，这一问不再作答（该提问已过期）。'
@@ -404,16 +407,16 @@ function DispatchRow({ rec, nameOf, onDone }: { rec: NodeDispatchRecord; nameOf:
       )}
       {rec.questionStatus === 'asked' && rec.status === 'pending' && <QuestionBlock rec={rec} onDone={onDone} />}
       {rec.answer && (
-        <div className="mt-1 text-xs text-gray-600 whitespace-pre-wrap break-words">
-          <span className="text-[10px] text-gray-400 mr-1">我已作答</span>{rec.answer.answer}
+        <div className="mt-1 text-xs text-ink-soft whitespace-pre-wrap break-words">
+          <span className="text-micro text-ink-mute mr-1">我已作答</span>{rec.answer.answer}
         </div>
       )}
       {brief && (
-        <div className="mt-1 text-xs text-gray-600 whitespace-pre-wrap break-words line-clamp-3">
-          <span className="text-[10px] text-gray-400 mr-1">{rec.status === 'cancelled' ? '叫停记录' : '执行方回传'}{taskStatus ? `（任务 ${taskStatus}）` : ''}</span>{brief}
+        <div className="mt-1 text-xs text-ink-soft whitespace-pre-wrap break-words line-clamp-3">
+          <span className="text-micro text-ink-mute mr-1">{rec.status === 'cancelled' ? '叫停记录' : '执行方回传'}{taskStatus ? `（任务 ${taskStatus}）` : ''}</span>{brief}
         </div>
       )}
-    </div>
+    </Section>
   );
 }
 
@@ -460,22 +463,22 @@ function DispatchCard({ candidates, onDone }: { candidates: AnsNode[]; onDone: (
   }
 
   return (
-    <div className="mb-5 rounded-lg border border-accent/25 bg-accent-soft/50 px-4 py-3">
+    <div className="mb-5 rounded-control border border-accent/25 bg-accent-soft/50 px-4 py-3">
       <div className="text-sm font-medium text-accent mb-2 inline-flex items-center gap-1.5"><Send className="w-4 h-4" />派活</div>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="text-[11px] text-gray-600 inline-flex items-center gap-1">类目
-          <select value={category} onChange={e => setCategory(e.target.value as NodeCardCategory)} className="px-1.5 py-0.5 border rounded text-xs bg-white">
+        <label className="text-mini text-ink-soft inline-flex items-center gap-1">类目
+          <select value={category} onChange={e => setCategory(e.target.value as NodeCardCategory)} className="px-1.5 py-0.5 border rounded text-xs bg-surface">
             {NODE_CARD_CATEGORIES.map(c => <option key={c} value={c}>{NODE_CARD_CATEGORY_LABEL[c]}</option>)}
           </select>
         </label>
-        <label className="text-[11px] text-gray-600 inline-flex items-center gap-1">目标
-          <select value={target} onChange={e => setTarget(e.target.value)} className="px-1.5 py-0.5 border rounded text-xs bg-white">
+        <label className="text-mini text-ink-soft inline-flex items-center gap-1">目标
+          <select value={target} onChange={e => setTarget(e.target.value)} className="px-1.5 py-0.5 border rounded text-xs bg-surface">
             <option value="">自动（按负载/权重选）</option>
             {targets.map(n => <option key={n.node_id} value={n.node_id}>{n.name || n.node_id.slice(0, 8)}</option>)}
           </select>
         </label>
         <button onClick={() => void onDispatch()} disabled={busy}
-          className="inline-flex items-center gap-1 text-xs px-3 py-1 bg-accent text-white rounded hover:bg-accent/90 disabled:opacity-50">
+          className="inline-flex items-center gap-1 text-xs px-3 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
           <Send className="w-3 h-3" />{busy ? '派发中…' : '派发'}
         </button>
       </div>
@@ -483,12 +486,12 @@ function DispatchCard({ candidates, onDone }: { candidates: AnsNode[]; onDone: (
         placeholder="任务描述（可留空）——接收方据此建一件本地任务"
         className="mt-2 w-full px-2 py-1 border rounded text-xs resize-y" />
       {targets.length === 0 && (
-        <p className="mt-1 text-[10px] text-amber-600">
+        <p className="mt-1 text-micro text-warn">
           当前无他机可派「{NODE_CARD_CATEGORY_LABEL[category]}」类的活（可派他机须：参与协同 ∧ 非观察者 ∧ 在线，且卡含该类目）；选「自动」时若此刻无人可派，ANS 会先挂起待有节点上线。
         </p>
       )}
-      {note && <p className={`mt-2 text-xs ${ok ? 'text-emerald-700' : 'text-red-600'}`}>{note}</p>}
-      <p className="mt-1 text-[10px] text-gray-400">派发方须为本网节点（对等派发）——未入网时此卡会如实拒绝。</p>
+      {note && <p className={`mt-2 text-xs ${ok ? 'text-ok' : 'text-bad'}`}>{note}</p>}
+      <p className="mt-1 text-micro text-ink-mute">派发方须为本网节点（对等派发）——未入网时此卡会如实拒绝。</p>
     </div>
   );
 }
@@ -523,10 +526,10 @@ function DispatchLedger({ nameOf }: { nameOf: (id: string) => string }) {
   }, [pendingKey]);
 
   return (
-    <div className="mt-6 pt-5 border-t border-gray-200">
+    <div className="mt-6 pt-5 border-t border-line">
       {/* zx_20261115_2 M5：main 缺省只取最近 50 条——标题如实写窗口，不把 limit 说成全部；
           从未读成功时也不把「0 条」当成事实。 */}
-      <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">
+      <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">
         我派出去的活（{q.error && q.data == null ? '读取失败' : `最近 ${records.length} 条，上限 50`}）
       </p>
       {q.error && (
@@ -535,7 +538,7 @@ function DispatchLedger({ nameOf }: { nameOf: (id: string) => string }) {
         </div>
       )}
       {records.length === 0
-        ? (q.error ? null : <p className="text-xs text-gray-400 py-3">尚无派出记录——用上方「派活」发出第一单后在此留痕（派出/读回收口各一条）。</p>)
+        ? (q.error ? null : <p className="text-xs text-ink-mute py-3">尚无派出记录——用上方「派活」发出第一单后在此留痕（派出/读回收口各一条）。</p>)
         : <div className="space-y-2">{records.map(r => <DispatchRow key={r.requestId} rec={r} nameOf={nameOf} onDone={() => void q.reload()} />)}</div>}
     </div>
   );
@@ -556,18 +559,18 @@ function RoleAdviceCard({ advice, currentRole, editable, busy, onAdopt }: {
 }) {
   const same = advice.suggested === currentRole;
   return (
-    <div className="mt-1.5 rounded border border-dashed border-gray-200 bg-gray-50/60 px-2 py-1.5 text-[11px] text-gray-600">
+    <div className="mt-1.5 rounded border border-dashed border-line bg-paper/60 px-2 py-1.5 text-mini text-ink-soft">
       <div className="flex items-center gap-1.5 flex-wrap">
         <span className="font-medium">角色建议：{NODE_ROLE_LABEL[advice.suggested]}</span>
-        <span className="text-gray-400">（置信 {ADVICE_CONFIDENCE_LABEL[advice.confidence]}）</span>
-        <span className="text-gray-400">{same ? '· 与当前角色一致' : '· 仅供参考，不会自动改'}</span>
+        <span className="text-ink-mute">（置信 {ADVICE_CONFIDENCE_LABEL[advice.confidence]}）</span>
+        <span className="text-ink-mute">{same ? '· 与当前角色一致' : '· 仅供参考，不会自动改'}</span>
       </div>
-      <ul className="mt-0.5 list-disc pl-4 text-gray-500 space-y-0.5">
+      <ul className="mt-0.5 list-disc pl-4 text-ink-mute space-y-0.5">
         {advice.reasons.map((r, i) => <li key={`${i}-${r}`}>{r}</li>)}
       </ul>
       {!same && editable && (
         <button onClick={() => onAdopt(advice.suggested)} disabled={busy}
-          className="mt-1 inline-flex items-center gap-1 text-[11px] px-2 py-0.5 border border-accent/30 text-accent rounded hover:bg-accent-soft disabled:opacity-50">
+          className="mt-1 inline-flex items-center gap-1 text-mini px-2 py-0.5 border border-accent/30 text-accent rounded hover:bg-accent-soft disabled:opacity-50">
           <Check className="w-3 h-3" />采纳为{NODE_ROLE_LABEL[advice.suggested]}
         </button>
       )}
@@ -659,7 +662,7 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
   /** zx_20261108_1 B2：采纳建议**只改角色**（走既有 `nodes:update`）——须用户二次确认，无自动路径。 */
   async function adoptRole(suggested: SuggestedRole) {
     const label = NODE_ROLE_LABEL[suggested];
-    if (!window.confirm(`把「${node.name || node.node_id.slice(0, 8)}」的角色改为${label}？\n\n只改角色，不动权重与参与开关；以 ANS 台账为准。`)) return;
+    if (!(await confirmDialog({ title: `把「${node.name || node.node_id.slice(0, 8)}」的角色改为${label}`, confirmText: '改角色', body: '只改角色，不动权重与参与开关；以 ANS 台账为准。' }))) return;
     setSaving(true); setSaveErr(null);
     try {
       await nodesApi.update(node.node_id, { role: suggested });
@@ -671,17 +674,17 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
   }
 
   return (
-    <div className={`rounded-lg border p-3 ${local ? 'bg-accent-soft/40 border-accent/25' : 'bg-white'}`}>
+    <div className={`rounded-control border p-3 ${local ? 'bg-accent-soft/40 border-accent/25' : 'bg-surface'}`}>
       <div className="flex items-center gap-2 flex-wrap">
-        <Network className={`w-4 h-4 ${local ? 'text-accent' : 'text-gray-400'}`} />
-        <span className="font-medium text-sm text-gray-800">{node.name || node.node_id}</span>
-        {local && <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent text-white">本机</span>}
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{NODE_ROLE_LABEL[node.role]}</span>
-        <span className="text-[10px] text-gray-400 tnum">权重 {node.weight}</span>
+        <Network className={`w-4 h-4 ${local ? 'text-accent' : 'text-ink-mute'}`} />
+        <span className="font-medium text-sm text-ink">{node.name || node.node_id}</span>
+        {local && <span className="text-micro px-1.5 py-0.5 rounded bg-accent text-paper">本机</span>}
+        <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft">{NODE_ROLE_LABEL[node.role]}</span>
+        <span className="text-micro text-ink-mute tnum">权重 {node.weight}</span>
         {/* zx_20261115_2 M5：与派活下拉同一个判据——离线机不再被写成「可派单」。 */}
-        <span className={`text-[10px] px-1.5 py-0.5 rounded ${canDispatch ? 'bg-emerald-50 text-emerald-600' : 'bg-gray-100 text-gray-500'}`}>{canDispatch ? '可派单' : online ? '不派单' : '离线（不可派）'}</span>
+        <span className={`text-micro px-1.5 py-0.5 rounded ${canDispatch ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>{canDispatch ? '可派单' : online ? '不派单' : '离线（不可派）'}</span>
         <OnlineDot online={online} />
-        <span className="text-[11px] text-gray-400 ml-auto tnum">心跳 {seenAgo(node.last_seen_at, nowMs)}</span>
+        <span className="text-mini text-ink-mute ml-auto tnum">心跳 {seenAgo(node.last_seen_at, nowMs)}</span>
       </div>
       <div className="mt-1.5"><EnvLine env={env} /></div>
       <CardLine node={node} />
@@ -690,7 +693,7 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
         {/* M3：快照时刻**带"距今多久"**——只显绝对时刻时，"20 分钟前的旧数据"与"刚报的"看着一样。
             超 `NODE_OFFLINE_SEC` 转红，让"陈"自己说话（阈值由共享真源 `isSnapshotStale` 定，不在此抄数）。 */}
         {env?.collected_at && (
-          <span className={`text-[10px] ${isSnapshotStale(env.collected_at, nowMs) ? 'text-red-500 font-medium' : 'text-gray-300'}`}>
+          <span className={`text-micro ${isSnapshotStale(env.collected_at, nowMs) ? 'text-bad font-medium' : 'text-ink-mute'}`}>
             {isSnapshotStale(env.collected_at, nowMs) ? '数据陈旧' : '快照'} {formatDbTime(env.collected_at)} · {snapshotAgo(env.collected_at, nowMs)}
           </span>
         )}
@@ -698,70 +701,70 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
       <ClassLoadStrip env={env} />
       {/* M3：断网期间的快照——"这段数据是陈的"必须上屏（此前落库即沉默）。 */}
       {env?.stale_since && (
-        <div className="mt-1 text-[10px] text-amber-600">
+        <div className="mt-1 text-micro text-warn">
           数据陈旧：自 {formatDbTime(env.stale_since)} 起未再更新（上报恢复后自动清除）
         </div>
       )}
       {/* zx_20261108_1 B2：一屏回答"它该当什么角色"——只建议；采纳走既有改档口（见 `adoptRole`）。 */}
       <RoleAdviceCard advice={advice} currentRole={node.role} editable={editable} busy={saving} onAdopt={(r) => void adoptRole(r)} />
-      {saveErr && <p className="mt-1 text-[11px] text-red-500">{saveErr}</p>}
+      {saveErr && <p className="mt-1 text-mini text-bad">{saveErr}</p>}
       {editable ? (
-        <div className={`mt-2 pt-2 border-t flex items-center gap-3 flex-wrap ${local ? 'border-accent/15' : 'border-gray-100'}`}>
-          <label className="text-[11px] text-gray-500 inline-flex items-center gap-1">名称
+        <div className={`mt-2 pt-2 border-t flex items-center gap-3 flex-wrap ${local ? 'border-accent/15' : 'border-line'}`}>
+          <label className="text-mini text-ink-mute inline-flex items-center gap-1">名称
             <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="节点名（留空即不改）"
               className="w-40 px-1.5 py-0.5 border rounded text-xs" />
           </label>
-          <label className="text-[11px] text-gray-500 inline-flex items-center gap-1">角色
-            <select value={role} onChange={e => setRole(e.target.value as NodeRole)} className="px-1.5 py-0.5 border rounded text-xs bg-white">
+          <label className="text-mini text-ink-mute inline-flex items-center gap-1">角色
+            <select value={role} onChange={e => setRole(e.target.value as NodeRole)} className="px-1.5 py-0.5 border rounded text-xs bg-surface">
               {NODE_ROLES.map(r => <option key={r} value={r}>{NODE_ROLE_LABEL[r]}</option>)}
             </select>
           </label>
-          <label className="text-[11px] text-gray-500 inline-flex items-center gap-1">权重
+          <label className="text-mini text-ink-mute inline-flex items-center gap-1">权重
             <input type="number" step="0.1" min="0" value={weight} onChange={e => setWeight(e.target.value)} className="w-16 px-1.5 py-0.5 border rounded text-xs" />
           </label>
-          <label className="text-[11px] text-gray-500 inline-flex items-center gap-1" title="关掉后这台机器不再接收别人派来的活（存 ANS 台账）">
+          <label className="text-mini text-ink-mute inline-flex items-center gap-1" title="关掉后这台机器不再接收别人派来的活（存 ANS 台账）">
             <input type="checkbox" checked={participate} onChange={e => setParticipate(e.target.checked)} />接收派单
           </label>
           {local && (
             participateOutKnown ? (
-              <label className="text-[11px] text-gray-500 inline-flex items-center gap-1" title="关掉后这台机器把自己的活也只在本机跑，不派给其他工蚁（本地设置）">
+              <label className="text-mini text-ink-mute inline-flex items-center gap-1" title="关掉后这台机器把自己的活也只在本机跑，不派给其他工蚁（本地设置）">
                 <input type="checkbox" checked={participateOut} onChange={e => setParticipateOut(e.target.checked)} />允许派给他人
               </label>
             ) : (
               // 读不到当前值 ⇒ 如实说"未读到"，不摆一个看似"已允许"的勾；保存前会先重取，仍读不到就不写。
-              <span className="text-[11px] text-amber-700 inline-flex items-center gap-1" title="本地设置读不到 ⇒ 本次保存不会改动这一项">
+              <span className="text-mini text-warn inline-flex items-center gap-1" title="本地设置读不到 ⇒ 本次保存不会改动这一项">
                 允许派给他人：{participateOutBusy ? '读取中…' : '未读到当前值'}
                 {!participateOutBusy && (
                   <button type="button" onClick={() => void readParticipateOut()} disabled={participateOutBusy}
-                    className="px-1.5 py-0.5 border border-amber-300 rounded hover:bg-amber-50 disabled:opacity-50">
+                    className="px-1.5 py-0.5 border border-warn/30 rounded hover:bg-warn-soft disabled:opacity-50">
                     重试读取
                   </button>
                 )}
               </span>
             )
           )}
-          <button onClick={save} disabled={saving} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 bg-accent text-white rounded hover:bg-accent/90 disabled:opacity-50">
+          <button onClick={save} disabled={saving} className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
             <Check className="w-3 h-3" />{saving ? '保存中…' : '保存'}
           </button>
-          <span className="text-[10px] text-gray-400">
+          <span className="text-micro text-ink-mute">
             {local ? '改的是本机名称与档位（存 ANS，供派单选目标）' : '改的是对端节点的名称与档位（存 ANS，立即影响派单选目标）'}
           </span>
         </div>
       ) : !local ? (
         // zx_20261017_1 批四: 只读不是"坏了"——如实说明是哪一道闸，并给出唯一可行动作。
-        <div className="mt-2 pt-2 border-t border-gray-100 text-[10px] text-gray-400">
+        <div className="mt-2 pt-2 border-t border-line text-micro text-ink-mute">
           只读：本机是工作节点（只接不分），不能改他机档位。把本机角色改为主节点或观察者后即可编辑他机。
         </div>
       ) : null}
       {/* zx_20261011_3（老子·知止）: **只删他机 ∧ 离线**——本机行不删（删自己=退出协同网络）、在线行不删
           （对方仍在网，删了下一拍即回）。判据**一处**（`canRemovePeer`），此处不内联第二份。 */}
       {!local && canRemovePeer(local, online) && onRemove ? (
-        <div className="mt-2 pt-2 border-t border-gray-100 flex items-center gap-2 flex-wrap">
+        <div className="mt-2 pt-2 border-t border-line flex items-center gap-2 flex-wrap">
           <button onClick={onRemove}
-            className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 border border-red-300 text-red-600 rounded hover:bg-red-50">
+            className="inline-flex items-center gap-1 text-mini px-2 py-0.5 border border-bad/30 text-bad rounded hover:bg-bad-soft">
             <Trash2 className="w-3 h-3" />移出网络
           </button>
-          <span className="text-[10px] text-gray-400">离线节点——移出即从台账删除并吊销其 key</span>
+          <span className="text-micro text-ink-mute">离线节点——移出即从台账删除并吊销其 key</span>
         </div>
       ) : null}
     </div>
@@ -825,7 +828,7 @@ function EnrollCard({ hasToken, initialName, reason, onDone }: { hasToken: boole
 
   const canRegister = busy === null && (token.trim().length > 0 || hasToken);
   return (
-    <div className="mb-5 rounded-lg border border-accent/25 bg-accent-soft px-4 py-3">
+    <div className="mb-5 rounded-control border border-accent/25 bg-accent-soft px-4 py-3">
       <div className="text-sm font-medium text-accent mb-1">加入本 ANS 的协同网络</div>
       <p className="text-xs text-accent mb-3">
         本机尚未登记到 ANS 节点台账。两种方式任选其一：<b>粘贴</b>一枚注册令牌，或用本机 ANS 凭据<b>一键申请</b>一枚。
@@ -848,7 +851,7 @@ function EnrollCard({ hasToken, initialName, reason, onDone }: { hasToken: boole
           className="w-48 px-2 py-1 border rounded text-xs"
         />
         <button onClick={() => void onInput()} disabled={!canRegister}
-          className="text-xs px-3 py-1 bg-accent text-white rounded hover:bg-accent/90 disabled:opacity-50">
+          className="text-xs px-3 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
           {busy === 'input' ? '注册中…' : hasToken && !token.trim() ? '用已存令牌注册' : '注册'}
         </button>
         <button onClick={() => void onApply()} disabled={busy !== null}
@@ -856,16 +859,16 @@ function EnrollCard({ hasToken, initialName, reason, onDone }: { hasToken: boole
           {busy === 'apply' ? '申请中…' : '一键申请'}
         </button>
       </div>
-      {note && <p className={`mt-2 text-xs ${ok ? 'text-emerald-700' : 'text-red-600'}`}>{note}</p>}
+      {note && <p className={`mt-2 text-xs ${ok ? 'text-ok' : 'text-bad'}`}>{note}</p>}
     </div>
   );
 }
 
 /** 留痕结果的徽标色/人话（三态一处——`ok`/`denied`/`error`；未知值如实回原样）。 */
 function callResultTone(result: string): string {
-  return result === 'ok' ? 'bg-emerald-50 text-emerald-600'
-    : result === 'denied' ? 'bg-amber-50 text-amber-600'
-      : result === 'error' ? 'bg-red-50 text-red-600' : 'bg-slate-100 text-slate-600';
+  return result === 'ok' ? 'bg-ok-soft text-ok'
+    : result === 'denied' ? 'bg-warn-soft text-warn'
+      : result === 'error' ? 'bg-bad-soft text-bad' : 'bg-paper text-ink-soft';
 }
 function callResultLabel(result: string): string {
   return result === 'ok' ? '成功' : result === 'denied' ? '被拒' : result === 'error' ? '执行失败' : (result || '—');
@@ -892,7 +895,7 @@ function GrantExpiry({ at }: { at: string | null }) {
   const d = parseDbTime(at);
   const expired = !!d && d.getTime() < Date.now();
   return (
-    <span className={expired ? 'text-red-500' : undefined}>
+    <span className={expired ? 'text-bad' : undefined}>
       授权至 {formatDbTime(at)}{expired ? '（已过期，需重新批准）' : ''}
     </span>
   );
@@ -957,53 +960,53 @@ function TerminalGrantSection({ terminalId, grant, devices, onSaved }: {
 
   return (
     <div className="mt-1">
-      <div className="flex items-center gap-2 flex-wrap text-[10px] text-gray-500">
+      <div className="flex items-center gap-2 flex-wrap text-micro text-ink-mute">
         <span>{grantSummary(grant)}</span>
         <button type="button" onClick={() => setOpen(v => !v)} className="text-accent hover:underline">{open ? '收起边界' : '改授权边界'}</button>
       </div>
       {open && (
-        <div className="mt-1.5 rounded border border-gray-200 bg-gray-50 p-2 space-y-1.5">
-          <div className="flex items-center gap-3 text-[11px]">
+        <div className="mt-1.5 rounded border border-line bg-paper p-2 space-y-1.5">
+          <div className="flex items-center gap-3 text-mini">
             <label className="inline-flex items-center gap-1"><input type="radio" checked={mode === 'all'} onChange={() => setMode('all')} />全部已授权设备</label>
             <label className="inline-flex items-center gap-1"><input type="radio" checked={mode === 'selected'} onChange={() => setMode('selected')} />按范围选择</label>
           </div>
           {mode === 'selected' && (
             <>
-              <div className="max-h-28 overflow-y-auto rounded border border-gray-200 bg-white p-1.5 space-y-0.5">
-                {devices.length === 0 && <p className="text-[10px] text-gray-400">台账暂无设备（发现并授权后可选）。</p>}
+              <div className="max-h-28 overflow-y-auto rounded border border-line bg-surface p-1.5 space-y-0.5">
+                {devices.length === 0 && <p className="text-micro text-ink-mute">台账暂无设备（发现并授权后可选）。</p>}
                 {devices.map(d => (
-                  <label key={d.id} className="flex items-center gap-1.5 text-[11px] text-gray-700">
+                  <label key={d.id} className="flex items-center gap-1.5 text-mini text-ink-soft">
                     <input type="checkbox" checked={devIds.includes(d.id)} onChange={e => setDevIds(prev => e.target.checked ? [...prev, d.id] : prev.filter(x => x !== d.id))} />
-                    {d.name}{d.room ? `（${d.room}）` : ''} <span className="text-gray-400">{d.kind_class}</span>
-                    {!d.authorized && <span className="text-amber-600">未授权</span>}
+                    {d.name}{d.room ? `（${d.room}）` : ''} <span className="text-ink-mute">{d.kind_class}</span>
+                    {!d.authorized && <span className="text-warn">未授权</span>}
                   </label>
                 ))}
               </div>
-              <div className="flex items-center gap-2 text-[11px]">
-                <label className="text-gray-500 shrink-0">房间</label>
-                <input value={rooms} onChange={e => setRooms(e.target.value)} placeholder="客厅，卧室（逗号分隔）" className="flex-1 border rounded px-1.5 py-0.5 text-[11px]" />
+              <div className="flex items-center gap-2 text-mini">
+                <label className="text-ink-mute shrink-0">房间</label>
+                <input value={rooms} onChange={e => setRooms(e.target.value)} placeholder="客厅，卧室（逗号分隔）" className="flex-1 border rounded px-1.5 py-0.5 text-mini" />
               </div>
-              <div className="flex items-center gap-2 text-[11px]">
-                <label className="text-gray-500 shrink-0">品类</label>
-                <input value={kinds} onChange={e => setKinds(e.target.value)} placeholder="light，cover（逗号分隔）" className="flex-1 border rounded px-1.5 py-0.5 text-[11px]" />
+              <div className="flex items-center gap-2 text-mini">
+                <label className="text-ink-mute shrink-0">品类</label>
+                <input value={kinds} onChange={e => setKinds(e.target.value)} placeholder="light，cover（逗号分隔）" className="flex-1 border rounded px-1.5 py-0.5 text-mini" />
               </div>
             </>
           )}
-          <div className="flex items-center gap-2 flex-wrap text-[11px]">
-            <label className="text-gray-500">频率</label>
-            <input value={perMinute} onChange={e => setPerMinute(e.target.value)} placeholder="每分钟" className="w-16 border rounded px-1.5 py-0.5 text-[11px]" />
-            <input value={perHour} onChange={e => setPerHour(e.target.value)} placeholder="每小时" className="w-16 border rounded px-1.5 py-0.5 text-[11px]" />
-            <input value={perDay} onChange={e => setPerDay(e.target.value)} placeholder="每天" className="w-16 border rounded px-1.5 py-0.5 text-[11px]" />
-            <span className="text-gray-400">空/0 = 不限</span>
+          <div className="flex items-center gap-2 flex-wrap text-mini">
+            <label className="text-ink-mute">频率</label>
+            <input value={perMinute} onChange={e => setPerMinute(e.target.value)} placeholder="每分钟" className="w-16 border rounded px-1.5 py-0.5 text-mini" />
+            <input value={perHour} onChange={e => setPerHour(e.target.value)} placeholder="每小时" className="w-16 border rounded px-1.5 py-0.5 text-mini" />
+            <input value={perDay} onChange={e => setPerDay(e.target.value)} placeholder="每天" className="w-16 border rounded px-1.5 py-0.5 text-mini" />
+            <span className="text-ink-mute">空/0 = 不限</span>
           </div>
-          <label className="inline-flex items-center gap-1 text-[11px] text-gray-700">
+          <label className="inline-flex items-center gap-1 text-mini text-ink-soft">
             <input type="checkbox" checked={linkage} onChange={e => setLinkage(e.target.checked)} />
             允许联动（多步/多设备意图）
           </label>
-          {err && <p className="text-[10px] text-red-600">{err}</p>}
+          {err && <p className="text-micro text-bad">{err}</p>}
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => void save()} disabled={busy} className="text-[11px] px-2.5 py-0.5 bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">{busy ? '保存中…' : '保存边界'}</button>
-            <button type="button" onClick={() => setOpen(false)} disabled={busy} className="text-[11px] px-2.5 py-0.5 border rounded text-gray-600 hover:bg-white">取消</button>
+            <button type="button" onClick={() => void save()} disabled={busy} className="text-mini px-2.5 py-0.5 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50">{busy ? '保存中…' : '保存边界'}</button>
+            <button type="button" onClick={() => setOpen(false)} disabled={busy} className="text-mini px-2.5 py-0.5 border rounded text-ink-soft hover:bg-surface">取消</button>
           </div>
         </div>
       )}
@@ -1142,53 +1145,53 @@ function DoorCard() {
   }
 
   return (
-    <div className="mb-5 rounded-lg border border-slate-300 bg-slate-50/60 px-4 py-3">
+    <div className="mb-5 rounded-control border border-line-strong bg-paper/60 px-4 py-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <div className="text-sm font-medium text-gray-800 inline-flex items-center gap-1.5"><DoorOpen className="w-4 h-4" />门 · 外部 AI 终端接入</div>
+        <div className="text-sm font-medium text-ink inline-flex items-center gap-1.5"><DoorOpen className="w-4 h-4" />门 · 外部 AI 终端接入</div>
         {!open && pending.length > 0 && (
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">待审批 {pending.length}</span>
+          <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">待审批 {pending.length}</span>
         )}
-        <button type="button" onClick={() => setOpen(v => !v)} className="ml-auto text-[11px] text-accent hover:underline">
+        <button type="button" onClick={() => setOpen(v => !v)} className="ml-auto text-mini text-accent hover:underline">
           {open ? '收起' : `展开（待批 ${pending.length} · 已授权 ${approved.length}）`}
         </button>
-        <label className="inline-flex items-center gap-1.5 text-xs text-gray-700">
+        <label className="inline-flex items-center gap-1.5 text-xs text-ink-soft">
           <input type="checkbox" checked={status?.enabled ?? false} disabled={toggling || !status}
             onChange={e => void toggle(e.target.checked)} />
           {toggling ? '切换中…' : (status?.enabled ? '已开' : '关闭')}
         </label>
       </div>
       {/* `enabled`（用户意图）与 `running`（真在监听）**分开如实说**——锁定时不被误说成"已开"。 */}
-      <p className="mt-1 text-[11px] text-gray-600">{status ? status.detail : '读不到门的实况（IPC 未就绪）…'}</p>
+      <p className="mt-1 text-mini text-ink-soft">{status ? status.detail : '读不到门的实况（IPC 未就绪）…'}</p>
       {open && (<>
       {/* zx_20261029_2 M4：常驻发现的实况——未运行时把原因如实说出（门未开 / Team 未解锁 / 起不来）。 */}
-      <p className="mt-0.5 text-[10px] text-gray-400">
+      <p className="mt-0.5 text-micro text-ink-mute">
         {browse.data ? `常驻发现：${browse.data.running ? '运行中' : '未运行'} — ${browse.data.detail}` : '常驻发现：读取中…'}
       </p>
-      <p className="mt-1 text-[10px] text-gray-400">
+      <p className="mt-1 text-micro text-ink-mute">
         开门后，局域网内的 AI 终端可发现本机并申请配对。批准后它们<b>只能</b>读设备清单（<b>脱敏</b>：只给名字/类型/可做的动作，
         不给网络地址与授权态）并按名字控设备——每一次调用（<b>含被拒</b>）都在下方留痕。
       </p>
-      {note && <p className={`mt-1.5 text-[11px] ${note.ok ? 'text-emerald-700' : 'text-red-600'}`}>{note.text}</p>}
+      {note && <p className={`mt-1.5 text-mini ${note.ok ? 'text-ok' : 'text-bad'}`}>{note.text}</p>}
 
       {/* zx_20261023_5 批四：局域网里**看见的** AI 终端——发现 ≠ 接入；点「接入」才走配对。 */}
-      <div className="mt-3 pt-3 border-t border-gray-200">
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">局域网发现的终端（{lanItems.length}）</p>
-        <p className="text-[10px] text-gray-400">
+      <div className="mt-3 pt-3 border-t border-line">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">局域网发现的终端（{lanItems.length}）</p>
+        <p className="text-micro text-ink-mute">
           {lan.data?.detail ?? '读取中…'}
-          {lan.data?.running && <span className="ml-1 text-emerald-600">· 浏览中</span>}
+          {lan.data?.running && <span className="ml-1 text-ok">· 浏览中</span>}
         </p>
         {!lan.data?.locked && lanItems.length > 0 && (
           <div className="mt-1.5 space-y-1.5">{lanItems.map(d => (
-            <div key={d.id} className="rounded-lg border border-sky-200 bg-sky-50/60 px-3 py-2">
+            <div key={d.id} className="rounded-control border border-accent/30 bg-accent-soft/60 px-3 py-2">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-medium text-sm text-gray-800">{d.name}</span>
-                <span className="text-[10px] text-gray-500 font-mono">{d.address}{d.port ? `:${d.port}` : ''}</span>
-                {d.version && <span className="text-[10px] text-gray-400">v{d.version}</span>}
-                <span className="text-[10px] text-gray-400 ml-auto">
+                <span className="font-medium text-sm text-ink">{d.name}</span>
+                <span className="text-micro text-ink-mute font-mono">{d.address}{d.port ? `:${d.port}` : ''}</span>
+                {d.version && <span className="text-micro text-ink-mute">v{d.version}</span>}
+                <span className="text-micro text-ink-mute ml-auto">
                   {Math.max(0, Math.round((Date.now() - d.lastSeenMs) / 1000))} 秒前听到
                 </span>
               </div>
-              <div className="mt-0.5 text-[10px] text-gray-500">
+              <div className="mt-0.5 text-micro text-ink-mute">
                 能力：{d.capabilities.length ? d.capabilities.join(' / ') : '（未自述——配对后可查）'}
               </div>
               <div className="mt-1.5 flex items-center gap-2 flex-wrap">
@@ -1197,100 +1200,100 @@ function DoorCard() {
                     const r = await externalApi.lanRequest(d.id);
                     return `已转为待批申请——核对码 ${r.pairCode}（请与终端屏幕上显示的 6 位码比对后，在下方点「同意」）。`;
                   })}
-                  className="text-[11px] px-2.5 py-0.5 bg-sky-600 text-white rounded hover:bg-sky-700 disabled:opacity-50">
+                  className="text-mini px-2.5 py-0.5 bg-accent text-paper rounded hover:bg-accent disabled:opacity-50">
                   {busyId === d.id ? '处理中…' : '接入'}
                 </button>
                 <button disabled={busyId === d.id}
                   onClick={() => void act(d.id, () => externalApi.lanIgnore(d.id))}
-                  className="text-[11px] px-2.5 py-0.5 border border-gray-300 text-gray-600 rounded hover:bg-white disabled:opacity-50">
+                  className="text-mini px-2.5 py-0.5 border border-line-strong text-ink-soft rounded hover:bg-surface disabled:opacity-50">
                   忽略 24 小时
                 </button>
-                <span className="text-[10px] text-gray-400">看见不等于授权——未批准的终端调不动任何能力。</span>
+                <span className="text-micro text-ink-mute">看见不等于授权——未批准的终端调不动任何能力。</span>
               </div>
             </div>
           ))}</div>
         )}
         {!lan.data?.locked && lanItems.length === 0 && (
-          <p className="text-xs text-gray-400 py-1">暂无——局域网内广播的 AI 终端会出现在这里；30 秒无广播即消失。</p>
+          <p className="text-xs text-ink-mute py-1">暂无——局域网内广播的 AI 终端会出现在这里；30 秒无广播即消失。</p>
         )}
       </div>
 
       {/* zx_20261106_3 B7：通用 AI 终端发现（A2A 门牌）——手工地址探测 + 局域网有界扫描。
           发现 ≠ 授权：列表只在内存、10 分钟未再见即散；点「接入」才转成待批申请、走既有配对账。 */}
-      <div className="mt-3 pt-3 border-t border-gray-200">
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">通用 AI 终端发现（A2A · {discoveryItems.length}）</p>
-        <p className="text-[10px] text-gray-400">
+      <div className="mt-3 pt-3 border-t border-line">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">通用 AI 终端发现（A2A · {discoveryItems.length}）</p>
+        <p className="text-micro text-ink-mute">
           按标准门牌 <span className="font-mono">/.well-known/agent-card.json</span> 发现<b>通用</b> AI 终端；只探私网地址，3 秒超时、64KB 上限、不跟随跨域重定向。发现不等于授权。
         </p>
         <div className="mt-2 flex items-center gap-2 flex-wrap">
           <input value={probeAddr} onChange={e => setProbeAddr(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') void probe(); }}
             placeholder="地址或 URL，如 192.168.1.20:8080"
-            className="flex-1 min-w-[180px] text-xs border border-gray-300 rounded px-2 py-1" />
+            className="flex-1 min-w-[180px] text-xs border border-line-strong rounded px-2 py-1" />
           <button disabled={!probeAddr.trim() || scanning} onClick={() => void probe()}
-            className="text-[11px] px-2.5 py-0.5 bg-slate-700 text-white rounded hover:bg-slate-800 disabled:opacity-50">探测</button>
+            className="text-mini px-2.5 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">探测</button>
           <button disabled={scanning} onClick={() => void scanA2A()}
-            className="text-[11px] px-2.5 py-0.5 border border-gray-300 text-gray-700 rounded hover:bg-white disabled:opacity-50">
+            className="text-mini px-2.5 py-0.5 border border-line-strong text-ink-soft rounded hover:bg-surface disabled:opacity-50">
             {scanning ? '扫描中…' : '扫描局域网 A2A'}
           </button>
         </div>
-        {discoveryNote && <p className={`mt-1.5 text-[11px] ${discoveryNote.ok ? 'text-emerald-700' : 'text-red-600'}`}>{discoveryNote.text}</p>}
-        {discovery.data?.locked && <p className="mt-1.5 text-[11px] text-amber-700">{discovery.data.detail}</p>}
+        {discoveryNote && <p className={`mt-1.5 text-mini ${discoveryNote.ok ? 'text-ok' : 'text-bad'}`}>{discoveryNote.text}</p>}
+        {discovery.data?.locked && <p className="mt-1.5 text-mini text-warn">{discovery.data.detail}</p>}
         {!discovery.data?.locked && discoveryItems.length > 0 && (
           <div className="mt-1.5 space-y-1.5">{discoveryItems.map((d) => (
-            <div key={d.id} className="rounded-lg border border-accent/30 bg-accent-soft px-3 py-2">
+            <div key={d.id} className="rounded-control border border-accent/30 bg-accent-soft px-3 py-2">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-medium text-sm text-gray-800">{d.name}</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft text-accent">{d.source === 'mdns' ? 'mDNS' : '手工'}</span>
-                <span className="text-[10px] text-gray-500 font-mono">{d.endpoint}</span>
-                {d.card.version && <span className="text-[10px] text-gray-400">v{d.card.version}</span>}
-                <span className="text-[10px] text-gray-400 ml-auto">{Math.max(0, Math.round((Date.now() - d.lastSeenMs) / 1000))} 秒前见到</span>
+                <span className="font-medium text-sm text-ink">{d.name}</span>
+                <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">{d.source === 'mdns' ? 'mDNS' : '手工'}</span>
+                <span className="text-micro text-ink-mute font-mono">{d.endpoint}</span>
+                {d.card.version && <span className="text-micro text-ink-mute">v{d.card.version}</span>}
+                <span className="text-micro text-ink-mute ml-auto">{Math.max(0, Math.round((Date.now() - d.lastSeenMs) / 1000))} 秒前见到</span>
               </div>
-              {d.card.description && <div className="mt-0.5 text-[10px] text-gray-500">{d.card.description}</div>}
-              <div className="mt-0.5 text-[10px] text-gray-500">
+              {d.card.description && <div className="mt-0.5 text-micro text-ink-mute">{d.card.description}</div>}
+              <div className="mt-0.5 text-micro text-ink-mute">
                 意图：{d.card.intents.length ? d.card.intents.join(' / ') : '（未声明——接入后走 invoke 原始调用）'}
                 {d.card.skills.length > 0 && <span> · 技能：{d.card.skills.map(s => s.name).join(' / ')}</span>}
               </div>
               <div className="mt-1 flex items-center gap-2 flex-wrap">
                 <button disabled={busyId === d.id} onClick={() => void requestAgent(d)}
-                  className="text-[11px] px-2.5 py-0.5 bg-accent text-white rounded hover:bg-accent/90 disabled:opacity-50">
+                  className="text-mini px-2.5 py-0.5 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
                   {busyId === d.id ? '处理中…' : '接入'}
                 </button>
                 <button disabled={busyId === d.id} onClick={() => void act(d.id, () => externalApi.agentIgnore(d.id))}
-                  className="text-[11px] px-2.5 py-0.5 border border-gray-300 text-gray-600 rounded hover:bg-white disabled:opacity-50">忽略 24 小时</button>
-                <span className="text-[10px] text-gray-400">门牌 {d.cardUrl}</span>
+                  className="text-mini px-2.5 py-0.5 border border-line-strong text-ink-soft rounded hover:bg-surface disabled:opacity-50">忽略 24 小时</button>
+                <span className="text-micro text-ink-mute">门牌 {d.cardUrl}</span>
               </div>
             </div>
           ))}</div>
         )}
         {!discovery.data?.locked && discoveryItems.length === 0 && (
-          <p className="text-xs text-gray-400 py-1">暂无——输入地址探测，或扫描局域网里宣告 <span className="font-mono">_a2a._tcp</span> 的终端。10 分钟未再见即从列表消失。</p>
+          <p className="text-xs text-ink-mute py-1">暂无——输入地址探测，或扫描局域网里宣告 <span className="font-mono">_a2a._tcp</span> 的终端。10 分钟未再见即从列表消失。</p>
         )}
       </div>
 
       {/* 待审批：显名 + 短码 + 勾能力。 */}
-      <div className="mt-3 pt-3 border-t border-gray-200">
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">待审批申请（{pending.length}）</p>
+      <div className="mt-3 pt-3 border-t border-line">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">待审批申请（{pending.length}）</p>
         {pending.length === 0
-          ? <p className="text-xs text-gray-400 py-1">暂无待批申请——外部终端发起配对后会出现在这里。</p>
+          ? <p className="text-xs text-ink-mute py-1">暂无待批申请——外部终端发起配对后会出现在这里。</p>
           : <div className="space-y-2">{pending.map(p => {
             const chosen = picked[p.id] ?? defaults;
             return (
-              <div key={p.id} className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+              <div key={p.id} className="rounded-control border border-warn/30 bg-warn-soft/60 p-3">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-medium text-sm text-gray-800">{p.name || '（未具名）'}</span>
-                  {p.source === 'lan' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700">局域网发现</span>}
-                  {p.source === 'discovery' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft text-accent">A2A 地址发现</span>}
-                  <span className="text-[11px] text-gray-500">核对码
-                    <span className="ml-1 font-mono text-base tracking-widest text-amber-800">{p.pair_code}</span>
+                  <span className="font-medium text-sm text-ink">{p.name || '（未具名）'}</span>
+                  {p.source === 'lan' && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">局域网发现</span>}
+                  {p.source === 'discovery' && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">A2A 地址发现</span>}
+                  <span className="text-mini text-ink-mute">核对码
+                    <span className="ml-1 font-mono text-base tracking-widest text-warn">{p.pair_code}</span>
                   </span>
-                  <span className="text-[11px] text-gray-400 ml-auto">申请于 {formatDbTime(p.created_at) || '—'}</span>
+                  <span className="text-mini text-ink-mute ml-auto">申请于 {formatDbTime(p.created_at) || '—'}</span>
                 </div>
-                <div className="mt-0.5 text-[10px] text-gray-500">
+                <div className="mt-0.5 text-micro text-ink-mute">
                   来源 {p.last_remote_addr || '未知'} · 请与终端屏幕上显示的 6 位核对码比对，一致再点「同意」
                 </div>
-                <div className="mt-1.5 flex items-center gap-3 flex-wrap text-[11px] text-gray-700">
-                  <span className="text-gray-400">允许能力</span>
+                <div className="mt-1.5 flex items-center gap-3 flex-wrap text-mini text-ink-soft">
+                  <span className="text-ink-mute">允许能力</span>
                   {caps.map(c => (
                     <label key={c.id} className="inline-flex items-center gap-1" title={`${c.note}${c.invocable ? '' : '（该能力不可经 /invoke 直调，只走意图协议）'}`}>
                       <input type="checkbox" checked={chosen.includes(c.id)}
@@ -1301,40 +1304,40 @@ function DoorCard() {
                       {c.label}
                     </label>
                   ))}
-                  {chosen.length === 0 && <span className="text-[10px] text-gray-400">（不勾＝只配对，不授予任何能力）</span>}
+                  {chosen.length === 0 && <span className="text-micro text-ink-mute">（不勾＝只配对，不授予任何能力）</span>}
                 </div>
-                <ul className="mt-1 space-y-0.5 text-[10px] text-gray-400 list-disc list-inside">
-                  {caps.map(c => <li key={c.id}><span className="text-gray-500">{c.label}</span>：{c.note}</li>)}
+                <ul className="mt-1 space-y-0.5 text-micro text-ink-mute list-disc list-inside">
+                  {caps.map(c => <li key={c.id}><span className="text-ink-mute">{c.label}</span>：{c.note}</li>)}
                 </ul>
                 <div className="mt-2 flex items-center gap-2 flex-wrap">
                   <button onClick={() => void act(p.id, () => externalApi.approve(p.id, chosen))} disabled={busyId === p.id}
-                    className="text-xs px-3 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">
+                    className="text-xs px-3 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50">
                     {busyId === p.id ? '处理中…' : '同意'}
                   </button>
                   <button onClick={() => void act(p.id, () => externalApi.reject(p.id))} disabled={busyId === p.id}
-                    className="text-xs px-3 py-1 border border-gray-300 text-gray-700 rounded hover:bg-white disabled:opacity-50">
+                    className="text-xs px-3 py-1 border border-line-strong text-ink-soft rounded hover:bg-surface disabled:opacity-50">
                     拒绝
                   </button>
-                  <span className="text-[10px] text-gray-400">同意后凭据由本机<b>直发</b>该终端（不经你手），它随即出现在下方「已授权终端」。</span>
+                  <span className="text-micro text-ink-mute">同意后凭据由本机<b>直发</b>该终端（不经你手），它随即出现在下方「已授权终端」。</span>
                 </div>
                 {/* 批四：**只管说**——不新增数据流、不新增按钮。人不在电脑前时，同一条申请也能在 IM 里批。 */}
-                <p className="mt-1 text-[10px] text-gray-400">不在电脑前？也可在 IM 里回复「同意接入 {p.pair_code}」或「拒绝接入 {p.pair_code}」。</p>
+                <p className="mt-1 text-micro text-ink-mute">不在电脑前？也可在 IM 里回复「同意接入 {p.pair_code}」或「拒绝接入 {p.pair_code}」。</p>
               </div>
             );
           })}</div>}
       </div>
 
       {/* 已授权终端（可吊销）。 */}
-      <div className="mt-3 pt-3 border-t border-gray-200">
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">已授权终端（{approved.length}）</p>
+      <div className="mt-3 pt-3 border-t border-line">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">已授权终端（{approved.length}）</p>
         {approved.length === 0
-          ? <p className="text-xs text-gray-400 py-1">尚无已授权终端——同意一条待批申请后会出现在这里。</p>
+          ? <p className="text-xs text-ink-mute py-1">尚无已授权终端——同意一条待批申请后会出现在这里。</p>
           : <div className="space-y-2">{approved.map(t => (
-            <div key={t.id} className="rounded-lg border bg-white p-3">
+            <Section padded={false} className="p-3">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-medium text-sm text-gray-800">{t.name || '（未具名）'}</span>
-                <span className="text-[11px] text-gray-500 font-mono" title="凭据 key 前缀">{t.key_prefix || '—'}</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded ${t.delivered ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'}`}>
+                <span className="font-medium text-sm text-ink">{t.name || '（未具名）'}</span>
+                <span className="text-mini text-ink-mute font-mono" title="凭据 key 前缀">{t.key_prefix || '—'}</span>
+                <span className={`text-micro px-1.5 py-0.5 rounded ${t.delivered ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
                   {t.delivered ? '凭据已送达' : '凭据未送达（终端尚未取走）'}
                 </span>
                 {/* 未送达才给「重新签发」：进程重启后内存凭据已失，终端轮询只会回 credentials_lost；
@@ -1342,16 +1345,16 @@ function DoorCard() {
                 {!t.delivered && (
                   <button onClick={() => void reissue(t)} disabled={busyId === t.id}
                     title="旧凭据立即作废，铸一把新钥匙；终端下次轮询取走（只回一次）"
-                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 border border-amber-300 text-amber-700 rounded hover:bg-amber-50 disabled:opacity-50">
+                    className="inline-flex items-center gap-1 text-mini px-2 py-0.5 border border-warn/30 text-warn rounded hover:bg-warn-soft disabled:opacity-50">
                     <RotateCcw className="w-3 h-3" />{busyId === t.id ? '重签中…' : '重新签发凭据'}
                   </button>
                 )}
                 <button onClick={() => void act(t.id, () => externalApi.revoke(t.id))} disabled={busyId === t.id}
-                  className="ml-auto inline-flex items-center gap-1 text-[11px] px-2 py-0.5 border border-red-300 text-red-600 rounded hover:bg-red-50 disabled:opacity-50">
+                  className="ml-auto inline-flex items-center gap-1 text-mini px-2 py-0.5 border border-bad/30 text-bad rounded hover:bg-bad-soft disabled:opacity-50">
                   <Trash2 className="w-3 h-3" />{busyId === t.id ? '吊销中…' : '吊销'}
                 </button>
               </div>
-              <div className="mt-1 flex items-center gap-3 flex-wrap text-[10px] text-gray-400">
+              <div className="mt-1 flex items-center gap-3 flex-wrap text-micro text-ink-mute">
                 <span>能力：{t.capabilities.length ? t.capabilities.map(capLabel).join(' / ') : '（无）'}</span>
                 <span>最近活动 {t.last_seen_at ? formatDbTime(t.last_seen_at) : '从未'}</span>
                 <span>来源 {t.last_remote_addr || '未知'}</span>
@@ -1359,23 +1362,23 @@ function DoorCard() {
                 <GrantExpiry at={t.grant_expires_at} />
               </div>
               <TerminalGrantSection terminalId={t.id} grant={t.grant} devices={list.data?.devices ?? []} onSaved={reloadAll} />
-            </div>
+            </Section>
           ))}</div>}
       </div>
 
       {/* 外部调用留痕（**含被拒**）——仿 `AuditRow`：显名 + 结果 + 时间。 */}
-      <div className="mt-3 pt-3 border-t border-gray-200">
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">外部调用留痕（{records.length}）</p>
+      <div className="mt-3 pt-3 border-t border-line">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">外部调用留痕（{records.length}）</p>
         {records.length === 0
-          ? <p className="text-xs text-gray-400 py-1">尚无调用——外部终端经门控设备后在此留痕（<b>含被拒</b>：白名单外/未获许可/执行失败各记一行）。</p>
+          ? <p className="text-xs text-ink-mute py-1">尚无调用——外部终端经门控设备后在此留痕（<b>含被拒</b>：白名单外/未获许可/执行失败各记一行）。</p>
           : <div className="space-y-1.5">{records.map((r: ExternalCallRow) => (
-            <div key={r.id} className="flex items-center gap-2 flex-wrap rounded border bg-white px-2 py-1.5 text-xs">
-              <span className={`text-[10px] px-1.5 py-0.5 rounded ${callResultTone(r.result)}`}>{callResultLabel(r.result)}</span>
-              <span className="text-gray-700">{termName(r.terminal_id)}</span>
-              <span className="text-[11px] text-gray-500">{capLabel(r.capability)}</span>
-              {callTargetBrief(r.args) && <span className="text-[11px] text-gray-400 font-mono">{callTargetBrief(r.args)}</span>}
-              {r.reason && <span className="text-[10px] text-gray-400 font-mono" title="判据档位">{r.reason}</span>}
-              <span className="text-[10px] text-gray-300 ml-auto">{formatDbTime(r.created_at)}</span>
+            <div key={r.id} className="flex items-center gap-2 flex-wrap rounded border bg-surface px-2 py-1.5 text-xs">
+              <span className={`text-micro px-1.5 py-0.5 rounded ${callResultTone(r.result)}`}>{callResultLabel(r.result)}</span>
+              <span className="text-ink-soft">{termName(r.terminal_id)}</span>
+              <span className="text-mini text-ink-mute">{capLabel(r.capability)}</span>
+              {callTargetBrief(r.args) && <span className="text-mini text-ink-mute font-mono">{callTargetBrief(r.args)}</span>}
+              {r.reason && <span className="text-micro text-ink-mute font-mono" title="判据档位">{r.reason}</span>}
+              <span className="text-micro text-ink-mute ml-auto">{formatDbTime(r.created_at)}</span>
             </div>
           ))}</div>}
       </div>
@@ -1391,42 +1394,62 @@ function DoorCard() {
  */
 function DispatchBoardCard({ board }: { board: DispatchBoardPayload }) {
   const total = board.eligible.length + board.waiting.length + board.dead.length;
+  // zx_20261126_2 A3：第四组——判据说"不外派"的常态件。只展示理由，不制造待办。
+  const localTotal = board.localTotal ?? 0;
+  const inBook = total + localTotal;
   const groups = [
-    { key: 'eligible', title: '可派', hint: '依赖已满足、符合外派条件', tone: 'bg-emerald-50 text-emerald-700 border-emerald-200', items: board.eligible },
-    { key: 'waiting', title: '等待依赖', hint: '前置未完成——完成后自动走派发决策', tone: 'bg-amber-50 text-amber-700 border-amber-200', items: board.waiting },
-    { key: 'dead', title: '上游已死', hint: '前置已失败/归档——不会自动解锁，须人工处置', tone: 'bg-red-50 text-red-600 border-red-200', items: board.dead },
+    { key: 'eligible', title: '可派', hint: '依赖已满足、符合外派条件', tone: 'bg-ok-soft text-ok border-ok/30', items: board.eligible },
+    { key: 'waiting', title: '等待依赖', hint: '前置未完成——完成后自动走派发决策', tone: 'bg-warn-soft text-warn border-warn/30', items: board.waiting },
+    { key: 'dead', title: '上游已死', hint: '前置已失败/归档——不会自动解锁，须人工处置', tone: 'bg-bad-soft text-bad border-bad/30', items: board.dead },
   ].filter(g => g.items.length > 0);
 
   return (
-    <div className="mb-5 rounded-lg border border-slate-200 bg-white px-4 py-3">
+    <Section padded={false} className="mb-5 border-line px-4 py-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <div className="text-sm font-medium text-gray-800 inline-flex items-center gap-1.5"><GitBranch className="w-4 h-4" />待派任务 · 按依赖分组</div>
-        <span className="text-[10px] text-gray-400">在册 {total} 件（本拍扫描 pending {board.scanned} 件）</span>
+        <div className="text-sm font-medium text-ink inline-flex items-center gap-1.5"><GitBranch className="w-4 h-4" />待派任务 · 按依赖分组</div>
+        <span className="text-micro text-ink-mute">在册 {inBook} 件（本拍扫描 pending {board.scanned} 件）</span>
       </div>
       {!board.enabled && (
-        <p className="mt-1 text-[11px] text-gray-500">「建单即派」未开启——「可派」组恒空；在「设置 · 多机协同编排」开启后，依赖满足的任务会自动外派。</p>
+        <p className="mt-1 text-mini text-ink-mute">「建单即派」未开启——「可派」组恒空；在「设置 · 多机协同编排」开启后，依赖满足的任务会自动外派。</p>
       )}
-      {total === 0
-        ? <p className="mt-1 text-xs text-gray-400">暂无待派任务——新建任务且依赖（若有）已满足时，会出现在这里。</p>
+      {inBook === 0
+        ? <p className="mt-1 text-xs text-ink-mute">暂无待派任务——新建任务且依赖（若有）已满足时，会出现在这里。</p>
         : (
           <div className="mt-2 space-y-2">
             {groups.map(g => (
               <div key={g.key}>
-                <p className="text-[11px] text-gray-500 mb-1">{g.title}（{g.items.length}）<span className="text-gray-400"> · {g.hint}</span></p>
+                <p className="text-mini text-ink-mute mb-1">{g.title}（{g.items.length}）<span className="text-ink-mute"> · {g.hint}</span></p>
                 <div className="space-y-1">
                   {g.items.map(it => (
                     <div key={it.taskId} className="flex items-center gap-2 text-xs">
                       <span className={`shrink-0 px-1.5 py-0.5 rounded border ${g.tone}`}>{g.title}</span>
-                      <span className="truncate text-gray-700" title={it.taskId}>{it.title || it.taskId.slice(0, 8)}</span>
-                      <span className="text-gray-400 shrink-0">{it.projectName || it.projectId.slice(0, 8)}</span>
+                      <span className="truncate text-ink-soft" title={it.taskId}>{it.title || it.taskId.slice(0, 8)}</span>
+                      <span className="text-ink-mute shrink-0">{it.projectName || it.projectId.slice(0, 8)}</span>
                     </div>
                   ))}
                 </div>
               </div>
             ))}
+            {localTotal > 0 && (
+              <div>
+                <p className="text-mini text-ink-mute mb-1">留在本机（{localTotal}）<span className="text-ink-mute"> · 判据说此刻不外派——逐条给出第一个不满足项；这是常态，不是错误</span></p>
+                <div className="space-y-1">
+                  {board.local.map(it => (
+                    <div key={it.taskId} className="flex items-center gap-2 text-xs flex-wrap">
+                      <span className="shrink-0 px-1.5 py-0.5 rounded border border-line bg-paper text-ink-soft">{it.label}</span>
+                      <span className="truncate text-ink-soft" title={it.taskId}>{it.title || it.taskId.slice(0, 8)}</span>
+                      <span className="text-ink-mute shrink-0">{it.projectName || it.projectId.slice(0, 8)}</span>
+                    </div>
+                  ))}
+                  {localTotal > board.local.length && (
+                    <p className="text-mini text-ink-mute">另有 {localTotal - board.local.length} 件未列出（只计数，不刷屏）。</p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
-    </div>
+    </Section>
   );
 }
 
@@ -1443,9 +1466,9 @@ function latencyText(ms: number | null): string {
 
 function ClusterStat({ label, value, tone }: { label: string; value: number; tone?: string }) {
   return (
-    <div className="rounded-md bg-gray-50 px-3 py-2">
-      <div className={`text-lg font-semibold leading-tight ${tone ?? 'text-gray-900'}`}>{value}</div>
-      <div className="text-[11px] text-gray-500">{label}</div>
+    <div className="rounded-control bg-paper px-3 py-2">
+      <div className={`text-lg font-semibold leading-tight ${tone ?? 'text-ink'}`}>{value}</div>
+      <div className="text-mini text-ink-mute">{label}</div>
     </div>
   );
 }
@@ -1454,21 +1477,21 @@ function ClusterStat({ label, value, tone }: { label: string; value: number; ton
 function ClusterNodeRow({ n }: { n: ClusterNode }) {
   const caps = n.capabilities.map(c => NODE_CARD_CATEGORY_LABEL[c]).join(' / ') || '未上报能力';
   return (
-    <div className={`text-xs px-2 py-1.5 rounded ${n.local ? 'bg-accent-soft/60' : 'bg-gray-50'}`}>
+    <div className={`text-xs px-2 py-1.5 rounded ${n.local ? 'bg-accent-soft/60' : 'bg-paper'}`}>
       <div className="flex items-center gap-2 flex-wrap">
-        <span className={`w-2 h-2 rounded-full shrink-0 ${n.online ? 'bg-emerald-500' : 'bg-gray-300'}`} />
-        <span className="font-medium text-gray-800 truncate max-w-[14rem]" title={n.name}>{n.name}</span>
-        {n.local && <span className="text-[10px] px-1 rounded bg-accent-soft text-accent">本机</span>}
-        <span className="text-gray-400">{NODE_ROLE_LABEL[n.role]}{n.tier ? ` · ${n.tier}` : ''}</span>
-        {!n.online && <span className="text-gray-400">离线</span>}
-        {n.atCapacity && <span className="text-amber-700 font-medium">满载</span>}
+        <span className={`w-2 h-2 rounded-full shrink-0 ${n.online ? 'bg-ok' : 'bg-line-strong'}`} />
+        <span className="font-medium text-ink truncate max-w-[14rem]" title={n.name}>{n.name}</span>
+        {n.local && <span className="text-micro px-1 rounded bg-accent-soft text-accent">本机</span>}
+        <span className="text-ink-mute">{NODE_ROLE_LABEL[n.role]}{n.tier ? ` · ${n.tier}` : ''}</span>
+        {!n.online && <span className="text-ink-mute">离线</span>}
+        {n.atCapacity && <span className="text-warn font-medium">满载</span>}
       </div>
-      <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-500">
+      <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-mini text-ink-mute">
         <span>{n.online ? '在线' : '离线'} · 槽位 {n.freeSlots ?? '—'} · 运行 {n.running ?? '—'} · 排队 {n.queued}</span>
         <span>CPU {n.cpu != null ? `${n.cpu}%` : '—'} · 内存 {pct(n.mem)} · 磁盘 {pct(n.disk)}</span>
         {/* zx_20261115_2 M5：样本窗口写明——集群成功率取最近 200 条，与出站台账的 50 条上限不是同一本账。 */}
         <span title="按最近 200 条派单样本计算">成功率 {pct(n.successRate)}（最近 200 条）· 延迟 {latencyText(n.latency)}</span>
-        <span className="text-gray-400">能力：{caps}</span>
+        <span className="text-ink-mute">能力：{caps}</span>
       </div>
     </div>
   );
@@ -1483,33 +1506,33 @@ function ClusterCard({ view }: { view: NodesClusterPayload }) {
   const [open, setOpen] = useState(false);
   const t = view.totals;
   return (
-    <div className="mb-4 rounded-lg border border-gray-200 bg-white px-4 py-3">
+    <Section padded={false} className="mb-4 border-line px-4 py-3">
       <div className="flex items-center justify-between">
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">集群一屏</p>
-        <button type="button" onClick={() => setOpen(v => !v)} className="text-[11px] text-accent hover:underline">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider">集群一屏</p>
+        <button type="button" onClick={() => setOpen(v => !v)} className="text-mini text-accent hover:underline">
           {open ? '收起逐节点' : `逐节点详情（${view.nodes.length}）`}
         </button>
       </div>
-      <div className="mt-2 grid grid-cols-4 gap-2">
-        <ClusterStat label="在线" value={t.online} tone={t.online > 0 ? 'text-emerald-600' : 'text-gray-500'} />
+      <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+        <ClusterStat label="在线" value={t.online} tone={t.online > 0 ? 'text-ok' : 'text-ink-mute'} />
         <ClusterStat label="运行中" value={t.running} />
-        <ClusterStat label="排队" value={t.queued} tone={t.queued > 0 ? 'text-amber-600' : undefined} />
-        <ClusterStat label="满载" value={t.atCapacity} tone={t.atCapacity > 0 ? 'text-red-600' : 'text-gray-500'} />
+        <ClusterStat label="排队" value={t.queued} tone={t.queued > 0 ? 'text-warn' : undefined} />
+        <ClusterStat label="满载" value={t.atCapacity} tone={t.atCapacity > 0 ? 'text-bad' : 'text-ink-mute'} />
       </div>
       {view.bottlenecks.length > 0 && (
-        <p className="mt-2 text-xs text-amber-700">瓶颈：{view.bottlenecks.join('；')}</p>
+        <p className="mt-2 text-xs text-warn">瓶颈：{view.bottlenecks.join('；')}</p>
       )}
       {view.error && (
-        <p className="mt-1 text-xs text-red-600">台账读取失败：{view.error}（下方本机计数为本地实时读）</p>
+        <p className="mt-1 text-xs text-bad">台账读取失败：{view.error}（下方本机计数为本地实时读）</p>
       )}
       {open && (
-        <div className="mt-3 space-y-1.5 border-t border-gray-100 pt-2">
+        <div className="mt-3 space-y-1.5 border-t border-line pt-2">
           {view.nodes.length === 0
-            ? <p className="text-xs text-gray-400 py-2">还没有任何节点。</p>
+            ? <p className="text-xs text-ink-mute py-2">还没有任何节点。</p>
             : view.nodes.map(n => <ClusterNodeRow key={n.id} n={n} />)}
         </div>
       )}
-    </div>
+    </Section>
   );
 }
 
@@ -1623,9 +1646,12 @@ export default function PeersPage() {
 
   async function removePeer(n: AnsNode) {
     const label = n.name || n.node_id.slice(0, 8);
-    const okToRemove = window.confirm(
-      `把「${label}」移出协同网络？\n\n· 从 ANS 台账删除该节点行；\n· 吊销该节点的 key——对方对 ANS 的全部调用将失效（401），需用新令牌重新入网。\n\n离线节点通常无法自行响应此操作。`,
-    );
+    const okToRemove = await confirmDialog({
+      title: `把「${label}」移出协同网络`,
+      danger: true,
+      confirmText: '移出网络',
+      body: '· 从 ANS 台账删除该节点行；\n· 吊销该节点的 key——对方对 ANS 的全部调用将失效（401），需用新令牌重新入网。\n\n离线节点通常无法自行响应此操作。',
+    });
     if (!okToRemove) return;
     setRemoveErr(null);
     try {
@@ -1671,15 +1697,15 @@ export default function PeersPage() {
       />
 
       {gate && !gate.unlocked ? (
-        <div className="rounded-lg border border-accent/25 bg-accent-soft px-4 py-3">
+        <div className="rounded-control border border-accent/25 bg-accent-soft px-4 py-3">
           <div className="flex items-center gap-2 mb-1">
             <div className="text-sm font-medium text-accent">「多机协同」是团队版旗舰能力</div>
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white text-accent border border-accent/25">
+            <span className="text-micro px-1.5 py-0.5 rounded-full bg-surface text-accent border border-accent/25">
               当前：{gate.tierLabel}
             </span>
           </div>
           <div className="text-xs text-accent">{gate.detail}</div>
-          <ul className="mt-1.5 text-[11px] text-accent list-disc pl-4 space-y-0.5">
+          <ul className="mt-1.5 text-mini text-accent list-disc pl-4 space-y-0.5">
             <li>团队版：最多 20 台协同节点（含本机），能力优先派发、跨机进度与失败收口、AI 终端接入。</li>
             <li>跨机外派只发「不需要本机工作目录」的任务（纯调研且题面不涉仓库/文件）；派没派、为什么没派，任务详情第一屏可见。</li>
             <li>专业版：仍是单机专业版——并发与项目照常，不跨机派活、不接入外部终端。</li>
@@ -1693,7 +1719,7 @@ export default function PeersPage() {
         </div>
       )}
       {removeErr && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+        <div className="mb-4 rounded-control border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
           {removeErr}
         </div>
       )}
@@ -1734,12 +1760,12 @@ export default function PeersPage() {
         const tone = mode === 'off' ? 'border-line bg-paper text-ink-soft'
           : 'border-line bg-surface text-ink';
         return (
-          <div className={`mb-4 rounded-lg border px-3 py-2.5 text-xs ${tone}`}>
+          <div className={`mb-4 rounded-control border px-3 py-2.5 text-xs ${tone}`}>
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium">
                 建单即派：{mode === 'off' ? '已关闭' : mode === 'default' ? '满负荷才外派（缺省）' : '总是外派'}
               </span>
-              <span className="text-[11px] opacity-80">{auto.data!.policy.reason}</span>
+              <span className="text-mini opacity-80">{auto.data!.policy.reason}</span>
             </div>
             <div className="mt-1.5 flex items-center gap-1.5">
               {([
@@ -1752,26 +1778,26 @@ export default function PeersPage() {
                   {label}
                 </button>
               ))}
-              {autoBusy && <span className="text-[10px] opacity-70">写入中…</span>}
+              {autoBusy && <span className="text-micro opacity-70">写入中…</span>}
             </div>
-            {autoErr && <div className="mt-1 text-red-600">{autoErr}</div>}
-            <label className="mt-1.5 flex items-start gap-1.5 text-[11px]">
+            {autoErr && <div className="mt-1 text-bad">{autoErr}</div>}
+            <label className="mt-1.5 flex items-start gap-1.5 text-mini">
               <input type="checkbox" className="mt-0.5" checked={remoteReadonly} onChange={(e) => void toggleRemoteReadonly(e.target.checked)} />
               <span>
                 跨机只读代码分析（缺省开）：研究类任务且项目有 git origin 时，对端 clone 后**只读**分析并回结论；写文件/执行命令会被拒绝。
               </span>
             </label>
-            <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px]">
+            <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5 text-mini">
               {requisites.map((r) => (
                 <div key={r.label} className="flex items-start gap-1">
-                  <span className={r.ok === true ? 'text-emerald-600' : r.ok === false ? 'text-red-600' : 'text-gray-400'}>
+                  <span className={r.ok === true ? 'text-ok' : r.ok === false ? 'text-bad' : 'text-ink-mute'}>
                     {r.ok === true ? '✓' : r.ok === false ? '✕' : '?'}
                   </span>
-                  <span className={r.ok === false ? 'text-red-700' : ''}>{r.label}{r.ok === false ? `——${r.how}` : ''}</span>
+                  <span className={r.ok === false ? 'text-bad' : ''}>{r.label}{r.ok === false ? `——${r.how}` : ''}</span>
                 </div>
               ))}
             </div>
-            <div className="mt-1 text-[11px] opacity-80">
+            <div className="mt-1 text-mini opacity-80">
               {auto.data!.last
                 ? `最近一次：${formatDbTime(auto.data!.last.at)} 派给 ${nameOf(auto.data!.last.nodeId) || auto.data!.last.nodeId.slice(0, 8)}（类目 ${auto.data!.last.category}）`
                 : mode === 'off'
@@ -1790,23 +1816,23 @@ export default function PeersPage() {
 
       {/* zx_20261018_1 批一: 首次满足条件的**一次性告知**（zx_20261029_2 M7：询问→告知）——说过即不再出现。 */}
       {showOnboard && (
-        <div className="mb-4 rounded-lg border border-accent/25 bg-accent-soft px-3 py-2.5 text-xs text-accent">
+        <div className="mb-4 rounded-control border border-accent/25 bg-accent-soft px-3 py-2.5 text-xs text-accent">
           <div className="font-medium">已为本机开启「建单即派」：仅在本机满负荷时溢出到其他节点</div>
           <div className="mt-0.5 text-accent">
             团队版已解锁且本机已入网，因此默认替你打开了它——本机跑得动就先在本机跑，跑满了才把新任务交给擅长这类活的对端。
             只外派无父、无依赖、无附件、且**不需要本机工作目录**的任务（纯调研且题面不涉及仓库/文件）；其余一律留在本机。
           </div>
-          {onboardErr && <div className="mt-1 text-red-600">{onboardErr}</div>}
+          {onboardErr && <div className="mt-1 text-bad">{onboardErr}</div>}
           <div className="mt-1.5 flex items-center gap-2">
             <button onClick={() => void answerOnboard(true)} disabled={onboardBusy}
-              className="px-2.5 py-1 bg-accent text-white rounded hover:bg-accent/90 disabled:opacity-50">
+              className="px-2.5 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
               {onboardBusy ? '处理中…' : '知道了'}
             </button>
             <button onClick={() => void answerOnboard(false)} disabled={onboardBusy}
-              className="px-2.5 py-1 border border-accent/30 text-accent rounded hover:bg-white disabled:opacity-50">
+              className="px-2.5 py-1 border border-accent/30 text-accent rounded hover:bg-surface disabled:opacity-50">
               一键关闭
             </button>
-            <span className="text-[10px] text-accent">以后可在「设置 · 多机协同编排」随时改。</span>
+            <span className="text-micro text-accent">以后可在「设置 · 多机协同编排」随时改。</span>
           </div>
         </div>
       )}
@@ -1815,14 +1841,14 @@ export default function PeersPage() {
           门是次级能力（外部 AI 终端接入），默认折叠。 */}
       {localNode
         ? <div className="mb-5">
-            <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">自知者明 · 本机</p>
+            <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">自知者明 · 本机</p>
             <NodeRow node={localNode} local localRole={localNode.role} localNodeId={localId} nowMs={nowMs} reliability={reliabilityFor(localNode.node_id)} onSaved={() => void q.reload()} />
           </div>
         // zx_20261011_3（名实）: 本机**以为**已入网（`enrolled`），而 ANS 回 401/403 ⇒ 凭据被拒。
         //   很可能是本机已被移出协同网络（`node.resource_group` 是**本地**设置，ANS 删除动不了它 ⇒ `enrolled`
         //   仍为 true）。此时**绝不**再说"等待台账收录"（那行永远不会来），改一条如实且**可行动**的说明。
         : (es.data?.enrolled === true && (data?.errorStatus === 401 || data?.errorStatus === 403))
-          ? <div className="mb-5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          ? <div className="mb-5 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
               本机凭据被 ANS 拒绝（HTTP {data?.errorStatus}）——若本机已被移出协同网络，需由网络内其他节点签发新令牌、粘贴新令牌后重新入网。
             </div>
           // zx_20261115_2 M5：入网态读不到 ⇒ 如实说（此前整块不渲染，用户只看到"什么都没有"）。
@@ -1838,7 +1864,7 @@ export default function PeersPage() {
                 ? <EnrollCard hasToken={es.data.hasToken} initialName={es.data?.name ?? ''} reason={es.data?.reason} onDone={() => { void q.reload(); void es.reload(); }} />
                 : es.data?.enrolled === true
                   // 已入网但台账暂无本机行 ⇒ 首次心跳尚未落库（正常瞬时态）——如实说"已入网、等收录"。
-                  ? <div className="mb-5 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-500">
+                  ? <div className="mb-5 rounded-control border border-line bg-paper px-3 py-2 text-xs text-ink-mute">
                       本机已入网，等待 ANS 台账收录本机行（心跳上报后即出现）。
                     </div>
                   // 入网态尚未读到 ⇒ 不显示，避免闪一下本不该出现的卡片。
@@ -1850,7 +1876,7 @@ export default function PeersPage() {
         ? <EmptyState title="暂无其他工蚁节点" />
         : groups.map(g => (
           <div key={g.role} className="mb-5">
-            <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">{NODE_ROLE_LABEL[g.role]}（{g.peers.length}）</p>
+            <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">{NODE_ROLE_LABEL[g.role]}（{g.peers.length}）</p>
             <div className="space-y-2">
               {g.peers.map(n => <NodeRow key={n.node_id} node={n} local={false} localRole={localNode?.role ?? null} localNodeId={localId} nowMs={nowMs} reliability={reliabilityFor(n.node_id)} onSaved={() => void q.reload()} onRemove={() => void removePeer(n)} />)}
             </div>
@@ -1877,9 +1903,9 @@ export default function PeersPage() {
       <DispatchLedger nameOf={nameOf} />
 
       {/* M13：外客（AI 终端）经 ANS 派来的请求在此留痕——被谁派、办成没办成、耗时多久，一面可看。 */}
-      <div className="mt-6 pt-5 border-t border-gray-200">
+      <div className="mt-6 pt-5 border-t border-line">
         {/* zx_20261115_2 M5：main 缺省只取最近 50 条——标题如实写窗口；从未读成功时不说「0 条」。 */}
-        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">
           AI 终端调用记录（{reqs.error && reqs.data == null ? '读取失败' : `最近 ${records.length} 条，上限 50`}）
         </p>
         {reqs.error && (
@@ -1888,7 +1914,7 @@ export default function PeersPage() {
           </div>
         )}
         {records.length === 0
-          ? (reqs.error ? null : <p className="text-xs text-gray-400 py-3">尚无调用记录——外部终端经 ANS 派来的请求会在此留痕（到场/收口各一条）。</p>)
+          ? (reqs.error ? null : <p className="text-xs text-ink-mute py-3">尚无调用记录——外部终端经 ANS 派来的请求会在此留痕（到场/收口各一条）。</p>)
           : <div className="space-y-2">{records.map(r => <CallRecordRow key={r.requestId} rec={r} />)}</div>}
       </div>
       </>)}

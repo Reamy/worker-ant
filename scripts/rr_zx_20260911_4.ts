@@ -904,7 +904,7 @@ async function m4(): Promise<void> {
     const dvw = stripComments(rd(`${A}/renderer/src/lib/deliverable-view.ts`));
     ok(dvw.includes("code: '代码'"), 'M4-4: code 中文标签在共享词表真源（E14；旧实现漏 ⇒ 裸显示 code）');
     ok(!dp.includes("code: '代码'") && dp.includes('DELIVERABLE_TYPE_LABEL'), 'M4-4: 列表页不留本地标签表，一律引共享真源（同一把尺只有一个落点）');
-    ok(/code: 'bg-[a-z]+-100 text-[a-z]+-700'/.test(dp), 'M4-4: TYPE_COLORS 补 code 配色');
+    ok(/code: 'bg-plum-soft text-plum'/.test(dp), 'M4-4: TYPE_COLORS 补 code 配色');
     // zx_20260930 M4-2: 下拉名录的载体由 `allItems`（无参全表）换成**服务端** `facets`。
     //   换的是载体，不是判据——"名录不由已过滤的 items 派生"（E15 病灶）这一条仍必须成立，
     //   故反证一并改钉到新载体上（`!dp.includes('new Map(items.filter(')`），不因换载体而放宽。

@@ -1,5 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Section } from '../components/ui/Card';
 import { useNavigate } from 'react-router-dom';
+import { confirmDialog } from '../lib/dialog';
 import { admin, ansProxy, invoke } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
 import { JOB_STATUS_LABEL } from '../lib/status-view';
@@ -53,12 +56,12 @@ interface EventItem { event_type: string; aggregate_type: string; occurred_at: s
  * 是"看清了、记了一笔"）；`pending_recheck`（待复验）用**淡蓝**——做了、但还没被证实，既不该绿也不该红。
  */
 const HEAL_OUTCOME_CLASS: Record<HealOutcome, string> = {
-  healed: 'bg-green-100 text-green-700',
-  pending_recheck: 'bg-sky-100 text-sky-700',
-  recorded: 'bg-gray-100 text-gray-600',
-  needs_human: 'bg-amber-100 text-amber-700',
-  skipped_alarm: 'bg-orange-100 text-orange-700',
-  failed: 'bg-red-100 text-red-700',
+  healed: 'bg-ok-soft text-ok',
+  pending_recheck: 'bg-accent-soft text-accent',
+  recorded: 'bg-paper text-ink-soft',
+  needs_human: 'bg-warn-soft text-warn',
+  skipped_alarm: 'bg-warn-soft text-warn',
+  failed: 'bg-bad-soft text-bad',
 };
 
 /**
@@ -69,16 +72,16 @@ const HEAL_OUTCOME_CLASS: Record<HealOutcome, string> = {
  */
 type ProposalStatusMeta = { label: string; cls: string };
 const PROPOSAL_STATUS_META: Record<(typeof SELF_EVOLVE_STATUSES)[number], ProposalStatusMeta> = {
-  pending: { label: '待批', cls: 'bg-gray-100 text-gray-600' },
-  approved: { label: '已批准（未生效）', cls: 'bg-sky-100 text-sky-700' },
-  applied: { label: '已生效', cls: 'bg-green-100 text-green-700' },
-  rejected: { label: '已拒绝', cls: 'bg-red-100 text-red-700' },
-  rolled_back: { label: '已回滚', cls: 'bg-amber-100 text-amber-700' },
+  pending: { label: '待批', cls: 'bg-paper text-ink-soft' },
+  approved: { label: '已批准（未生效）', cls: 'bg-accent-soft text-accent' },
+  applied: { label: '已生效', cls: 'bg-ok-soft text-ok' },
+  rejected: { label: '已拒绝', cls: 'bg-bad-soft text-bad' },
+  rolled_back: { label: '已回滚', cls: 'bg-warn-soft text-warn' },
 };
 /** 库里真出了词表外的状态 ⇒ **如实显示原文** + 中性色（不假装它属于某一态，也不藏起来）。 */
 function proposalStatusMeta(status: string): ProposalStatusMeta {
   const m = (PROPOSAL_STATUS_META as Record<string, ProposalStatusMeta | undefined>)[status];
-  return m ?? { label: status, cls: 'bg-gray-100 text-gray-600' };
+  return m ?? { label: status, cls: 'bg-paper text-ink-soft' };
 }
 
 /**
@@ -86,9 +89,9 @@ function proposalStatusMeta(status: string): ProposalStatusMeta {
  * 词表再加一态即类型报错，不会出现"新态悄悄沿用旧的绿底"。
  */
 const HEALTH_LEVEL_CLASS: Record<HealthLevel, string> = {
-  ok: 'bg-green-100 text-green-700',
-  degraded: 'bg-yellow-100 text-yellow-700',
-  unavailable: 'bg-red-100 text-red-700',
+  ok: 'bg-ok-soft text-ok',
+  degraded: 'bg-warn-soft text-warn',
+  unavailable: 'bg-bad-soft text-bad',
 };
 
 /**
@@ -126,7 +129,7 @@ const TAB_ITEMS = [
 export default function DashboardPage() {
   const navigate = useNavigate();
   // zx_20260906 批3 (3d): 项目大盘产出物 chip 配色（admin:overview projectOutcomes）；文案取共享词表
-  const OUT_TYPE_CLS: Record<string, string> = { mcp: 'bg-accent-soft text-accent', a2a: 'bg-green-100 text-green-700', ui: 'bg-accent-soft text-accent', doc: 'bg-amber-100 text-amber-700', daemon: 'bg-orange-100 text-orange-700', code: 'bg-slate-100 text-slate-700' };
+  const OUT_TYPE_CLS: Record<string, string> = { mcp: 'bg-accent-soft text-accent', a2a: 'bg-ok-soft text-ok', ui: 'bg-accent-soft text-accent', doc: 'bg-warn-soft text-warn', daemon: 'bg-warn-soft text-warn', code: 'bg-paper text-ink-soft' };
   const [health, setHealth] = useState<HealthData | null>(null);
   const [stats, setStats] = useState<StatsData | null>(null);
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -144,7 +147,7 @@ export default function DashboardPage() {
   const [diagnostics, setDiagnostics] = useState<{invariants:Array<Record<string,unknown>>;failureClusters:Array<Record<string,unknown>>;simplification:SimplificationReport|null;selfHealing:HealingRecord[];proposals:SelfEvolveProposal[]}>({invariants:[],failureClusters:[],simplification:null,selfHealing:[],proposals:[]});
   // 内部取值 → 中文口径（low/medium/high 是库里的取值，不直接摆给用户看）
   const SEVERITY_LABEL: Record<string, string> = { high: '高', medium: '中', low: '低' };
-  const SEVERITY_CLS: Record<string, string> = { high: 'bg-red-100 text-red-700', medium: 'bg-amber-100 text-amber-700', low: 'bg-gray-100 text-gray-600' };
+  const SEVERITY_CLS: Record<string, string> = { high: 'bg-bad-soft text-bad', medium: 'bg-warn-soft text-warn', low: 'bg-paper text-ink-soft' };
   // 架构不变量修复的瞬时反馈文案（成功后行转绿 + 此提示）
   const [diagMsg, setDiagMsg] = useState<string | null>(null);
   // zx_20261119_1 M1「迹」：完成事件回填的勾选集（用户裁定：先列清单、人工勾选再回填）。
@@ -188,7 +191,7 @@ export default function DashboardPage() {
   }, [tab]);
 
   const handleRepairInvariant = useCallback(async (name: string, guidance: string) => {
-    if (!window.confirm(`修复「${name}」\n\n${guidance}\n\n确认执行？`)) return;
+    if (!(await confirmDialog({ title: `修复「${name}」`, confirmText: '执行修复', body: `${guidance}\n\n只改本机引擎状态，不改任务账。` }))) return;
     try {
       const r = await admin.repairInvariant(name);
       setDiagMsg(`✓ ${r.detail}`);
@@ -202,7 +205,7 @@ export default function DashboardPage() {
   // zx_20261119_1 M1「迹」：只回填勾选的完成事件（空选集即不动；后端也不退化成全量）。
   const handleRepairSelected = useCallback(async (name: string, guidance: string, ids: string[]) => {
     if (ids.length === 0) { setDiagMsg('未勾选任何任务，未回填'); window.setTimeout(() => setDiagMsg(null), 4000); return; }
-    if (!window.confirm(`回填所选 ${ids.length} 条完成事件？\n\n${guidance}\n\n回填只补事件、不改任务状态与验收账。确认执行？`)) return;
+    if (!(await confirmDialog({ title: `回填 ${ids.length} 条完成事件`, confirmText: '回填', body: `${guidance}\n\n回填只补事件、不改任务状态与验收账。` }))) return;
     try {
       const r = await admin.repairInvariant(name, ids);
       setDiagMsg(`✓ ${r.detail}`);
@@ -217,7 +220,7 @@ export default function DashboardPage() {
   // zx_20261016_3 批四（M34）：自产提案的人工闸。**只有这一个入口**——引擎侧无任何自动应用路径。
   //   "未生效"必须如实显形：`decide` 返回错误时把原因摆出来（如红线拒、状态不符），不假装已办。
   const handleProposalDecide = useCallback(async (id: string, decision: ProposalDecision, label: string) => {
-    if (!window.confirm(`${label}？\n\n该操作会留痕（可回滚），但不会删除记录。确认执行？`)) return;
+    if (!(await confirmDialog({ title: label, confirmText: '执行', body: '该操作会留痕（可回滚），但不会删除记录。' }))) return;
     try {
       const r = await admin.selfEvolveDecide(id, decision);
       setDiagMsg(`✓ ${r.detail || `已${label}`}`);
@@ -316,7 +319,7 @@ export default function DashboardPage() {
   // 叠加会双计且长单步期间 DB 无新对话行则其值本不变 → 不加"实时 token 增量"；改为执行中任务「心跳在线」副行(计数+最长时长，随 heartbeat 每~20s 跳动)诚实表达推进、不虚增账
   const liveRunCount = Object.keys(heartbeats).length;
   const liveMaxSec = Object.values(heartbeats).reduce((a, h) => Math.max(a, Number(h.elapsedSec) || 0), 0);
-  const eventIcon = (t: string) => t.includes('completed')?<CheckCircle className="w-4 h-4 text-green-500"/>:t.includes('failed')?<XCircle className="w-4 h-4 text-red-500"/>:t.includes('warning')?<AlertTriangle className="w-4 h-4 text-yellow-500"/>:<Clock className="w-4 h-4 text-accent"/>;
+  const eventIcon = (t: string) => t.includes('completed')?<CheckCircle className="w-4 h-4 text-ok"/>:t.includes('failed')?<XCircle className="w-4 h-4 text-bad"/>:t.includes('warning')?<AlertTriangle className="w-4 h-4 text-warn"/>:<Clock className="w-4 h-4 text-accent"/>;
   // zx_20261011_5: 模型未就绪的诚实说明（文案真源与向导②同一句）。
   const modelsLine = modelProbe ? probeModelsLine(modelProbe) : null;
   // zx_20261121_3 M5：页头一句主张——只由本页**已读到**的数派生；未读到时说"正在读取"，不编数。
@@ -326,16 +329,27 @@ export default function DashboardPage() {
       ? `共 ${health.projects} 个项目 · ${health.tasks} 个任务，${health.runningTasks} 个在执行${mainIssueTotal > 0 ? ` · ${mainIssueTotal} 项待你介入` : ''}`
       : '正在读取本机引擎状态（项目 / 任务 / 健康自检）';
 
+  // zx_20261127_10 RSI-5：记分卡（只读五格）。**未采集写「未采集」，绝不写 0**。
+  const [scorecard, setScorecard] = useState<Array<{ key: string; label: string; value: number | null; unit: string; sample: number; reason?: string; drill: Array<{ kind: string; id: string; title?: string }> }>>([]);
+  useEffect(() => {
+    let cancelled = false;
+    invoke<{ cells: typeof scorecard }>('metrics:scorecard')
+      .then((r) => { if (!cancelled) setScorecard(Array.isArray(r?.cells) ? r.cells : []); })
+      .catch(() => { /* 读不到 ⇒ 空数组，界面按未采集呈现 */ });
+    return () => { cancelled = true; };
+  }, []);
+
   return (
     <div>
       {/* zx_20261013_1 批三: 首启**一次性**导览浮层（非阻塞、可跳过）——只在 Dashboard 首访弹一次。 */}
       {tour && <TourOverlay onDone={finishTour} onSkip={skipTour} />}
       <PageHeader
         eyebrow="总览"
-        title="运维看板"
+        title="工作台"
         claim={dashClaim}
         actions={<>
           <FreshnessPill q={{ loading: healthUpdatedAt == null, data: null, error: null, updatedAt: healthUpdatedAt, stale: healthStale, isLive: !healthStale && healthUpdatedAt != null, reload: loadAll as () => Promise<void> }} />
+
           <Button size="sm" variant="ghost" onClick={() => setAutoRefresh(!autoRefresh)}>{autoRefresh ? '自动刷新：开' : '自动刷新：关'}</Button>
           {mainIssue && <Button size="sm" variant="ghost" onClick={loadAll} icon={<RefreshCw className="w-3.5 h-3.5" />} aria-label="刷新">刷新</Button>}
         </>}
@@ -343,15 +357,33 @@ export default function DashboardPage() {
           ? <Button variant="primary" size="sm" onClick={() => navigate(`/tasks/${mainIssue.taskId}`)}>前往处理</Button>
           : <Button variant="primary" size="sm" onClick={loadAll} icon={<RefreshCw className="w-3.5 h-3.5" />}>刷新</Button>}
       />
+
+      {/* zx_20261127_10 RSI-5「记分卡」：五格只读派生。无样本 ⇒ 明说，不写 0。 */}
+      <section className="mb-5 rounded-card border border-line bg-surface p-4">
+        <h3 className="font-display text-sm font-semibold text-ink mb-3">RSI 记分卡（近 30 天 · 只读）</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
+          {scorecard.map((c) => (
+            <button key={c.key} type="button"
+              onClick={() => { const d = c.drill?.[0]; if (d?.kind === 'task') navigate(`/tasks/${d.id}`); else navigate('/activity'); }}
+              title={c.value === null ? (c.reason ?? '未采集') : `样本 ${c.sample} · 点击回看`}
+              className="text-left rounded-control border border-line bg-paper px-3 py-2 hover:border-accent/40">
+              <div className="text-micro text-ink-mute">{c.label}</div>
+              <div className="mt-1 text-lg font-semibold text-ink tnum">
+                {c.value === null ? <span className="text-ink-mute text-sm">未采集</span> : <>{c.value}<span className="text-xs text-ink-mute ml-1">{c.unit}</span></>}
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
       {error && <div className="mb-4"><ErrorState reason={error} onRetry={() => void loadAll()} /></div>}
 
       {/* F1 (2026-09-04_2): 全局此刻最需你介入（矛盾论·抓主要矛盾实时化） */}
       {mainIssue && (
-        <div className={`mb-4 rounded-lg border px-4 py-3 flex items-center gap-3 ${mainIssue.kind === 'await' ? 'bg-amber-50 border-amber-200' : mainIssue.kind === 'failed' ? 'bg-red-50 border-red-200' : 'bg-yellow-50 border-yellow-200'}`}>
-          <span className="relative flex h-2.5 w-2.5 shrink-0"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" /><span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500" /></span>
+        <div className={`mb-4 rounded-control border px-4 py-3 flex items-center gap-3 ${mainIssue.kind === 'await' ? 'bg-warn-soft border-warn/30' : mainIssue.kind === 'failed' ? 'bg-bad-soft border-bad/30' : 'bg-warn-soft border-warn/30'}`}>
+          <span className="relative flex h-2.5 w-2.5 shrink-0"><span className="absolute opacity-60 ring-2 ring-current/25 inline-flex h-full w-full rounded-full bg-bad opacity-75" /><span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-bad" /></span>
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-gray-800 truncate">⚠ 此刻最需你介入：{mainIssue.title}</p>
-            <p className="text-xs text-gray-600">{mainIssue.reason}{mainIssueTotal > 1 ? `（另有 ${mainIssueTotal - 1} 项次要待处理）` : ''}</p>
+            <p className="text-sm font-semibold text-ink truncate">⚠ 此刻最需你介入：{mainIssue.title}</p>
+            <p className="text-xs text-ink-soft">{mainIssue.reason}{mainIssueTotal > 1 ? `（另有 ${mainIssueTotal - 1} 项次要待处理）` : ''}</p>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {mainIssue.kind === 'failed' && <Button size="sm" variant="secondary" onClick={async () => { try { await invoke('task:resume', { id: mainIssue.taskId }); setError(''); } catch (e) { setError(`恢复失败：${(e as Error).message}`); } await loadAll(); }}>恢复</Button>}
@@ -364,11 +396,11 @@ export default function DashboardPage() {
           "软跳过向导"或"有项目但模型被删"仍会落到空白 Dashboard。此处如实分因（401/读失败/0 目录/缺 chat），
           并给出**走得通**的动作（去模型页配置）——不把"读不动"混成"没配"，也不静默留白。 */}
       {modelsLine && !modelsLine.ok && (
-        <div className="mb-4 rounded-lg border px-4 py-3 flex items-center gap-3 bg-amber-50 border-amber-200">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+        <div className="mb-4 rounded-control border px-4 py-3 flex items-center gap-3 bg-warn-soft border-warn/30">
+          <AlertTriangle className="w-4 h-4 text-warn shrink-0" />
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-gray-800">⚠ 模型未就绪——任务可能跑不出成果</p>
-            <p className="text-xs text-gray-600">{modelsLine.text}</p>
+            <p className="text-sm font-semibold text-ink">⚠ 模型未就绪——任务可能跑不出成果</p>
+            <p className="text-xs text-ink-soft">{modelsLine.text}</p>
           </div>
           {modelProbe?.read === 'ok' && (
             <Button size="sm" variant="secondary" onClick={() => navigate('/models')} className="shrink-0">去配置模型</Button>
@@ -377,7 +409,7 @@ export default function DashboardPage() {
       )}
 
       {/* 统计卡片 */}
-      <div className="grid grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
         {/* zx_20261121_3 M5：指标卡统一纸面 + 语义色（不再四色铺底；颜色只表语义）。 */}
         {[
           {label:'项目数',value:health?.projects??'—',tone:'text-ink'},
@@ -387,12 +419,12 @@ export default function DashboardPage() {
             sub: liveRunCount > 0 ? `⏳ 执行中 ${liveRunCount} 项 · 最长 ${liveMaxSec >= 60 ? `${Math.floor(liveMaxSec / 60)}m${liveMaxSec % 60}s` : `${liveMaxSec}s`} 心跳在线` : undefined,
             animate: liveRunCount > 0 }
         ].map(({label,value,tone,animate,sub})=>(
-          <div key={label} className="rounded-card border border-line bg-surface p-4"><p className="text-xs text-ink-mute">{label}</p><p className={`mt-1 font-mono text-2xl font-medium tnum ${tone} ${animate?'animate-pulse':''}`}>{value}</p>{sub ? <p className="mt-1 truncate text-[11px] text-ink-mute" title="长单步期间由 task.heartbeat(每~20s)驱动跳动——已入账总额不重复叠加心跳 token(同源于对话 token_count)">{sub}</p> : null}</div>
+          <div key={label} className="rounded-card border border-line bg-surface p-4"><p className="text-xs text-ink-mute">{label}</p><p className={`mt-1 font-mono text-2xl font-medium tnum ${tone} ${animate?'animate-pulse':''}`}>{value}</p>{sub ? <p className="mt-1 truncate text-mini text-ink-mute" title="长单步期间由 task.heartbeat(每~20s)驱动跳动——已入账总额不重复叠加心跳 token(同源于对话 token_count)">{sub}</p> : null}</div>
         ))}
       </div>
-      <div className="grid grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
         {[{label:'已启用渠道',value:health?.enabledChannels??'—'},{label:'系统记忆',value:stats?.totalMemories??'—'},{label:'产出物',value:stats?.totalDeliverables??'—'},{label:'运行时间',value:health?formatUptime(health.uptime):'—'}].map(({label,value})=>(
-          <div key={label} className="bg-white rounded-lg border p-4"><p className="text-xs text-gray-400">{label}</p><p className="text-xl font-bold mt-1 tnum">{value}</p></div>
+          <Section padded={false} className="p-4"><p className="text-xs text-ink-mute">{label}</p><p className="text-xl font-bold mt-1 tnum">{value}</p></Section>
         ))}
       </div>
 
@@ -400,7 +432,7 @@ export default function DashboardPage() {
       <div className="flex gap-2 mb-4 flex-wrap">
         {TAB_ITEMS.map(item => (
           <button key={item.key} onClick={() => setTab(item.key)}
-            className={`px-4 py-1.5 rounded-lg text-sm font-medium ${tab === item.key ? 'bg-accent text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+            className={`px-4 py-1.5 rounded-control text-sm font-medium ${tab === item.key ? 'bg-accent text-paper' : 'bg-paper text-ink-soft hover:bg-line'}`}>
             {item.label}
           </button>
         ))}
@@ -410,28 +442,28 @@ export default function DashboardPage() {
         <div className="space-y-4">
           {/* D1 (2026-09-04_2): 长任务心跳——离开详情页仍"知天下"（克制陪伴） */}
           {Object.keys(heartbeats).length > 0 && (
-            <div className="bg-white rounded-lg border p-4">
+            <Section padded={false} className="p-4">
               <h3 className="font-semibold mb-2 text-sm flex items-center gap-1"><Server className="w-4 h-4 text-accent"/>执行中任务（长任务心跳 · 仍在推进）</h3>
               <div className="space-y-1">
                 {Object.entries(heartbeats).map(([tid, h]) => (
                   <button key={tid} type="button" onClick={() => navigate(`/tasks/${tid}`)} className="w-full flex items-center gap-2 text-xs px-2 py-1.5 rounded bg-accent-soft hover:bg-accent-soft text-left">
-                    <span className="relative flex h-2 w-2 shrink-0"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-accent opacity-75" /><span className="relative inline-flex rounded-full h-2 w-2 bg-accent" /></span>
-                    <span className="flex-1 min-w-0 truncate text-gray-700">{h.title || tid.slice(0, 8)}</span>
+                    <span className="relative flex h-2 w-2 shrink-0"><span className="absolute opacity-60 ring-2 ring-current/25 inline-flex h-full w-full rounded-full bg-accent opacity-75" /><span className="relative inline-flex rounded-full h-2 w-2 bg-accent" /></span>
+                    <span className="flex-1 min-w-0 truncate text-ink-soft">{h.title || tid.slice(0, 8)}</span>
                     <span className="shrink-0 text-accent font-medium tnum">{formatTokens(h.tokens)} tokens</span>
-                    <span className="shrink-0 text-gray-400 tnum">{h.elapsedSec >= 60 ? `${Math.floor(h.elapsedSec / 60)}m${h.elapsedSec % 60}s` : `${h.elapsedSec}s`}</span>
+                    <span className="shrink-0 text-ink-mute tnum">{h.elapsedSec >= 60 ? `${Math.floor(h.elapsedSec / 60)}m${h.elapsedSec % 60}s` : `${h.elapsedSec}s`}</span>
                   </button>
                 ))}
               </div>
-            </div>
+            </Section>
           )}
-          <div className="bg-white rounded-lg border p-6">
+          <Section padded={false} className="p-6">
             <h3 className="font-semibold mb-4 flex items-center gap-2"><Activity className="w-4 h-4"/>系统状态</h3>
             <div className="space-y-2 text-sm">
               {/* zx_20260930 M14-4: 三态词取自真源（`HEALTH_LEVEL_LABEL`）——改前按 `status==='healthy'` 二分，
                   新词表下 `ok` 与 `unavailable` 会同时落到"空闲"这一支（**名实不符**）。 */}
-              <div className="flex justify-between py-2 border-b"><span className="text-gray-500">整体状态</span>{(() => {
+              <div className="flex justify-between py-2 border-b"><span className="text-ink-mute">整体状态</span>{(() => {
                 const lvl = healthLevelOf(health);
-                return lvl ? <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${HEALTH_LEVEL_CLASS[lvl]}`}>{HEALTH_LEVEL_LABEL[lvl]}</span> : <span className="text-gray-400">—</span>;
+                return lvl ? <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${HEALTH_LEVEL_CLASS[lvl]}`}>{HEALTH_LEVEL_LABEL[lvl]}</span> : <span className="text-ink-mute">—</span>;
               })()}</div>
               {/* zx_20261113_5「见」：整体非正常时，把**最差那一面**的依据就地印出来（原来只在诊断页签）。 */}
               {(() => {
@@ -440,54 +472,54 @@ export default function DashboardPage() {
                 const worst = worstHealthItem(health);
                 if (!worst) return null;
                 return (
-                  <div className="py-1.5 text-[11px] text-gray-500 leading-relaxed">
+                  <div className="py-1.5 text-mini text-ink-mute leading-relaxed">
                     最差一面：
-                    <span className="text-amber-700 font-medium">{HEALTH_LEVEL_LABEL[worst.level]} · {worst.label}</span>
+                    <span className="text-warn font-medium">{HEALTH_LEVEL_LABEL[worst.level]} · {worst.label}</span>
                     <span className="ml-1 break-all">{worst.evidence}</span>
                   </div>
                 );
               })()}
               {/* zx_20261115_1 M7「真」：这几行**此前是写死的常量**（架构模式/数据库引擎/IPC「连接正常」），
                   不探活也永远显示正常。没有探针就不显示——换成真正读到的两件事：本次数据什么时候读成功、读没读成。 */}
-              <div className="flex justify-between py-2 border-b"><span className="text-gray-500">运行时间</span><span>{health?formatUptime(health.uptime):'—'}</span></div>
+              <div className="flex justify-between py-2 border-b"><span className="text-ink-mute">运行时间</span><span>{health?formatUptime(health.uptime):'—'}</span></div>
               <div className="flex justify-between py-2 border-b">
-                <span className="text-gray-500">数据读取</span>
+                <span className="text-ink-mute">数据读取</span>
                 <span>{healthUpdatedAt ? `${new Date(healthUpdatedAt).toLocaleTimeString()} 成功` : '尚未读取'}</span>
               </div>
               <div className="flex justify-between py-2">
-                <span className="text-gray-500">IPC 状态</span>
+                <span className="text-ink-mute">IPC 状态</span>
                 {error
-                  ? <span className="text-red-600 font-medium">读取失败：{error}</span>
-                  : <span className="text-green-600 font-medium">{healthUpdatedAt ? '正常（最近一次读取成功）' : '未读取'}</span>}
+                  ? <span className="text-bad font-medium">读取失败：{error}</span>
+                  : <span className="text-ok font-medium">{healthUpdatedAt ? '正常（最近一次读取成功）' : '未读取'}</span>}
               </div>
             </div>
-          </div>
+          </Section>
 
           {/* A1 (2026-09-03_1): 调度/队列只读状态 */}
-          <div className="bg-white rounded-lg border p-4">
+          <Section padded={false} className="p-4">
             <h3 className="font-semibold mb-3 flex items-center gap-2"><Server className="w-4 h-4 text-accent"/>调度/队列</h3>
-            <div className="grid grid-cols-4 gap-3 mb-3">
-              {[{ k: 'running', c: scheduler.counts.running || 0, cls: 'text-accent' }, { k: 'pending', c: scheduler.counts.pending || 0, cls: 'text-amber-600' }, { k: 'done', c: scheduler.counts.done || 0, cls: 'text-green-600' }, { k: 'failed', c: scheduler.counts.failed || 0, cls: 'text-red-600' }].map(x => (
-                <div key={x.k} className="p-2 bg-gray-50 rounded text-center"><p className={`text-xl font-bold tnum ${x.cls}`}>{x.c}</p><p className="text-[10px] text-gray-400">{JOB_STATUS_LABEL[x.k] ?? x.k}</p></div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+              {[{ k: 'running', c: scheduler.counts.running || 0, cls: 'text-accent' }, { k: 'pending', c: scheduler.counts.pending || 0, cls: 'text-warn' }, { k: 'done', c: scheduler.counts.done || 0, cls: 'text-ok' }, { k: 'failed', c: scheduler.counts.failed || 0, cls: 'text-bad' }].map(x => (
+                <div key={x.k} className="p-2 bg-paper rounded text-center"><p className={`text-xl font-bold tnum ${x.cls}`}>{x.c}</p><p className="text-micro text-ink-mute">{JOB_STATUS_LABEL[x.k] ?? x.k}</p></div>
               ))}
             </div>
             {scheduler.recent.length > 0 && (
               <div className="space-y-1">
                 {scheduler.recent.map((j, i) => (
-                  <div key={i} className="flex items-center justify-between gap-2 text-xs py-1 px-2 rounded bg-gray-50">
-                    <span className="font-mono text-gray-600 truncate min-w-0" title={String(j.type)}>{String(j.type)}</span>
-                    <span className={`shrink-0 ${j.status === 'failed' ? 'text-red-600' : j.status === 'running' ? 'text-accent' : j.status === 'pending' ? 'text-amber-600' : 'text-gray-400'}`}>{String(j.status)}</span>
-                    {j.status === 'failed' && j.error ? <span className="shrink-0 text-red-400 truncate max-w-[40%]" title={String(j.error)}>{String(j.error).slice(0, 40)}</span> : null}
+                  <div key={i} className="flex items-center justify-between gap-2 text-xs py-1 px-2 rounded bg-paper">
+                    <span className="font-mono text-ink-soft truncate min-w-0" title={String(j.type)}>{String(j.type)}</span>
+                    <span className={`shrink-0 ${j.status === 'failed' ? 'text-bad' : j.status === 'running' ? 'text-accent' : j.status === 'pending' ? 'text-warn' : 'text-ink-mute'}`}>{String(j.status)}</span>
+                    {j.status === 'failed' && j.error ? <span className="shrink-0 text-bad truncate max-w-[40%]" title={String(j.error)}>{String(j.error).slice(0, 40)}</span> : null}
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </Section>
 
           {/* zx_20260906 批3 (3d): 项目成果·方案里程碑·质量聚合（量变质变/矛盾论——大盘当给主要成果与质量；随 deliverable/task 事件刷新） */}
           {overview.projectOutcomes.length > 0 && (
-            <div className="bg-white rounded-lg border p-4">
-              <h3 className="font-semibold mb-3 flex items-center gap-2"><FileText className="w-4 h-4 text-teal-500"/>项目成果 · 方案里程碑 · 质量（每活跃项目）</h3>
+            <Section padded={false} className="p-4">
+              <h3 className="font-semibold mb-3 flex items-center gap-2"><FileText className="w-4 h-4 text-ok"/>项目成果 · 方案里程碑 · 质量（每活跃项目）</h3>
               <div className="space-y-3">
                 {overview.projectOutcomes.map((po: Record<string, unknown>, i: number) => {
                   const q = (po.quality as { count?: number; avg?: number | null; low?: number }) || {};
@@ -495,12 +527,12 @@ export default function DashboardPage() {
                   const hasM = !!po.milestoneLine;
                   if (!hasM && recs.length === 0 && !(q.count || 0)) return null;
                   return (
-                    <button key={i} type="button" onClick={() => navigate(`/projects/${String(po.projectId)}`)} className="w-full text-left p-3 rounded-lg border border-gray-100 hover:border-teal-300 hover:bg-teal-50/30 transition-colors">
+                    <button key={i} type="button" onClick={() => navigate(`/projects/${String(po.projectId)}`)} className="w-full text-left p-3 rounded-control border border-line hover:border-ok/30 hover:bg-ok-soft/30 transition-colors">
                       <div className="flex items-center gap-2 flex-wrap mb-1.5">
-                        <span className="font-medium text-sm text-gray-800">{String(po.projectName)}</span>
-                        {q.avg != null && <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${q.avg >= 80 ? 'bg-green-100 text-green-700' : q.avg >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}>平均质量 {q.avg}</span>}
-                        {(q.count || 0) > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-accent-soft text-accent">评定 {q.count} 项{q.low ? ` · 低质 ${q.low}` : ''}</span>}
-                        <span className="ml-auto text-xs text-gray-300 hover:text-teal-500">进入项目 →</span>
+                        <span className="font-medium text-sm text-ink">{String(po.projectName)}</span>
+                        {q.avg != null && <span className={`text-micro px-1.5 py-0.5 rounded-full font-medium ${q.avg >= 80 ? 'bg-ok-soft text-ok' : q.avg >= 60 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>平均质量 {q.avg}</span>}
+                        {(q.count || 0) > 0 && <span className="text-micro px-1.5 py-0.5 rounded-full bg-accent-soft text-accent">评定 {q.count} 项{q.low ? ` · 低质 ${q.low}` : ''}</span>}
+                        <span className="ml-auto text-xs text-ink-mute hover:text-ok">进入项目 →</span>
                       </div>
                       {/* zx_20260906_1 3e: 大盘 M 里程碑结构化——含 impl 可点进落地任务（量变质变；原纯文本 milestoneLine 为兜底） */}
                       {(((po.milestoneList as Array<Record<string, unknown>>) || []).length > 0) ? (
@@ -510,7 +542,7 @@ export default function DashboardPage() {
                             const target = m.impl ? String(m.impl) : (m.plan_id ? String(m.plan_id) : '');
                             return (
                               <span key={String(m.ms)} role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); if (target) navigate(`/tasks/${target}`); }}
-                                className={`text-[10px] px-1.5 py-0.5 rounded font-mono cursor-pointer hover:ring-1 hover:ring-accent/40 ${st === 'done' ? 'bg-green-100 text-green-700' : st === 'doing' ? 'bg-amber-100 text-amber-700 ring-1 ring-amber-300' : 'bg-gray-100 text-gray-500'}`}
+                                className={`text-micro px-1.5 py-0.5 rounded font-mono cursor-pointer hover:ring-1 hover:ring-accent/40 ${st === 'done' ? 'bg-ok-soft text-ok' : st === 'doing' ? 'bg-warn-soft text-warn ring-1 ring-warn/40' : 'bg-paper text-ink-mute'}`}
                                 title={`${String(m.ms)} · ${st === 'done' ? '已落地' : st === 'doing' ? '进行中' : '待实施'}${target ? ' · 点击打开任务' : ''}`}>
                                 {String(m.ms)}{st === 'done' ? '✓' : st === 'doing' ? '●' : '○'}
                               </span>
@@ -521,7 +553,7 @@ export default function DashboardPage() {
                       {recs.length > 0 && (
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {recs.map((r: Record<string, unknown>, j: number) => (
-                            <span key={j} className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${OUT_TYPE_CLS[String(r.type)] || 'bg-gray-100 text-gray-600'}`} title={`${String(r.name)} · ${String(r.status)}`}>
+                            <span key={j} className={`text-micro px-1.5 py-0.5 rounded font-medium ${OUT_TYPE_CLS[String(r.type)] || 'bg-paper text-ink-soft'}`} title={`${String(r.name)} · ${String(r.status)}`}>
                               {DELIVERABLE_TYPE_LABEL[String(r.type)] || String(r.type)} · {String(r.name).slice(0, 24)}
                             </span>
                           ))}
@@ -531,27 +563,27 @@ export default function DashboardPage() {
                   );
                 })}
               </div>
-            </div>
+            </Section>
           )}
 
           {/* 瓶颈告警 */}
           {overview.bottlenecks.length > 0 && (
-            <div className="bg-white rounded-lg border p-4">
-              <h3 className="font-semibold mb-3 flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-red-500"/>瓶颈告警 ({overview.bottlenecks.length})</h3>
+            <Section padded={false} className="p-4">
+              <h3 className="font-semibold mb-3 flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-bad"/>瓶颈告警 ({overview.bottlenecks.length})</h3>
               <div className="space-y-2">
                 {overview.bottlenecks.map((b:Record<string,unknown>,i:number) => (
-                  <div key={i} className="flex items-center justify-between text-sm p-2 bg-red-50 rounded">
-                    <span className="font-medium text-red-800">{b.projectName as string}</span>
-                    <span className="text-xs text-red-600">失败任务: {b.failedTasks as number} | 卡住: {b.stuckTasks as number}</span>
+                  <div key={i} className="flex items-center justify-between text-sm p-2 bg-bad-soft rounded">
+                    <span className="font-medium text-bad">{b.projectName as string}</span>
+                    <span className="text-xs text-bad">失败任务: {b.failedTasks as number} | 卡住: {b.stuckTasks as number}</span>
                   </div>
                 ))}
               </div>
-            </div>
+            </Section>
           )}
 
           {/* 资源使用热图 */}
           {overview.resourceSummary.length > 0 && (
-            <div className="bg-white rounded-lg border p-4">
+            <Section padded={false} className="p-4">
               <h3 className="font-semibold mb-3 flex items-center gap-2"><Activity className="w-4 h-4 text-accent"/>项目资源使用</h3>
               <div className="space-y-2">
                 {overview.resourceSummary.map((r:Record<string,unknown>,i:number) => {
@@ -560,37 +592,37 @@ export default function DashboardPage() {
                   const pct = maxTokens > 0 ? (tokens / maxTokens * 100) : 0;
                   return (
                     <div key={i} className="flex items-center gap-2 text-sm">
-                      <span className="w-28 text-xs text-gray-500 truncate">{r.projectName as string}</span>
-                      <div className="flex-1 bg-gray-100 rounded-full h-4">
+                      <span className="w-28 text-xs text-ink-mute truncate">{r.projectName as string}</span>
+                      <div className="flex-1 bg-paper rounded-full h-4">
                         <div className="bg-accent rounded-full h-4" style={{width:`${pct}%`}}/>
                       </div>
-                      <span className="w-24 text-right text-xs text-gray-500 tnum">{formatTokens(tokens)} tokens | {r.taskCount as number}任务</span>
+                      <span className="w-24 text-right text-xs text-ink-mute tnum">{formatTokens(tokens)} tokens | {r.taskCount as number}任务</span>
                     </div>
                   );
                 })}
               </div>
-            </div>
+            </Section>
           )}
 
           {/* 最近任务 */}
           {overview.recentTasks.length > 0 && (
-            <div className="bg-white rounded-lg border p-4">
-              <h3 className="font-semibold mb-3 flex items-center gap-2"><CheckCircle className="w-4 h-4 text-green-500"/>最近任务 ({overview.recentTasks.length})</h3>
+            <Section padded={false} className="p-4">
+              <h3 className="font-semibold mb-3 flex items-center gap-2"><CheckCircle className="w-4 h-4 text-ok"/>最近任务 ({overview.recentTasks.length})</h3>
               <div className="space-y-1 max-h-48 overflow-y-auto">
                 {overview.recentTasks.slice(0, 15).map((t:Record<string,unknown>,i:number) => (
                   <div key={i} className="flex items-center justify-between text-sm py-1 border-b last:border-0">
                     <span className="truncate flex-1 text-xs">{t.title as string}</span>
-                    <span className="text-xs text-gray-400 mx-2">{t.project_name as string}</span>
-                    <span className={`text-xs px-1 py-0.5 rounded ${t.status==='completed'?'bg-green-100 text-green-700':t.status==='failed'?'bg-red-100 text-red-600':'bg-gray-100'}`}>{t.status as string}</span>
+                    <span className="text-xs text-ink-mute mx-2">{t.project_name as string}</span>
+                    <span className={`text-xs px-1 py-0.5 rounded ${t.status==='completed'?'bg-ok-soft text-ok':t.status==='failed'?'bg-bad-soft text-bad':'bg-paper'}`}>{t.status as string}</span>
                   </div>
                 ))}
               </div>
-            </div>
+            </Section>
           )}
 
           {/* 任务依赖 DAG */}
           {overview.projectDeps.some((p: Record<string, unknown>) => ((p.tasks as Array<Record<string, unknown>>) || []).some((t: Record<string, unknown>) => t.depends_on || t.parent_task_id)) && (
-            <div className="bg-white rounded-lg border p-4">
+            <Section padded={false} className="p-4">
               <h3 className="font-semibold mb-3 flex items-center gap-2"><GitBranch className="w-4 h-4 text-accent"/>任务依赖 DAG</h3>
               <div className="space-y-3">
                 {overview.projectDeps.map((p: Record<string, unknown>, i: number) => {
@@ -598,15 +630,15 @@ export default function DashboardPage() {
                   const deps = tasks.filter((t: Record<string, unknown>) => t.depends_on || t.parent_task_id);
                   if (deps.length === 0) return null;
                   return (
-                    <div key={i} className="p-3 bg-gray-50 rounded">
-                      <p className="text-xs font-medium text-gray-600 mb-2">{p.projectName as string}</p>
+                    <div key={i} className="p-3 bg-paper rounded">
+                      <p className="text-xs font-medium text-ink-soft mb-2">{p.projectName as string}</p>
                       <div className="space-y-1">
                         {deps.map((t: Record<string, unknown>, j: number) => (
                           <div key={j} className="flex items-center gap-2 text-xs">
-                            <span className="text-gray-500 font-mono w-16 truncate">{String(t.depends_on || t.parent_task_id || '').slice(0, 8)}</span>
-                            <span className="text-gray-300">→</span>
+                            <span className="text-ink-mute font-mono w-16 truncate">{String(t.depends_on || t.parent_task_id || '').slice(0, 8)}</span>
+                            <span className="text-ink-mute">→</span>
                             <span className="truncate flex-1">{t.title as string}</span>
-                            <span className={`px-1.5 py-0.5 rounded ${t.status === 'paused' ? 'bg-orange-100 text-orange-600' : 'bg-accent-soft text-accent'}`}>{t.status as string}</span>
+                            <span className={`px-1.5 py-0.5 rounded ${t.status === 'paused' ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>{t.status as string}</span>
                           </div>
                         ))}
                       </div>
@@ -614,68 +646,68 @@ export default function DashboardPage() {
                   );
                 })}
               </div>
-            </div>
+            </Section>
           )}
         </div>
       ) : tab==='health' ? (
-        <div className="bg-white rounded-lg border p-4">
+        <Section padded={false} className="p-4">
           <h3 className="font-semibold mb-4 flex items-center gap-2"><Heart className="w-4 h-4"/>项目健康报告</h3>
-          {projHealth.length===0?<p className="text-gray-400 text-center py-8">暂无数据</p>:(
+          {projHealth.length===0?<p className="text-ink-mute text-center py-8">暂无数据</p>:(
             <table className="w-full text-sm">
-              <thead><tr className="border-b text-left text-xs text-gray-400"><th className="py-2">项目</th><th className="py-2">状态</th><th className="py-2">活跃度</th><th className="py-2">任务</th><th className="py-2">健康分</th></tr></thead>
-              <tbody>{projHealth.map((p: Record<string,unknown>,i:number)=>(<tr key={i} className="border-b last:border-0"><td className="py-2 font-medium">{p.name as string}</td><td className="py-2"><span className={`text-xs px-1.5 py-0.5 rounded-full ${p.status==='active'?'bg-green-100 text-green-700':'bg-gray-100'}`}>{p.status as string}</span></td><td className="py-2 text-xs">{p.stale as string}</td><td className="py-2 text-xs">{p.taskCompleted as number}/{p.taskTotal as number} (失败:{p.taskFailed as number})</td><td className="py-2"><div className="flex items-center gap-2"><div className="w-20 h-1.5 bg-gray-200 rounded-full overflow-hidden"><div className={`h-full rounded-full ${(p.healthScore as number)>=80?'bg-green-500':(p.healthScore as number)>=50?'bg-yellow-500':'bg-red-500'}`} style={{width:`${p.healthScore}%`}}/></div><span className="text-xs">{(p.healthScore as number)}分</span></div></td></tr>))}</tbody>
+              <thead><tr className="border-b text-left text-xs text-ink-mute"><th className="py-2">项目</th><th className="py-2">状态</th><th className="py-2">活跃度</th><th className="py-2">任务</th><th className="py-2">健康分</th></tr></thead>
+              <tbody>{projHealth.map((p: Record<string,unknown>,i:number)=>(<tr key={i} className="border-b last:border-0"><td className="py-2 font-medium">{p.name as string}</td><td className="py-2"><span className={`text-xs px-1.5 py-0.5 rounded-full ${p.status==='active'?'bg-ok-soft text-ok':'bg-paper'}`}>{p.status as string}</span></td><td className="py-2 text-xs">{p.stale as string}</td><td className="py-2 text-xs">{p.taskCompleted as number}/{p.taskTotal as number} (失败:{p.taskFailed as number})</td><td className="py-2"><div className="flex items-center gap-2"><div className="w-20 h-1.5 bg-line rounded-full overflow-hidden"><div className={`h-full rounded-full ${(p.healthScore as number)>=80?'bg-ok':(p.healthScore as number)>=50?'bg-warn':'bg-bad'}`} style={{width:`${p.healthScore}%`}}/></div><span className="text-xs">{(p.healthScore as number)}分</span></div></td></tr>))}</tbody>
             </table>
           )}
-        </div>
+        </Section>
       ) : tab==='stats' ? (
         <div className="space-y-4">
           {/* 使用趋势 */}
-          {trends.length>0 && <div className="bg-white rounded-lg border p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><TrendingUp className="w-4 h-4"/>Token 使用趋势 (近30天·自然日·ANS记账)</h3><div className="flex gap-0.5 h-32">{trends.map((t,i)=>{const maxT=Math.max(...trends.map(x=>x.tokens));const barPx=maxT>0?(t.tokens>0?Math.max(2,Math.round(t.tokens/maxT*112)):0):0;return <div key={i} className="flex-1 h-full min-w-0 flex flex-col justify-end items-center" title={`${t.date}: ${formatTokens(t.tokens)}`}><div className={`w-full rounded-t transition-colors ${barPx>0?'bg-accent hover:bg-accent':''}`} style={{height:`${barPx}px`}}/><span className="text-[8px] text-gray-400 leading-4 whitespace-nowrap overflow-hidden w-full text-center hidden sm:block">{t.date.slice(5)}</span></div>;})}</div></div>}
+          {trends.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><TrendingUp className="w-4 h-4"/>Token 使用趋势 (近30天·自然日·ANS记账)</h3><div className="flex gap-0.5 h-32">{trends.map((t,i)=>{const maxT=Math.max(...trends.map(x=>x.tokens));const barPx=maxT>0?(t.tokens>0?Math.max(2,Math.round(t.tokens/maxT*112)):0):0;return <div key={i} className="flex-1 h-full min-w-0 flex flex-col justify-end items-center" title={`${t.date}: ${formatTokens(t.tokens)}`}><div className={`w-full rounded-t transition-colors ${barPx>0?'bg-accent hover:bg-accent':''}`} style={{height:`${barPx}px`}}/><span className="text-[8px] text-ink-mute leading-4 whitespace-nowrap overflow-hidden w-full text-center hidden sm:block">{t.date.slice(5)}</span></div>;})}</div></Section>}
           {/* Token 消耗按模型 */}
-          {billing.length>0 && <div className="bg-white rounded-lg border p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><BarChart3 className="w-4 h-4"/>Token 消耗 (按模型·近30×24h·ANS记账)</h3><div className="space-y-2">{billing.slice(0,8).map((b,i)=>{const total=b.total_tokens_in+b.total_tokens_out;const max=Math.max(...billing.map(x=>x.total_tokens_in+x.total_tokens_out));return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-32 text-xs text-gray-500 truncate">{b.model_name||b.model_id?.slice(0,20)||'unknown'}</span><div className="flex-1 bg-gray-100 rounded-full h-4"><div className="bg-accent rounded-full h-4" style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-20 text-right text-xs text-gray-500">{formatTokens(total)}</span></div>);})}</div></div>}
+          {billing.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><BarChart3 className="w-4 h-4"/>Token 消耗 (按模型·近30×24h·ANS记账)</h3><div className="space-y-2">{billing.slice(0,8).map((b,i)=>{const total=b.total_tokens_in+b.total_tokens_out;const max=Math.max(...billing.map(x=>x.total_tokens_in+x.total_tokens_out));return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-32 text-xs text-ink-mute truncate">{b.model_name||b.model_id?.slice(0,20)||'unknown'}</span><div className="flex-1 bg-paper rounded-full h-4"><div className="bg-accent rounded-full h-4" style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-20 text-right text-xs text-ink-mute">{formatTokens(total)}</span></div>);})}</div></Section>}
           {/* 工具调用统计 */}
-          {toolStats.length>0 && <div className="bg-white rounded-lg border p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><Wrench className="w-4 h-4"/>工具调用 (Top 10)</h3><div className="space-y-2">{toolStats.map((t,i)=>{const total=t.call_count+t.error_count;const max=Math.max(...toolStats.map(x=>x.call_count+x.error_count));const errRate=total>0?(t.error_count/total*100):0;return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-36 text-xs text-gray-500 truncate">{t.tool_name}</span><div className="flex-1 bg-gray-100 rounded-full h-4"><div className={`rounded-full h-4 ${errRate>20?'bg-red-500':errRate>5?'bg-yellow-500':'bg-green-500'}`} style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-24 text-right text-xs text-gray-500">{total}次{errRate>0?` (${errRate.toFixed(0)}%错)`:''}</span></div>);})}</div></div>}
+          {toolStats.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><Wrench className="w-4 h-4"/>工具调用 (Top 10)</h3><div className="space-y-2">{toolStats.map((t,i)=>{const total=t.call_count+t.error_count;const max=Math.max(...toolStats.map(x=>x.call_count+x.error_count));const errRate=total>0?(t.error_count/total*100):0;return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-36 text-xs text-ink-mute truncate">{t.tool_name}</span><div className="flex-1 bg-paper rounded-full h-4"><div className={`rounded-full h-4 ${errRate>20?'bg-bad':errRate>5?'bg-warn':'bg-ok'}`} style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-24 text-right text-xs text-ink-mute">{total}次{errRate>0?` (${errRate.toFixed(0)}%错)`:''}</span></div>);})}</div></Section>}
         </div>
       ) : tab==='diagnostics' ? (
         <div className="space-y-4">
           {/* zx_20260930 M14-4：**真健康自检结果上屏**——五面各给三态与一句**依据**。
               此前 `admin:health` 只被用来显示"整体状态"一个词，`report` 里的五面依据全丢；
               于是"哪一面降级了、凭什么这么判"在界面上一概看不见（只能看日志）。 */}
-          <div className="bg-white rounded-lg border p-4">
+          <Section padded={false} className="p-4">
             <h3 className="font-semibold mb-3 flex items-center gap-2"><Activity className="w-4 h-4 text-accent"/>系统健康自检
               {(() => { const lvl = healthLevelOf(health); return lvl ? <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${HEALTH_LEVEL_CLASS[lvl]}`}>{HEALTH_LEVEL_LABEL[lvl]}</span> : null; })()}
-              {health?.report ? <span className="ml-auto text-[10px] font-normal text-gray-400">检查时刻(UTC)：{(health.report.checkedAt || '').slice(0, 19)}</span> : null}
+              {health?.report ? <span className="ml-auto text-micro font-normal text-ink-mute">检查时刻(UTC)：{(health.report.checkedAt || '').slice(0, 19)}</span> : null}
             </h3>
             {!health?.report || health.report.items.length === 0 ? (
               // 空态如实：既可能"后端未返回 report"（未升级/异常），也可能"本次尚未检查"——不伪造一个"正常"
-              <p className="text-gray-400 text-center py-4">暂无健康自检结果（未返回 report，或本次尚未检查）</p>
+              <p className="text-ink-mute text-center py-4">暂无健康自检结果（未返回 report，或本次尚未检查）</p>
             ) : (
               <div className="space-y-1">
                 {health.report.items.map((it) => (
                   <div key={it.key} className="flex items-start gap-2 text-sm py-1 border-b last:border-0">
                     <span className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${HEALTH_LEVEL_CLASS[it.level]}`}>{HEALTH_LEVEL_LABEL[it.level]}</span>
-                    <span className="shrink-0 w-24 text-gray-500">{it.label}</span>
-                    <span className="flex-1 text-xs text-gray-600 break-all">{it.evidence}</span>
+                    <span className="shrink-0 w-24 text-ink-mute">{it.label}</span>
+                    <span className="flex-1 text-xs text-ink-soft break-all">{it.evidence}</span>
                   </div>
                 ))}
               </div>
             )}
-          </div>
-          <div className="bg-white rounded-lg border p-4">
+          </Section>
+          <Section padded={false} className="p-4">
             <h3 className="font-semibold mb-3 flex items-center gap-2"><Activity className="w-4 h-4 text-accent"/>架构不变量自检 ({diagnostics.invariants.length})</h3>
             {diagMsg ? <div className="mb-2 px-2 py-1 rounded text-xs bg-accent-soft text-accent">{diagMsg}</div> : null}
-            {diagnostics.invariants.length === 0 ? <p className="text-gray-400 text-center py-6">暂无诊断数据</p> : (
+            {diagnostics.invariants.length === 0 ? <p className="text-ink-mute text-center py-6">暂无诊断数据</p> : (
               <div className="space-y-2">
                 {diagnostics.invariants.map((inv: Record<string,unknown>, i:number) => (
-                  <div key={i} className={`flex items-start gap-2 p-2 rounded border ${inv.passed ? 'bg-green-50 border-green-100' : 'bg-red-50 border-red-100'}`}>
-                    <span className="mt-0.5">{inv.passed ? <CheckCircle className="w-4 h-4 text-green-500"/> : <AlertTriangle className="w-4 h-4 text-red-500"/>}</span>
+                  <div key={i} className={`flex items-start gap-2 p-2 rounded border ${inv.passed ? 'bg-ok-soft border-ok/30' : 'bg-bad-soft border-bad/30'}`}>
+                    <span className="mt-0.5">{inv.passed ? <CheckCircle className="w-4 h-4 text-ok"/> : <AlertTriangle className="w-4 h-4 text-bad"/>}</span>
                     <div className="flex-1 text-sm">
                       <span className="font-medium">{inv.name as string}</span>
-                      <span className="text-xs text-gray-500 ml-2">{inv.description as string}</span>
+                      <span className="text-xs text-ink-mute ml-2">{inv.description as string}</span>
                       {!inv.passed && (inv.violations as Array<{detail:string;refId?:string}>|undefined)?.length ? (
                         inv.name === 'task-completion-audit' ? (
                           // zx_20261119_1 M1「迹」：逐条勾选（refId = 完整任务 id；detail 已带「旧式完成 / 无任何事件」分类）。
-                          <div className="text-xs text-red-600 mt-1 space-y-1">
+                          <div className="text-xs text-bad mt-1 space-y-1">
                             {(inv.violations as Array<{detail:string;refId?:string}>).map((v) => {
                               const rid = v.refId || '';
                               const checked = !!rid && auditPicks.includes(rid);
@@ -689,11 +721,11 @@ export default function DashboardPage() {
                             })}
                           </div>
                         ) : (
-                          <div className="text-xs text-red-600 mt-1">{(inv.violations as Array<{detail:string}>).map((v: {detail:string}) => v.detail).join('; ')}</div>
+                          <div className="text-xs text-bad mt-1">{(inv.violations as Array<{detail:string}>).map((v: {detail:string}) => v.detail).join('; ')}</div>
                         )
                       ) : null}
                       {!inv.passed && (inv.remediation as Record<string,unknown>|undefined) ? (
-                        <div className="text-xs text-gray-600 mt-1">💡 {String((inv.remediation as Record<string,unknown>).guidance ?? '')}</div>
+                        <div className="text-xs text-ink-soft mt-1">💡 {String((inv.remediation as Record<string,unknown>).guidance ?? '')}</div>
                       ) : null}
                     </div>
                     {!inv.passed && (inv.remediation as Record<string,unknown>|undefined)?.autoFixable ? (
@@ -701,7 +733,7 @@ export default function DashboardPage() {
                         <div className="shrink-0 flex flex-col gap-1">
                           <button
                             type="button"
-                            className="text-xs px-2 py-1 rounded border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 whitespace-nowrap"
+                            className="text-xs px-2 py-1 rounded border border-line bg-surface text-ink-soft hover:bg-paper whitespace-nowrap"
                             onClick={() => setAuditPicks(((inv.violations as Array<{refId?:string}>) || []).map((v) => v.refId || '').filter(Boolean))}
                           >全选</button>
                           <button
@@ -723,27 +755,27 @@ export default function DashboardPage() {
                 ))}
               </div>
             )}
-          </div>
-          <div className="bg-white rounded-lg border p-4">
-            <h3 className="font-semibold mb-3 flex items-center gap-2"><XCircle className="w-4 h-4 text-red-500"/>失败聚类 (近14天)</h3>
-            {diagnostics.failureClusters.length === 0 ? <p className="text-gray-400 text-center py-4">暂无失败记录</p> : (
+          </Section>
+          <Section padded={false} className="p-4">
+            <h3 className="font-semibold mb-3 flex items-center gap-2"><XCircle className="w-4 h-4 text-bad"/>失败聚类 (近14天)</h3>
+            {diagnostics.failureClusters.length === 0 ? <p className="text-ink-mute text-center py-4">暂无失败记录</p> : (
               <div className="space-y-1">{diagnostics.failureClusters.map((f: Record<string,unknown>, i:number) => (
-                <div key={i} className="flex justify-between text-sm py-1 border-b last:border-0"><span className="font-mono text-xs">{f.toolName as string}</span><span className="text-xs text-red-600">{f.failCount as number} 次</span></div>
+                <div key={i} className="flex justify-between text-sm py-1 border-b last:border-0"><span className="font-mono text-xs">{f.toolName as string}</span><span className="text-xs text-bad">{f.failCount as number} 次</span></div>
               ))}</div>
             )}
-          </div>
+          </Section>
           {/* zx_20260924_1 M6（F7）：架构简化审查报表——此前只写进 wa_simplification_reports，界面看不到 */}
-          <div className="bg-white rounded-lg border p-4">
-            <h3 className="font-semibold mb-3 flex items-center gap-2"><Wrench className="w-4 h-4 text-gray-500"/>架构简化审查 (最近一次)</h3>
+          <Section padded={false} className="p-4">
+            <h3 className="font-semibold mb-3 flex items-center gap-2"><Wrench className="w-4 h-4 text-ink-mute"/>架构简化审查 (最近一次)</h3>
             {!diagnostics.simplification ? (
               // 空态须如实：无报告既可能是"没跑过"，也可能是"跑过但本次无发现"（无发现项时不写行）
-              <p className="text-gray-400 text-center py-4">暂无审查报告（未跑过审查，或最近一次审查未发现问题）</p>
+              <p className="text-ink-mute text-center py-4">暂无审查报告（未跑过审查，或最近一次审查未发现问题）</p>
             ) : (() => {
               const rep = diagnostics.simplification;
               const findings = rep.findings || [];
               const counts = rep.severity_counts;
               return (<>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 mb-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-ink-mute mb-2">
                   {/* 时间为 DB 口径（UTC）——不标基准会让 20:01 生成的一份报表显示成 12:01（本仓踩过的坑） */}
                   <span>报告时间(UTC)：{rep.created_at ? rep.created_at.slice(0, 19) : '未知'}</span>
                   <span>共 {findings.length} 项</span>
@@ -751,26 +783,26 @@ export default function DashboardPage() {
                     <span key={k} className={`px-1.5 py-0.5 rounded ${SEVERITY_CLS[k]}`}>{SEVERITY_LABEL[k]} {counts ? (counts[k] ?? 0) : '—'}</span>
                   ))}
                 </div>
-                {rep.parse_error ? <p className="text-xs text-red-600 mb-2">报告解析失败：{rep.parse_error}</p> : null}
-                {findings.length === 0 ? <p className="text-gray-400 text-center py-4">本次审查无发现项</p> : (
+                {rep.parse_error ? <p className="text-xs text-bad mb-2">报告解析失败：{rep.parse_error}</p> : null}
+                {findings.length === 0 ? <p className="text-ink-mute text-center py-4">本次审查无发现项</p> : (
                   <div className="space-y-2">{findings.map((f, i) => (
-                    <div key={i} className="p-2 rounded border bg-gray-50">
+                    <div key={i} className="p-2 rounded border bg-paper">
                       <div className="flex items-center gap-2 text-xs">
                         <span className={`px-1.5 py-0.5 rounded ${SEVERITY_CLS[f.severity || 'low'] || SEVERITY_CLS.low}`}>{SEVERITY_LABEL[f.severity || 'low'] || '低'}</span>
-                        <span className="text-gray-500 truncate">{f.location}</span>
+                        <span className="text-ink-mute truncate">{f.location}</span>
                       </div>
                       <p className="text-sm mt-1">{f.description}</p>
-                      {f.suggestion ? <p className="text-xs text-gray-500 mt-0.5">建议：{f.suggestion}</p> : null}
+                      {f.suggestion ? <p className="text-xs text-ink-mute mt-0.5">建议：{f.suggestion}</p> : null}
                     </div>
                   ))}</div>
                 )}
               </>);
             })()}
-          </div>
+          </Section>
           {/* zx_20260924_1 M6（F7）：自愈日志——此前只作 24h 熔断计数，没有任何读取面 */}
-          <div className="bg-white rounded-lg border p-4">
-            <h3 className="font-semibold mb-3 flex items-center gap-2"><Heart className="w-4 h-4 text-orange-500"/>最近自愈记录 ({diagnostics.selfHealing.length})<span className="ml-auto text-[10px] font-normal text-gray-400">时间为 UTC</span></h3>
-            {diagnostics.selfHealing.length === 0 ? <p className="text-gray-400 text-center py-4">暂无自愈记录</p> : (
+          <Section padded={false} className="p-4">
+            <h3 className="font-semibold mb-3 flex items-center gap-2"><Heart className="w-4 h-4 text-warn"/>最近自愈记录 ({diagnostics.selfHealing.length})<span className="ml-auto text-micro font-normal text-ink-mute">时间为 UTC</span></h3>
+            {diagnostics.selfHealing.length === 0 ? <p className="text-ink-mute text-center py-4">暂无自愈记录</p> : (
               <div className="space-y-1">{diagnostics.selfHealing.map((h, i) => {
                 // zx_20260930 M14-1: 五态（存量行的 `outcome` 为 NULL ⇒ `healOutcomeOf` 按 `success` 如实回退）
                 const o = healOutcomeOf(h);
@@ -778,19 +810,19 @@ export default function DashboardPage() {
                   <div key={i} className="flex items-center gap-2 text-sm py-1 border-b last:border-0">
                     <span className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${HEAL_OUTCOME_CLASS[o]}`} title={o}>{HEAL_OUTCOME_LABEL[o]}</span>
                     <span className="truncate flex-1" title={h.anomaly}>{h.anomaly}</span>
-                    <span className="shrink-0 text-xs text-gray-500">{h.action}</span>
-                    <span className="shrink-0 text-xs text-gray-400 font-mono">{h.created_at ? h.created_at.slice(0, 19) : ''}</span>
+                    <span className="shrink-0 text-xs text-ink-mute">{h.action}</span>
+                    <span className="shrink-0 text-xs text-ink-mute font-mono">{h.created_at ? h.created_at.slice(0, 19) : ''}</span>
                   </div>
                 );
               })}</div>
             )}
-          </div>
+          </Section>
           {/* zx_20261016_3 批四（M34）：**自产提案**——自愈熔断产出的"改引擎行为"之物在此等人工裁决。
               红线：目标落在源码树（apps/ packages/ scripts/ .github/）**一律不落账、也批不动**；
               生效过的可**回滚**（旧值存于 rollback_point），且回滚只改状态、不删记录。 */}
-          <div className="bg-white rounded-lg border p-4">
-            <h3 className="font-semibold mb-3 flex items-center gap-2"><GitBranch className="w-4 h-4 text-accent"/>自产提案 ({diagnostics.proposals.length})<span className="ml-auto text-[10px] font-normal text-gray-400">须人工批准才生效 · 时间为 UTC</span></h3>
-            {diagnostics.proposals.length === 0 ? <p className="text-gray-400 text-center py-4">暂无提案（自愈熔断反复命中时才会产生）</p> : (
+          <Section padded={false} className="p-4">
+            <h3 className="font-semibold mb-3 flex items-center gap-2"><GitBranch className="w-4 h-4 text-accent"/>自产提案 ({diagnostics.proposals.length})<span className="ml-auto text-micro font-normal text-ink-mute">须人工批准才生效 · 时间为 UTC</span></h3>
+            {diagnostics.proposals.length === 0 ? <p className="text-ink-mute text-center py-4">暂无提案（自愈熔断反复命中时才会产生）</p> : (
               <div className="space-y-1">{diagnostics.proposals.map((p) => {
                 const st = proposalStatusMeta(p.status);
                 return (
@@ -798,51 +830,51 @@ export default function DashboardPage() {
                     <span className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${st.cls}`} title={p.status}>{st.label}</span>
                     <div className="flex-1 min-w-0">
                       <div className="truncate" title={p.note || p.target}>{p.note || p.target}</div>
-                      <div className="text-[11px] text-gray-400 font-mono truncate" title={p.target}>{p.kind} · {p.target}</div>
-                      {p.apply_result && <div className="text-[11px] text-gray-500 truncate" title={p.apply_result}>{p.apply_result}</div>}
+                      <div className="text-mini text-ink-mute font-mono truncate" title={p.target}>{p.kind} · {p.target}</div>
+                      {p.apply_result && <div className="text-mini text-ink-mute truncate" title={p.apply_result}>{p.apply_result}</div>}
                     </div>
-                    <span className="shrink-0 text-xs text-gray-400 font-mono">{p.created_at ? p.created_at.slice(0, 19) : ''}</span>
+                    <span className="shrink-0 text-xs text-ink-mute font-mono">{p.created_at ? p.created_at.slice(0, 19) : ''}</span>
                     <div className="shrink-0 flex gap-1">
                       {p.status === 'pending' && (<>
-                        <button onClick={() => handleProposalDecide(p.id, 'approve', '批准')} className="text-xs px-2 py-0.5 rounded border border-green-300 text-green-700 hover:bg-green-50">批准</button>
-                        <button onClick={() => handleProposalDecide(p.id, 'reject', '拒绝')} className="text-xs px-2 py-0.5 rounded border border-gray-300 text-gray-600 hover:bg-gray-50">拒绝</button>
+                        <button onClick={() => handleProposalDecide(p.id, 'approve', '批准')} className="text-xs px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">批准</button>
+                        <button onClick={() => handleProposalDecide(p.id, 'reject', '拒绝')} className="text-xs px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">拒绝</button>
                       </>)}
                       {p.status === 'applied' && (
-                        <button onClick={() => handleProposalDecide(p.id, 'rollback', '回滚')} className="text-xs px-2 py-0.5 rounded border border-amber-300 text-amber-700 hover:bg-amber-50">回滚</button>
+                        <button onClick={() => handleProposalDecide(p.id, 'rollback', '回滚')} className="text-xs px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft">回滚</button>
                       )}
                     </div>
                   </div>
                 );
               })}</div>
             )}
-          </div>
+          </Section>
         </div>
       ) : tab==='logs' ? (
-        <div className="bg-white rounded-lg border p-4">
+        <Section padded={false} className="p-4">
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-semibold flex items-center gap-2"><FileText className="w-4 h-4"/>系统日志</h3>
-            <select value={logLevel} onChange={e => setLogLevel(e.target.value)} className="px-2 py-1 border rounded text-xs bg-white">
+            <select value={logLevel} onChange={e => setLogLevel(e.target.value)} className="px-2 py-1 border rounded text-xs bg-surface">
               <option value="">全部级别</option>
               <option value="info">info</option>
               <option value="warn">warn</option>
               <option value="error">error</option>
             </select>
           </div>
-          {logs.length===0?<p className="text-gray-400 text-center py-8">暂无日志</p>:(
+          {logs.length===0?<p className="text-ink-mute text-center py-8">暂无日志</p>:(
             <div className="max-h-[60vh] overflow-y-auto font-mono text-xs space-y-0.5">
               {logs.map((line, i) => {
                 const isError = line.includes('"level":"error"') || line.includes('"level":50');
                 const isWarn = line.includes('"level":"warn"') || line.includes('"level":40');
-                return <div key={i} className={`py-0.5 px-2 rounded ${isError?'bg-red-50 text-red-700':isWarn?'bg-yellow-50 text-yellow-700':'text-gray-600'}`}>{line.slice(0, 300)}</div>;
+                return <div key={i} className={`py-0.5 px-2 rounded ${isError?'bg-bad-soft text-bad':isWarn?'bg-warn-soft text-warn':'text-ink-soft'}`}>{line.slice(0, 300)}</div>;
               })}
             </div>
           )}
-        </div>
+        </Section>
       ) : (
-        <div className="bg-white rounded-lg border p-4">
-          <h3 className="font-semibold mb-4 flex items-center gap-2"><BarChart3 className="w-4 h-4"/>事件时间线<span className="ml-auto text-[10px] font-normal text-gray-400">时间为 UTC</span></h3>
-          {events.length===0?<p className="text-gray-400 text-center py-8">暂无事件（执行任务操作后将自动记录事件）</p>:<div className="space-y-1">{events.map((e,i)=>(<div key={i} className="flex items-start gap-3 py-2 border-b last:border-0 text-sm"><div className="mt-0.5">{eventIcon(e.event_type)}</div><div className="flex-1 min-w-0"><div className="flex items-center gap-2"><span className="font-medium text-xs text-accent">{e.event_type}</span><span className="text-xs text-gray-400">{e.aggregate_type}</span></div><p className="text-xs text-gray-500 font-mono mt-0.5">{e.occurred_at?.slice(0,19)}</p></div></div>))}</div>}
-        </div>
+        <Section padded={false} className="p-4">
+          <h3 className="font-semibold mb-4 flex items-center gap-2"><BarChart3 className="w-4 h-4"/>事件时间线<span className="ml-auto text-micro font-normal text-ink-mute">时间为 UTC</span></h3>
+          {events.length===0?<p className="text-ink-mute text-center py-8">暂无事件（执行任务操作后将自动记录事件）</p>:<div className="space-y-1">{events.map((e,i)=>(<div key={i} className="flex items-start gap-3 py-2 border-b last:border-0 text-sm"><div className="mt-0.5">{eventIcon(e.event_type)}</div><div className="flex-1 min-w-0"><div className="flex items-center gap-2"><span className="font-medium text-xs text-accent">{e.event_type}</span><span className="text-xs text-ink-mute">{e.aggregate_type}</span></div><p className="text-xs text-ink-mute font-mono mt-0.5">{e.occurred_at?.slice(0,19)}</p></div></div>))}</div>}
+        </Section>
       )}
     </div>
   );

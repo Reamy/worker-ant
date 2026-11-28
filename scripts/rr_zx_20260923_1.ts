@@ -134,7 +134,8 @@ const payloadOf = (o: Partial<AcceptanceCheckPayload> & { checked_at: string }):
 
 async function main(): Promise<void> {
   const feSrc = strip(RD(`${A}/src/main/core/exec-finalize.ts`));
-  const tdpRaw = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // zx_20261128_1 片 1：验收块已搬到 TaskAcceptance.tsx —— 内容断言按**两处合计**判。
+  const tdpRaw = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskAcceptance.tsx`);
   const tdpSrc = strip(tdpRaw);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-zx231-'));
 
@@ -336,9 +337,11 @@ async function main(): Promise<void> {
     const artClean = strip(artSrc);
     ok(/const \[open, setOpen\] = useState\(false\)/.test(artClean), '★ 「产出物」默认折叠（`useState(false)`，TaskArtifacts）');
     ok(/const \[showConvs, setShowConvs\] = useState\(false\)/.test(tdpSrc), '★ 「对话历史」默认折叠（`useState(false)`）');
-    ok(/onClick=\{\(\) => setOpen\(\(v\) => !v\)\}/.test(artClean) && /onClick=\{\(\) => setShowConvs\(\(v\) => !v\)\}/.test(tdpSrc),
+    // 2026-11-28 zx_20261128_1 片 13：对话历史卡整块搬进 TaskConversationCard（状态仍在页面，接线随 JSX 走）
+    const convSrc = RD(`${A}/renderer/src/components/task/TaskConversationCard.tsx`);
+    ok(/onClick=\{\(\) => setOpen\(\(v\) => !v\)\}/.test(artClean) && /onClick=\{\(\) => setShowConvs\(\(v\) => !v\)\}/.test(convSrc),
       '★ 折叠**真接线**：两块各有点击切换（默认折叠 ≠ 折叠不起来）');
-    ok(/\{open && <div/.test(artClean) && /showConvs && <div/.test(tdpSrc),
+    ok(/\{open && <div/.test(artClean) && /showConvs && <div/.test(convSrc),
       '★ 且内容按状态条件渲染（有开关无消费＝假折叠）');
     // zx_20260929 M7 **就地订正（钉更强真源，非放宽）**：文案由「（本任务及子任务 · N 条）」改为
     //   「本任务（含子任务）N 条」——与项目页「产出物（项目合计）」取名言清，消「同名不同分母」
@@ -362,10 +365,14 @@ async function main(): Promise<void> {
       '★ 移位成立：产出物块（`<TaskArtifacts`）渲染在「事件时间线」**之前**（用户 2026-09-23 点名；锚点=折叠开关接线 + 标题仍在场，防锚点空转）',
       `delivs@${useIdx} < timeline@${tlIdx}`);
     // 只搬「产出物」一块：整体次序为 **产出物验证 → 产出物 → 事件时间线**（前者一步未动）
-    const ovIdx = tdpSrc.indexOf('产出物验证 (');
+    // ⚠ 2026-11-28 zx_20261128_1 片 9：「产出物验证」整块搬进 `TaskValidationCard` ⇒ 次序改按**调用点**判
+    //   （运行时 DOM 次序由页面里的调用点决定，这才是"仍在原位"的真判据）；内容另由组件内在场钉住。
+    const ovIdx = tdpSrc.indexOf('<TaskValidationCard');
     ok(ovIdx > 0 && ovIdx < useIdx && useIdx < tlIdx,
       '★ 且只搬了「产出物」一块——「产出物验证」仍在原位（用户裁定：只移一块，不牵连邻块）',
       `验证@${ovIdx} < 产出物@${useIdx} < 时间线@${tlIdx}`);
+    ok(RD(`${A}/renderer/src/components/task/TaskValidationCard.tsx`).includes('产出物验证 ('),
+      '★ 「产出物验证」标题在组件里在场（搬的是位置，不是内容）');
     // 清单内部五处标注一字未丢（搬的是"位置"，不是"内容"）
     // ⚠ zx_20260924 §2c UI-3 **就地订正**：产出物由"一维平铺"改为"按盘上路径分目录层级"，
     //   五行标注随之**抽到共用行渲染器 `row`**（目录树叶子与「无盘上路径」桶共用同一行——

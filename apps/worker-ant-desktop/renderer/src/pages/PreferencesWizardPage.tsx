@@ -1,7 +1,11 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
+import { Card, Section } from '../components/ui/Card';
 import { useNavigate, Link } from 'react-router-dom';
 import { Check, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { invoke } from '../lib/ipc';
+// zx_20261125_1 批5「知·我」：当前用户唯一真源（**不再回落旧版占位用户**）。
+import { currentUserId } from '../lib/current-user';
 // zx_20261115_4 M6「启」：跳过要与首启向导同一处置（会话级豁免），否则会被路由弹回。
 import { skipOnboarding } from '../lib/onboardingSkip';
 import { MEM_IMPORTANCE_DEFAULT } from '../../../src/main/core/memory-constants.js';
@@ -145,11 +149,6 @@ function answersToPreferences(answers: Record<string, string | string[]>): Array
   return prefs;
 }
 
-function getUserId(): string {
-  try { const t = localStorage.getItem('token'); if (t) { const payload = JSON.parse(atob(t.split('.')[1]!)); return payload.sub || payload.id || 'default'; } } catch {}
-  return 'default';
-}
-
 // zx_20261005 M14（K-7 释名）：原名 `OnboardingPage`——但它是**偏好采集问卷**，不是安装引导；
 //   与新的 `SetupPage`（真·安装向导，路由 `/onboarding`）并存且各司其职，故更名归位。
 //   首启判据已改由状态定（`setup:state`），本页**不再写那个 localStorage 首启布尔标志**。
@@ -159,7 +158,14 @@ export default function PreferencesWizardPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const navigate = useNavigate();
-  const userId = getUserId();
+  // zx_20261125_1 批5：身份异步解析；`null` = 未登录（提交被禁用并如实说明）。
+  const [userId, setUserId] = useState<string | null>(null);
+  const [userResolved, setUserResolved] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void currentUserId().then((id) => { if (alive) { setUserId(id); setUserResolved(true); } });
+    return () => { alive = false; };
+  }, []);
   const isSummary = step === DIMENSIONS.length;
   const dim = isSummary ? null : DIMENSIONS[step];
 
@@ -176,11 +182,15 @@ export default function PreferencesWizardPage() {
   }) : false;
 
   const handleSubmit = async () => {
+    if (!userId) {
+      setSubmitError('未登录，无法保存偏好（偏好按登录账号归属）');
+      return;
+    }
     setSubmitting(true);
     setSubmitError('');
     try {
       const prefs = answersToPreferences(answers);
-      if (prefs.length > 0 && userId) {
+      if (prefs.length > 0) {
         // zx_20260920_1 M7: 这是写侧第 11 个站点（经 `preferences:batch` 落库）——此前硬写 0.5，
         //   即"新库能读到、新写入读不到"的典型；改引真源。
         const items = prefs.map(p => ({ content: p.content, source: 'user_onboarding', importance: MEM_IMPORTANCE_DEFAULT, reasoning: p.reasoning }));
@@ -201,11 +211,11 @@ export default function PreferencesWizardPage() {
   const skip = () => { skipOnboarding(); navigate('/'); };
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-paper">
       <div className="max-w-2xl mx-auto px-4 pt-4 pb-8">
         <div className="text-center">
-          <h1 className="text-2xl font-bold text-gray-900">偏好设置向导</h1>
-          <p className="text-sm mt-1 text-gray-500">帮助AI更好地了解你，生成更符合你习惯的代码和建议</p>
+          <h1 className="text-2xl font-bold text-ink">偏好设置向导</h1>
+          <p className="text-sm mt-1 text-ink-mute">帮助AI更好地了解你，生成更符合你习惯的代码和建议</p>
         </div>
 
         {!isSummary && dim && (
@@ -214,32 +224,32 @@ export default function PreferencesWizardPage() {
             <div className="flex items-center gap-2 mt-6 mb-4">
               {DIMENSIONS.map((d, i) => (
                 <div key={d.key} className="flex-1 flex items-center gap-2">
-                  <button onClick={() => { if (i < step) setStep(i); }}
+                  <button aria-label="标记完成" onClick={() => { if (i < step) setStep(i); }}
                     className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
                     style={{ backgroundColor: i < step ? '#3b82f6' : i === step ? '#3b82f6' : '#e2e8f0', color: i <= step ? '#fff' : '#64748b' }}>
                     {i < step ? <Check className="w-3.5 h-3.5" /> : i + 1}
                   </button>
-                  <span className="text-xs hidden sm:inline text-gray-500">{d.title.slice(0, 4)}</span>
+                  <span className="text-xs hidden sm:inline text-ink-mute">{d.title.slice(0, 4)}</span>
                   {i < DIMENSIONS.length - 1 && <div className="flex-1 h-0.5" style={{ backgroundColor: i < step ? '#93c5fd' : '#e2e8f0' }} />}
                 </div>
               ))}
             </div>
 
             {/* 问题卡片 */}
-            <div className="bg-white rounded-xl border p-6 shadow-sm">
+            <Card padded={false} className="p-6">
               <div className="flex items-center gap-2 mb-1">
-                <span className="bg-accent text-white rounded-full px-2 py-0.5 text-xs font-semibold">维度 {step + 1}/{DIMENSIONS.length}</span>
-                <h3 className="text-lg font-semibold text-gray-900">{dim.title}</h3>
+                <span className="bg-accent text-paper rounded-full px-2 py-0.5 text-xs font-semibold">维度 {step + 1}/{DIMENSIONS.length}</span>
+                <h3 className="text-lg font-semibold text-ink">{dim.title}</h3>
               </div>
-              <p className="text-xs text-gray-500">{dim.why}</p>
+              <p className="text-xs text-ink-mute">{dim.why}</p>
               <div className="mt-5 space-y-5">
                 {dim.questions.map((q, qi) => {
                   const answer = answers[q.id];
                   return (
                     <div key={q.id}>
-                      <p className="text-sm font-bold text-gray-900 mb-2">
+                      <p className="text-sm font-bold text-ink mb-2">
                         {qi + 1}. {q.text}
-                        {q.multi && <span className="font-normal text-xs text-gray-400 ml-1">（可多选）</span>}
+                        {q.multi && <span className="font-normal text-xs text-ink-mute ml-1">（可多选）</span>}
                       </p>
                       <div className="space-y-2">
                         {q.options.map(opt => {
@@ -247,11 +257,11 @@ export default function PreferencesWizardPage() {
                           return (
                             <button key={opt.value}
                               onClick={() => q.multi ? toggleMulti(q.id, opt.value) : setSingle(q.id, opt.value)}
-                              className="w-full text-left p-3 rounded-lg text-sm transition-colors flex items-center gap-2.5"
+                              className="w-full text-left p-3 rounded-control text-sm transition-colors flex items-center gap-2.5"
                               style={{ border: selected ? '2px solid #60a5fa' : '1px solid #e2e8f0', backgroundColor: selected ? '#eff6ff' : '#fff' }}>
                               <span className="w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0"
                                 style={{ borderColor: selected ? '#3b82f6' : '#cbd5e1', backgroundColor: selected ? '#3b82f6' : 'transparent' }}>
-                                {selected && <Check className="w-3 h-3 text-white" />}
+                                {selected && <Check className="w-3 h-3 text-paper" />}
                               </span>
                               <span style={{ color: selected ? '#1e40af' : '#334155', fontWeight: selected ? 600 : 400 }}>{opt.label}</span>
                             </button>
@@ -262,16 +272,16 @@ export default function PreferencesWizardPage() {
                   );
                 })}
               </div>
-            </div>
+            </Card>
 
             {/* 导航按钮 */}
             <div className="flex justify-between mt-6">
               <button onClick={() => step > 0 && setStep(step - 1)} disabled={step === 0}
-                className="flex items-center gap-1 px-4 py-2 border rounded-lg text-sm disabled:opacity-40 hover:bg-gray-50">
+                className="flex items-center gap-1 px-4 py-2 border rounded-control text-sm disabled:opacity-40 hover:bg-paper">
                 <ChevronLeft className="w-4 h-4" />上一步
               </button>
               <button onClick={() => setStep(step === DIMENSIONS.length - 1 ? DIMENSIONS.length : step + 1)} disabled={!canNext}
-                className="flex items-center gap-1 px-4 py-2 bg-accent text-white rounded-lg text-sm disabled:opacity-50 hover:bg-accent/90">
+                className="flex items-center gap-1 px-4 py-2 bg-accent text-paper rounded-control text-sm disabled:opacity-50 hover:bg-accent/90">
                 {step === DIMENSIONS.length - 1 ? '查看摘要' : '下一步'}<ChevronRight className="w-4 h-4" />
               </button>
             </div>
@@ -280,38 +290,42 @@ export default function PreferencesWizardPage() {
 
         {/* 摘要确认 */}
         {isSummary && (
-          <div className="bg-white rounded-xl border p-6 shadow-sm mt-6">
+          <Card padded={false} className="p-6 mt-6">
             {(() => {
               const prefs = answersToPreferences(answers);
               return (
                 <>
                   <div className="text-center mb-6">
                     <Sparkles className="w-12 h-12 mx-auto mb-2 text-accent" />
-                    <h2 className="text-xl font-bold text-gray-900">确认你的偏好设置</h2>
-                    <p className="text-sm mt-1 text-gray-500">以下是根据你的回答生成的偏好，确认无误后提交</p>
+                    <h2 className="text-xl font-bold text-ink">确认你的偏好设置</h2>
+                    <p className="text-sm mt-1 text-ink-mute">以下是根据你的回答生成的偏好，确认无误后提交</p>
                   </div>
                   <div className="space-y-2 mb-6">
                     {prefs.map((p, i) => (
-                      <div key={i} className="rounded-lg border p-3 bg-gray-50"><p className="text-sm text-gray-700">{p.content}</p></div>
+                      <div key={i} className="rounded-control border p-3 bg-paper"><p className="text-sm text-ink-soft">{p.content}</p></div>
                     ))}
                   </div>
+                  {userResolved && !userId && (
+                    <p className="text-sm text-warn bg-warn-soft border border-warn/30 px-3 py-2 rounded mb-3">未登录，无法保存偏好（偏好按登录账号归属）</p>
+                  )}
                   <div className="flex justify-between">
                     <button onClick={() => setStep(DIMENSIONS.length - 1)}
-                      className="flex items-center gap-1 px-4 py-2 border rounded-lg text-sm hover:bg-gray-50"><ChevronLeft className="w-4 h-4" />返回修改</button>
-                    {submitError && <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded mb-3">保存失败: {submitError}</p>}
-                    <button onClick={handleSubmit} disabled={submitting || prefs.length === 0}
-                      className="px-6 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent/90 disabled:opacity-50">
+                      className="flex items-center gap-1 px-4 py-2 border rounded-control text-sm hover:bg-paper"><ChevronLeft className="w-4 h-4" />返回修改</button>
+                    {submitError && <p className="text-sm text-bad bg-bad-soft px-3 py-2 rounded mb-3">保存失败: {submitError}</p>}
+                    <button onClick={handleSubmit} disabled={submitting || prefs.length === 0 || !userId}
+                      title={userId ? undefined : '未登录，无法保存偏好'}
+                      className="px-6 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">
                       {submitting ? '提交中...' : `确认提交（${prefs.length}条偏好）`}
                     </button>
                   </div>
                 </>
               );
             })()}
-          </div>
+          </Card>
         )}
 
         {/* 跳过 */}
-        {!isSummary && <p className="text-center mt-4"><button onClick={skip} className="text-xs text-gray-400 hover:text-gray-600">跳过引导 → 直接开始</button></p>}
+        {!isSummary && <p className="text-center mt-4"><button onClick={skip} className="text-xs text-ink-mute hover:text-ink-soft">跳过引导 → 直接开始</button></p>}
       </div>
     </div>
   );

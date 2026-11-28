@@ -936,10 +936,10 @@ async function main(): Promise<void> {
       + '（本仓纪律：话术不许指一个按不到的东西；且该判据须能被合法数据满足）',
       `「恢复（保留对话）」${countOcc(detail7, '恢复（保留对话）')} 处 · 「回复」${countOcc(detail7, '回复')} 处`);
     crit('M6', /handleReply[\s\S]{0,200}tasks\.resume\(taskId, text\)/.test(detail7)
-      && countOcc(ipc7, 'task:resume') === 1,
+      && countOcc(ipc7, "ipcMain.handle('task:resume'") === 1,
       'M6-D 「回复」不是个摆设：它走 `tasks.resume(taskId, text)` ⇒ `task:resume` 收 `reply`，'
       + '附言落会话行并随恢复注入——**与 M6-C 的额度归还同一次恢复**（承诺与兑现同路）',
-      `IPC 处理器 ${countOcc(ipc7, 'task:resume')} 处`);
+      `IPC 处理器 ${countOcc(ipc7, "ipcMain.handle('task:resume'")} 处`);
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -1051,10 +1051,10 @@ async function main(): Promise<void> {
       + '与模态框 `handleReply` 同通道同签名，不是第二份 resume 实现');
     // zx_20261103_1：已完成任务追加输入复用同一条恢复路 ⇒ 调用点 3 → 4（新增「已完成续跑」一支）。
     //   按新真源重定向，并把幻数计数补成**逐成员枚举**（怕的从来不是"多一处"，而是"多出无名的一处"）。
-    crit('M7', countOcc(detail7m, 'tasks.resume(') === 4 && countOcc(ipc7m, 'task:resume') === 1,
+    crit('M7', countOcc(detail7m, 'tasks.resume(') === 4 && countOcc(ipc7m, "ipcMain.handle('task:resume'") === 1,
       'M7-C 后端**零改动**自证：renderer 里恢复调用 4 处（无附言 1 + 有附言 2 + 已完成续跑 1），'
       + '而主进程 `task:resume` 处理器仍**恰 1 处** ⇒ 新增这些都没有多开一个 IPC 口',
-      `tasks.resume( ${countOcc(detail7m, 'tasks.resume(')} 处 · task:resume ${countOcc(ipc7m, 'task:resume')} 处`);
+      `tasks.resume( ${countOcc(detail7m, 'tasks.resume(')} 处 · task:resume handler ${countOcc(ipc7m, "ipcMain.handle('task:resume'")} 处`);
     crit('M7', /function handleResume[\s\S]{0,160}?tasks\.resume\(taskId\)/.test(detail7m)
       && /function handleReply[\s\S]{0,160}?tasks\.resume\(taskId, text\)/.test(detail7m)
       && /function handleResumeWithNote[\s\S]{0,160}?tasks\.resume\(taskId, text\)/.test(detail7m)

@@ -38,10 +38,24 @@ interface Edit {
 
 /** 计算 before → after 的结构化 diff（新增/覆盖/编辑通用）。 */
 export function computeDiff(before: string, after: string): DiffResult {
-  let truncated = false;
-  let bLines = toLines(before);
-  let aLines = toLines(after);
+  const bAll = toLines(before);
+  const aAll = toLines(after);
 
+  // zx_20261125_1 修：只截断**变更窗口**，不再无条件取前 400 行。
+  //   病根：旧实现把大文件先切前 400 行再做 diff；改动落在第 400 行之后时，两边切出来完全相同
+  //   ⇒ hunks=[]、additions/deletions=0，详情页只剩文件名（真标本：7.6 万字的方案文档）。
+  //   先剥掉公共前后缀，只对改动区（含前后各 CONTEXT 行）做 LCS；行号按窗口偏移还原。
+  let prefix = 0;
+  const maxPrefix = Math.min(bAll.length, aAll.length);
+  while (prefix < maxPrefix && bAll[prefix] === aAll[prefix]) prefix++;
+  let suffix = 0;
+  const maxSuffix = Math.min(bAll.length - prefix, aAll.length - prefix);
+  while (suffix < maxSuffix && bAll[bAll.length - 1 - suffix] === aAll[aAll.length - 1 - suffix]) suffix++;
+
+  const start = Math.max(0, prefix - CONTEXT);
+  let bLines = bAll.slice(start, Math.min(bAll.length, bAll.length - suffix + CONTEXT));
+  let aLines = aAll.slice(start, Math.min(aAll.length, aAll.length - suffix + CONTEXT));
+  let truncated = false;
   if (bLines.length > MAX_LINES || aLines.length > MAX_LINES) {
     truncated = true;
     bLines = bLines.slice(0, MAX_LINES);
@@ -50,6 +64,13 @@ export function computeDiff(before: string, after: string): DiffResult {
 
   const edits = diffLines(bLines, aLines);
   const hunks = buildHunks(edits);
+  // 行号是相对窗口的；补回窗口在原文件中的起点（before/after 公共前缀相同，故同一起点）。
+  if (start > 0) {
+    for (const h of hunks) {
+      h.oldStart += start;
+      h.newStart += start;
+    }
+  }
 
   let additions = 0;
   let deletions = 0;

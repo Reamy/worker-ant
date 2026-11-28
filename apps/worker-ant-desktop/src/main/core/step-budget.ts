@@ -45,19 +45,43 @@ export function resolveMaxSteps(baseMaxSteps: number, sizeMultiplier: number, es
  * 原型的总步数只有 18、`conversation` 只有 10——**配额比总步数还大**，等于没设上限；探路可以吃掉
  * 大半预算，留给收尾（写产出+验证）的步数极少。
  *
- * 比例按原型取（读活更费步：research 最宽），`maxSteps >= 40` 回到既有的 12/20（大预算不需要收紧）。
+ * 比例按原型取（读活更费步：research 最宽）。
  * 软线比硬线**再多留一档**（`hard-1`），避免同一步里软告警与硬拦同时触发、模型没有缓冲。
+ *
+ * zx_20261124_3 批5「器」（维特根斯坦·家族相似）：**硬线上限按原型分档**，不再对所有形态一律 20。
+ * 病根（真标本 2026-11-24）：71 步的 `code` 修复任务撞满固定 `hard=20`（`exploration_limit` 6 次），
+ * 而改动+验证类任务本来就需要更多次读文件/搜索。分档只抬高 `code`/`configuration`（30），
+ * 其它形态仍是 20——`analysis`/`conversation` 这类小步数原型的边界**逐值不变**。
+ * 注意：`steps < 40` 时两种原型的派生值都到不了 20 以上，故小步数边界与旧式逐项相同。
  */
 export const EXPLORATION_QUOTA_RATIO: Record<string, number> = {
   code: 0.5, analysis: 0.5, configuration: 0.5, conversation: 0.5,
   document: 0.6, research: 0.8,
 };
 
+/** 探索硬线的**原型上限表**（唯一真源）；表外原型走 {@link EXPLORATION_HARD_CAP_DEFAULT}。 */
+export const EXPLORATION_HARD_CAP: Record<string, number> = {
+  code: 30,
+  configuration: 30,
+  // zx_20261127_4 B3-a「度」：`research` 的 ratio 是**最高一档**（0.8），可上限一直卡在 20 ⇒ 对 ≥25 步的
+  //   研究类任务，比例**从未生效**（`min(20, ceil(25×0.8)) = 20`）。真标本 `06f9ecf0`：29 页界面盘点，
+  //   12 次就被软告警"立即停止探索"，最终只抽查了 3 处标题写法。抬到 30 与 code 同档，让 0.8 真正起作用。
+  research: 30,
+};
+
+/** 表外原型的硬线上限（与分档前的固定值相同：不是"没给上限"，是这一类只给 20）。 */
+export const EXPLORATION_HARD_CAP_DEFAULT = 20;
+
+/** 按**自有键**查表（`archetype` 来自任务账，`constructor` 这类原型键不得冒充表项）。 */
+function tableNumber(table: Record<string, number>, key: string | undefined, fallback: number): number {
+  return key && Object.prototype.hasOwnProperty.call(table, key) ? table[key]! : fallback;
+}
+
 export function resolveExplorationQuota(maxSteps: number, archetype?: string): { soft: number; hard: number } {
   const steps = Math.max(0, Math.floor(Number(maxSteps)) || 0);
-  if (steps >= 40) return { soft: 12, hard: 20 };
-  const ratio = (archetype && EXPLORATION_QUOTA_RATIO[archetype]) || 0.5;
-  const hard = Math.min(20, Math.max(6, Math.ceil(steps * ratio)));
+  const ratio = tableNumber(EXPLORATION_QUOTA_RATIO, archetype, 0.5);
+  const cap = tableNumber(EXPLORATION_HARD_CAP, archetype, EXPLORATION_HARD_CAP_DEFAULT);
+  const hard = Math.min(cap, Math.max(6, Math.ceil(steps * ratio)));
   const soft = Math.min(12, hard - 1, Math.max(4, Math.floor(steps * ratio * 0.6)));
   return { soft, hard };
 }

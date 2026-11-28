@@ -163,7 +163,7 @@ async function main(): Promise<void> {
   //   还原 ≠ 放宽：扫描面仍是 `engineSrc()` 并集，只是把针脚对得回搬迁前的字面量。
   const aeSrc = strip(stripStepScopePrefix(engineSrc()));
   const acSrc = strip(RD(`${A}/src/main/core/acceptance-check.ts`));
-  const tdpSrc = strip(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`));
+  const tdpSrc = strip(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`)) + '\n' + strip(RD(`${A}/renderer/src/hooks/useAcceptanceView.ts`)) + '\n' + strip(RD(`${A}/renderer/src/components/task/TaskCloseMeta.tsx`));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-zx161-'));
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -486,7 +486,8 @@ async function main(): Promise<void> {
     //   原命题「A3 读**配额账**、不读全量账」不变，只是账从内联 Map 换成了具名账本类。
     ok(aeSrc.includes('quotaLedger.gate(toolRegistry.quotaKeyOf(tc.toolName), limit)'),
       'M2-3 接线：A3 配额判定读**配额账**（具名账本 `ExploreQuotaLedger`，非就地内联的 Map、非全量账）');
-    const gateIdx = aeSrc.indexOf('countsTowardToolQuota(tc.toolName, tc.args)');
+    // zx_20261125_3 B5：调用新增可选 `fileReadsExempt` 参数；仍按前缀定位真判据，不写死参数形状。
+    const gateIdx = aeSrc.indexOf('countsTowardToolQuota(tc.toolName, tc.args');
     const incIdx = aeSrc.indexOf('quotaLedger.add(');
     ok(gateIdx > 0 && incIdx > gateIdx, 'M2-3 接线：自增由真判据把门（判据在自增之前）');
     ok(/let exploreCmdN = 0;/.test(aeSrc) && /const cmdN = exploreCmdN;/.test(aeSrc),

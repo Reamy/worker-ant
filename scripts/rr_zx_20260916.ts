@@ -110,7 +110,8 @@ async function main(): Promise<void> {
   const aeSrc = stripComments(engineSrc());
   const acSrc = stripComments(RD(`${A}/src/main/core/acceptance-check.ts`));
   const routerSrc = stripComments(RD(`${A}/src/main/services/im-router.ts`));
-  const tdpSrc = stripComments(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`));
+  // zx_20261128_1 片 1：验收块已搬到 TaskAcceptance.tsx —— 渲染侧内容断言按**两处合计**判。
+  const tdpSrc = stripComments(RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`)) + '\n' + stripComments(RD(`${A}/renderer/src/components/task/TaskAcceptance.tsx`));
   const dpSrc = stripComments(RD(`${A}/renderer/src/pages/DeliverablesPage.tsx`));
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -209,7 +210,9 @@ async function main(): Promise<void> {
     ok(acSrc.includes("'no_user_criteria'"), '① 真源在册：枚举定义（`AcceptanceUnverifiedReason`）');
     ok(acSrc.includes('no_user_criteria:') && acSrc.includes('UNVERIFIED_REASON_LABEL'), '① 真源在册：人可读词表 `UNVERIFIED_REASON_LABEL`');
     ok(aeSrc.includes('criteriaSourceOf('), '③ 具名读在册：`agent-executor.ts` 按来源分文案（不是只把新值塞进索引读就完事）');
-    eq(tdpSrc.split("'no_user_criteria'").length - 1, 2, '④ renderer 在册：`TaskDetailPage.tsx` **恰 2 处**字面量分支（标题后缀 + 正文块）');
+    // zx_20261128_1 片 1：正文块已搬到 TaskAcceptance.tsx；`tdpSrc` 上面已是**两处合计**。
+    eq(tdpSrc.split("'no_user_criteria'").length - 1, 2,
+      '④ renderer 在册：`TaskDetailPage.tsx` + `TaskAcceptance.tsx` **合计恰 2 处**字面量分支（标题后缀 + 正文块）');
     eq(dpSrc.split("'no_user_criteria'").length - 1, 1, '④ renderer 在册：`DeliverablesPage.tsx` **恰 1 处**字面量分支');
     ok(tdpSrc.includes('proposed_checked') && dpSrc.includes('proposed'),
       '④ renderer 读的是**代拟项本身**（逐条展开 / 报条数）——不是只换个文案仍不显示内容');

@@ -458,8 +458,9 @@ function main(): void {
       'M5-13 analysis 工具面仍含 shell 三件（未误伤）');
     const all: Record<string, unknown> = Object.fromEntries(availableToolNames('code').map((n) => [n, {}]));
     const docFace = narrowToolFace('document', all);
-    ok(['execute_command', 'bash', 'git_clone'].every((n) => docFace.removed.includes(n)),
-      'M5-14 document 工具面仍删 shell 三件（A-8 红线未动）');
+    // zx_20261124_3 批5：document 保留只读 bash，但仍删 execute_command/git_clone/run_privileged。
+    ok(['execute_command', 'git_clone', 'run_privileged'].every((n) => docFace.removed.includes(n)) && !docFace.removed.includes('bash'),
+      'M5-14 document 工具面删可写/特权 shell、保留只读 bash');
   }
 
   // ═══ S 哑雷自检 + build 钉 ═════════════════════════════════════════════════

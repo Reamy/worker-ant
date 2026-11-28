@@ -204,7 +204,9 @@ async function build() {
   runNode(stageScript, [`--platform=${target.platform}`, `--arch=${target.arch}`], { cwd: repoRoot });
 
   const cli = resolveFromDesktop('electron-builder/out/cli/cli.js');
-  const args = [cli, platformFlag, `--${target.arch}`, '-c.npmRebuild=false'];
+  // --publish never：自 zx_20261126_1 起 electron-builder.yml 配了 generic 更新源。
+  // generic 没有 publisher；不显式关掉时，CI 打 tag 的场景会走进发布分支并报错。
+  const args = [cli, platformFlag, `--${target.arch}`, '-c.npmRebuild=false', '--publish', 'never'];
   if (target.platform === 'darwin' && unsigned) {
     args.push('-c.mac.identity=null', '-c.mac.notarize=false');
   }

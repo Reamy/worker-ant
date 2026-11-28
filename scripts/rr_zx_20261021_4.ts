@@ -82,8 +82,13 @@ function groupA(): void {
   eq(explicit.inferred, [], 'A-10 模型已声明的边不重复推断（不记第二条同样的账）');
 
   const src = CODE(`${A}/src/main/core/task-decompose.ts`);
-  ok(/const inferred = inferSubtaskDeps\(opts\.template\)/.test(src) && /const template = inferred\.templates/.test(src),
-    'A-11 接线：落库前应用推断（与 `resolveIndexDeps` 同一把尺）');
+  // zx_20261127_4：先整批改名、再推断（顺序是判据的一部分——改名后"确实同写一份"的子任务才会
+  //   被 `same_output` 串行）。断言随之钉更强形状：三段都在，且 rename 在 infer 之前。
+  ok(/renameOccupiedOutputsBatch\(opts\.template/.test(src)
+    && /const inferred = inferSubtaskDeps\(occupancy\.templates\)/.test(src)
+    && /const template = inferred\.templates/.test(src)
+    && src.indexOf('renameOccupiedOutputsBatch(opts.template') < src.indexOf('inferSubtaskDeps(occupancy.templates)'),
+    'A-11 接线：落库前**先整批改名、再应用推断**（与 `resolveIndexDeps` 同一把尺）');
   ok(/export function recordInferredDeps/.test(src) && /decompose_inferred_deps/.test(src),
     'A-12 推断结果有落点：`context_json.decompose_inferred_deps`');
   ok(/不得虚构\*\*原始任务未提及的外部角色/.test(src), 'A-13 拆解提示词含反虚构硬约束');

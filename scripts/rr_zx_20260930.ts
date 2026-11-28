@@ -633,7 +633,7 @@ function groupAf(): void {
   const bubble = RD(`${A}/renderer/src/components/ImMediaBubble.tsx`);
   ok(/if \(media\.error\)/.test(bubble), 'A-f-1 件控件**先判** `media.error`');
   const iErr = bubble.indexOf('if (media.error)');
-  const iRet = bubble.indexOf('return (\n    <div className="rounded border border-gray-200');
+  const iRet = bubble.indexOf('return (\n    <div className="rounded border border-line');
   ok(iErr >= 0 && iRet > iErr, 'A-f-2 ★"没到手"的分支**早于**正常渲染（顺序反了 = 把真因淹掉）');
   ok(bubble.includes('件未到手'), 'A-f-3 用**人话**写出原因，不显示成普通文本');
   ok(/对方发的是/.test(bubble), 'A-f-4 连"对方发的是什么"一起说（件名在，用户才知道要不要让对方重发）');
@@ -764,7 +764,7 @@ function groupBa(): void {
   ok(/sent: !failure/.test(page), 'B-a-14 气泡记下"发送那一跳本身成没成"');
   ok(/\{o\.sent\?'已发出，真行未见':'未送达'\}/.test(page),
     'B-a-15 ★两种没退场**分开措辞**：「未送达」与「已发出，真行未见」不是一件事');
-  ok(/o\.failed\?\(o\.sent\?'bg-amber-50':'bg-red-50'\)/.test(page),
+  ok(/o\.failed\?\(o\.sent\?'bg-warn-soft':'bg-bad-soft'\)/.test(page),
     'B-a-16 ★颜色也分开：真失败红、只是没取到黄（同一形状的假话不允许）');
   eq((page.match(/function jsonTextOf\(/g) ?? []).length, 1,
     'B-a-17 ★正文解析**只定义一处**（`jsonTextOf`）——两处各写一份 `JSON.parse` 即两把尺');
@@ -1773,8 +1773,9 @@ CREATE TABLE wa_task_conversations (
     const taBox = RD(`${A}/renderer/src/components/task/TaskArtifacts.tsx`);
     const thBox = RD(`${A}/renderer/src/components/task/TaskHeader.tsx`);
     // 计数如实：印服务端总数，不印当页长度
+    // 2026-11-28 zx_20261128_1 片 13：对话历史折叠头已搬进 TaskConversationCard ⇒ 组件内判，页面仍钉"把全量传下去"
     ok(taBox.includes('本任务（含子任务）{total} 条') && tdPage.includes('total={delivTotal}')
-      && tdPage.includes('对话历史 ({convTotal})'),
+      && tdPage.includes('convTotal,') && RD(`${A}/renderer/src/components/task/TaskConversationCard.tsx`).includes('对话历史 ({convTotal})'),
       'D-g-47 ★折叠头与计数块印**服务端全量**（组件收 `total`，页面以 `delivTotal` 传入 / `convTotal`）');
     ok(!taBox.includes('本任务（含子任务）{items.length}') && !tdPage.includes('本任务（含子任务）{delivs.length}')
       && !tdPage.includes('对话历史 ({convs.length})'),
@@ -2155,7 +2156,7 @@ function groupEe(): void {
   //   故反证只针对"页内再写一份中文名"（引号内容含汉字），不误伤配色行。
   ok(mp.includes('MEM_TYPE_LABEL') && !/failure_knowledge:\s*'[^']*[一-龥]/.test(mp),
     'E-e-21 [MemoriesPage] 类型筛选钮同尺（同一份真源，不在页面里另写一份中文名）');
-  ok(mp.includes("failure_knowledge:'bg-red-100 text-red-700'") && mp.includes("subagent_experience:'bg-teal-100 text-teal-700'"),
+  ok(mp.includes("failure_knowledge:'bg-bad-soft text-bad'") && mp.includes("subagent_experience:'bg-ok-soft text-ok'"),
     'E-e-22 [MemoriesPage] 两类各有一档配色（无配色则退化成灰底默认色）');
 }
 
@@ -3323,10 +3324,16 @@ function groupIa(): void {
   const apiFiles = files.filter((f) => srcsCode.get(f)!.includes('/api/v1/')).sort();
   // zx_20261112_2：第三条**真签名路**——注入的 `AnsClient` 实例直接调 `post()`（SDK `requestWithRetry` 自带三头）。
   //   `memory-manager.ts` 的 embedding 用量上报走这条；它不是豁免，仍是签名路，只是不经 `getAnsClient()` 门面。
+  // zx_20261124_1：第四条**真签名路**——调用方把 `AdviceClient`（生产即 `AnsClient`）注入进来，
+  //   直调 `client.get/post/put` 且路径字面量含 `/api/v1/`。签名由客户端统一发（`requestWithRetry`），
+  //   与本文件"不走签名"不是一回事；判据要求路径字面量紧贴调用，避免把任意 `client.xxx(` 都当豁免。
+  const injectedSigned = (s: string): boolean =>
+    /client\.(?:get|post|put)\s*(?:<[^>]*>)?\s*\(\s*['"`][^'"`]*\/api\/v1\//.test(s);
   const unrouted = apiFiles.filter((f) => f !== TRUTH
     && !/ansSignedRequest\s*\(/.test(srcsCode.get(f)!)
     && !/getAnsClient\s*\(\s*\)/.test(srcsCode.get(f)!)
-    && !/this\.ansClient\.(?:post|get|requestWithRetry)\s*\(/.test(srcsCode.get(f)!));
+    && !/this\.ansClient\.(?:post|get|requestWithRetry)\s*\(/.test(srcsCode.get(f)!)
+    && !injectedSigned(srcsCode.get(f)!));
   eq(unrouted, [...NOT_ON_SIGNING_PATH].sort(),
     'I-a-5 ★★完备性：`/api/v1/` 的每个文件都在签名路上；未上路的**恰是点名的豁免**'
     + '（多一个＝有路仍漏头，少一个＝豁免已不必要、应删；`ans-supervisor.ts` 为 zx_20261005 M21 新豁免：'
@@ -3790,7 +3797,8 @@ function groupKa(): void {
   // zx_20261030_2 M3 新增 `await_subagents`（等待子代理到站会置 paused ⇒ 非只读）：旧形「恰十件」是幻数，
   //   改为**逐成员枚举**（新入库的 resource 件必须在此点名，否则本判据红——幻数计数换不来这层强度）。
   const resTools = toolRegistry.listNames().filter((n) => toolRegistry.getMeta(n)!.category === 'resource');
-  eq([...resTools].sort(), ['await_subagents', 'call_mcp_tool', 'find_best_model', 'find_mcp_service', 'list_skills', 'read_web', 'recruit_swarm', 'search_web', 'skill', 'spawn_debate', 'spawn_subagent'],
+  // zx_20261127_1「代」：新增浏览器代发六件（仍按"逐成员点名"纪律，不用幻数）。
+  eq([...resTools].sort(), ['await_subagents', 'browser_act', 'browser_launch', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_status', 'call_mcp_tool', 'find_best_model', 'find_mcp_service', 'list_skills', 'read_web', 'recruit_swarm', 'search_web', 'skill', 'spawn_debate', 'spawn_subagent'],
     'K-a-2 前置：`resource` 类逐成员枚举（方案 §2-M10 的清单同尺，新增件须点名）', resTools.join(','));
   for (const c of ['document', 'conversation'] as TaskArchetype[]) {
     const got = new Set(availableToolNames(c));
@@ -4494,7 +4502,7 @@ function groupLe(): void {
   //   判据随真源前移，并钉"列表页确实用共享判定出徽标"——只登记颜色不接线同样是假绿。
   const statusView = RD(`${A}/renderer/src/lib/status-view.ts`);
   const tasksPage = RD(`${A}/renderer/src/pages/TasksPage.tsx`);
-  ok(/stabilizing: 'bg-amber-50/.test(statusView) && /\$\{taskStatusPill\((t|status)\.status\)\}/.test(tasksPage)
+  ok(/stabilizing: 'bg-warn-soft/.test(statusView) && /\$\{taskStatusPill\((t|status)\.status\)\}/.test(tasksPage)
     && tasksPage.includes("from '../lib/status-view'"),
     'L-e-6 ★任务列表徽标也给了档（原无档 ⇒ 落灰底，与"不认识的态"混同；配色在共享词表、页面经 `taskStatusPill` 取）');
 
@@ -5891,8 +5899,10 @@ async function groupMh(): Promise<void> {
     ok(/lastTickAt\(\):\s*number\s*\{\s*return this\._lastTickAt;/.test(sched), 'M-h-44b 调度器出 `lastTickAt()`');
 
     const idx = RD('apps/worker-ant-desktop/src/main/index.ts');
-    ok(/initAdminIpc\(db,\s*\{\s*heartbeatFile:\s*CRON_HEARTBEAT_FILE,\s*getScheduler:\s*\(\)\s*=>\s*_scheduler,\s*dataDir\s*\}\)/.test(idx),
-      'M-h-45 ★★`index.ts` 把三个外部世界**注入**：心跳文件路径 / 调度器 thunk（**惰性**：本行执行时它尚未构造）/ 磁盘卷');
+    // zx_20261124_1：在原有三个外部世界之外，多注入一个**惰性 ANS 客户端**（模型配置建议落地用）。
+    //   断言按"四个都在"钉（不是放宽成"只要求三个"），行序允许格式化换行。
+    ok(/initAdminIpc\(db,\s*\{[\s\S]*?heartbeatFile:\s*CRON_HEARTBEAT_FILE,[\s\S]*?getScheduler:\s*\(\)\s*=>\s*_scheduler,[\s\S]*?dataDir,[\s\S]*?getAnsClient:/.test(idx),
+      'M-h-45 ★★`index.ts` 把外部世界**注入**：心跳文件路径 / 调度器 thunk（惰性）/ 磁盘卷 / 模型建议的惰性 ANS 客户端');
     ok(/const CRON_HEARTBEAT_FILE = path\.join\(dataDir, 'cron_heartbeat\.json'\)/.test(idx),
       'M-h-45b 心跳文件路径仍是 `dataDir/cron_heartbeat.json`（跨仓库契约未破）');
   }

@@ -58,12 +58,26 @@ export function parseTriState(value: string | undefined | null): TriState {
  * memory.archive_retention_days —— '0' 对其是合法值）、缺省关键族（判据不同）。误改即制造新的名实不符。
  */
 export const BOOL_SETTING_KEYS: readonly string[] = [
+  // zx_20261124_1「准·常」：模型配置建议每日复盘（**缺省即开**；关 ⇒ 作业连取数都不取）。
+  'model.advisor_on',
   // zx_20261115_4 M2「岗」：项目绑了 ≥2 个启用岗位时，IM 建单缺岗位先问一次（缺省开）。
   'position.ask_when_multiple',
+  // zx_20261124_2「岗·单」：建单无岗位时按任务文本给**建议**（只读、不自动派岗；缺省开）。
+  'position.suggest_on',
+  // zx_20261125_1「岗·配」：拆解子任务时按文本自动配岗（高置信才配；缺省开，关即回旧行为）。
+  'position.auto_match_on',
+  // zx_20261127_10 DSP-1（Q2 裁定）：**是否采纳**高置信建议（缺省关，读口 `readBoolSettingDefaultOff`）。
+  //   关 ⇒ 只写建议面（`position_suggested` / `position_match`），不写 `position_id`；开 ⇒ 与旧行为一致。
+  'position.auto_apply_top',
   // zx_20261120_1 M5：跨机只读代码分析（缺省开；只对「研究类 + 项目有 origin」生效）。
   'node.remote_readonly_code',
   // zx_20261120_1 M7：上下文按效预算（**缺省关**，读口 `readBoolSettingDefaultOff`；进白名单只为设置页可点）。
   'context.roi_budget',
+  // zx_20261127_1「代」：浏览器代发三闸——**缺省全关**（读口 `readBoolSettingDefaultOff`；进白名单只为设置页可点）。
+  //   ① enabled=只读/开页/截图；② act=点击/填写/按键；③ publish=发布/提交类动作。三道授权缺一不做。
+  'publish.browser_enabled',
+  'publish.browser_act',
+  'publish.browser_publish',
   // zx_20261121_1 M6：项目经验段开工注入（**缺省即开**；≤120 token，从既有 400 预算内替换）。
   'project.experience_inject',
   // zx_20261121_2 M5：设备联动规则运行时（**缺省即开**；Team 档 + `device_control` 闸）。
@@ -162,11 +176,21 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   //   rm -rf target|dist|node_modules）在执行前认领仓内 `.git/wa-build.lock`，有主即拒；
   //   关 ⇒ 逐字回旧行为（不互斥）。只拦"会翻锅"的命令，日常只读与单文件编译不触发。
   'engine.repo_build_lock',
+  // zx_20261125_3 B5「限」：明确单文件只读不计探索配额（缺省开；关回旧行为）。
+  'engine.explore_quota_file_reads',
   // zx_20261029_3 M3（道德经·功成身退）：**退出时带走本进程登记过的后台进程组**（**缺省即开**）。
   //   开 ⇒ `stopCore()` 在关库前 SIGTERM→2s→SIGKILL 带走账上仍活的组（shell 秒退、孙进程常驻那类）；
   //   关 ⇒ 一个进程都不碰（让常驻服务在桌面退出后继续跑的用户用这个口）。
   //   ⚠ 只作用于**登记表内**的组——外部进程与开关无关，任何情况下都不会被误杀。
   'engine.kill_background_on_exit',
+  // zx_20261125_2 B2「等」：长命令后台作业 + 让出/恢复（**缺省关**；读口 `readBoolSettingDefaultOff`）。
+  'engine.background_wait_on',
+  // zx_20261128_2 B3b：模型候选改进方案作业（**缺省关**，读口 `readBoolSettingDefaultOff`）。
+  //   开 ⇒ 每 24h 让辅助模型基于已发生事实产 ≤3 条候选改进（只落 pending，人工闸不变）。
+  'engine.self_evolve_propose_on',
+  // zx_20261128_2 B3c：提案应用后的回归门（**缺省关**，读口 `readBoolSettingDefaultOff`）。
+  //   开 ⇒ approve 且 applied 后跑 payload.verify_cmds（只认 scripts/rr_*.ts），失败即回滚。
+  'engine.self_evolve_verify_on',
 ];
 
 /** 仅需 prepare().run()/.get()/.all() 的最小库接口——使本模块可脱 better-sqlite3，在受控回归里跑真逻辑 */

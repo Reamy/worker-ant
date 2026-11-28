@@ -31,6 +31,7 @@ import {
   POSITION_SKILL_STEPS_MAX,
   POSITION_SKILL_STEP_MAX,
 } from './position-skill-meta.js';
+import { normalizeLessonContent } from './lesson-text.js';
 import { createPositionSkillDraft, listPositionSkills } from './position-skills.js';
 
 export const POSITION_PACKAGE_KIND = 'worker-ant-position';
@@ -129,7 +130,8 @@ export function buildPositionPackage(
       knowledge: [...position.knowledge],
     },
     lessons: rows.map((r) => ({
-      content: String(r.content ?? '').trim().slice(0, POSITION_LESSON_MAX),
+      // zx_20261127_10 ST-1：导出包同样归一（他机导入时不会再带出「。；」）。
+      content: normalizeLessonContent(String(r.content ?? '').trim()).slice(0, POSITION_LESSON_MAX),
       source: normalizeSource(String(r.source ?? 'summary')),
       reusable: Number(r.reusable) === 1,
       ...(String(r.applies_to ?? '').trim() ? { appliesTo: String(r.applies_to).trim().slice(0, 200) } : {}),

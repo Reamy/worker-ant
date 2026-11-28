@@ -92,7 +92,7 @@ export function runA(h: RrHarness): void {
   {
     const read = (rel: string): string => stripKeepingLines(fs.readFileSync(path.join(root, rel), 'utf-8')).join('\n');
     const ipc = read('apps/worker-ant-desktop/src/main/ipc/project.ipc.ts');
-    h.ok(ipc.includes('deriveTaskPosition(db, {') && ipc.includes('positionContextFields(derivedPosition)'),
+    h.ok(ipc.includes('resolveDispatchPosition(db, {') && ipc.includes('positionContextFields(derivedPosition)'),
       'A4 GUI 建单走 deriveTaskPosition + 来源字段');
     h.ok(/INSERT INTO wa_tasks \(id, project_id, title, description, status, priority, context_json, parent_task_id, source, acceptance_criteria, depends_on, position_id\)/.test(ipc),
       'A4 模板拆解 INSERT 含 position_id');
@@ -103,29 +103,34 @@ export function runA(h: RrHarness): void {
     const debate = res.includes('position_id) VALUES (?, ?, ?, ?, ?, \'pending\', \'\', ?, \'agent\', ?)');
     const swarm = res.includes('position_id) VALUES (?, ?, ?, ?, ?, \'pending\', ?, \'\', ?, \'agent\', ?)');
     h.ok(debate && swarm, 'A4 辩论/蚁群 INSERT 含 position_id');
-    h.ok((res.match(/deriveTaskPosition\(db, \{ projectId, parentTaskId: taskId \}\)/g) ?? []).length >= 3,
+    h.ok((res.match(/resolveDispatchPosition\(db, \{ projectId, parentTaskId: taskId \}\)/g) ?? []).length >= 3,
       'A4 spawn/辩论/蚁群均走同一派生（至少 3 处）');
 
     const decomp = read('apps/worker-ant-desktop/src/main/core/task-decompose.ts');
-    h.ok(decomp.includes('deriveTaskPosition(db, { projectId: opts.projectId, parentTaskId: opts.parentTaskId })')
-      && decomp.includes('...positionContextFields(derivedPosition)'),
-      'A4 自动拆解器走同一派生并落来源');
+    // zx_20261125_1：拆解先走同一派生，再按内容自动匹配（未命中/低置信回退派生）；两段都在。
+    // zx_20261127_10 DSP-1：自动匹配已收进统一口（`resolveDispatchPosition` 内部调 `chooseAutoMatchPosition`），
+    //   拆解器只负责传文本并落来源 ⇒ 判据按**符号**重定向到新载体，两段仍在（不是放宽）。
+    const posSrcA4 = read('apps/worker-ant-desktop/src/main/core/positions.ts');
+    h.ok(/resolveDispatchPosition\(db, \{[\s\S]{0,200}?projectId: opts\.projectId,[\s\S]{0,120}?parentTaskId: opts\.parentTaskId/.test(decomp)
+      && posSrcA4.includes('chooseAutoMatchPosition(')
+      && decomp.includes('...positionContextFields(childPosition)'),
+      'A4 自动拆解器走同一派生并落来源（匹配在统一口内完成，来源照旧落库）');
 
     const control = read('apps/worker-ant-desktop/src/main/core/tools/control.ts');
-    h.ok(control.includes('deriveTaskPosition(db, { projectId, parentTaskId: taskId })')
+    h.ok(control.includes('resolveDispatchPosition(db, { projectId, parentTaskId: taskId })')
       && control.includes('...positionContextFields(derivedPosition)'),
       'A4 create_task 走同一派生并落来源');
 
     const ai = read('apps/worker-ant-desktop/src/main/core/jobs/ai-task.ts');
-    h.ok(ai.includes('deriveTaskPosition(db, {') && ai.includes('positionContextFields(derivedPosition)'),
+    h.ok(ai.includes('resolveDispatchPosition(db, {') && ai.includes('positionContextFields(derivedPosition)'),
       'A4 自治任务走同一派生');
 
     const ver = read('apps/worker-ant-desktop/src/main/core/verification-issues.ts');
-    h.ok(ver.includes('deriveTaskPosition(db, { projectId, parentTaskId: taskId })'),
+    h.ok(ver.includes('resolveDispatchPosition(db, { projectId, parentTaskId: taskId })'),
       'A4 验收修复任务继承来源任务岗位');
 
     const main = read('apps/worker-ant-desktop/src/main/index.ts');
-    h.ok(main.includes('deriveTaskPosition(db, {') && main.includes('positionContextFields(derivedPosition)'),
+    h.ok(main.includes('resolveDispatchPosition(db, {') && main.includes('positionContextFields(derivedPosition)'),
       'A4 项目 cron 走同一派生');
 
     const im = read('apps/worker-ant-desktop/src/main/services/im-router.ts');

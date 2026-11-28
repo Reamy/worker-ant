@@ -185,7 +185,7 @@ export function DeviceOnboardingWizard({ devices, onClose, onDone }: DeviceOnboa
 
   return (
     <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-4" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col"
+      <div className="bg-surface rounded-card shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}>
         {/* 头部：四步进度（一步一屏，当前步高亮） */}
         <div className="flex items-center justify-between px-5 py-3 border-b">
@@ -196,15 +196,15 @@ export function DeviceOnboardingWizard({ devices, onClose, onDone }: DeviceOnboa
               const done = n < step;
               return (
                 <span key={label} className="inline-flex items-center gap-1">
-                  <span className={`text-[11px] px-2 py-0.5 rounded-full ${current ? 'bg-accent text-white' : done ? 'bg-emerald-50 text-emerald-600' : 'bg-gray-100 text-gray-500'}`}>
+                  <span className={`text-mini px-2 py-0.5 rounded-full ${current ? 'bg-accent text-paper' : done ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>
                     {done ? <Check className="w-3 h-3 inline" /> : `${n}.`} {label}
                   </span>
-                  {i < STEP_LABEL.length - 1 && <ChevronRight className="w-3 h-3 text-gray-300" />}
+                  {i < STEP_LABEL.length - 1 && <ChevronRight className="w-3 h-3 text-ink-mute" />}
                 </span>
               );
             })}
           </div>
-          <button onClick={onClose} className="p-1 rounded hover:bg-gray-100" title="关闭"><X className="w-4 h-4 text-gray-400" /></button>
+          <button aria-label="关闭" onClick={onClose} className="p-1 rounded hover:bg-paper" title="关闭"><X className="w-4 h-4 text-ink-mute" /></button>
         </div>
 
         <div className="px-5 py-4 overflow-y-auto grow">
@@ -212,45 +212,45 @@ export function DeviceOnboardingWizard({ devices, onClose, onDone }: DeviceOnboa
           {step === 1 && (
             <div className="space-y-2">
               {channelsError && (
-                <div className="rounded-lg border border-accent/25 bg-accent-soft px-3 py-2 text-xs text-accent">{channelsError}</div>
+                <div className="rounded-control border border-accent/25 bg-accent-soft px-3 py-2 text-xs text-accent">{channelsError}</div>
               )}
               {channels.map((c) => {
                 const Icon = KIND_ICON[c.kind];
                 return (
                   <button key={c.id} onClick={() => void chooseChannel(c.id)}
-                    className="w-full text-left rounded-lg border px-3 py-2.5 hover:border-accent/30 hover:bg-accent-soft/40 transition-colors">
+                    className="w-full text-left rounded-control border px-3 py-2.5 hover:border-accent/30 hover:bg-accent-soft/40 transition-colors">
                     <div className="flex items-center gap-2">
-                      <Icon className="w-4 h-4 text-gray-400" />
-                      <span className="text-sm font-medium text-gray-800">{c.label}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{KIND_LABEL[c.kind]}</span>
+                      <Icon className="w-4 h-4 text-ink-mute" />
+                      <span className="text-sm font-medium text-ink">{c.label}</span>
+                      <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft">{KIND_LABEL[c.kind]}</span>
                     </div>
-                    <div className="text-[11px] text-gray-500 mt-1">{c.summary}</div>
+                    <div className="text-mini text-ink-mute mt-1">{c.summary}</div>
                   </button>
                 );
               })}
-              {channels.length === 0 && !channelsError && <div className="text-xs text-gray-400 py-6 text-center"><Loader2 className="w-4 h-4 animate-spin inline mr-1" />读取渠道目录…</div>}
+              {channels.length === 0 && !channelsError && <div className="text-xs text-ink-mute py-6 text-center"><Loader2 className="w-4 h-4 animate-spin inline mr-1" />读取渠道目录…</div>}
             </div>
           )}
 
           {/* ② 接入方式 */}
           {step === 2 && channel && (
             <div className="space-y-3">
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+              <div className="rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
                 发现是**显式动作**：点了才开始扫描局域网；发现**不等于授权**——真下发还须「允许控制」。
               </div>
 
-              {busy === 'auth' && <div className="text-xs text-gray-400"><Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1" />预检中…</div>}
+              {busy === 'auth' && <div className="text-xs text-ink-mute"><Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1" />预检中…</div>}
 
               {auth && !auth.verdict.ok && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{auth.verdict.reason}</div>
+                <div className="rounded-control border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">{auth.verdict.reason}</div>
               )}
 
               {auth?.verdict.ok && auth.hasCredentials && (
-                <div className="text-xs text-emerald-600">渠道配置已就绪。</div>
+                <div className="text-xs text-ok">渠道配置已就绪。</div>
               )}
 
               {channel.requires === 'credentials' && !auth?.hasCredentials && (
-                <div className="rounded-lg border bg-gray-50 px-3 py-2 text-xs text-gray-600">
+                <div className="rounded-control border bg-paper px-3 py-2 text-xs text-ink-soft">
                   {channel.accountProvider != null ? (
                     <>
                       请先在页面下方的「设备云账号」新增并**启用**一个 {channel.label} 账号
@@ -265,26 +265,26 @@ export function DeviceOnboardingWizard({ devices, onClose, onDone }: DeviceOnboa
                   )}
                   <div className="mt-1.5">
                     <button onClick={() => void recheck()} disabled={busy === 'auth'}
-                      className="text-[11px] px-2 py-0.5 border border-gray-300 rounded hover:bg-white disabled:opacity-50">我已填好，重新检查</button>
+                      className="text-mini px-2 py-0.5 border border-line-strong rounded hover:bg-surface disabled:opacity-50">我已填好，重新检查</button>
                   </div>
                 </div>
               )}
 
               {channel.kind === 'cloud' ? (
                 <button onClick={() => void syncCloud()} disabled={busy === 'sync' || !auth?.hasCredentials}
-                  className="inline-flex items-center gap-1 text-xs px-3 py-1.5 bg-accent text-white rounded-lg hover:bg-accent/90 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 text-xs px-3 py-1.5 bg-accent text-paper rounded-control hover:bg-accent/90 disabled:opacity-50"
                   title={auth?.hasCredentials ? '从厂商云拉取设备清单' : '先完成凭据配置'}>
                   {busy === 'sync' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}同步云端设备
                 </button>
               ) : (
                 <button onClick={() => void startDiscover()} disabled={discovering || (channel.requires === 'credentials' && !auth?.hasCredentials)}
-                  className="inline-flex items-center gap-1 text-xs px-3 py-1.5 bg-accent text-white rounded-lg hover:bg-accent/90 disabled:opacity-50">
+                  className="inline-flex items-center gap-1 text-xs px-3 py-1.5 bg-accent text-paper rounded-control hover:bg-accent/90 disabled:opacity-50">
                   {discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}开始发现
                 </button>
               )}
 
               {channel.requires === 'token' && (
-                <div className="rounded-lg border bg-gray-50 px-3 py-2 text-xs text-gray-600">
+                <div className="rounded-control border bg-paper px-3 py-2 text-xs text-ink-soft">
                   这个渠道的设备需要**逐台**填入 token（下一步每行一个输入框）。token 会经系统钥匙串加密后落库，界面只显示「已配置」。
                 </div>
               )}
@@ -295,34 +295,34 @@ export function DeviceOnboardingWizard({ devices, onClose, onDone }: DeviceOnboa
           {step === 3 && channel && (
             <div className="space-y-2">
               {matching.length === 0 ? (
-                <div className="text-xs text-gray-400 py-4 text-center">
+                <div className="text-xs text-ink-mute py-4 text-center">
                   还没有属于「{channel.label}」的设备。{channel.kind === 'cloud' ? '请先同步云端设备。' : '请先开始发现，或确认设备与本机在同一网段。'}
                 </div>
               ) : matching.map((d) => (
-                <div key={d.id} className="rounded-lg border px-3 py-2">
+                <div key={d.id} className="rounded-control border px-3 py-2">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={selected[d.id] === true}
                       onChange={(e) => setSelected((m) => ({ ...m, [d.id]: e.target.checked }))} />
-                    <span className="text-sm text-gray-800">{d.alias || d.name || d.address}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{d.kind}</span>
-                    <span className="text-[11px] text-gray-400 font-mono">{d.address}{d.port ? `:${d.port}` : ''}</span>
-                    {d.authorized && <span className="text-[10px] text-accent">已授权</span>}
+                    <span className="text-sm text-ink">{d.alias || d.name || d.address}</span>
+                    <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft">{d.kind}</span>
+                    <span className="text-mini text-ink-mute font-mono">{d.address}{d.port ? `:${d.port}` : ''}</span>
+                    {d.authorized && <span className="text-micro text-accent">已授权</span>}
                   </label>
                   {d.protocol === 'miio' && (
                     <div className="mt-1.5 flex items-center gap-2 flex-wrap">
-                      <KeyRound className="w-3 h-3 text-gray-400" />
+                      <KeyRound className="w-3 h-3 text-ink-mute" />
                       <input value={tokens[d.address] ?? ''} onChange={(e) => setTokens((m) => ({ ...m, [d.address]: e.target.value }))}
-                        placeholder="32 位 miIO token（留空不改）" className="text-[11px] px-2 py-1 rounded border border-gray-300 w-64 font-mono" />
+                        placeholder="32 位 miIO token（留空不改）" className="text-mini px-2 py-1 rounded border border-line-strong w-64 font-mono" />
                       <button onClick={() => void saveToken(d.address)} disabled={busy === `token:${d.address}`}
-                        className="text-[11px] px-2 py-0.5 bg-slate-700 text-white rounded hover:bg-slate-800 disabled:opacity-50">
+                        className="text-mini px-2 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">
                         {busy === `token:${d.address}` ? '保存中…' : '保存 token'}
                       </button>
-                      {tokenDone[d.address] && <span className="text-[10px] text-emerald-600">已加密保存</span>}
+                      {tokenDone[d.address] && <span className="text-micro text-ok">已加密保存</span>}
                     </div>
                   )}
                 </div>
               ))}
-              <label className="flex items-center gap-1.5 text-[11px] text-gray-600 pt-1 cursor-pointer">
+              <label className="flex items-center gap-1.5 text-mini text-ink-soft pt-1 cursor-pointer">
                 <input type="checkbox" checked={grantControl} onChange={(e) => setGrantControl(e.target.checked)} />
                 同时为勾选的设备打开「允许控制」（未勾选则稍后逐台授权）
               </label>
@@ -332,44 +332,44 @@ export function DeviceOnboardingWizard({ devices, onClose, onDone }: DeviceOnboa
           {/* ④ 完成 */}
           {step === 4 && (
             <div className="py-4 text-center space-y-2">
-              <Check className="w-10 h-10 text-emerald-500 mx-auto" />
-              <div className="text-sm font-medium text-gray-800">接入完成</div>
-              <div className="text-xs text-gray-500">
+              <Check className="w-10 h-10 text-ok mx-auto" />
+              <div className="text-sm font-medium text-ink">接入完成</div>
+              <div className="text-xs text-ink-mute">
                 本次勾选 {selectedCount} 台{finished ? `，已授权 ${finished.authorized} 台` : ''}
                 {finished && finished.failed > 0 ? `，${finished.failed} 台授权失败（可稍后在列表逐台打开）` : ''}。
               </div>
-              <div className="text-[11px] text-gray-400">设备会继续出现在下方台账里；发现不等于授权，未授权的设备只能读状态。</div>
+              <div className="text-mini text-ink-mute">设备会继续出现在下方台账里；发现不等于授权，未授权的设备只能读状态。</div>
             </div>
           )}
 
-          {msg && <div className={`mt-2 text-[11px] ${msg.ok ? 'text-emerald-600' : 'text-amber-600'}`}>{msg.text}</div>}
+          {msg && <div className={`mt-2 text-mini ${msg.ok ? 'text-ok' : 'text-warn'}`}>{msg.text}</div>}
         </div>
 
         {/* 底部导航 */}
         <div className="px-5 py-3 border-t flex items-center justify-between">
-          <span className="text-[11px] text-gray-400">
+          <span className="text-mini text-ink-mute">
             {channel ? `渠道：${channel.label}` : '选择一种接入方式开始'}
           </span>
           <div className="flex items-center gap-2">
             <button onClick={() => setStep((s) => Math.max(1, s - 1))} disabled={step === 1 || step === 4 || busy !== ''}
-              className="inline-flex items-center gap-1 text-xs px-2.5 py-1 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40">
+              className="inline-flex items-center gap-1 text-xs px-2.5 py-1 border border-line-strong rounded-control hover:bg-paper disabled:opacity-40">
               <ChevronLeft className="w-3.5 h-3.5" />上一步
             </button>
             {step < 3 && (
               <button onClick={() => setStep((s) => s + 1)} disabled={!channel || busy !== ''}
-                className="inline-flex items-center gap-1 text-xs px-2.5 py-1 bg-slate-700 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50">
+                className="inline-flex items-center gap-1 text-xs px-2.5 py-1 bg-sidebar text-sidebar-ink rounded-control hover:bg-sidebar disabled:opacity-50">
                 下一步<ChevronRight className="w-3.5 h-3.5" />
               </button>
             )}
             {step === 3 && (
               <button onClick={() => void finish()} disabled={busy !== ''}
-                className="inline-flex items-center gap-1 text-xs px-2.5 py-1 bg-accent text-white rounded-lg hover:bg-accent/90 disabled:opacity-50">
+                className="inline-flex items-center gap-1 text-xs px-2.5 py-1 bg-accent text-paper rounded-control hover:bg-accent/90 disabled:opacity-50">
                 {busy === 'finish' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}完成
               </button>
             )}
             {step === 4 && (
               <button onClick={onClose}
-                className="text-xs px-3 py-1 bg-slate-700 text-white rounded-lg hover:bg-slate-800">关闭</button>
+                className="text-xs px-3 py-1 bg-sidebar text-sidebar-ink rounded-control hover:bg-sidebar">关闭</button>
             )}
           </div>
         </div>

@@ -244,9 +244,9 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     const key = `${keyPrefix}-${i}`;
     switch (f.type) {
       case 'code':
-        return <code key={key} className="px-1 py-0.5 rounded bg-gray-100 text-pink-600 text-[0.9em] font-mono">{f.text}</code>;
+        return <code key={key} className="px-1 py-0.5 rounded bg-paper text-plum text-[0.9em] font-mono">{f.text}</code>;
       case 'strong':
-        return <strong key={key} className="font-semibold text-gray-900">{f.text}</strong>;
+        return <strong key={key} className="font-semibold text-ink">{f.text}</strong>;
       case 'em':
         return <em key={key}>{f.text}</em>;
       case 'link':
@@ -269,18 +269,18 @@ export function CodeBlock({ code, lang, keyPrefix }: { code: string; lang: strin
     }).catch(() => { /* 剪贴板不可用 ⇒ 如实保持未复制态，不假装已复制 */ });
   };
   return (
-    <div className="my-2 rounded border border-gray-200 overflow-hidden">
-      <div className="flex items-center justify-between px-2 py-1 bg-gray-100 border-b border-gray-200">
-        <span className="text-[10px] font-mono text-gray-500">{lang || '代码'}</span>
-        <button type="button" onClick={copy} title="复制代码" className="text-[10px] px-1.5 py-0.5 rounded hover:bg-gray-200 text-gray-600">
+    <div className="my-2 rounded border border-line overflow-hidden">
+      <div className="flex items-center justify-between px-2 py-1 bg-paper border-b border-line">
+        <span className="text-micro font-mono text-ink-mute">{lang || '代码'}</span>
+        <button type="button" onClick={copy} title="复制代码" className="text-micro px-1.5 py-0.5 rounded hover:bg-line text-ink-soft">
           {copied ? '已复制' : '复制'}
         </button>
       </div>
-      <pre className="text-xs bg-gray-50 p-2 overflow-auto max-h-[480px] m-0">
+      <pre className="text-xs bg-paper p-2 overflow-auto max-h-[480px] m-0">
         <code className="font-mono">
           {lines.map((ln, i) => (
             <div key={`${keyPrefix}-L${i}`} className="flex">
-              <span className="select-none text-gray-400 text-right" style={{ minWidth: `${gutter}ch`, paddingRight: '0.75em' }}>{i + 1}</span>
+              <span className="select-none text-ink-mute text-right" style={{ minWidth: `${gutter}ch`, paddingRight: '0.75em' }}>{i + 1}</span>
               <span className="whitespace-pre">{ln || ' '}</span>
             </div>
           ))}
@@ -304,12 +304,12 @@ export default function MarkdownSubset({ source }: { source: unknown }): React.R
         switch (b.type) {
           case 'heading': {
             const size = ['text-lg', 'text-lg', 'text-base', 'text-sm', 'text-sm', 'text-sm'][b.level - 1] ?? 'text-sm';
-            return <div key={key} className={`font-semibold text-gray-900 mt-3 mb-1 ${size}`}>{renderInline(b.text, key)}</div>;
+            return <div key={key} className={`font-semibold text-ink mt-3 mb-1 ${size}`}>{renderInline(b.text, key)}</div>;
           }
           case 'hr':
-            return <hr key={key} className="my-3 border-gray-200" />;
+            return <hr key={key} className="my-3 border-line" />;
           case 'quote':
-            return <blockquote key={key} className="my-2 pl-3 border-l-4 border-gray-300 text-gray-600 whitespace-pre-wrap">{renderInline(b.text, key)}</blockquote>;
+            return <blockquote key={key} className="my-2 pl-3 border-l-4 border-line-strong text-ink-soft whitespace-pre-wrap">{renderInline(b.text, key)}</blockquote>;
           case 'code':
             return <CodeBlock key={key} code={b.code} lang={b.lang} keyPrefix={key} />;
           case 'ul':
@@ -320,8 +320,8 @@ export default function MarkdownSubset({ source }: { source: unknown }): React.R
             return (
               <div key={key} className="my-2 overflow-auto">
                 <table className="text-xs border-collapse">
-                  <thead><tr>{b.header.map((h, j) => <th key={`${key}-h${j}`} className="border border-gray-200 bg-gray-50 px-2 py-1 text-left font-medium">{renderInline(h, `${key}-h${j}`)}</th>)}</tr></thead>
-                  <tbody>{b.rows.map((r, j) => <tr key={`${key}-r${j}`}>{r.map((c, k) => <td key={`${key}-r${j}c${k}`} className="border border-gray-200 px-2 py-1 align-top">{renderInline(c, `${key}-r${j}c${k}`)}</td>)}</tr>)}</tbody>
+                  <thead><tr>{b.header.map((h, j) => <th key={`${key}-h${j}`} className="border border-line bg-paper px-2 py-1 text-left font-medium">{renderInline(h, `${key}-h${j}`)}</th>)}</tr></thead>
+                  <tbody>{b.rows.map((r, j) => <tr key={`${key}-r${j}`}>{r.map((c, k) => <td key={`${key}-r${j}c${k}`} className="border border-line px-2 py-1 align-top">{renderInline(c, `${key}-r${j}c${k}`)}</td>)}</tr>)}</tbody>
                 </table>
               </div>
             );

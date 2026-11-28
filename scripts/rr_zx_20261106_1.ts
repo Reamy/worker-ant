@@ -454,7 +454,10 @@ function sectionG(): void {
   console.log('\n【G】GUI 接线：账读得到、真值上得屏');
   const iip = rd(`${A}/src/main/ipc/im.ipc.ts`);
   const page = rd(`${A}/renderer/src/pages/IMPage.tsx`);
-  const detail = rd(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
+  // 2026-11-28 zx_20261128_1 片 8/12：子任务族验收与交付报告已各自成组件 ⇒ 页面 + 组件合计判
+  const detail = rd(`${A}/renderer/src/pages/TaskDetailPage.tsx`)
+    + rd(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`)
+    + rd(`${A}/renderer/src/components/task/TaskCompletionReport.tsx`);
   const pipc = rd(`${A}/src/main/ipc/project.ipc.ts`);
   ok(iip.includes("ipcMain.handle('im:notifyLogList'") && iip.includes('new Date(r.at).toISOString()'),
     'G1 im:notifyLogList 注册且 at 在边界转 ISO');

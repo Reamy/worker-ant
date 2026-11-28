@@ -436,11 +436,13 @@ async function main(): Promise<void> {
     });
     const evs3 = await take3();
     const row3 = rowOf(db3, r3.id)!;
-    eq([r3.created, row3.type, row3.status], [true, 'doc', 'draft'],
-      "★ Q-3 新建路仍在：无登记行 ⇒ 新建一行 type='doc'/status='draft'（守卫不该把正路一起堵上）");
+    // zx_20261124_3 批6：新建行按扩展名判型——`.py` ⇒ `code`/`completed`（不再一律 doc/draft）。
+    //   守卫的新建路仍成立：created=true、归属本任务、恰 1 条事件；只是类型/状态随扩展名变。
+    eq([r3.created, row3.type, row3.status], [true, 'code', 'completed'],
+      "★ Q-3 新建路仍在：无登记行 ⇒ 按扩展名判型（`.py` ⇒ type='code'/status='completed'）");
     eq(row3.task_id, 'T-new', '★ Q-3 新行归属**本次任务**（与 Q-2 的"不夺归属"是两支，各管各的）');
     eq(evs3.length, 1, '★ Q-3 恰发 1 条事件（`forceEmit` 路径未被打断 —— 新行落库即通报，GUI 立刻看得到）');
-    eq(evs3[0]!.changedFrom, 'draft', '★ Q-3 事件的 `changedFrom` 取自**行自己的原值**（新行即 draft，不是编一个"从 running 来的"）');
+    eq(evs3[0]!.changedFrom, 'completed', '★ Q-3 事件的 `changedFrom` 取自**行自己的原值**（新行即 completed，不是编一个"从 running 来的"）');
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -473,8 +475,10 @@ async function main(): Promise<void> {
       "★ R-1 `autoStartDaemons` 的挑选集**仍是** ('running','stale','completed')（本轮改的是**谁被误标**，不是复起集）");
     ok(!blk.includes('draft'),
       '★ R-1 反证：该函数体内**不含 `draft`** —— 若把 `draft` 也拉进复起集，用户手工新建、从未发布的守护草案会在重启时**偷偷跑起来**');
-    const j = exe.indexOf('function isRealDeliverableRow');
-    const ib = exe.slice(j, exe.indexOf('\n}\n', j));
+    // zx_20261127_4：同上——判据搬进 `deliverable-lifecycle.ts`，断言重定向到新载体（不放宽）。
+    const dlc = stripKeepingLines(fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.ts'), 'utf-8')).join('\n');
+    const j = dlc.indexOf('function isRealDeliverableRow');
+    const ib = dlc.slice(j, dlc.indexOf('\n}\n', j));
     ok(ib.includes("['running', 'registered', 'stopped', 'completed']"),
       '★ R-2 `isRealDeliverableRow` 的 daemon 白名单**一字未改**（那是另一质的矛盾——§2.3：不同质的矛盾不用同一把尺治）');
     ok(!ib.includes("'draft'"),

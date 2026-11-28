@@ -71,6 +71,9 @@ export function collectFileChangeEvents(
   }
 
   const items: Array<Record<string, unknown>> = [];
+  // zx_20261125_1 补：旧事件（edit_file 未带 deliverableId）按路径补上成果 id——详情页可直达
+  //   「成果当前内容 + 版本流」，不再只剩文件名。查不到就保持原样（不编 id）。
+  const deliverableByPath = new Map<string, string | null>();
   for (const r of rows.reverse()) {
     let payload: Record<string, unknown>;
     try {
@@ -82,6 +85,21 @@ export function collectFileChangeEvents(
     }
     // 合法 JSON 但缺路径的脏行同样不进清单——渲染层会画出"无文件名"的空条目（方案 §5-3）。
     if (typeof payload.filePath !== 'string' || payload.filePath.length === 0) continue;
+    if (typeof payload.deliverableId !== 'string' || payload.deliverableId.length === 0) {
+      const fp = payload.filePath;
+      if (!deliverableByPath.has(fp)) {
+        try {
+          const d = db.prepare('SELECT id FROM wa_deliverables WHERE file_path = ? ORDER BY updated_at DESC LIMIT 1').get(fp) as
+            | { id?: unknown }
+            | undefined;
+          deliverableByPath.set(fp, typeof d?.id === 'string' && d.id ? d.id : null);
+        } catch {
+          deliverableByPath.set(fp, null);
+        }
+      }
+      const did = deliverableByPath.get(fp);
+      if (did) payload.deliverableId = did;
+    }
     items.push({ type: r.event_type, ...payload, occurred_at: r.occurred_at });
   }
   return { items, total };

@@ -298,7 +298,7 @@ export function markRemoteAssigned(
   taskId: string,
   assign: { nodeId: string; requestId: string },
   at?: string,
-  meta?: { category?: string; result?: string; reason?: string; selection?: Record<string, unknown> | null },
+  meta?: { category?: string; result?: string; reason?: string; selection?: Record<string, unknown> | null; positionId?: string; positionMissing?: boolean },
 ): boolean {
   const ctx = readTaskCtx(db, taskId);
   if (ctx === null) return false;
@@ -312,6 +312,21 @@ export function markRemoteAssigned(
     if (meta.selection !== undefined) {
       if (meta.selection) ctx[REMOTE_SELECTION_KEY] = meta.selection;
       else delete ctx[REMOTE_SELECTION_KEY];
+    }
+    // zx_20261128_3 P1-b（DSP-8）：对端**明确上报了岗位但不含该 id** ⇒ 只合并打标（不否决、不覆写兄弟键）；
+    //   成功派到具备该岗位的对端时删掉三键，避免界面一直显示陈旧提示。
+    if (meta.positionMissing !== undefined) {
+      const pm: Record<string, unknown> = { ...((ctx.position_match as Record<string, unknown> | undefined) ?? {}) };
+      if (meta.positionMissing) {
+        pm.remote_position_missing = true;
+        if (meta.positionId) pm.remote_position_id = meta.positionId;
+        pm.remote_position_node = assign.nodeId;
+      } else {
+        delete pm.remote_position_missing;
+        delete pm.remote_position_id;
+        delete pm.remote_position_node;
+      }
+      ctx.position_match = pm;
     }
     const list = attemptsFromCtx(ctx);
     list.push({

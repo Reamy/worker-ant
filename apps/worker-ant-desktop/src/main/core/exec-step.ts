@@ -32,6 +32,8 @@ import type Database from 'better-sqlite3';
 import { eventBus } from './event-bus.js';
 import { toolRegistry, SHELL_EXPLORE_QUOTA_KEY, deriveShellExploreQuota, type ExploreQuotaLedger } from './tool-registry.js';
 import { costGateReasonOf } from './exec-budget.js';
+// zx_20261127_4 B3-b：新代码直连新模块（不经执行体转手，见 agent-executor 的搬迁注记）。
+import { isExplicitSingleFileRead } from './exec-strategy.js';
 import { pauseTask } from './pause-task.js';
 import { PAUSE_REASON_NO_PROGRESS, PAUSE_REASON_POLICY_PAUSED, PAUSE_REASON_TOOL_LOOP } from './pause-reason.js';
 // zx_20261108_1 B5：预算策略在**执行中**按真实累计评估（成本条件此前只在 `taskTokens: 0` 处评 ⇒ 永不触发）。
@@ -471,7 +473,7 @@ export function createStepHandler(d: StepScope) {
       //   文案现只在 `tool-registry.ts` 的 `quota.softMsg/hardMsg` 一处定义，且只描述闸门会做什么。
       // zx_20260916_3 M5（O-H）：计入的是**该工具所属的那本账**（`quotaKey`），不是工具自己——
       //   `bash` 与 `execute_command` 因此落到同一个计数器上。
-      if (countsTowardToolQuota(tc.toolName, tc.args)) {
+      if (countsTowardToolQuota(tc.toolName, tc.args, { fileReadsExempt: readBoolSetting(d.db, 'engine.explore_quota_file_reads') })) {
         d.quotaLedger.add(toolRegistry.quotaKeyOf(tc.toolName));
       }
 
@@ -533,13 +535,17 @@ export function createStepHandler(d: StepScope) {
     // zx_20261105_1 M6：探索配额/收敛闸的**逐调用拒绝**发生在工具桩内、不经过 `tools/shell.ts`，
     //   故在这里补一条运行证据（`ok:0` + `deny_kind=exploration_limit`）。判据与桩同源
     //   （`isExplorationCall`），工具回给模型的 JSON 仍由桩产出、逐字节不变。
+    // zx_20261127_4 B3-b：单文件自检的豁免开关与计数尺**同一处取值**（`engine.explore_quota_file_reads`），
+    //   两处各读一次也只是读同一个键；此处读一次传下去，避免桩内再判一遍语义。
+    const fileReadsExempt = (() => { try { return readBoolSetting(d.db, 'engine.explore_quota_file_reads'); } catch { return false; } })();
     const capNonExploration = (k: string, reason: string): void => {
-      const inner = makeNonExplorationCappedTool(k, d.toolMap[k] as ToolStubLike, reason);
+      const inner = makeNonExplorationCappedTool(k, d.toolMap[k] as ToolStubLike, reason, { fileReadsExempt });
       d.toolMap[k] = {
         ...inner,
         execute: async (args: unknown, opts?: unknown) => {
           const out = await inner.execute(args, opts);
-          if (isExplorationCall(k, args)) {
+          // 放行了的"单文件自检"不是拒绝，不得记 `deny_kind=exploration_limit`（否则运行证据里凭空多一笔拒绝）。
+          if (isExplorationCall(k, args) && !(fileReadsExempt && isExplicitSingleFileRead(args))) {
             const cmd = (args as { command?: unknown } | undefined)?.command;
             recordRuntimeEvidence(d.db, {
               taskId: d.taskId, tool: k,
@@ -704,9 +710,9 @@ export function createStepHandler(d: StepScope) {
         d.complexityUpgraded = true;
         d.db.prepare(
           "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
-        ).run(crypto.randomUUID(), d.taskId, `[复杂度升级] ${upgrade.reason}，升级为${upgrade.newLevel}任务(建议${upgrade.suggestedMaxSteps}步)。可继续深入执行。`);
+        ).run(crypto.randomUUID(), d.taskId, `[复杂度升级] ${upgrade.reason}，升级为${upgrade.newLevel}任务（当前已 ${d.stepCount} 步；这不是步数上限，必要时拆子任务）。可继续深入执行。`);
         // Phase B (2026-08-28 zx_1): 复杂度升级实时透出（合抱之木——任务比预期难时提示）
-        try { eventBus.emit('task.execution_signal', { taskId: d.taskId, task_id: d.taskId, projectId: d.projectId, signalType: 'complexity', message: `${upgrade.reason}，升级为${upgrade.newLevel}任务(建议${upgrade.suggestedMaxSteps}步)` }).catch(() => {}); } catch {}
+        try { eventBus.emit('task.execution_signal', { taskId: d.taskId, task_id: d.taskId, projectId: d.projectId, signalType: 'complexity', message: `${upgrade.reason}，升级为${upgrade.newLevel}任务（当前已 ${d.stepCount} 步；这不是步数上限，必要时拆子任务）` }).catch(() => {}); } catch {}
       }
     }
 

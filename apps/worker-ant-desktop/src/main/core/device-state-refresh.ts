@@ -62,6 +62,11 @@ export interface ProviderLivePatch {
   state: string;
   attributes: Record<string, unknown>;
   attributes_error: string;
+  /**
+   * zx_20261126_2 C1：平台**明确**给在线态时随同一补丁回写 `wa_devices.online`；
+   *   平台没说（缺省）⇒ `null`，写口**不碰**该列——"不知道"不许被写成"离线"。
+   */
+  online: boolean | null;
 }
 
 /**
@@ -72,9 +77,16 @@ export interface ProviderLivePatch {
 export function livePatchFromProviderState(result: {
   ok: boolean;
   state?: Record<string, unknown>;
+  online?: boolean;
   unsupported?: boolean;
   error?: string;
 }): ProviderLivePatch | null {
   if (!result.ok || result.state == null || typeof result.state !== 'object' || Array.isArray(result.state)) return null;
-  return { source: 'provider', state: '', attributes: result.state, attributes_error: '' };
+  return {
+    source: 'provider',
+    state: '',
+    attributes: result.state,
+    attributes_error: '',
+    online: typeof result.online === 'boolean' ? result.online : null,
+  };
 }

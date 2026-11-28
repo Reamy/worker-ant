@@ -418,7 +418,8 @@ let iTestDone: Promise<void> = Promise.resolve();
   const ipc = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/ipc/project.ipc.ts'), 'utf-8')).join('\n');
   ok(/dispatch_readonly/.test(ipc) && /readonly-remote/.test(ipc), 'F1 派发结局投影只读模式');
   ok(/dispatch_repo_url/.test(ipc) && /dispatch_repo_ref/.test(ipc), 'F1 仓库脱敏串与提交上屏');
-  const page = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n');
+  // zx_20261128_1 片7：随单/派单预览已搬到 TaskDispatchMeta.tsx —— 判据按两处合计。
+  const page = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n') + '\n' + stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskDispatchMeta.tsx'), 'utf-8')).join('\n');
   ok(/做只读分析/.test(page), 'F1 任务详情写明只读分析');
   const dispatch = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/collab-dispatch.ts'), 'utf-8')).join('\n');
   ok(/dispatch_readonly/.test(dispatch) && /dispatch_repo_url/.test(dispatch), 'F1 派发成功后落只读标记');
@@ -511,7 +512,8 @@ let iTestDone: Promise<void> = Promise.resolve();
   // H2 详情投影与组件接线（静态）
   const ipc = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/ipc/project.ipc.ts'), 'utf-8')).join('\n');
   ok(/roiBudget/.test(ipc) && /roi_budget/.test(ipc), 'H2 task:get 投影 roiBudget');
-  const page = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n');
+  // zx_20261128_1 片7：随单/派单预览已搬到 TaskDispatchMeta.tsx —— 判据按两处合计。
+  const page = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n') + '\n' + stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskDispatchMeta.tsx'), 'utf-8')).join('\n');
   ok(/roiBudget=\{roiBudget\}/.test(page), 'H2 任务详情把 roiBudget 传给账组件');
   const comp = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskContextLedger.tsx'), 'utf-8')).join('\n');
   ok(/按效预算/.test(comp) && /影子/.test(comp) && /已生效/.test(comp), 'H2 账组件三态文案');

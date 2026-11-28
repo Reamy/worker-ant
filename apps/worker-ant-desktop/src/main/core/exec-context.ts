@@ -61,6 +61,12 @@ import {
 } from './positions.js';
 // zx_20261120_3 M4「积·技」：已批准岗位技能名（只列名字，步骤按需经 skill 工具取）。
 import { approvedPositionSkillNames } from './position-skills.js';
+// zx_20261122_3 M3「随」: 对端随单带来的项目知识卡（≤5 张 / ≤150 token，零注入当无键）。
+import {
+  DISPATCH_KNOWLEDGE_CONTEXT_KEY,
+  renderDispatchKnowledgeBlock,
+  sanitizeDispatchKnowledge,
+} from './cross-node-knowledge.js';
 import { truncateHistoryTail, contentChars } from './context-compaction.js';
 import {
   buildBudgetContextBlock, classifyTaskGuidance, truncateCtx,
@@ -89,6 +95,8 @@ export const CONTEXT_BLOCK_ORDER = [
   // —— 稳定前缀结束 ——
   // zx_20261112_1 B2「任」: 岗位块随**任务**而变（不同任务指派不同岗位），故在稳定前缀之外。
   'position',
+  // zx_20261122_3 M3「随」: 随单知识（跨机派来的 ≤5 张卡）——同样随任务而变。
+  'dispatch_knowledge',
   'autonomy',
   'tension',
   'memory',
@@ -349,6 +357,19 @@ export async function buildTaskContext(o: {
       }
     }
   } catch { /* 岗位注入失败不影响执行 */ }
+
+  // zx_20261122_3 M3「随」：对端随单带来的项目知识卡。
+  //   只读本任务 context（**不读**本机项目卡表——远端任务在 relay 项目里，本机卡与它无关）；
+  //   块硬预算 ≤150 token，超预算整张丢弃；无键 ⇒ 零注入（旧任务上下文逐字节不变）。
+  try {
+    const krow = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as
+      | { context_json?: string | null }
+      | undefined;
+    const kctx = JSON.parse(String(krow?.context_json ?? '{}')) as Record<string, unknown>;
+    const cards = sanitizeDispatchKnowledge(kctx[DISPATCH_KNOWLEDGE_CONTEXT_KEY]);
+    const block = renderDispatchKnowledgeBlock(cards);
+    if (block.text) add('dispatch_knowledge', block.text);
+  } catch { /* 随单知识注入失败不影响执行 */ }
 
   // A1.3: 自治模式感知（autonomous_mode + backlog 链）
   try {

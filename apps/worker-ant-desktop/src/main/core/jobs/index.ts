@@ -11,7 +11,7 @@ import type { TaskScheduler } from '../task-scheduler.js';
 import type { MemoryManager } from '../memory-manager.js';
 import { createLogger } from '../logger.js';
 import { markTemplateInvalid, loadTemplatePool, autoCreateTemplatesFromSuccesses, describeAutoTemplateGates } from '../task-templates.js';
-import { boolSetting, readBoolSetting } from '../settings-bool.js';
+import { boolSetting, readBoolSetting, readBoolSettingDefaultOff } from '../settings-bool.js';
 import { auxModelRequest } from '../model-request.js';
 // zx_20261113_2 M8：本机 Ollama 端点不需要 Key——不再把"Key 为空"当"不可用"。
 import { embeddingEndpointNeedsKey } from '../embedding-endpoint.js';
@@ -34,8 +34,12 @@ import {
 // zx_20261029_1「知」：项目须知生成作业（LLM 只在 `project-brief-job.ts` 一处）。
 import { BRIEF_GENERATE_TIMEOUT_MS, runProjectBriefInit } from '../project-brief-job.js';
 // zx_20261122_1 M3「自·产」：拒绝留痕 → 自省规则提案（只产 pending）；新建后发瞬态线。
-import { generateDenialRuleProposals } from '../self-evolve-scan.js';
-import { emitKnowledgeChanged } from '../refresh-events.js';
+import { generateAcceptanceFailureProposals, generateDenialRuleProposals, generateQualityLowProposals, generateSkillProposals, generatePauseReasonProposals, generatePrincipalContradictionProposals, generateSimplificationFindingProposals } from '../self-evolve-scan.js';
+import { emitKnowledgeChanged, emitModelAdvisorChanged } from '../refresh-events.js';
+// zx_20261124_1「准·常」：模型配置建议（每日；只产 pending，人工接受才落地）。
+import { runModelAdvisorScan } from '../model-advisor.js';
+// zx_20261128_2 B3b（RSI-2 真接通）：模型候选改进方案作业（开关缺省关）。
+import { runSelfEvolvePropose } from '../self-evolve-propose-job.js';
 // zx_20261113_1 B2「积」: 复盘落库后精炼岗位 pending 候选（只动 pending，人工结论不改写）。
 import { refinePositionLessonFromRetrospective } from '../positions.js';
 
@@ -641,9 +645,19 @@ export function registerAllJobs(deps: JobDeps): void {
     _selfEvolveScanRunning = true;
     try {
       const r = generateDenialRuleProposals(db);
-      if (r.created.length > 0) {
-        emitKnowledgeChanged('self_evolve.scan', { created: r.created.length });
-        logger.info({ created: r.created.map((x) => x.kind), counts: r.counts.slice(0, 5) }, '自省扫描：已生成规则提案（待人工批准）');
+      // zx_20261127_10 RSI-1：再跑两类确定性信号（同一骨架、同一阈值、同样只产 pending）。
+      const rAcc = generateAcceptanceFailureProposals(db);
+      const rQual = generateQualityLowProposals(db);
+      // zx_20261128_2 B3a（RSI-4）：已采纳并晋升为技能的岗位经验 → `skill` 类 pending（应用器已存在）。
+      const rSkill = generateSkillProposals(db);
+      // zx_20261128_3 P1-a（RSI-1 剩余三类）：暂停原因 / 关键约束 / 简化审查发现。
+      const rPause = generatePauseReasonProposals(db);
+      const rContra = generatePrincipalContradictionProposals(db);
+      const rSimple = generateSimplificationFindingProposals(db);
+      const created = [...r.created, ...rAcc.created, ...rQual.created, ...rSkill.created, ...rPause.created, ...rContra.created, ...rSimple.created];
+      if (created.length > 0) {
+        emitKnowledgeChanged('self_evolve.scan', { created: created.length });
+        logger.info({ created: created.length, denial: r.created.length, acceptance: rAcc.created.length, quality: rQual.created.length, skill: rSkill.created.length, pause: rPause.created.length, contradiction: rContra.created.length, simplification: rSimple.created.length, counts: r.counts.slice(0, 5) }, '自省扫描：已生成规则提案（待人工批准）');
       }
     } catch (err) {
       logger.warn({ errMsg: (err as Error).message }, '自省扫描失败（不影响主流程）');
@@ -654,4 +668,58 @@ export function registerAllJobs(deps: JobDeps): void {
   // 启动后 6s 首跑（等库/表就绪），此后每 6h 一次。
   setTimeout(() => { scheduler.enqueue('self-evolve-scan', {}).catch(() => {}); }, 6000);
   setInterval(() => { scheduler.enqueue('self-evolve-scan', {}).catch(() => {}); }, 6 * 3_600_000);
+
+  // ===== zx_20261128_2 B3b：模型候选改进方案（RSI-2） =====
+  //   开关 `engine.self_evolve_propose_on`（**缺省关**）：关 ⇒ 连模型都不选。
+  //   只产 pending（红线先拦、同 target 去重）；每轮 ≤3 条；24h 一次。
+  let _selfEvolveProposeRunning = false;
+  scheduler.register('self-evolve-propose', async () => {
+    if (_selfEvolveProposeRunning) return;
+    if (!readBoolSettingDefaultOff(db, 'engine.self_evolve_propose_on')) return;
+    _selfEvolveProposeRunning = true;
+    try {
+      const r = await runSelfEvolvePropose({ db, client: ansClient });
+      if (!r.ok) {
+        logger.info({ reason: r.reason, model: r.model }, '模型候选改进方案：本轮未产（如实）');
+      } else if (r.created.length > 0) {
+        emitKnowledgeChanged('self_evolve.propose', { created: r.created.length, model: r.model });
+        logger.info({ created: r.created.length, skipped: r.skipped.length, rejected: r.rejected.length, model: r.model }, '模型候选改进方案：已产 pending（待人工批准）');
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '模型候选改进方案作业失败（不影响主流程）');
+    } finally {
+      _selfEvolveProposeRunning = false;
+    }
+  });
+  // 启动后 30s 首跑（等库/表与 ANS 就绪），此后每 24h。
+  setTimeout(() => { scheduler.enqueue('self-evolve-propose', {}).catch(() => {}); }, 30_000);
+  setInterval(() => { scheduler.enqueue('self-evolve-propose', {}).catch(() => {}); }, 24 * 3_600_000);
+
+  // ===== zx_20261124_1「准·常」：模型配置建议 =====
+  //   只产 `pending`；用户在模型页点接受才经 ANS API 落地。
+  //   开关 `model.advisor_on`（缺省即开）：关 ⇒ 连取数都不取。
+  //   首跑 12s（等 ANS 代起完成），此后每 24h；桌面不常开则下次启动补跑一轮，不补算错过的每一天。
+  let _modelAdvisorRunning = false;
+  scheduler.register('model-advisor-scan', async () => {
+    if (_modelAdvisorRunning) return;
+    if (!readBoolSetting(db, 'model.advisor_on')) return;
+    _modelAdvisorRunning = true;
+    try {
+      const r = await runModelAdvisorScan({ db, client: ansClient });
+      if (r.lastError) {
+        logger.warn({ errMsg: r.lastError }, '模型配置建议：ANS 不可达或取数失败，本轮不产建议');
+      } else {
+        if (r.advisories.length > 0) {
+          emitModelAdvisorChanged('model_advisor.scan', { count: r.advisories.length, scanId: r.scanId });
+        }
+        logger.info({ count: r.advisories.length, ...r.result }, '模型配置建议：本轮扫码完成');
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '模型配置建议扫码失败（不影响主流程）');
+    } finally {
+      _modelAdvisorRunning = false;
+    }
+  });
+  setTimeout(() => { scheduler.enqueue('model-advisor-scan', {}).catch(() => {}); }, 12_000);
+  setInterval(() => { scheduler.enqueue('model-advisor-scan', {}).catch(() => {}); }, 24 * 3_600_000);
 }

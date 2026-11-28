@@ -1,6 +1,6 @@
 {
   "name": "@worker-ant/desktop",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "工蚁 Worker Ant — 跑在你机器上、用手机就能指挥的私有 AI 打工队",
   "homepage": "https://github.com/Reamy/worker-ant",
   "author": {
@@ -20,8 +20,8 @@
     "rebuild:native": "electron-rebuild -f",
     "stage:ans": "node ../../scripts/stage-ans-runtime.mjs",
     "prepack": "pnpm rebuild:native",
-    "pack": "pnpm stage:ans && electron-builder --dir",
-    "dist": "pnpm stage:ans && pnpm rebuild:native && electron-builder",
+    "pack": "pnpm stage:ans && electron-builder --dir --publish never",
+    "dist": "pnpm stage:ans && pnpm rebuild:native && electron-builder --publish never",
     "dist:mac": "node ../../scripts/require-notarize-env.mjs && pnpm dist --mac",
     "dist:win": "node ../../scripts/build-desktop-target.mjs --platform=win32 --arch=x64",
     "dist:linux": "node ../../scripts/build-desktop-target.mjs --platform=linux --arch=x64",
@@ -44,6 +44,7 @@
     "pino": "^9.5.0",
     "pino-pretty": "^13.0.0",
     "pino-roll": "^4.0.0",
+    "ws": "8.21.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
@@ -52,6 +53,7 @@
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.0.0",
     "@types/node-ssdp": "^4.0.5",
+    "@types/ws": "8.18.1",
     "electron": "^33.0.0",
     "electron-builder": "^25.0.0",
     "tsup": "^8.3.0",

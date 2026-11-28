@@ -46,54 +46,54 @@ export default function ServiceCallCard({ projectId }: { projectId: string }) {
   const shownRecent = report ? (hideProbe ? report.recent.filter(r => !(r.probe || !r.taskExists)) : report.recent) : [];
 
   return (
-    <div className="mt-3 bg-white rounded-lg border p-4">
+    <div className="mt-3 bg-surface rounded-control border p-4">
       <div className="flex items-center justify-between mb-2">
-        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-gray-700">
+        <h3 className="text-sm font-semibold flex items-center gap-1.5 text-ink-soft">
           <Plug className="w-4 h-4 text-accent" />外部调用账
           {report && (
-            <span className="text-[10px] font-normal px-1.5 py-0.5 rounded-full bg-accent-soft text-accent border border-accent/25">
+            <span className="text-micro font-normal px-1.5 py-0.5 rounded-full bg-accent-soft text-accent border border-accent/25">
               共 {total} 笔 · 成功 {report.ok} / 失败 {report.failed}
             </span>
           )}
           {probeCount > 0 && (
-            <span className="text-[10px] font-normal text-gray-400">含 {probeCount} 笔探针/孤账（历史留痕，未删除）</span>
+            <span className="text-micro font-normal text-ink-mute">含 {probeCount} 笔探针/孤账（历史留痕，未删除）</span>
           )}
         </h3>
         <div className="flex items-center gap-2">
-          <span className="text-[10px] text-gray-300">MCP 调用 / A2A 启动 / 守护进程启动 — 只收账，不参与任何决策</span>
-          <button type="button" onClick={() => void load()} title="刷新" className="p-1 rounded hover:bg-gray-100">
-            <RefreshCw className="w-3.5 h-3.5 text-gray-400" />
+          <span className="text-micro text-ink-mute">MCP 调用 / A2A 启动 / 守护进程启动 — 只收账，不参与任何决策</span>
+          <button aria-label="刷新" type="button" onClick={() => void load()} title="刷新" className="p-1 rounded hover:bg-paper">
+            <RefreshCw className="w-3.5 h-3.5 text-ink-mute" />
           </button>
         </div>
       </div>
 
-      {error && <p className="text-xs text-red-600">调用账读取失败：{error}</p>}
+      {error && <p className="text-xs text-bad">调用账读取失败：{error}</p>}
       {!error && report && total === 0 && (
-        <p className="text-xs text-gray-400">本项目暂无外部调用记录（MCP 工具调用、A2A / 守护进程启动时会自动落账）。</p>
+        <p className="text-xs text-ink-mute">本项目暂无外部调用记录（MCP 工具调用、A2A / 守护进程启动时会自动落账）。</p>
       )}
 
       {!error && report && total > 0 && (
         <>
-          <div className="grid grid-cols-3 gap-3 text-sm mb-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm mb-3">
             {byKind.map((k) => (
-              <div key={k.kind} className="p-2 bg-gray-50 rounded">
-                <p className="text-xs text-gray-400">{SERVICE_CALL_KIND_LABEL[k.kind] ?? k.kind}</p>
+              <div key={k.kind} className="p-2 bg-paper rounded">
+                <p className="text-xs text-ink-mute">{SERVICE_CALL_KIND_LABEL[k.kind] ?? k.kind}</p>
                 <p className="font-semibold mt-0.5">
                   {k.calls}
-                  {k.failed > 0 && <span className="ml-1.5 text-[10px] font-normal px-1.5 py-0.5 rounded-full bg-red-100 text-red-700">失败 {k.failed}</span>}
+                  {k.failed > 0 && <span className="ml-1.5 text-micro font-normal px-1.5 py-0.5 rounded-full bg-bad-soft text-bad">失败 {k.failed}</span>}
                 </p>
-                <p className="text-[10px] text-gray-400 mt-0.5">
+                <p className="text-micro text-ink-mute mt-0.5">
                   {k.calls === 0
                     ? '未发生过'
                     : `均 ${k.avgMs ?? 0}ms${k.maxMs != null ? ` · 峰值 ${k.maxMs}ms` : ''}${k.lastAt ? ` · 最近 ${formatDbTime(k.lastAt)}` : ''}`}
                 </p>
                 {k.lastError != null && (
-                  <p className="text-[10px] text-red-500 mt-0.5 truncate" title={k.lastError}>
+                  <p className="text-micro text-bad mt-0.5 truncate" title={k.lastError}>
                     最近失败：{k.lastError || '（原因未记录）'}{k.lastErrorAt ? `（${formatDbTime(k.lastErrorAt)}）` : ''}
                   </p>
                 )}
                 {k.lastOutcome && (
-                  <p className={`text-[10px] mt-0.5 ${k.lastOutcome === 'ok' ? 'text-green-600' : 'text-red-500'}`}>
+                  <p className={`text-micro mt-0.5 ${k.lastOutcome === 'ok' ? 'text-ok' : 'text-bad'}`}>
                     最近一次：{k.lastOutcome === 'ok' ? '成功' : '失败'}{k.lastOutcomeAt ? ` @ ${formatDbTime(k.lastOutcomeAt)}` : ''}
                   </p>
                 )}
@@ -102,11 +102,11 @@ export default function ServiceCallCard({ projectId }: { projectId: string }) {
           </div>
 
           <div className="flex items-center gap-2 mb-1">
-            <p className="text-[11px] text-gray-400">
+            <p className="text-mini text-ink-mute">
               最近 {shownRecent.length} 笔{hideProbe && report.recent.length > shownRecent.length ? `（已隐藏 ${report.recent.length - shownRecent.length} 笔探针/孤账）` : ''}
             </p>
             {probeCount > 0 && (
-              <label className="ml-auto flex items-center gap-1 text-[11px] text-gray-500 cursor-pointer">
+              <label className="ml-auto flex items-center gap-1 text-mini text-ink-mute cursor-pointer">
                 <input type="checkbox" checked={hideProbe} onChange={e => setHideProbe(e.target.checked)} className="w-3 h-3" />
                 隐藏探针/孤账
               </label>
@@ -115,16 +115,16 @@ export default function ServiceCallCard({ projectId }: { projectId: string }) {
           <div className="space-y-0.5 max-h-48 overflow-y-auto">
             {shownRecent.map((r, i) => (
               <div key={i} className="flex items-center gap-2 text-xs py-0.5">
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${r.ok ? 'bg-green-500' : 'bg-red-500'}`} />
-                <span className="text-gray-400 w-24 shrink-0">{SERVICE_CALL_KIND_LABEL[r.kind] ?? r.kind}</span>
-                {!r.taskExists && <span className="text-[10px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 shrink-0" title="产生该调用的任务已被删除">任务已删除</span>}
-                {r.probe && <span className="text-[10px] px-1 py-0.5 rounded bg-gray-100 text-gray-500 shrink-0" title="占位/探针服务器名——历史留痕，未删除">探针</span>}
-                <span className="font-mono text-gray-700 truncate">{r.target || '—'}</span>
-                <span className="text-gray-400 shrink-0">{r.operation}</span>
-                <span className="text-gray-400 shrink-0">{r.durationMs}ms</span>
-                {!r.ok && <span className="text-red-500 truncate" title={r.error}>{r.error || '失败'}</span>}
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${r.ok ? 'bg-ok' : 'bg-bad'}`} />
+                <span className="text-ink-mute w-24 shrink-0">{SERVICE_CALL_KIND_LABEL[r.kind] ?? r.kind}</span>
+                {!r.taskExists && <span className="text-micro px-1 py-0.5 rounded bg-warn-soft text-warn shrink-0" title="产生该调用的任务已被删除">任务已删除</span>}
+                {r.probe && <span className="text-micro px-1 py-0.5 rounded bg-paper text-ink-mute shrink-0" title="占位/探针服务器名——历史留痕，未删除">探针</span>}
+                <span className="font-mono text-ink-soft truncate">{r.target || '—'}</span>
+                <span className="text-ink-mute shrink-0">{r.operation}</span>
+                <span className="text-ink-mute shrink-0">{r.durationMs}ms</span>
+                {!r.ok && <span className="text-bad truncate" title={r.error}>{r.error || '失败'}</span>}
                 <span className="flex-1" />
-                <span className="text-gray-300 shrink-0">{formatDbTime(r.createdAt)}</span>
+                <span className="text-ink-mute shrink-0">{formatDbTime(r.createdAt)}</span>
               </div>
             ))}
           </div>

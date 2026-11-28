@@ -46,6 +46,7 @@ import {
 import { isProjectDispatchMode, readProjectDispatchModeRaw, resolveProjectDispatchMode } from './project-dispatch-mode.js';
 import {
   PEER_COOLDOWN_MS,
+  freeRatioOfStatus,
   planCapabilityDispatch,
   peerProfileOf,
   resourceProfileOfStatus,
@@ -261,7 +262,11 @@ export async function driveOrchestration(
       : teamFeatureRefusal(db as unknown as LicenseSettingDb, ORCHESTRATE_FEATURE);
     if (refusal) return { mode, peers: 0, offloaded: 0, blockedByParent: 0, note: `team-gate: ${refusal}` };
 
-    const tier = resolveLicenseTier(db as unknown as LicenseSettingDb);
+    // zx_20261124_1「准·常」：许可档位必须与**本拍注入的时刻**同源。
+    //   旧实现另取 `new Date()` ⇒ 回归夹具把试用起算点写死在某日后，随着真实日期推移会
+    //   在「试用期满 14 天」那一刻无端变红（判据依赖真实墙钟）。生产 `deps.now` 缺省即 `Date.now`，
+    //   故行为不变；回归则与 `NOW` 同尺。
+    const tier = resolveLicenseTier(db as unknown as LicenseSettingDb, { now: new Date(nowMs) });
 
     let peers: AnsNode[];
     try {
@@ -283,6 +288,12 @@ export async function driveOrchestration(
       deviceClasses: NodeMatchProfile['deviceClasses'];
       /** 本机资源面（与心跳/对端同一 `resourceProfileOfStatus` 派生）；采集失败 ⇒ `null`（中性）。 */
       localResources: NodeResources | null;
+      /**
+       * zx_20261126_2 A1：本机余力——与对端**同一把尺**（`freeRatioOfStatus`，分母 `machine_limit`）。
+       *   `null` = 快照读不到（未知按中性 0.5）。**不再**用项目并发槽 `available/limit` 参与跨机比较：
+       *   项目槽与机器槽是两个分母，拿它们比强弱会把"本机闲着"说成"本机更能干"。
+       */
+      localFreeRatio: number | null;
       /** B5：本机六类目在跑数；读不到 ⇒ `null`（未知，不加不减）。 */
       classRunning: ClassRunning | null;
       /** B5：本机机器并发上限（与执行闸同源）；取不到 ⇒ `null`。 */
@@ -300,15 +311,22 @@ export async function driveOrchestration(
         } catch { /* 台账不可读 ⇒ 可靠性未知（按中性计分），不因此拒派 */ }
         const localSummary = peerCapabilitySummary(listDevices(db as unknown as DeviceDb));
         // B1：本机资源面与对端**同引** `resourceProfileOfStatus`；采集失败 ⇒ 中性（不装空闲、也不拒派）。
-        const localResources = (() => {
+        // zx_20261126_2 A1：同一份快照再取**余力**——`freeRatioOfStatus` 读的正是快照里的
+        //   `free_slots/machine_limit/running_tasks`，与对端心跳走同一个函数、同一个分母。
+        const localEnv = (() => {
           try {
-            const env = collectNodeEnv(db as unknown as NodeSettingDb, deps.dataDir ? { dataDir: deps.dataDir } : {});
-            return resourceProfileOfStatus(env as unknown as Record<string, unknown>);
+            return collectNodeEnv(db as unknown as NodeSettingDb, deps.dataDir ? { dataDir: deps.dataDir } : {});
           } catch (e) {
             logger.warn({ err: e }, '本机资源画像采集失败，按未知中性计');
             return null;
           }
         })();
+        const localResources = localEnv
+          ? resourceProfileOfStatus(localEnv as unknown as Record<string, unknown>)
+          : null;
+        const localFreeRatio = localEnv
+          ? freeRatioOfStatus(localEnv as unknown as Record<string, unknown>)
+          : null;
         // B5：本机侧与对端**同一套口径**——类目在跑数（同三态）、机器上限（同执行闸）、岗位公示（同卡）。
         //   任一项取不到就留 null/空（未知），不编一个像真的值。
         const machineLimit = (() => {
@@ -325,6 +343,7 @@ export async function driveOrchestration(
           intents: localSummary.intents.map((i) => i.id),
           deviceClasses: localSummary.device_categories.map((d) => d.class),
           localResources,
+          localFreeRatio,
           classRunning: deriveClassRunning(db),
           machineLimit,
           positionIds,
@@ -473,7 +492,7 @@ export async function driveOrchestration(
         categories: cap.categories,
         intents: cap.intents,
         deviceClasses: cap.deviceClasses,
-        freeRatio: limit > 0 ? Math.max(0, Math.min(1, available / limit)) : null,
+        freeRatio: cap.localFreeRatio,
         weight: readLocalWeight(db),
         reliability: null,
         // B1：本机资源面取自**同一份**采集快照（与心跳同源）；采集失败才为 null（中性 0.5）。
@@ -566,7 +585,7 @@ export async function driveOrchestration(
           d.taskId,
           { nodeId: r.targetNodeId, requestId: r.requestId },
           undefined,
-          { category: d.category, reason: d.reason, selection: r.selection },
+          { category: d.category, reason: d.reason, selection: r.selection, ...(d.remotePositionReported ? { positionId: d.positionId, positionMissing: d.remotePositionMissing } : {}) },
         )) {
           offloaded++;
           logger.info({ taskId: d.taskId, nodeId: r.targetNodeId, requestId: r.requestId, reason: d.reason }, '子任务已按能力优先外派');

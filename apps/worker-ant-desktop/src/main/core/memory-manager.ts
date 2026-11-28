@@ -38,6 +38,8 @@ import {
 // zx_20261121_1 M6：项目经验段的轻量派生与开关（注入侧只读，不据此改预算）。
 import { deriveExperienceBrief, type ProjectExperienceBrief } from './project-experience.js';
 import { boolSetting } from './settings-bool.js';
+// zx_20261127_2 B6：目标摘要上限的唯一真源（read/write 同取）。
+import { clipPreludeText, GOAL_TEXT_MAX_CHARS, SUCCESS_CRITERIA_MAX_CHARS } from './prelude-limits.js';
 // zx_20261023_5 批二: 知识蒸馏卡的**消费侧读口**（薄委托）；Pro 闸与选卡算法只在 `knowledge-cards.ts` 一处。
 import { cardOutcomeStats, listActiveKnowledgeCards, KNOWLEDGE_CARD_FEATURE } from './knowledge-cards.js';
 import type { CardOutcomeStat, KnowledgeCard } from './knowledge-cards.js';
@@ -868,7 +870,7 @@ export class MemoryManager {
    * **唯一键 `(task_id, source, ref_id)` + `INSERT OR IGNORE`**：resume/多次装配重复注入只留一行（R-62）。
    * 返回**新写入**行数（0→1 的正面计数即由此可断言）。
    */
-  recordContextInjections(taskId: string, input: { knowledge?: Array<{ ref_id: string; chars: number }>; memoryIds?: string[]; domainPacks?: Array<{ ref_id: string; chars: number }>; profiles?: Array<{ ref_id: string; chars: number }>; cards?: Array<{ ref_id: string; chars: number }>; positions?: Array<{ ref_id: string; chars: number }>; experiences?: Array<{ ref_id: string; chars: number }> }): number {
+  recordContextInjections(taskId: string, input: { knowledge?: Array<{ ref_id: string; chars: number }>; memoryIds?: string[]; domainPacks?: Array<{ ref_id: string; chars: number }>; profiles?: Array<{ ref_id: string; chars: number }>; cards?: Array<{ ref_id: string; chars: number }>; positions?: Array<{ ref_id: string; chars: number }>; experiences?: Array<{ ref_id: string; chars: number }>; preferences?: Array<{ ref_id: string; chars: number }> }): number {
     const ins = this.db.prepare(
       `INSERT OR IGNORE INTO wa_context_injections (id, task_id, source, ref_id, chars, est_tokens, outcome)
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
@@ -903,6 +905,12 @@ export class MemoryManager {
     for (const k of input.experiences ?? []) {
       const chars = Math.max(0, Math.floor(k.chars));
       written += ins.run(randomUUID(), taskId, INJECTION_SOURCE.projectExperience, k.ref_id, chars, estimateTokensFromChars(chars)).changes;
+    }
+    // zx_20261126_2 B2「账」：用户偏好逐条一行（`ref_id` = 偏好记忆 id，`chars` = 正文长度）。
+    //   偏好区是系统提示的固定段、从不裁剪 ⇒ 走到这里的每一条都"真进了上下文"，不另做回读判定。
+    for (const k of input.preferences ?? []) {
+      const chars = Math.max(0, Math.floor(k.chars));
+      written += ins.run(randomUUID(), taskId, INJECTION_SOURCE.userPreference, k.ref_id, chars, estimateTokensFromChars(chars)).changes;
     }
     for (const id of input.memoryIds ?? []) {
       let chars = 0;
@@ -2341,7 +2349,7 @@ export class MemoryManager {
       // 缓存读取：task_goal（首识/用户纠正），contradiction/card（本次或历史 run 预读）
       const existingGoal = ctx.task_goal as { goal?: string; success_criteria?: string; investigate?: unknown } | undefined;
       const cachedGoal = existingGoal?.goal && String(existingGoal.goal).length >= 4
-        ? { goal: String(existingGoal.goal).slice(0, 120), success_criteria: (existingGoal.success_criteria || '').trim().slice(0, 120), investigate: Array.isArray(existingGoal.investigate) ? (existingGoal.investigate as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 1).slice(0, 3) : [] }
+        ? { goal: clipPreludeText(existingGoal.goal, GOAL_TEXT_MAX_CHARS), success_criteria: clipPreludeText(existingGoal.success_criteria, SUCCESS_CRITERIA_MAX_CHARS), investigate: Array.isArray(existingGoal.investigate) ? (existingGoal.investigate as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 1).slice(0, 3) : [] }
         : null;
       const cachedContr = typeof ctx.principal_contradiction === 'string' && String(ctx.principal_contradiction).trim().length >= 4 ? String(ctx.principal_contradiction).trim().slice(0, 120) : null;
       const cachedCard = typeof ctx.requirement_card === 'string' && String(ctx.requirement_card).trim().length > 0 ? String(ctx.requirement_card) : null;
@@ -2390,8 +2398,8 @@ export class MemoryManager {
         // 立志兜底：goal 过短/为空回退 title（王阳明立志：志不立天下无可成之事）
         if (g.length < 4) g = title.length >= 4 ? `完成「${title}」` : '';
         if (g) newGoal = {
-          goal: g.slice(0, 120),
-          success_criteria: (typeof parsed.success_criteria === 'string' ? parsed.success_criteria : '').trim().slice(0, 120),
+          goal: clipPreludeText(g, GOAL_TEXT_MAX_CHARS),
+          success_criteria: clipPreludeText(parsed.success_criteria, SUCCESS_CRITERIA_MAX_CHARS),
           investigate: Array.isArray(parsed.investigate) ? (parsed.investigate as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 1).slice(0, 3) : [],
         };
       }

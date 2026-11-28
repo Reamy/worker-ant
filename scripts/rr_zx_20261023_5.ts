@@ -595,16 +595,20 @@ async function main(): Promise<void> {
 
     const v = (id: string) => dispatchReasonForTask(db as unknown as import('better-sqlite3').Database, id);
     const readyV = v('ready');
-    eq(readyV.lines.map((l) => l.key), ['role', 'capacity', 'deps'], 'A-6a 三行行序钉死：角色/权重 → 机器余力 → 依赖状态');
+    // zx_20261126_2 A2：理由行补全七个闸的合成（派发方向/模式/Team 闸插在角色与余力之间），
+    //   行序按新形状钉死；余力/依赖改按 key 取值（不靠下标，重排不再误伤语义断言）。
+    eq(readyV.lines.map((l) => l.key), ['role', 'participate', 'mode', 'team', 'capacity', 'deps'],
+      'A-6a 行序钉死：角色/权重 → 派发方向 → 模式 → Team 闸 → 机器余力 → 依赖');
     ok(readyV.lines[0]!.value.includes('主节点') && readyV.lines[0]!.value.includes('权重 60'),
       'A-6b 角色/权重取本机设置真值', readyV.lines[0]!.value);
-    ok(/本机并发 \d+\/\d+/.test(readyV.lines[1]!.value), 'A-6c 机器余力取并发口径真值', readyV.lines[1]!.value);
+    const capacityLine = readyV.lines.find((l) => l.key === 'capacity');
+    ok(/本机并发 \d+\/\d+/.test(capacityLine!.value), 'A-6c 机器余力取并发口径真值', capacityLine!.value);
     eq([readyV.eligible, readyV.reason], [true, 'eligible'], 'A-6d 可派任务判据与真派同源');
 
     const waitV = v('waiter');
     eq([waitV.eligible, waitV.label], [false, CREATE_DISPATCH_REASON_LABEL['dependencies-waiting']],
       'A-6e 等待依赖的任务如实说"完成后自动派发"');
-    eq(waitV.lines[2]!.value, '前置未完成（完成后自动派发）', 'A-6f 依赖行说人话');
+    eq(waitV.lines.find((l) => l.key === 'deps')!.value, '前置未完成（完成后自动派发）', 'A-6f 依赖行说人话');
     eq(v('deader').reason, 'dependencies-dead', 'A-6g 上游已死 ⇒ 理由与等待分开');
     eq(v('assigned').reason, 'already-dispatched', 'A-6h 已外派 ⇒ 不再重复派（视图如实说）');
 

@@ -64,6 +64,32 @@ export function isReadOnlyProbeCommand(args: unknown): boolean {
 }
 
 /**
+ * zx_20261125_3 B5「限」：**明确单文件只读**——只用于 A3 探索配额的窄豁免，不改循环检测。
+ *
+ * 真标本：子任务 3 有 17 次 `exploration_limit`，多为 `head/cat/grep` 单个文件被拒；模型改用
+ * `python3` 绕过。本判据只认五条命令、单个文件、无递归/glob/管道/重定向；`ls/find/grep -r` 仍计配额。
+ * 纯函数、零 IO：文件/目录靠 basename 含 `.` 保守判定（无扩展名文件不豁免，宁可多计）。
+ */
+export function isExplicitSingleFileRead(args: unknown): boolean {
+  const cmd = (args as { command?: string } | undefined)?.command?.trim() ?? '';
+  if (!cmd || /[|><;&`$()\n]/.test(cmd)) return false;
+  const words = cmd.split(/\s+/).filter(Boolean);
+  const head = (words[0] ?? '').split('/').pop() ?? '';
+  // zx_20261127_4 B3-b：补上"产出后自检"用的四条元数据命令（`stat` 看大小/mtime、`file` 看类型、
+  //   `shasum`/`md5sum` 看内容指纹）——它们同样是**单文件**、无递归、无通配，与 `wc` 同性质。
+  if (!['cat', 'head', 'tail', 'wc', 'grep', 'stat', 'file', 'shasum', 'md5sum'].includes(head)) return false;
+  if (head === 'grep' && words.slice(1).some((w) => /^(?:-r|-R|--include|--exclude|--recursive)/.test(w))) return false;
+  let operands = words.slice(1).filter((w) => !w.startsWith('-'));
+  if (head === 'head' || head === 'tail') operands = operands.filter((w) => !/^\d+$/.test(w));
+  const target = head === 'grep' ? (operands.length === 2 ? operands[1]! : '') : (operands.length === 1 ? operands[0]! : '');
+  if (!target || operands.length !== (head === 'grep' ? 2 : 1)) return false;
+  if (target.endsWith('/') || /[*?\[\]]/.test(target)) return false;
+  const base = target.split('/').pop() ?? '';
+  if (!base || base === '.' || base === '..') return false;
+  return base.includes('.');
+}
+
+/**
  * A3 工具配额是否应计入这一次调用（zx_20260916_1 M2）。
  *
  * 口径（§4.1① 的"计数同尺"）：**只有 `bash` / `execute_command` 按"探索类"收窄**——
@@ -80,8 +106,17 @@ export function isReadOnlyProbeCommand(args: unknown): boolean {
  *    违反 §4.2「不取消既有闸门」。故非 shell 配额工具一律逐次计入，未知/未来新增者也默认计入
  *    （默认方向 = 不放松闸门）。
  */
-export function countsTowardToolQuota(toolName: string, args: unknown): boolean {
-  if (toolName === 'bash' || toolName === 'execute_command') return isReadOnlyProbeCommand(args);
+export function countsTowardToolQuota(
+  toolName: string,
+  args: unknown,
+  opts?: { fileReadsExempt?: boolean },
+): boolean {
+  if (toolName === 'bash' || toolName === 'execute_command') {
+    if (!isReadOnlyProbeCommand(args)) return false;
+    // zx_20261125_3 B5：明确单文件只读不计配额；目录枚举/递归仍计。
+    if (opts?.fileReadsExempt && isExplicitSingleFileRead(args)) return false;
+    return true;
+  }
   return true;
 }
 
@@ -226,15 +261,29 @@ export interface ToolStubLike {
  * ⚠ 调用方须用**独立**的记账集合（不是 `disabledTools`）：本桩之后该工具**仍然可用**，
  * 记进 `disabledTools` 会把"收尾照常"谎报成"整个工具没了"，且会让预算档位等按它分支的逻辑误判。
  */
-export function makeNonExplorationCappedTool(toolName: string, original: ToolStubLike, reason: string): ToolStubLike {
+export function makeNonExplorationCappedTool(
+  toolName: string,
+  original: ToolStubLike,
+  reason: string,
+  opts?: { fileReadsExempt?: boolean },
+): ToolStubLike {
   return {
     ...original,
     // zx_20261105_1 M6：拒绝载荷带 `deny_kind`（模型可见文案仍是原 `error`，一字未改）——
     //   调用方据此把这次拒绝落运行证据，`limitations` 得以列出真实拒绝原因。
-    execute: async (args: unknown, opts?: unknown) =>
-      isExplorationCall(toolName, args)
+    //
+    // zx_20261127_4 B3-b「度」：**处置尺与计数尺同判**。此前计数器（`countsTowardToolQuota`）对
+    //   "明确单文件只读"（`isExplicitSingleFileRead`）已豁免，拒绝这里却仍按 `isExplorationCall` 一刀切 ⇒
+    //   真标本 `06f9ecf0` 在写完全部界面盘点后，`wc -l -c <自己刚写的文件>` 被以"探索类"拒掉，
+    //   模型连自己产出的行数都核对不了（于是产出里留下了"1 页 spinner"这种过时数字）。
+    //   现在两处认同一个开关 `engine.explore_quota_file_reads`：开则单文件自检不被拒，关则逐字回旧行为。
+    execute: async (args: unknown, opt?: unknown) => {
+      const exploratory = isExplorationCall(toolName, args);
+      const selfCheck = exploratory && !!opts?.fileReadsExempt && isExplicitSingleFileRead(args);
+      return selfCheck ? original.execute.call(original, args, opt) : (exploratory
         ? JSON.stringify({ error: reason, deny_kind: 'exploration_limit' })
-        : original.execute.call(original, args, opts),
+        : original.execute.call(original, args, opt));
+    },
   };
 }
 

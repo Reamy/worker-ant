@@ -223,4 +223,33 @@ describe('recommended-models.json 真实目录', () => {
       expect(currency[p.id], `${p.id} 缺货币标注`).toBeTruthy();
     }
   });
+
+  it('zx_20261124_1：2026-11 新模型在场，released_at/highlight 形状合法', () => {
+    const required = [
+      'claude-fable-5-2',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'deepseek-flash',
+    ];
+    for (const id of required) {
+      const m = config.models.find((x) => x.id === id);
+      expect(m, `缺新模型 ${id}`).toBeTruthy();
+      expect(m!.highlight, `${id} 应标记 highlight`).toBe(true);
+      expect(/^\d{4}-\d{2}-\d{2}$/.test(String(m!.released_at)), `${id} released_at 形状`).toBe(true);
+    }
+  });
+
+  it('zx_20261124_1：已核实的价格错账不回归（方向断言，不钉某一轮的具体值）', () => {
+    const byId = new Map(config.models.map((m) => [m.id, m]));
+    // DeepSeek 输出价曾被低估到 0.002；官方 V4.1-Flash 标准价为 ¥8/百万 = 0.008/1k。
+    expect(byId.get('deepseek-v4-flash')!.output_price_per_1k).toBeGreaterThanOrEqual(0.004);
+    expect(byId.get('deepseek-v4-pro')!.output_price_per_1k).toBeGreaterThanOrEqual(0.0088);
+    // MiniMax 曾把 USD 数值标成 CNY（0.0003/0.0012）；官方折后人民币价为 ¥2.1/¥8.4 每百万。
+    expect(byId.get('minimax-m3')!.input_price_per_1k).toBeGreaterThanOrEqual(0.001);
+    expect(byId.get('minimax-m3')!.output_price_per_1k).toBeGreaterThanOrEqual(0.004);
+    expect(byId.get('minimax-m2')!.input_price_per_1k).toBeGreaterThanOrEqual(0.001);
+  });
 });

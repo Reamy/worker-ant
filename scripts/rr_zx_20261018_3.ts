@@ -1939,9 +1939,10 @@ CREATE TABLE wa_audit_events (
     // ── G-2 Team 词表 + 三档对照（audit_export）──
     // zx_20261022_3 批八：`project_profile_share` 入册（7→8）；zx_20261029_2 M6：`device_discovery`
     //   移出（8→7，归 Pro）——发现/只读台账是专业版能力，本表只管「动」；
-    //   zx_20261101_1 M1：`approval_inbox`（IM 授权台）入册（7→8）。
+    //   zx_20261101_1 M1：`approval_inbox`（IM 授权台）入册（7→8）；
+    //   zx_20261122_3 M1：`cross_node_knowledge`（项目知识随任务跨机）入册（8→9）。
     eq([...TEAM_FEATURES],
-      ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox'],
+      ['multi_node', 'device_control', 'external_terminal', 'audit_view', 'audit_export', 'team_library', 'project_profile_share', 'approval_inbox', 'cross_node_knowledge'],
       'G-2a `TEAM_FEATURES` 逐成员枚举（批七 `audit_export` / zx_20261022_3 批八 `project_profile_share` / zx_20261101_1 M1 `approval_inbox` 入册；M6 发现移出）');
     eq(TEAM_FEATURE_LABEL.audit_export, '审计导出（CSV）', 'G-2b 人话名如实');
     const comTeamRef = teamFeatureRefusal(comLic, 'audit_export', LIC_OPTS);
@@ -2127,7 +2128,7 @@ CREATE TABLE wa_audit_events (
       'H-6 ★暂停态主操作=恢复（运行态=暂停，两侧各归其态，不会同态并存）');
     ok(!bar.includes("task.status==='paused'") && bar.includes('actionLayout?.primary') && bar.includes('runTaskAction(k)'),
       'H-7 动作栏只摆分层结果，不再按状态各写一遍按钮条件');
-    ok(bar.includes('data-task-action-danger') && bar.includes('bg-red-50 border border-red-200 text-red-600'),
+    ok(bar.includes('data-task-action-danger') && bar.includes('bg-bad-soft border border-bad/30 text-bad'),
       'H-8 危险动作单独红色一组（与日常动作分排，误点成本可见）');
     ok((bar.match(/data-task-action="primary"/g) || []).length === 1
       && bar.includes('data-task-action-secondary') && !page.includes('<ActionSlot>'),

@@ -20,6 +20,8 @@ export interface RecommendedProvider {
   website: string;
   protocol: string;
   api_key_guide: unknown;
+  /** zx_20261125_1：供应商范围（cn/global/local）；缺省 ⇒ 桌面按内置映射。 */
+  scope?: string;
 }
 
 export interface RecommendedModel {
@@ -32,6 +34,10 @@ export interface RecommendedModel {
   input_price_per_1k: number;
   output_price_per_1k: number;
   description: string;
+  /** zx_20261124_1：发布日期（可选，ISO `YYYY-MM-DD`）；缺省 ⇒ 未知，不猜。 */
+  released_at?: string;
+  /** zx_20261124_1：本轮重点新模型（供桌面「模型配置建议」识别）；缺省 ⇒ false。 */
+  highlight?: boolean;
 }
 
 export interface RecommendedConfig {
@@ -44,6 +50,21 @@ export interface RecommendedConfig {
   /** 供应商 id → 币种代码（如 `USD` / `CNY`）；缺该键即未知。 */
   provider_currency?: Record<string, string>;
   _note?: unknown;
+}
+
+/** zx_20261124_1：`/recommended` 信封里的目录元数据（不含逐模型价格，价格仍走 DB 行）。 */
+export interface RecommendedCatalogMeta {
+  version: string | null;
+  updated_at: string | null;
+  pricing_note: string | null;
+}
+
+export function catalogMetaOf(config: RecommendedConfig): RecommendedCatalogMeta {
+  return {
+    version: typeof config.version === 'string' && config.version.trim() ? config.version.trim() : null,
+    updated_at: typeof config.updated_at === 'string' && config.updated_at.trim() ? config.updated_at.trim() : null,
+    pricing_note: typeof config.pricing_note === 'string' && config.pricing_note.trim() ? config.pricing_note : null,
+  };
 }
 
 let _cache: RecommendedConfig | null = null;

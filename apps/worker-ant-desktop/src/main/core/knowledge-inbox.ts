@@ -16,6 +16,7 @@
  *
  * ⚠ **零 electron / 零网络 / 零 LLM / 零 IO**：rr 可拿内存库直跑真实现。
  */
+import { normalizeLessonContent } from './lesson-text.js';
 import { listSuggestedDomainPacks } from './domain-pack.js';
 import { listProposals } from './self-evolve.js';
 // zx_20261122_1 M4「自·见」：已生效规则提案的「批准前后同类拒绝频率」只读复盘。
@@ -177,7 +178,8 @@ function mapLesson(r: Record<string, unknown>): LessonItem {
     projectName: String(r.project_name ?? ''),
     taskId: String(r.task_id ?? ''),
     taskTitle: String(r.task_title ?? ''),
-    content: String(r.content ?? ''),
+    // zx_20261127_10 ST-1：读时归一化——存量（含导入包/他机数据）里的「。；」不再露给用户。
+    content: normalizeLessonContent(String(r.content ?? '')),
     createdAt: String(r.created_at ?? ''),
     reusable: Number(r.reusable) === 1,
     origin: String(r.origin ?? ''),

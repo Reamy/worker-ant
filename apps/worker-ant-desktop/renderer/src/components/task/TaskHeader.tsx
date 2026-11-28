@@ -42,20 +42,20 @@ export default function TaskHeader({
 }) {
   return (
     <>
-      <div className="grid grid-cols-4 gap-3 mb-3">
-        <div className="bg-accent-soft rounded-lg p-2 text-center"><p className="text-lg font-bold text-accent">{formatTokens(stats.tokens)}</p><p className="text-[10px] text-accent">{stats.executing ? 'Token消耗(实时)' : 'Token消耗'}</p></div>
-        <div className="bg-accent-soft rounded-lg p-2 text-center"><p className="text-lg font-bold text-accent">{stats.conversations}</p><p className="text-[10px] text-accent">对话轮次</p></div>
-        <div className="bg-green-50 rounded-lg p-2 text-center"><p className="text-lg font-bold text-green-700">{stats.deliverables}</p><p className="text-[10px] text-green-500" title="含子任务产出（task:get 子树聚合）">本任务（含子任务）</p></div>
-        <div className="bg-orange-50 rounded-lg p-2 text-center"><p className="text-lg font-bold text-orange-700">{stats.version}</p><p className="text-[10px] text-orange-500">版本</p></div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+        <div className="bg-accent-soft rounded-control p-2 text-center"><p className="text-lg font-bold text-accent">{formatTokens(stats.tokens)}</p><p className="text-micro text-accent">{stats.executing ? 'Token消耗(实时)' : 'Token消耗'}</p></div>
+        <div className="bg-accent-soft rounded-control p-2 text-center"><p className="text-lg font-bold text-accent">{stats.conversations}</p><p className="text-micro text-accent">对话轮次</p></div>
+        <div className="bg-ok-soft rounded-control p-2 text-center"><p className="text-lg font-bold text-ok">{stats.deliverables}</p><p className="text-micro text-ok" title="含子任务产出（task:get 子树聚合）">本任务（含子任务）</p></div>
+        <div className="bg-warn-soft rounded-control p-2 text-center"><p className="text-lg font-bold text-warn">{stats.version}</p><p className="text-micro text-warn">版本</p></div>
       </div>
       {/* zx_20260906_1 3e: 重试后信息差——当前成果空但存在已退休(旧版)成果时透出，避免误读为"无成果" */}
       {stats.deliverables === 0 && retiredCount > 0 && (
-        <div className="mb-3 px-3 py-2 rounded bg-gray-50 border border-gray-200 text-xs text-gray-500 flex items-center justify-between gap-2">
+        <div className="mb-3 px-3 py-2 rounded bg-paper border border-line text-xs text-ink-mute flex items-center justify-between gap-2">
           <span>当前无有效产出物——该任务曾重试，有 <b>{retiredCount}</b> 项旧成果已退休(soft-retired，版本历史保留)。</span>
           <button type="button" onClick={onOpenDeliverables} className="shrink-0 text-accent hover:text-accent hover:underline">前往产出物管理查看 →</button>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-gray-400">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-mute">
         <div className="flex items-center gap-1"><Clock className="w-3 h-3"/>创建: {formatTimeOrRaw(meta.createdAt)}</div>
         <div className="flex items-center gap-1"><TrendingUp className="w-3 h-3"/>更新: {formatTimeOrRaw(meta.updatedAt)}</div>
         <div className="flex items-center gap-1">来源: {meta.sourceLabel}</div>
