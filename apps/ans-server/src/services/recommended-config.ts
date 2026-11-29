@@ -9,7 +9,7 @@
  *   ② 币种**只认目录里有的**——查不到回 `null`（用户自建 provider 的 UUID 不在目录里，不臆造）；
  *   ③ 系统 provider 的 id 与目录 id 同源（`syncRecommendedCatalogFromFile` 按 id upsert）。
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -69,9 +69,26 @@ export function catalogMetaOf(config: RecommendedConfig): RecommendedCatalogMeta
 
 let _cache: RecommendedConfig | null = null;
 
+/**
+ * zx_20261129_1「径」：推荐目录在两种布局下都要命中。
+ *
+ * - dev（`tsx src/index.ts` / vitest）：本文件在 `src/services/` ⇒ `../data` = `src/data/`。
+ * - 打包（`ans-server/dist/index.js`）：`../data` = `ans-server/data/`（不存在），
+ *   而 stage 脚本把目录放在 `ans-server/dist/data/` ⇒ 回退 `./data/`。
+ *
+ * 两处都不存在时返回 dev 路径，让调用方按原样抛 ENOENT——不静默落到空目录。
+ */
+export function resolveRecommendedConfigPath(here: string, exists: (file: string) => boolean = existsSync): string {
+  const devPath = resolve(here, '../data/recommended-models.json');
+  if (exists(devPath)) return devPath;
+  const bundledPath = resolve(here, 'data/recommended-models.json');
+  if (exists(bundledPath)) return bundledPath;
+  return devPath;
+}
+
 export function getRecommendedConfig(): RecommendedConfig {
   if (!_cache) {
-    const configPath = resolve(dirname(fileURLToPath(import.meta.url)), '../data/recommended-models.json');
+    const configPath = resolveRecommendedConfigPath(dirname(fileURLToPath(import.meta.url)));
     _cache = JSON.parse(readFileSync(configPath, 'utf-8')) as RecommendedConfig;
   }
   return _cache;

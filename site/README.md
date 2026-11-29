@@ -48,7 +48,7 @@ Cloudflare Pages 单文件上限 **25 MiB**，装不下 110–145 MB 的桌面�
 
 落地页**不许承诺产品还没做到的事**（承 `landing-page.md` 首条纪律）：
 
-- 「下载 macOS 版」按钮指向 **GitHub Releases v0.10.0 的真实 dmg**（Apple Silicon，macOS 13+），Release 页附 SHA-256 校验值；zip 作为备用入口。快速开始区同时列出 **Windows x64 安装包**与 **Linux x86_64 AppImage / deb**；Windows / Linux 未做代码签名，页面如实标注。**不放假的下载链接**——页面上的每个下载入口都必须真能下载到已发布的安装包。
+- 「下载 macOS 版」按钮指向 **GitHub Releases v0.10.1 的真实 dmg**（Apple Silicon，macOS 13+），Release 页附 SHA-256 校验值；zip 作为备用入口。快速开始区同时列出 **Windows x64 安装包**与 **Linux x86_64 AppImage / deb**；Windows / Linux 未做代码签名，页面如实标注。**不放假的下载链接**——页面上的每个下载入口都必须真能下载到已发布的安装包。
 - 付费档位：**Pro 与早鸟终身标「已开售」**，链接指向面包多店铺（与桌面端 `core/pricing.ts` 的 `PURCHASE_URL` 同一落点）；**Team 授权包标「已开售」**（¥599/月 · ¥5990/年，每包 ≤20 节点，人工开通）；**企业私有化标「路线图」**。
 - **两件事分开说**：授权已开售，安装包**已发布**（macOS 已完成 Developer ID 签名与 Apple 公证；Windows 10/11 与 Linux x86_64 已发布但未签名；Intel Mac 暂未提供）。桌面端自带 14 天团队版试用。
 - 主 CTA 是下载安装包；次 CTA 指向 GitHub 源码仓库，「方式二：从源码运行」仍然保留，两条路都可以走。

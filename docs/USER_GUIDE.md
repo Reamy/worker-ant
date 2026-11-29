@@ -40,6 +40,10 @@
 
 桌面端经 `ans-client`（出站 HMAC 签名）调用 ANS；桌面端本身**不暴露 HTTP API**。
 
+### v0.10.1 修复
+
+- 修复打包版打开「AI 模型管理」报 `读不到：ANS request failed (500)`：ANS 读 `recommended-models.json` 时在 `../data/` 未命中后回退 `dist/data/`。开发态与打包态都有路径测试。
+
 ### v0.10.0 新增能力
 
 - **浏览器代发**：在你**已登录**的浏览器（独立 profile，本机 CDP `127.0.0.1:9222`）里读页、填写、点发布；
@@ -67,11 +71,11 @@
 
 ### 方式一：安装包（macOS / Windows / Linux）
 
-从 [GitHub Releases v0.10.0](https://github.com/Reamy/worker-ant/releases/tag/v0.10.0) 下载对应平台的安装包：
+从 [GitHub Releases v0.10.1](https://github.com/Reamy/worker-ant/releases/tag/v0.10.1) 下载对应平台的安装包：
 
-- **macOS**：`worker-ant-0.10.0-mac-arm64.dmg`（或 `.zip`），挂载后把「工蚁」拖进「应用程序」。
-- **Windows**：`worker-ant-0.10.0-win-x64.exe`，双击安装；未做代码签名，SmartScreen 提示时选「更多信息 → 仍要运行」。
-- **Linux**：`worker-ant-0.10.0-linux-x86_64.AppImage`（先 `chmod +x` 再运行）或 `worker-ant-0.10.0-linux-amd64.deb`（`sudo dpkg -i`）。
+- **macOS**：`worker-ant-0.10.1-mac-arm64.dmg`（或 `.zip`），挂载后把「工蚁」拖进「应用程序」。
+- **Windows**：`worker-ant-0.10.1-win-x64.exe`，双击安装；未做代码签名，SmartScreen 提示时选「更多信息 → 仍要运行」。
+- **Linux**：`worker-ant-0.10.1-linux-x86_64.AppImage`（先 `chmod +x` 再运行）或 `worker-ant-0.10.1-linux-amd64.deb`（`sudo dpkg -i`）。
 
 **v0.2.0 安装包首次启动会报 `ENOENT mkdir '/data'` 并崩溃，请勿使用。**
 v0.10.0 新增：**浏览器代发**——在你已登录的浏览器里代点发布，三道授权闸、每次发布单独确认、平台白名单，验证码 / 实名一律停手；**自动更新通道**——v0.10.0 起可自动检查（v0.9.0 及更早需手动覆盖一次）；**知识随任务走**（Team）；**模型目录对齐 2026-11** 与只产建议的配置顾问；**岗位全生命周期**。v0.9.0 已交付：模型实绩、自省提案、暗色主题、知识待办四组；v0.8.0 已交付：项目经验有主 / 有数 / 可用、外部终端授权边界、设备联动规则、岗位例行、跨机只读代码、按效上下文预算、运维一页看清；v0.7.0 已交付：岗位能力卡与补派/改派、`项目#名称`、首启三步、产出物两本账、中继树有界、岗位知识进团队库。
