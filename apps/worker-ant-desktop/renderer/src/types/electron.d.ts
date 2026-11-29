@@ -135,7 +135,7 @@ interface ElectronAPI {
   showItemInFolder(filePath: string): Promise<unknown>;
   /** 未配置更新通道时返回 {started:false, reason}（如实说明），而非静默/报假错 */
   checkForUpdates(): Promise<{ started: boolean; reason?: string }>;
-  onUpdateStatus(callback: (data: { status: string; percent?: number; message?: string }) => void): void;
+  onUpdateStatus(callback: (data: { status: string; percent?: number; message?: string; version?: string }) => void): () => void;
   onSystemResume(callback: () => void): void;
   onTaskEvent(callback: (event: TaskEvent) => void): () => void;
   // A2 (2026-09-03): 原生通知点击 → 聚焦任务详情导航

@@ -294,6 +294,47 @@ export default function SettingsPage() {
   }, []);
   const [checking, setChecking] = useState(false);
   const [updateMsg, setUpdateMsg] = useState('');
+  const [updatePercent, setUpdatePercent] = useState<number | null>(null);
+  // zx_20261129_2「度」：自动更新的下载进度常驻上屏。
+  // main 早已发 update:progress，但此前没有任何 renderer 订阅——慢网下看起来像卡死。
+  useEffect(() => {
+    if (!window.electronAPI?.isElectron || !window.electronAPI.onUpdateStatus) return;
+    return window.electronAPI.onUpdateStatus((data) => {
+      if (data.status === 'checking') {
+        setUpdatePercent(null);
+        setUpdateMsg('检查中...');
+        return;
+      }
+      if (data.status === 'available') {
+        setUpdatePercent(null);
+        setUpdateMsg(data.version ? `发现新版本 ${data.version}` : '发现新版本');
+        return;
+      }
+      if (data.status === 'downloading') {
+        const pct =
+          typeof data.percent === 'number' && Number.isFinite(data.percent)
+            ? Math.max(0, Math.min(100, Math.round(data.percent)))
+            : null;
+        setUpdatePercent(pct);
+        setUpdateMsg(pct === null ? '下载中…' : `下载中 ${pct}%`);
+        return;
+      }
+      if (data.status === 'downloaded') {
+        setUpdatePercent(100);
+        setUpdateMsg('更新已下载，重启应用后生效');
+        return;
+      }
+      if (data.status === 'up-to-date') {
+        setUpdatePercent(null);
+        setUpdateMsg('已是最新版本');
+        return;
+      }
+      if (data.status === 'error') {
+        setUpdatePercent(null);
+        setUpdateMsg(`更新失败：${data.message || '未知错误'}`);
+      }
+    });
+  }, []);
   const [pwForm, setPwForm] = useState({ oldPassword: '', newPassword: '' });
   const [pwMsg, setPwMsg] = useState('');
   const [pwOk, setPwOk] = useState(false);
@@ -789,7 +830,7 @@ export default function SettingsPage() {
 
   const handleCheckUpdate = async () => {
     if (!window.electronAPI?.isElectron) { setUpdateMsg('仅桌面端支持'); return; }
-    setChecking(true); setUpdateMsg('检查中...');
+    setChecking(true); setUpdatePercent(null); setUpdateMsg('检查中...');
     try {
       const r = await window.electronAPI.checkForUpdates();
       // 无更新通道时 main 如实返回原因——照实上屏，不写"检查中"了事
@@ -1549,6 +1590,20 @@ export default function SettingsPage() {
         <div className={cardCls('update')}><h3 className="font-semibold mb-4 flex items-center gap-2"><RefreshCw className="w-4 h-4"/>自动更新</h3>
           <Button variant="secondary" onClick={handleCheckUpdate} loading={checking} loadingText="检查中..." icon={<RefreshCw className="w-4 h-4" />}>检查更新</Button>
           {updateMsg && <p className="text-sm text-ink-mute mt-2">{updateMsg}</p>}
+          {updatePercent !== null && (
+            <div
+              className="mt-2"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={updatePercent}
+              aria-label="更新下载进度"
+            >
+              <div className="h-1.5 bg-paper rounded overflow-hidden">
+                <div className="h-full bg-accent rounded transition-all" style={{ width: `${updatePercent}%` }} />
+              </div>
+            </div>
+          )}
         </div>
         <div className={cardCls('stack')}><h3 className="font-semibold mb-4 flex items-center gap-2"><Cpu className="w-4 h-4"/>技术栈</h3>
           <div className="flex flex-wrap gap-2">{['TypeScript','Electron 33','React 19','Vite 6','Tailwind CSS v4','better-sqlite3','Vercel AI SDK v4','JWT (jose)','bcrypt','node-cron'].map(t=>(<span key={t} className="px-2 py-1 bg-paper rounded text-xs font-mono text-ink-soft">{t}</span>))}</div>

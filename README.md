@@ -65,11 +65,13 @@
 
 ### 方式一：安装包（macOS / Windows / Linux）
 
-从 [GitHub Releases v0.10.1](https://github.com/Reamy/worker-ant/releases/tag/v0.10.1) 下载对应平台的安装包，校验值（SHA-256）见 Release 页面：
+从 [GitHub Releases v0.10.2](https://github.com/Reamy/worker-ant/releases/tag/v0.10.2) 下载对应平台的安装包，校验值（SHA-256）见 Release 页面：
 
-- **macOS 13+（Apple Silicon）**：`worker-ant-0.10.1-mac-arm64.dmg`（或 `.zip`），已完成 Developer ID 签名与 Apple 公证，双击挂载、把「工蚁」拖进「应用程序」即可。
-- **Windows 10/11（x64）**：`worker-ant-0.10.1-win-x64.exe`，**未做代码签名**；SmartScreen 可能提示「未知发布者」，点「更多信息 → 仍要运行」即可。
-- **Linux（x86_64）**：`worker-ant-0.10.1-linux-x86_64.AppImage` 或 `.deb`，**未签名**；AppImage 需先 `chmod +x`。
+- **macOS 13+（Apple Silicon）**：`worker-ant-0.10.2-mac-arm64.dmg`（或 `.zip`），已完成 Developer ID 签名与 Apple 公证，双击挂载、把「工蚁」拖进「应用程序」即可。
+- **Windows 10/11（x64）**：`worker-ant-0.10.2-win-x64.exe`，**未做代码签名**；SmartScreen 可能提示「未知发布者」，点「更多信息 → 仍要运行」即可。
+- **Linux（x86_64）**：`worker-ant-0.10.2-linux-x86_64.AppImage` 或 `.deb`，**未签名**；AppImage 需先 `chmod +x`。
+
+**v0.10.2 修复**：自动更新下载进度显示在设置页（macOS Dock 同步）；更新重启改为先有界收尾、再交给 Squirrel，解决「点立即重启无反应」。
 
 **v0.10.1 修复**：打包版 ANS 读推荐目录时回退 `dist/data`，修复打开「AI 模型管理」报 `500` 的问题。
 
@@ -156,7 +158,7 @@ cd apps/worker-ant-desktop && bash run.sh
 | **Team（团队授权包）**  | ¥599/月 · ¥5990/年（每包，≤20 节点） | 20 个本机账号、最多 20 台协同节点；设备发现与控制、AI 终端意图接入、审计视图与 CSV 导出、团队共享库、项目画像共享                              |
 | **企业私有化**          | 定制（规划中，暂不提供）             | 内网部署 + SLA                                                                                                                                 |
 
-> **购买**：[面包多店铺](https://mbd.pub/o/author-bW2ZlHFtZg==/work)——Pro 月付 / 年付 / 早鸟终身；团队授权包月付 / 年付。企业版暂不售卖。团队包为人工开通（收齐 ≤20 台机器指纹后签发，须带到期日）。macOS 安装包已完成 **Developer ID 签名**（Team XRZNWLDU86）**并经 Apple 公证**（notarytool `Accepted`，票据已装订；包内应用 `spctl` 为 `accepted / Notarized Developer ID`）。**已发布**：[下载 v0.10.1](https://github.com/Reamy/worker-ant/releases/tag/v0.10.1)——macOS、Windows、Linux 三个平台的安装包均在该 Release，校验值（SHA-256）见页面。v0.10.0 起可在应用内检查更新；v0.9.0 及更早的包没有更新清单，需手动覆盖一次。Windows 与 Linux 版未做代码签名，首次运行可能被系统提示；Intel Mac 版本暂未提供。桌面端自带 14 天团队版试用。
+> **购买**：[面包多店铺](https://mbd.pub/o/author-bW2ZlHFtZg==/work)——Pro 月付 / 年付 / 早鸟终身；团队授权包月付 / 年付。企业版暂不售卖。团队包为人工开通（收齐 ≤20 台机器指纹后签发，须带到期日）。macOS 安装包已完成 **Developer ID 签名**（Team XRZNWLDU86）**并经 Apple 公证**（notarytool `Accepted`，票据已装订；包内应用 `spctl` 为 `accepted / Notarized Developer ID`）。**已发布**：[下载 v0.10.2](https://github.com/Reamy/worker-ant/releases/tag/v0.10.2)——macOS、Windows、Linux 三个平台的安装包均在该 Release，校验值（SHA-256）见页面。v0.10.0 起可在应用内检查更新；v0.9.0 及更早的包没有更新清单，需手动覆盖一次。Windows 与 Linux 版未做代码签名，首次运行可能被系统提示；Intel Mac 版本暂未提供。桌面端自带 14 天团队版试用。
 >
 > 上表的能力**当前都在桌面端可兑现**（档位闸与引擎同仓，可自行核对）。各档另有八维容量上限（设备登记 / 外部终端 / A2A 服务 / 每项目知识卡 / 团队共享记忆 / IM 渠道 / 任务模板 / 设备云账号）：社区 5 / 1 / 1 / 8 / 200 / 2 / 5 / 0（需专业版）、Pro 30 / 3 / 3 / 24 / 2000 / 5 / 30 / 2、Team 200 / 20 / 10 / 60 / 不限 / 不限 / 不限 / 不限——**只拦新增，已有记录不受影响**。云端协作服务尚未发布，发布时会在本表更新——不以未交付的能力作卖点。**本仓库（桌面端 + 引擎）始终开源**。
 

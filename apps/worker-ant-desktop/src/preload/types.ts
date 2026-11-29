@@ -24,7 +24,7 @@ export interface ElectronAPI {
   showItemInFolder(filePath: string): Promise<unknown>;
   /** 未配置更新通道时返回 {started:false, reason}（如实说明），而非静默/报假错 */
   checkForUpdates(): Promise<{ started: boolean; reason?: string }>;
-  onUpdateStatus(callback: (data: { status: string; percent?: number; message?: string }) => void): void;
+  onUpdateStatus(callback: (data: { status: string; percent?: number; message?: string; version?: string }) => void): () => void;
   onSystemResume(callback: () => void): void;
   onTaskEvent(callback: (event: { type: string; taskId?: string; task_id?: string; projectId?: string; newStatus?: string; new_status?: string; [key: string]: unknown }) => void): () => void;
 }

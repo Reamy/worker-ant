@@ -78,11 +78,13 @@ Deliverables are registered as first-class artifacts. And when you're away from 
 
 ### Option 1: Installer (macOS / Windows / Linux)
 
-Download the installer for your platform from [GitHub Releases v0.10.1](https://github.com/Reamy/worker-ant/releases/tag/v0.10.1); SHA-256 checksums are on the Release page:
+Download the installer for your platform from [GitHub Releases v0.10.2](https://github.com/Reamy/worker-ant/releases/tag/v0.10.2); SHA-256 checksums are on the Release page:
 
-- **macOS 13+ (Apple Silicon)**: `worker-ant-0.10.1-mac-arm64.dmg` (or `.zip`). Developer ID signed and Apple-notarized, so it opens without right-click workarounds.
-- **Windows 10/11 (x64)**: `worker-ant-0.10.1-win-x64.exe`. **Not code-signed**; SmartScreen may warn about an unknown publisher — choose "More info → Run anyway".
-- **Linux (x86_64)**: `worker-ant-0.10.1-linux-x86_64.AppImage` or `.deb`. **Not signed**; `chmod +x` the AppImage first.
+- **macOS 13+ (Apple Silicon)**: `worker-ant-0.10.2-mac-arm64.dmg` (or `.zip`). Developer ID signed and Apple-notarized, so it opens without right-click workarounds.
+- **Windows 10/11 (x64)**: `worker-ant-0.10.2-win-x64.exe`. **Not code-signed**; SmartScreen may warn about an unknown publisher — choose "More info → Run anyway".
+- **Linux (x86_64)**: `worker-ant-0.10.2-linux-x86_64.AppImage` or `.deb`. **Not signed**; `chmod +x` the AppImage first.
+
+**v0.10.2 fix**: update download progress is shown in Settings (and mirrored to the macOS Dock); the restart path now finishes bounded cleanup before handing off to Squirrel, fixing "Restart now does nothing".
 
 **v0.10.1 fix**: the packaged ANS now falls back to `dist/data` for the recommended catalog, fixing the `500` when opening AI Models.
 
@@ -167,7 +169,7 @@ The desktop app has an on-demand auto-start, but **it does not work in source mo
 | **Team (package)**           | ¥599/mo · ¥5990/yr (per package, ≤20 nodes) | 20 local accounts, up to 20 collaboration nodes; device discovery & control, AI terminal intent access, audit view & CSV export, shared team library, project-profile sharing                              |
 | **Enterprise (self-hosted)** | Custom (planned — not yet available)        | Air-gapped deploy + SLA                                                                                                                                                                                    |
 
-> **Buy**: [Mianbaoduo shop](https://mbd.pub/o/author-bW2ZlHFtZg==/work) — Pro monthly / annual / early-bird lifetime; Team package monthly / annual. Enterprise is not on sale yet. Team packages are provisioned manually (collect up to 20 machine fingerprints, then issue; every Team license carries an expiry date). The macOS app is now **Developer ID signed** (Team XRZNWLDU86) **and notarized** by Apple (notarytool `Accepted`, ticket stapled; the app inside the DMG and ZIP reports `accepted / Notarized Developer ID` to `spctl`). **It is now published**: [download v0.10.0](https://github.com/Reamy/worker-ant/releases/tag/v0.10.1) — macOS, Windows, and Linux installers are on that Release, with SHA-256 checksums listed there. From v0.10.0 the app can check for updates in-app; v0.9.0 and earlier have no update manifest and need one manual reinstall. The Windows and Linux builds are unsigned, so the OS may warn on first launch; no Intel Mac build yet. A 14-day Team-tier trial ships with the desktop app.
+> **Buy**: [Mianbaoduo shop](https://mbd.pub/o/author-bW2ZlHFtZg==/work) — Pro monthly / annual / early-bird lifetime; Team package monthly / annual. Enterprise is not on sale yet. Team packages are provisioned manually (collect up to 20 machine fingerprints, then issue; every Team license carries an expiry date). The macOS app is now **Developer ID signed** (Team XRZNWLDU86) **and notarized** by Apple (notarytool `Accepted`, ticket stapled; the app inside the DMG and ZIP reports `accepted / Notarized Developer ID` to `spctl`). **It is now published**: [download v0.10.0](https://github.com/Reamy/worker-ant/releases/tag/v0.10.2) — macOS, Windows, and Linux installers are on that Release, with SHA-256 checksums listed there. From v0.10.0 the app can check for updates in-app; v0.9.0 and earlier have no update manifest and need one manual reinstall. The Windows and Linux builds are unsigned, so the OS may warn on first launch; no Intel Mac build yet. A 14-day Team-tier trial ships with the desktop app.
 >
 > Every capability above **is available in the desktop app today** (the tier gates ship in this repo and can be verified). Each edition also has seven-dimension capacity caps (registered devices / external terminals / A2A servers / knowledge cards per project / shared team memories / IM channels / task templates): Community 5 / 1 / 1 / 8 / 200 / 2 / 5, Pro 30 / 3 / 3 / 24 / 2000 / 5 / 30, Team 200 / 20 / 10 / 60 / unlimited / unlimited / unlimited — **new additions only; existing records are never removed**. The cloud collaboration service is not released yet and this table will be updated when it is — no unreleased capability is advertised as a selling point. **This repository (desktop + engine) stays open source.** Prices are in CNY (¥).
 

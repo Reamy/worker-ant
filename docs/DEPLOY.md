@@ -115,25 +115,25 @@ bash scripts/rebuild-ans-native.sh
 # 注意：macOS 的 dmg/zip 与 Windows 的 exe 各有独立 *.blockmap；
 # Linux AppImage 的块映射内嵌在文件里（latest-linux.yml 记 blockMapSize），**不单独产出**
 # AppImage.blockmap——不要往 gh release create 里写一个不存在的文件。
-gh release create v0.10.1 \
-  release/worker-ant-0.10.1-mac-arm64.dmg \
-  release/worker-ant-0.10.1-mac-arm64.dmg.blockmap \
-  release/worker-ant-0.10.1-mac-arm64.zip \
-  release/worker-ant-0.10.1-mac-arm64.zip.blockmap \
+gh release create v0.10.2 \
+  release/worker-ant-0.10.2-mac-arm64.dmg \
+  release/worker-ant-0.10.2-mac-arm64.dmg.blockmap \
+  release/worker-ant-0.10.2-mac-arm64.zip \
+  release/worker-ant-0.10.2-mac-arm64.zip.blockmap \
   release/latest-mac.yml \
-  release/worker-ant-0.10.1-win-x64.exe \
-  release/worker-ant-0.10.1-win-x64.exe.blockmap \
+  release/worker-ant-0.10.2-win-x64.exe \
+  release/worker-ant-0.10.2-win-x64.exe.blockmap \
   release/latest.yml \
-  release/worker-ant-0.10.1-linux-x86_64.AppImage \
+  release/worker-ant-0.10.2-linux-x86_64.AppImage \
   release/latest-linux.yml \
-  release/worker-ant-0.10.1-linux-amd64.deb \
+  release/worker-ant-0.10.2-linux-amd64.deb \
   release/SHA256SUMS.txt \
   --repo Reamy/worker-ant \
-  --title "工蚁 v0.10.1 — <一句话主题>" \
+  --title "工蚁 v0.10.2 — <一句话主题>" \
   --notes-file <发布说明.md>
 
 # 发布后核对：清单资产确实在最新 release 里
-gh release view v0.10.1 --repo Reamy/worker-ant --json assets \
+gh release view v0.10.2 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 
@@ -170,13 +170,13 @@ release（不消耗 GitHub API 配额），再按 `latest*.yml` 里的文件名�
 
 1. **资产名必须与 yml 里的 `files[].url` 逐字一致**（故产物名统一 ASCII `worker-ant-<version>-…`，见打包一节）。
 2. 清单与安装包必须在**同一个 release**，且 release **不能是草稿/预发布**（`/releases/latest` 会跳过它们）。
-3. tag 用默认的 `v<version>`（`v0.10.1`），与 yml 的 `version` 对应。
+3. tag 用默认的 `v<version>`（`v0.10.2`），与 yml 的 `version` 对应。
 
 **每次发版**：按上一节命令把 `latest*.yml` 与 `*.blockmap` 一并交给 `gh release create`
 （示例已包含），发布后核对：
 
 ```bash
-gh release view v0.10.1 --repo Reamy/worker-ant --json assets \
+gh release view v0.10.2 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 

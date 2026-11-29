@@ -42,10 +42,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 自动更新
   checkForUpdates: (): Promise<void> => ipcRenderer.invoke('update:check'),
-  onUpdateStatus: (callback: (data: { status: string; percent?: number; message?: string }) => void): void => {
-    ipcRenderer.on('update:status', (_event, data) => callback(data));
-    ipcRenderer.on('update:progress', (_event, data) => callback({ status: 'downloading', ...data }));
-    ipcRenderer.on('update:error', (_event, data) => callback({ status: 'error', ...data }));
+  onUpdateStatus: (
+    callback: (data: { status: string; percent?: number; message?: string; version?: string }) => void,
+  ): (() => void) => {
+    const onStatus = (_event: Electron.IpcRendererEvent, data: { status: string; version?: string }) => callback(data);
+    const onProgress = (_event: Electron.IpcRendererEvent, data: { percent?: number }) =>
+      callback({ status: 'downloading', ...data });
+    const onError = (_event: Electron.IpcRendererEvent, data: { message?: string }) => callback({ status: 'error', ...data });
+    ipcRenderer.on('update:status', onStatus);
+    ipcRenderer.on('update:progress', onProgress);
+    ipcRenderer.on('update:error', onError);
+    return () => {
+      ipcRenderer.removeListener('update:status', onStatus);
+      ipcRenderer.removeListener('update:progress', onProgress);
+      ipcRenderer.removeListener('update:error', onError);
+    };
   },
 
   // 系统事件

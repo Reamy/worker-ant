@@ -153,6 +153,8 @@ function writeCronHeartbeat(projectId: string, cronExpression: string, success: 
 let db: Database.Database | null = null;
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
+/** zx_20261129_2：更新安装前的收尾只做一次，避免 before-quit 与 Squirrel 互相等。 */
+let updateInstallPrepared = false;
 let _scheduler: TaskScheduler | null = null;
 // zx_20261004 M2: 节点心跳句柄（停止时清定时器；失败态由 `getState()` 供面板/诊断取用）。
 let _nodeHeartbeat: { stop(): void } | null = null;
@@ -237,6 +239,37 @@ async function stopCore(): Promise<void> {
   }
 }
 
+
+/**
+ * zx_20261129_2「重启」：更新安装前的收尾。
+ *
+ * 病根：`autoUpdater.quitAndInstall()` 需要应用**正常退出**，ShipIt 才会替换并重启；
+ *   而本应用的 `before-quit` 习惯性 `preventDefault()` + 异步 `stopCore()` + `hardExit()`，
+ *   与 Squirrel 的退出握手互相等 ⇒ 用户点「立即重启」后应用不退出、ShipIt 一直等。
+ *
+ * 修法：安装前先把收尾做完（5s 有界），置 `updateInstallPrepared`；随后
+ *   `auto-updater` 调 `quitAndInstall()` 时，`before-quit` 不再 preventDefault，
+ *   把退出交给 Squirrel。若 8s 仍未退，由 auto-updater 强制 `app.exit(0)` 让 ShipIt 继续。
+ */
+export async function prepareUpdateInstall(): Promise<void> {
+  if (updateInstallPrepared) return;
+  updateInstallPrepared = true;
+  isQuitting = true;
+  markShuttingDown();
+  destroyTray();
+  try {
+    await Promise.race([
+      stopCore(),
+      new Promise<void>((resolve) => {
+        trackShutdownTimer(setTimeout(resolve, 5000));
+      }),
+    ]);
+  } catch (e) {
+    console.error('[更新] 安装前收尾失败（继续退出）:', (e as Error).message);
+  }
+  flushLoggersSync();
+  console.log('[更新] 安装前收尾完成，交由 ShipIt 安装');
+}
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -1572,7 +1605,7 @@ app.whenReady().then(async () => {
 
   // 3. 延迟启动：自动更新检查 + ANS 预热（5s 后，避免抢占启动资源）
   trackShutdownTimer(setTimeout(async () => {
-    initAutoUpdater();
+    initAutoUpdater({ beforeInstall: prepareUpdateInstall });
     if (!isDev) startPeriodicUpdateCheck();
     // K2: 预连接 ANS 减少首次 API 调用延迟
     // zx_20260930 M9: 改走 `ansSignedRequest`（与其余各处**同一条出路**）。此前这行只读
@@ -1608,6 +1641,9 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async (event) => {
+  // zx_20261129_2：更新安装的收尾已在 prepareUpdateInstall() 做过。
+  // 这里**不能** preventDefault，否则 Squirrel 的 ShipIt 永远等不到应用退出。
+  if (updateInstallPrepared) return;
   if (!isQuitting) {
     event.preventDefault();
     isQuitting = true;
