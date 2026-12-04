@@ -33,6 +33,7 @@ import {
   BACKGROUND_JOBS_DDL,
   attachBackgroundPid,
   defaultIsAlive,
+  getBackgroundJob,
   listBackgroundJobs,
   makeShellHooks,
   probeLeftovers,
@@ -338,8 +339,12 @@ async function sectionC(): Promise<void> {
     const h2 = makeShellHooks(db2, { projectId: '', taskId: '', tool: 'bash', command: 'x', cwd: '/tmp' });
     h2.hooks.onSpawn({ pid: undefined });
     h2.hooks.onSettle({ exitCode: null });
-    const u = listBackgroundJobs(db2)[0]!;
-    ok(u.status === 'unsupported' && !u.group_attributable, 'C-11 pid 空 ⇒ unsupported 且不可归属（不假装在跑）');
+    // zx_20261204_9 S1：前台跟踪行不再上后台作业面板；状态仍可从登记表直读。
+    //   原断言用 `listBackgroundJobs(db2)[0]` 读该行，新真源下必为 undefined——改钉更强的双真源：
+    //   ① 行本身如实 unsupported 且不可归属；② 面板不把它冒充后台作业。
+    const u = getBackgroundJob(db2, h2.jobId)!;
+    ok(u.status === 'unsupported' && u.pid == null && u.pgid == null, 'C-11 pid 空 ⇒ unsupported 且不可归属（不假装在跑）');
+    ok(!listBackgroundJobs(db2).some((j) => j.id === h2.jobId), 'C-11b 前台跟踪 unsupported 行不上后台作业面板');
     const stopU = await stopBackgroundJob(db2, h2.jobId);
     ok(!stopU.ok, 'C-12 对 unsupported 行的停止请求被如实拒', stopU.message);
     const winStop = await stopBackgroundJob(db2, h2.jobId, { platform: 'win32' });
@@ -366,7 +371,9 @@ async function sectionC(): Promise<void> {
     ok(defaultIsAlive(pg4), 'C-17a 退出前该组确实活着');
     eq(await stopTrackedBackgroundJobs(db4, { graceMs: 300 }), 1, 'C-17b 退出路径带走 1 组（正面计数）');
     ok(!defaultIsAlive(pg4), 'C-17c 带走后该组已消失');
-    eq(listBackgroundJobs(db4)[0]!.status, 'stopped', 'C-17d 账上记为 stopped');
+    // zx_20261204_9 S1：前台跟踪行被停后仍如实落 stopped，但不再上后台作业面板。
+    eq(getBackgroundJob(db4, h4.jobId)?.status, 'stopped', 'C-17d 账上记为 stopped');
+    ok(!listBackgroundJobs(db4).some((j) => j.id === h4.jobId), 'C-17e 前台跟踪 stopped 行不上后台作业面板');
 
     // ── C-18 毒行反证：NULL / 0 不得被读成"进程组 0"（kill(-0) 会广播给调用者自己）──
     ok(defaultIsAlive(0) === false, 'C-18a `defaultIsAlive(0)` 为 false（进程组 0 是调用者自己，绝不探活）');

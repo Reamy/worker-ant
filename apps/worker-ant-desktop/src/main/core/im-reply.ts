@@ -10,6 +10,8 @@
  * 无 doc 则回 null 交由调用方走旧兜底(summary/AI)。验收徽标经 describeAcceptance 如实(✓已验收 p/t / 验收 p/t / 无)。
  */
 import { isAcceptanceVerified } from './acceptance-check.js';
+// zx_20261201_3 C6：IM 成果摘要走**屏形态**（去路径；与耳/账本同源剪裁，不另写一套）。
+import { shapeFor } from './deliverable-shape.js';
 
 export interface SummaryDocRow {
   id: string;
@@ -93,7 +95,8 @@ export function buildSummaryBlock(o: SummaryBlockOpts): string {
   const snippet = (o.snippet || '').trim();
   if (!snippet) return line1;
   const MAX = 150;
-  const single = snippet.replace(/\s+/g, ' ').trim();
+  // 屏形态：去磁盘路径（手机上点不开本机路径，写出来只会让人以为“该点它”），再按 150 字裁。
+  const single = shapeFor('screen', snippet).replace(/\s+/g, ' ').trim();
   const cut = single.length > MAX ? `${single.slice(0, MAX)}…` : single;
   return `${line1}\n${cut}`;
 }

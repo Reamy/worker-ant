@@ -115,3 +115,69 @@ export function collectRepoStatuses(workingDir: string, opts: CollectWorktreeOpt
   }
   return out;
 }
+
+/**
+ * zx_20261203_6 S1「实」：命令窗口补登记的"内容真改了"过滤器。
+ *
+ * 每个仓根都带 `queried`（git status 是否成功拿到）与 `truncated`（是否超行上限）。
+ * 调用方只在 `queried && !truncated` 的仓内按 `paths`（绝对路径改动集）过滤；
+ * 干净仓照样在列（`paths` 为空）——**这正是关键**：`--apply --force` 常在一个"除此之外全干净"的仓里
+ * 重写内容未变的文件，若只收"有改动的仓"就会漏掉这一类。
+ */
+export interface RepoChangeFilter {
+  repos: Array<{ root: string; queried: boolean; truncated: boolean; paths: Set<string> }>;
+}
+
+/**
+ * 采集"哪些文件真的改了"（逐仓根：查询状态 + 绝对路径改动集）。
+ *
+ * 病根（真标本 task `99699905`，怡寿里 S6）：命令窗口补登记此前只看 mtime；`gen-contract-api
+ * --apply --force` 把 410 个**内容未变**的 `@generated` 文件重写一遍 ⇒ 372 件被误登记为成果、
+ * 还打了 `acceptance_verified=1`。本函数把 git 工作树的真实改动面交出去，让补登记只认"确实变了"。
+ *
+ * 边界：非 git / 无仓 ⇒ `null`（调用方回退 mtime，宁可多记不漏记）；单仓查询失败 ⇒ 该仓
+ * `queried:false`，调用方不过滤该仓（不拿半份清单定生死）；超行上限 ⇒ `truncated:true` 同理。
+ */
+export function collectRepoChangeFilter(workingDir: string): RepoChangeFilter | null {
+  const raw = String(workingDir ?? '').trim();
+  if (!raw) return null;
+  const abs = path.resolve(raw);
+  let boundary: ReturnType<typeof collectRepoBoundary>;
+  try { boundary = collectRepoBoundary(abs); } catch { return null; }
+
+  const roots: string[] = [];
+  const seen: string[] = [];
+  const add = (root: string): void => {
+    if (!root) return;
+    if (seen.some((s) => sameReal(s, root))) return;
+    seen.push(root);
+    roots.push(root);
+  };
+  if (boundary.selfIsRepo) add(abs);
+  else if (boundary.toplevel) add(boundary.toplevel);
+  for (const name of boundary.repos) add(path.join(abs, name));
+  if (roots.length === 0) return null;
+
+  const repos: RepoChangeFilter['repos'] = [];
+  for (const root of roots) {
+    try {
+      const text = execFileSync('git', ['-C', root, 'status', '--porcelain'], {
+        encoding: 'utf8',
+        timeout: WORKING_TREE_TIMEOUT_MS,
+        maxBuffer: 256 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const parsed = parsePorcelain(text, WORKING_TREE_MAX_LINES);
+      repos.push({
+        root,
+        queried: true,
+        truncated: parsed.truncated,
+        paths: new Set([...parsed.untracked, ...parsed.modified].map((f) => path.resolve(root, f))),
+      });
+    } catch {
+      // 查询失败 ⇒ 标记未查询，调用方对该仓不过滤（回退 mtime）
+      repos.push({ root, queried: false, truncated: false, paths: new Set() });
+    }
+  }
+  return { repos };
+}

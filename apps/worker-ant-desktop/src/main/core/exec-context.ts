@@ -37,6 +37,8 @@ import { isComplexOrPlanish, type AdaptiveStrategy, type ComplexityLevel, type T
 import { readBoolSetting } from './settings-bool.js';
 import { createLogger } from './logger.js';
 import { buildSelfRulesBlock, readSelfEvolveRules } from './self-evolve.js';
+// zx_20261201_3 C4-a：同一 thread 的最近结论（有界回放，只含结论）。
+import { renderThreadReplay } from './thread-events.js';
 // zx_20260930 M5: 失败模式的**类型名**与写侧同引一处（原为写在本文件 SQL 里的裸字面量）。
 //   读写分家时两侧各写一个近义串（拼法不同）都"没错"，查询恒空而无人报错——故名字只定义一次。
 //   本文件内**不留**该名字的任何副本（连注释里都不写），免得日后有人照着抄成一个串。
@@ -47,6 +49,8 @@ import { generateFactSnapshot } from './world-snapshot.js';
 import { getToolUsageHint } from './feedback-engine.js';
 // zx_20261029_1「知」: 项目须知是"模型读工作目录一次生成的代码仓快照"，与术语/画像不同源。
 import { loadProjectBrief, renderProjectBrief } from './project-brief.js';
+import { extractPlanBoundaries } from './plan-boundaries.js';
+import { resolvePlanDocRows } from './task-accounting.js';
 // zx_20261112_1 B2「任」: 岗位注入只引岗位模块真源（有界块 + 已采纳经验）。
 import {
   DISPATCH_POSITION_KEY,
@@ -61,6 +65,9 @@ import {
 } from './positions.js';
 // zx_20261120_3 M4「积·技」：已批准岗位技能名（只列名字，步骤按需经 skill 工具取）。
 import { approvedPositionSkillNames } from './position-skills.js';
+// zx_20261204_2 S4「见」：已批准项目技能进执行上下文（只列名字，步骤由 `skill` 工具按需取）。
+import { approvedProjectSkillNames } from './project-skills.js';
+import { estimateTokensFromChars } from './token-estimate.js';
 // zx_20261122_3 M3「随」: 对端随单带来的项目知识卡（≤5 张 / ≤150 token，零注入当无键）。
 import {
   DISPATCH_KNOWLEDGE_CONTEXT_KEY,
@@ -68,6 +75,14 @@ import {
   sanitizeDispatchKnowledge,
 } from './cross-node-knowledge.js';
 import { truncateHistoryTail, contentChars } from './context-compaction.js';
+// zx_20261204_8 S6「简·留」：被裁掉的历史原文副本落本机 SQLite，换 `ctx:<handle>` 句柄（fail-open）。
+import {
+  CONTEXT_PAYLOAD_HANDLE_PREFIX,
+  contextPayloadStoreEnabled,
+  storeContextPayload,
+} from './context-payloads.js';
+// zx_20261204_10 S6：S5 压缩层接进历史尾部（默认 shadow，只记账不改模型输入）。
+import { compressKeptHistory, readContextCompressMode, writeContextCompressStats } from './context-compress-wire.js';
 import {
   buildBudgetContextBlock, classifyTaskGuidance, truncateCtx,
   CTX_HISTORY_TAIL_MAX_CHARS, CTX_MEMORY_MAX_CHARS, CTX_PROJECT_MAX_CHARS, SYSTEM_PROMPT_BASE,
@@ -95,8 +110,12 @@ export const CONTEXT_BLOCK_ORDER = [
   // —— 稳定前缀结束 ——
   // zx_20261112_1 B2「任」: 岗位块随**任务**而变（不同任务指派不同岗位），故在稳定前缀之外。
   'position',
+  // zx_20261204_2 S4「见」: 本项目已批准的可调用技能（只列名字，≤5 个；随项目而变）。
+  'project_skills',
   // zx_20261122_3 M3「随」: 随单知识（跨机派来的 ≤5 张卡）——同样随任务而变。
   'dispatch_knowledge',
+  // zx_20261203_7 S1-C「界」: 所属方案的全局边界（非目标 + 受控仓库）——随任务（scheme_ref）而变。
+  'plan_boundaries',
   'autonomy',
   'tension',
   'memory',
@@ -107,6 +126,8 @@ export const CONTEXT_BLOCK_ORDER = [
   'planning',
   'task_line',
   'current_date',
+  // zx_20261201_3 C4-a：同一 thread 的最近结论（有界；不含附件原文）。
+  'thread',
   'history',
 ] as const;
 export type ContextBlock = (typeof CONTEXT_BLOCK_ORDER)[number];
@@ -138,6 +159,10 @@ export interface TaskContextAssembly {
   positionInjections: PositionBlockItem[];
   /** 岗位块真进文的全文（空串＝未注入）；调用方据此判断是否被预算整段裁掉。 */
   positionText: string;
+  /** zx_20261204_2 S4：项目技能块真进文的条目（`ref_id=skill:<name>`；只含名字）。 */
+  projectSkillInjections: Array<{ ref_id: string; chars: number }>;
+  /** 项目技能块真进文的全文（空串＝未注入）。 */
+  projectSkillText: string;
   /**
    * zx_20261115_1 M1：本任务岗位允许的工具名（空数组＝岗位未设白名单，沿用形态默认面）。
    * 调用方（`agent-executor`）用它把工具面**再收一刀**——只做交集，绝不救回形态档外的工具。
@@ -149,6 +174,12 @@ export interface TaskContextAssembly {
    * （knowledge 是 memory 块里的一节，**不重复计**）。
    */
   sections: { system: number; memory: number; knowledge: number; history: number };
+  /**
+   * zx_20261204_8 S7「账」：本段装配**真的落盘了原文副本**的句柄（空数组＝没裁/没落盘/被开关停用）。
+   * 调用方据此写注入账单的 `dropped` 侧（`source_hint = ctx:<handle>`）——句柄只在真落盘时出现，
+   * 账上没有句柄就不许暗示可取回（与 S6 的 fail-open 同一条纪律）。本模块只回传、不落库。
+   */
+  contextHandles: Array<{ handle: string; chars: number; bytes: number; dropped: number }>;
   /** 历史段在 `messages` 里的区间 `[start, end)`——全局预算要裁历史时按这个区间从前往后丢。 */
   historyRange: { start: number; end: number; noteIndex: number };
   /**
@@ -164,6 +195,26 @@ export interface TaskContextAssembly {
  * `dynamic import('./sandbox.js')` 与 `fs.readdirSync` 读目录）。zx_20260930 M7-c 添了第三个回传量
  * `lessonsIds`——它同样只是**新数组**，记账（`recordAccess` + 两个 union）由调用方做。
  */
+/**
+ * zx_20261203_7 S1-C：读方案任务的第一份可读文档（有界 ≤2MB）；无/不可读 ⇒ null。
+ *
+ * 取文档口与方案回填同源（`resolvePlanDocRows`），不另造一套"方案文档在哪"的判据。
+ */
+function readPlanMarkdown(db: Database.Database, planTaskId: string): string | null {
+  try {
+    for (const row of resolvePlanDocRows(db, planTaskId)) {
+      const p = row.file_path;
+      if (!p) continue;
+      try {
+        const st = fs.statSync(p);
+        if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
+        return fs.readFileSync(p, 'utf-8');
+      } catch { continue; }
+    }
+  } catch { /* 取文档失败 ⇒ 不加边界块 */ }
+  return null;
+}
+
 export async function buildTaskContext(o: {
   ctx: AgentContext;
   db: Database.Database;
@@ -205,6 +256,8 @@ export async function buildTaskContext(o: {
   // zx_20261113_1 B3「用」：岗位条目级注入明细（只在岗位块真进文时非空）。
   let positionInjections: PositionBlockItem[] = [];
   let positionText = '';
+  let projectSkillInjections: Array<{ ref_id: string; chars: number }> = [];
+  let projectSkillText = '';
   /**
    * zx_20261115_1 M1「职」：岗位的**执行约束**（沙箱档 / MCP 白名单 / 工具面）在此一次取定。
    *
@@ -216,14 +269,21 @@ export async function buildTaskContext(o: {
   let positionRow: Position | null = null;
   /** zx_20261115_1 M5：本机未指派岗位时，对端随单带来的工具白名单（远端同样收窄）。 */
   let remotePositionTools: string[] = [];
+  /** zx_20261201_3 C4-a：本任务挂的 thread（空串＝没有跨端线程，行为与今日逐字一致）。 */
+  let threadId = '';
+  /** zx_20261203_7 S1-C：本任务关联的方案任务（`scheme_ref.plan_task_id`，空串＝无方案）。 */
+  let schemeRefPlanTaskId = '';
   try {
     const prow = db.prepare('SELECT position_id, context_json FROM wa_tasks WHERE id = ?').get(taskId) as
       | { position_id?: string | null; context_json?: string | null }
       | undefined;
+    const cj = JSON.parse(String(prow?.context_json ?? '{}')) as Record<string, unknown>;
+    threadId = typeof cj.thread_id === 'string' ? cj.thread_id.trim() : '';
+    const sr = cj.scheme_ref as { plan_task_id?: unknown } | undefined;
+    schemeRefPlanTaskId = typeof sr?.plan_task_id === 'string' ? sr.plan_task_id.trim() : '';
     const pid0 = String(prow?.position_id ?? '').trim();
     if (pid0) positionRow = resolveTaskPosition(db, projectId, pid0);
     if (!positionRow) {
-      const cj = JSON.parse(String(prow?.context_json ?? '{}')) as Record<string, unknown>;
       remotePositionTools = sanitizeDispatchPosition(cj[DISPATCH_POSITION_KEY])?.tools ?? [];
     }
   } catch { positionRow = null; }
@@ -358,6 +418,29 @@ export async function buildTaskContext(o: {
     }
   } catch { /* 岗位注入失败不影响执行 */ }
 
+  // zx_20261204_2 S4「见」：本项目**已批准**的可调用技能只列名字（不列步骤；步骤由 `skill` 工具按需取）。
+  //   预算 ≤120 token、≤5 个名字；超预算**整块跳过**（不截半个名字），并记账给 ROI/账本。
+  try {
+    if (projectId) {
+      const trow = db.prepare('SELECT position_id FROM wa_tasks WHERE id = ?').get(taskId) as { position_id?: string | null } | undefined;
+      const pid = String(trow?.position_id ?? '').trim();
+      const posNames = new Set(pid ? approvedPositionSkillNames(db as never, pid) : []);
+      const names = approvedProjectSkillNames(db as never, projectId)
+        .filter((n) => !posNames.has(n))
+        .slice(0, 5);
+      if (names.length > 0) {
+        const line = `【项目技能（用 skill 工具调用）】${names.join('、')}`;
+        if (estimateTokensFromChars(line.length) <= 120) {
+          add('project_skills', line);
+          projectSkillText = line;
+          projectSkillInjections = names.map((name) => ({ ref_id: `skill:${name}`, chars: name.length }));
+        } else {
+          logger.warn({ taskId, count: names.length }, '项目技能块超 120 token ⇒ 整块跳过（不截半个名字）');
+        }
+      }
+    }
+  } catch { /* 项目技能注入失败不影响执行 */ }
+
   // zx_20261122_3 M3「随」：对端随单带来的项目知识卡。
   //   只读本任务 context（**不读**本机项目卡表——远端任务在 relay 项目里，本机卡与它无关）；
   //   块硬预算 ≤150 token，超预算整张丢弃；无键 ⇒ 零注入（旧任务上下文逐字节不变）。
@@ -370,6 +453,19 @@ export async function buildTaskContext(o: {
     const block = renderDispatchKnowledgeBlock(cards);
     if (block.text) add('dispatch_knowledge', block.text);
   } catch { /* 随单知识注入失败不影响执行 */ }
+
+  // zx_20261203_7 S1-C「界」：所属方案的**全局边界**（非目标 + 受控仓库）。
+  //   任务从方案里程碑分节启动时，题面只有那一节；全局非目标（如「不改造老小程序(mp/)」）会漏掉。
+  //   真标本 S6 因此把废弃的 mp 当成"三端"之一改了。读不到方案 ⇒ 不加块（逐字回旧）。
+  if (schemeRefPlanTaskId) {
+    try {
+      const md = readPlanMarkdown(db, schemeRefPlanTaskId);
+      const bounds = md ? extractPlanBoundaries(md) : null;
+      if (bounds?.text) {
+        add('plan_boundaries', `<plan-boundaries>\n以下是所属方案的全局边界（所有里程碑适用），本轮不得越界；如确需改动被排除项，先向用户确认：\n${bounds.text}\n</plan-boundaries>`);
+      }
+    } catch { /* 读不到方案 ⇒ 不加块（行为与旧一致） */ }
+  }
 
   // A1.3: 自治模式感知（autonomous_mode + backlog 链）
   try {
@@ -505,6 +601,14 @@ export async function buildTaskContext(o: {
   const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   add('current_date', `<current-date>今天是 ${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} (${weekdays[now.getDay()]})。在产出物、报告、文件名中使用此准确日期，不要凭记忆猜测。</current-date>`);
 
+  // zx_20261201_3 C4-a：同一 thread 的最近结论（有界、无附件原文）——端切换时接得上话。
+  if (threadId) {
+    try {
+      const replay = renderThreadReplay(db as unknown as Parameters<typeof renderThreadReplay>[0], threadId);
+      if (replay) add('thread', replay);
+    } catch { /* 回放失败不影响执行 */ }
+  }
+
   // ── 按 `CONTEXT_BLOCK_ORDER` 物化（顺序唯一真源）──────────────────────────────
   const messages: CoreMessage[] = [];
   let stablePrefixEnd = 0;
@@ -520,6 +624,9 @@ export async function buildTaskContext(o: {
   // zx_20261018_1 批七：历史段区间 `[historyStart, historyEnd)`——分账与预算裁剪都要它（不只记账）。
   const historyStart = messages.length;
   let historyNoteIndex = -1;
+  // zx_20261204_8 S7「账」：真落盘成功才把句柄回传给调用方（写到注入账单 `dropped` 侧）；空数组＝没有就不编。
+  //   作用域提到函数层（不是 else 分支内），否则 summaryOnly 分支下 return 处引用不到（S9 回归发现）。
+  const contextHandles: Array<{ handle: string; chars: number; bytes: number; dropped: number }> = [];
   if (historySummary) {
     messages.push({ role: 'system', content: `[任务历史摘要（LLM压缩）]\n${historySummary}` });
   }
@@ -546,11 +653,50 @@ export async function buildTaskContext(o: {
     }
     // 裁剪口径外置为纯函数（context-compaction.ts），使回归能直接跑真实现而非复刻判据
     const { kept, dropped } = truncateHistoryTail(replay, CTX_HISTORY_TAIL_MAX_CHARS);
+    // zx_20261204_8 S6「简·留」（裁定 Q3）：被裁掉的**原文副本**先落本机 SQLite，账单里给 `ctx:<handle>`。
+    //   三条纪律（逐条可在回归里断言）：
+    //     ① 只留**被裁掉的那段**（`replay.slice(0, dropped)`），不是整段对话；
+    //     ② **fail-open**：停用开关 / 落盘失败 ⇒ `historyHandle` 为空，下面的提示文案与既有
+    //        `[历史截断] …` **一字不差**（不因"想留副本"而改文本、更不因失败而中断装配）；
+    //     ③ 落盘内容与取回内容是同一份文本（格式 `[role] content` 逐条换行），取回时重算 sha256 比对。
+    let historyHandle = '';
+    if (dropped > 0) {
+      try {
+        if (contextPayloadStoreEnabled(db)) {
+          const droppedText = replay.slice(0, dropped).map((m) => `[${m.role}] ${m.content}`).join('\n');
+          const stored = storeContextPayload(db, {
+            text: droppedText,
+            projectId,
+          });
+          if (stored) {
+            historyHandle = stored.handle;
+            // 尺寸口径：`chars` 用落盘文本长度、`bytes` 用 UTF-8 字节（与 DAO 落账同源）。
+            contextHandles.push({ handle: stored.handle, chars: droppedText.length, bytes: stored.bytes, dropped });
+          }
+        }
+      } catch {
+        historyHandle = '';
+      }
+    }
+    // zx_20261204_10 S6：kept 尾部里的大段终端/diff/日志先过压缩层。
+    //   · shadow（缺省）只记账，`kept` 逐字不变；· on 先落盘原文再换成折叠文本 + `ctx:<handle>`；
+    //   · off 不看不写；fail-open 全在 `safeCompress` 与落盘失败分支里。
+    const compressMode = readContextCompressMode(db);
+    const compressedTail = compressKeptHistory(db, projectId, kept, compressMode, contextHandles);
+    if (compressMode !== 'off') writeContextCompressStats(db, taskId, compressedTail.stats);
     if (dropped > 0) {
       historyNoteIndex = messages.length;
-      messages.push({ role: 'system', content: `[历史截断] 早期 ${dropped} 条对话超出历史预算已省略（保留最近 ${kept.length} 条）；确需细节请针对性 read_file 或查看任务详情。` });
+      const note = `[历史截断] 早期 ${dropped} 条对话超出历史预算已省略（保留最近 ${kept.length} 条）；确需细节请针对性 read_file 或查看任务详情。`;
+      messages.push({
+        role: 'system',
+        // 句柄只在**真的落盘成功**时出现——账上没有句柄就不许暗示可取回（不假装）。
+        content: historyHandle
+          ? `${note} 原文副本句柄 ${CONTEXT_PAYLOAD_HANDLE_PREFIX}${historyHandle}（仅本机保存，可按需取回）`
+          : note,
+      });
     }
-    for (const m of kept) messages.push(m);
+    // 形状与 `kept` 同源（压缩层只做「同数组的副本 + 可选替换 content」），故按原类型回注。
+    for (const m of compressedTail.kept as unknown as typeof kept) messages.push(m);
   }
   const historyEnd = messages.length;
   // zx_20261018_1 批七：四源分账。`system` 排除记忆消息与历史区间（`memory`/`history` 各自成源）；
@@ -574,6 +720,8 @@ export async function buildTaskContext(o: {
     lessonsIds,
     positionInjections,
     positionText,
+    projectSkillInjections,
+    projectSkillText,
     // zx_20261115_1 M5：本机岗位优先；本机未指派 ⇒ 用对端随单带来的白名单（同样是"只收窄"）。
     positionTools: positionRow?.tools?.length ? positionRow.tools : remotePositionTools,
     sections: {
@@ -582,6 +730,8 @@ export async function buildTaskContext(o: {
       knowledge: knowledgeChars,
       history: historyChars,
     },
+    // zx_20261204_8 S7「账」：真落盘的原文副本句柄（调用方写注入账单；空数组＝没有就不编）。
+    contextHandles,
     historyRange: { start: historyStart, end: historyEnd, noteIndex: historyNoteIndex },
     stablePrefixEnd,
   };

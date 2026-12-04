@@ -15,6 +15,7 @@ import ServiceCallCard from '../components/ServiceCallCard';
 import KnowledgeFaceCard from '../components/KnowledgeFaceCard';
 import NodeDivisionCard from '../components/NodeDivisionCard';
 import CollabBoardCard from '../components/CollabBoardCard';
+import { TeamPlanPanel } from '../components/team/TeamPlanPanel';
 import KnowledgePackCard from '../components/KnowledgePackCard';
 import KnowledgeInboxCard from '../components/KnowledgeInboxCard';
 // zx_20261113_1 B1「联」: 项目详情岗位卡——能派给谁、各自干了多少；IM 拒因指向的入口由此真实存在。
@@ -1065,6 +1066,9 @@ export default function ProjectDetailPage() {
 
         {/* zx_20261106_3 B8「协」: 协同看板——谁在跑哪件、为何选它、进度到哪、改派过几次（数据同源，不另算） */}
         <CollabBoardCard projectId={id!} />
+
+        {/* zx_20261204_3 S8「队」：项目级组队建议（同一面板，项目预选；采纳只改角色/权重）。 */}
+        <div className="mt-3"><TeamPlanPanel projectId={id!} compact /></div>
       </details>
 
       {/* ② 岗位组：谁来做——绑定后才可指派；规范与经验随岗位跨项目复用。

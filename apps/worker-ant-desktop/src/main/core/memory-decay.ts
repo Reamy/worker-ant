@@ -99,11 +99,22 @@ export function ageDaysSince(raw: string | null | undefined, nowMs: number = Dat
  * 不说明"被用过"；拿它当年龄会让每一次系统改写都白送一轮新的半衰期。
  */
 export function memoryAgeDays(mem: DecaySubject, nowMs: number = Date.now()): number {
+  const ms = dbTimeMs(latestStampOf(mem));
+  return Number.isNaN(ms) ? 0 : Math.max(0, (nowMs - ms) / MS_PER_DAY);
+}
+
+/**
+ * zx_20261130_2 S1（M1）：三个语义时间戳里**最新**的那一个（原样串，不重格式化）。
+ *
+ * 只此一处选"年龄锚点"：`memoryAgeDays` 算天数、`decayView` 把同一个戳上屏（"最近使用"），
+ * 两处若各选一次，屏上的时刻与算出的年龄会各说各话。全不可解析 ⇒ `null`（**不编时刻**）。
+ */
+export function latestStampOf(mem: DecaySubject): string | null {
   const stamps = [mem.last_used_at, mem.last_reinforced_at, mem.created_at]
-    .map((s) => dbTimeMs(s))
-    .filter((ms) => !Number.isNaN(ms));
-  if (stamps.length === 0) return 0;
-  return Math.max(0, (nowMs - Math.max(...stamps)) / MS_PER_DAY);
+    .map((s) => ({ raw: s ?? null, ms: dbTimeMs(s) }))
+    .filter((x) => !Number.isNaN(x.ms));
+  if (stamps.length === 0) return null;
+  return stamps.reduce((a, b) => (b.ms > a.ms ? b : a)).raw;
 }
 
 /** 该记忆是否属"核心"（用户指令/纠正、高使用、范例、负空间警告）。 */
@@ -134,4 +145,75 @@ export function decayFactor(mem: DecaySubject, ageDays?: number, nowMs: number =
   const hl = halfLifeDays(mem);
   if (!(hl > 0)) return 1;
   return Math.pow(0.5, age / hl);
+}
+
+// ==================== 五、衰减三态与上屏视图（zx_20261130_2 S1） ====================
+
+/**
+ * 三态阈值（**具名导出，唯一一处**）：`strength ≥ FRESH` ⇒ 新鲜；`≥ AGING` ⇒ 衰减中；其余 ⇒ 已淡化。
+ *
+ * 为什么导出而不内联：rr 要按名字断言边界、渲染层要按名字上色——两处各写 `0.75` / `0.35`
+ * 就是"同一把尺量两次"，改其一必忘其二（管子·度量衡）。**值不动即改行为**，同 `MEM_HALF_LIFE_DAYS`。
+ */
+export const DECAY_THRESHOLD_FRESH = 0.75;
+export const DECAY_THRESHOLD_AGING = 0.35;
+
+/** 三态取值（字符串常量：rr 与渲染层都引这三个名字，不各自写字面量）。 */
+export const DECAY_STATE_FRESH = 'fresh';
+export const DECAY_STATE_AGING = 'aging';
+export const DECAY_STATE_FADED = 'faded';
+export type DecayState = typeof DECAY_STATE_FRESH | typeof DECAY_STATE_AGING | typeof DECAY_STATE_FADED;
+
+/** 三态人话名（唯一一份；渲染层直引，不手抄中文）。 */
+export const DECAY_STATE_LABEL: Record<DecayState, string> = {
+  fresh: '新鲜',
+  aging: '衰减中',
+  faded: '已淡化',
+};
+
+/**
+ * 强度 → 三态。纯查表，不重算任何曲线。
+ *
+ * ⚠ `faded` **不等于"该删了"**：衰减只说明"这条记忆变旧了"，墓碑纪律不变（删是用户的动作）。
+ * ⚠ 非有限值只可能来自调用方传错（`decayView` 出的强度恒在 (0,1]）；此时按 `faded` 兜底，
+ *   不为它编一个"新鲜"，也不抛异常把整页读数打断。
+ */
+export function decayStateOf(strength: number): DecayState {
+  if (!Number.isFinite(strength)) return DECAY_STATE_FADED;
+  if (strength >= DECAY_THRESHOLD_FRESH) return DECAY_STATE_FRESH;
+  if (strength >= DECAY_THRESHOLD_AGING) return DECAY_STATE_AGING;
+  return DECAY_STATE_FADED;
+}
+
+/** 一条记忆的**衰减视图**（上屏用；四个数各自来自上面四个既有纯函数，一处不多算）。 */
+export interface DecayView {
+  /** 当前强度 ∈ (0,1]（`decayFactor` 原值，透传不再加工）。 */
+  strength: number;
+  /** 有效半衰期（天）= 类型基准 × 效价 × 核心豁免（`halfLifeDays` 原值）。 */
+  halfLifeDays: number;
+  /** 已过天数（`memoryAgeDays` 原值；三个语义戳全缺 ⇒ 0）。 */
+  ageDays: number;
+  /** 年龄锚点——三个语义时间戳里最新的那个（`latestStampOf` 原值）；全缺 ⇒ `null`（不编时刻）。 */
+  lastUsedAt: string | null;
+  /** 三态（`decayStateOf(strength)`，与阈值常量同源）。 */
+  state: DecayState;
+}
+
+/**
+ * zx_20261130_2 S1（M1）「会遗忘」可见：把既有四个纯函数**组装**成一份可上屏的视图。
+ *
+ * ⚠ **不新增任何数学**：强度＝`decayFactor`、半衰期＝`halfLifeDays`、年龄＝`memoryAgeDays`、
+ *   锚点＝`latestStampOf`。此函数只做"取一次年龄、复用给强度"的调用编排（`decayFactor` 的第二参
+ *   正是为此而存在）——渲染层因此**不必也不许**重算衰减公式。
+ */
+export function decayView(mem: DecaySubject, nowMs: number = Date.now()): DecayView {
+  const ageDays = memoryAgeDays(mem, nowMs);
+  const strength = decayFactor(mem, ageDays);
+  return {
+    strength,
+    halfLifeDays: halfLifeDays(mem),
+    ageDays,
+    lastUsedAt: latestStampOf(mem),
+    state: decayStateOf(strength),
+  };
 }

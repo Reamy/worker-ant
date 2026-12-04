@@ -260,7 +260,10 @@ function sectionJ(): void {
   eq([q48.soft, q48.hard], [12, 24], 'J6b maxSteps=48 configuration 派生 12/24（48×0.5，新分档）');
   ok(q30.softMsg.includes('硬线 15') && q48.softMsg.includes('硬线 24'), 'J7 软告警写明派生硬线');
   const step = codeOf(`${A}/src/main/core/exec-step.ts`);
-  ok(step.includes('deriveShellExploreQuota(d.maxSteps, d.archetype).hard'), 'J8 D3 阈值由同一派生口给出');
+  ok(step.includes('quotaKeyOfTask(d.db, d.taskId')
+    && step.includes('deriveShellExploreQuota(d.maxSteps, exploreQuotaKey).hard')
+    && !step.includes("d.planProfile ? 'plan_profile' : d.archetype"),
+    'J8 D3 阈值由同一派生口给出（规划子档经 quotaKeyOfTask 一处判定）');
   ok(!step.includes('CONVERGE_CMD_HARD'), 'J8b 反证：D3 不再引用手写常量');
   ok(step.includes('convergeHard'), 'J8c D3 文案用派生值');
   const registry = codeOf(`${A}/src/main/core/tool-registry.ts`);

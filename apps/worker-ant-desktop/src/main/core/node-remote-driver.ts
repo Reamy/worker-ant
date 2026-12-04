@@ -33,14 +33,28 @@ import {
 import { attemptRedispatch } from './redispatch.js';
 import type { NodeLedger } from './node-list.js';
 import { checkParentTaskAfterChildDone } from './jobs/ai-task.js';
-import { scheduleDependentDispatch } from './collab-dispatch.js';
+import { clearTerminalPauseKeysInDb } from './pause-settlement.js';
+// zx_20261202_1 S4「裁」：远端收口的裁决账也落 `dispatch_decision`（沿用既有列，不新建表）。
+import { persistDispatchVerdict, scheduleDependentDispatch } from './collab-dispatch.js';
+// zx_20261202_1 S4「验」：回执/验收/CAS 三道闸 + 裁决账 + 失败出路（方案 §4.2.2 / §4.2.3）。
+import {
+  degradeReasonText,
+  remoteDoneToLocal,
+  routeFailure,
+  settleRemoteDone,
+  verifyReceipt,
+  type VerdictRecord,
+} from './dispatch-verdict.js';
 import { buildTaskOutcome } from './task-outcome.js';
 import { enqueueJob } from './job-enqueuer.js';
 import { markTaskFailed, type TaskTerminalDb } from './task-terminal.js';
 // zx_20261030_1 M3：远端被叫停 ⇒ 本地子任务**归档**（唯一写入口；既非完成也非失败）。
 import { archiveTask } from './task-archive.js';
 // zx_20261030_1 M4：远端 done 的回执**自洽核对**（三选一；不符即不记完成）。
-import { receiptNote, verifyRemoteReceipt } from './node-receipt.js';
+import { applyArtifactReport, receiptNote, verifyRemoteReceipt, type RemoteArtifactReport } from './node-receipt.js';
+// zx_20261204_2 S1–S3「交·落」：随单产出的解析/落地/去内容摘要（一处真源）。
+import { artifactBundleSummary, parseRemoteArtifactBundle } from './remote-artifact.js';
+import { landRemoteArtifacts } from './remote-artifact-landing.js';
 // zx_20261122_3 M4「回」：远端教训回原项目（只产 pending；开关仍开才收）。
 import { ingestRemoteLessons, sanitizeRemoteLessons } from './cross-node-lessons.js';
 
@@ -73,6 +87,8 @@ export interface DriveRemoteDeps {
   enqueue?: (type: string, payload: Record<string, unknown>) => Promise<unknown>;
   /** `now` 注入（回归不依赖墙钟；缺省 `Date.now`）。 */
   now?: () => number;
+  /** zx_20261204_2 S2：随单成果物落盘的根（缺省不落件，如实记 `no_data_dir`）。 */
+  dataDir?: string;
   /** 超时上限覆盖（回归免等 15min；缺省 `REMOTE_ASSIGN_TIMEOUT_MS`）。 */
   timeoutMs?: number;
   /** "未认领回收"门槛覆盖（回归免等 120s；缺省 `REMOTE_UNCLAIMED_RECLAIM_MS`）。 */
@@ -332,15 +348,43 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
       // zx_20261030_1 M4「认」：先核回执再改状态——回执不符（任务号不对/终态非法）**不记完成**，
       //   如实按失败收口；符合但缺项 ⇒ 完成并标明"自报/核对通过"到哪一档（不越界说"本机验收"）。
       const checkedAt = new Date(nowMs()).toISOString();
-      const receipt = verifyRemoteReceipt({
+      const baseReceipt = verifyRemoteReceipt({
         localTaskId: taskId,
         result: req.result,
         hasLocalEvent: hasTaskEvent(db, taskId, assign.requestId),
         checkedAt,
       });
-      const resultWithReceipt = { ...(req.result ?? {}), receipt };
-      if (receipt.verdict === 'failed') {
-        const reason = receiptNote(receipt);
+      // zx_20261204_2 S1–S3：远端随单包是**不可信输入**，解析失败/缺键 ⇒ 空包；
+      //   内容只在本次收口的内存里流转（落盘后只持久化去内容摘要）。
+      const bundle = parseRemoteArtifactBundle((req.result ?? {}).artifacts);
+      const hasBundle = bundle.artifacts.length > 0 || bundle.omitted.length > 0;
+      const baseResult = {
+        ...(req.result ?? {}),
+        receipt: baseReceipt,
+        ...(hasBundle ? { artifacts: artifactBundleSummary(bundle) } : {}),
+      };
+      /**
+       * zx_20261202_1 S4「验」（方案 §4.2.2 硬规则一：「回执件必须过 `acceptance-check.ts` 的判据，
+       * **不认"我说完成了"**」）：把"回执自洽核对"的结论**翻译成验收结论**，再过同一道闸。
+       *
+       * 两件事分开记（不混名）：
+       *   · `receipt.verdict` —— 本机回执**自洽**核对（任务号对不对 / 终态合不合法 / 有没有痕）；
+       *   · `acceptance.ok`  —— 这条回执**算不算通过验收**（远端收口处的等价判据：
+       *     `failed` ⇒ 不算；`passed`/`partial` ⇒ 算，`partial` 的缺项仍在 `receipt.missing` 里）。
+       * ⚠ 本机不重跑远端产出（`node-receipt` 的既有边界），故"验收"在此处＝回执自洽 + 缺项可追溯。
+       */
+      // 第一道：先核**身份/终态/事件**（沿用今日口径），不符就不落件、不改状态。
+      const baseAcceptance = {
+        ok: baseReceipt.verdict !== 'failed',
+        basis: receiptNote(baseReceipt),
+        evidence_ref: `node-request:${assign.requestId}`,
+      };
+      const baseGate = verifyReceipt(
+        { status: req.status, verdict: baseReceipt.verdict, missing: baseReceipt.missing, task_id: taskId },
+        baseAcceptance,
+      );
+      if (baseReceipt.verdict === 'failed' || !baseGate.ok) {
+        const reason = receiptNote(baseReceipt);
         // zx_20261101_2 M4：回执不符＝**已确认失败**⇒ 先试换一台；改派成则本拍不再置 failed。
         if (await tryRedispatch(db, taskId, row.project_id, { nodeId: assign.nodeId, requestId: assign.requestId, reason }, deps, emit)) {
           out.redispatched++;
@@ -351,7 +395,7 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
         out.failed++;
         markRemoteAttemptResult(db as unknown as OrchestrateDb, taskId, assign.requestId, 'failed', reason);
         patchContext(db, taskId, {
-          [REMOTE_RESULT_KEY]: resultWithReceipt,
+          [REMOTE_RESULT_KEY]: baseResult,
           [REMOTE_SUMMARY_KEY]: reason,
           [REMOTE_RESULT_AT_KEY]: checkedAt,
         });
@@ -361,14 +405,128 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
           await emit('task.failed', { taskId, task_id: taskId, projectId: row.project_id, error: reason, phase: 'remote' });
         } catch { /* 事件失败不该改收口结局 */ }
         try { checkParentTaskAfterChildDone(db, taskId, { enqueue }); } catch { /* 同下 */ }
-        logger.warn({ taskId, requestId: req.id, nodeId: assign.nodeId, missing: receipt.missing }, '远端 done 回执不符 ⇒ 本地如实 failed');
+        logger.warn({ taskId, requestId: req.id, nodeId: assign.nodeId, missing: baseReceipt.missing }, '远端 done 回执不符 ⇒ 本地如实 failed');
         continue;
       }
       const cas = db
         .prepare("UPDATE wa_tasks SET status = 'completed', updated_at = datetime('now') WHERE id = ? AND status = 'pending'")
         .run(taskId) as { changes?: number };
       if ((cas?.changes ?? 0) === 0) continue; // 已被别的路处理（幂等：不再落账）
+      // zx_20261203_5 S5「净」：远端完成也是终态——清残留的等待键（不动 pause_note）。
+      try { clearTerminalPauseKeysInDb(db, taskId); } catch { /* 清理失败不阻断收口 */ }
       out.completed++;
+      // zx_20261204_2 S2–S3「落·缺」：CAS 命中后才落件（避免两路同时收口各落一份）；
+      //   落地结果回写回执（缺件 ⇒ self-reported + artifact_status=partial），但**不改任务终态**。
+      let receipt = baseReceipt;
+      let resultWithReceipt = baseResult;
+      let artifactStatus: 'complete' | 'partial' | undefined;
+      let artifactReport: RemoteArtifactReport | null = null;
+      if (hasBundle) {
+        try {
+          const landing = landRemoteArtifacts(db, {
+            dataDir: deps.dataDir,
+            localTaskId: taskId,
+            projectId: String(row.project_id ?? ''),
+            nodeId: assign.nodeId,
+            bundle,
+          });
+          artifactReport = {
+            declared: bundle.declared,
+            landed: landing.landed.length,
+            omitted: bundle.omitted.length,
+            failed: landing.failed.length,
+          };
+          receipt = applyArtifactReport(baseReceipt, artifactReport);
+          artifactStatus = artifactReport.failed === 0
+            && artifactReport.landed >= artifactReport.declared
+            && artifactReport.omitted === 0
+            ? 'complete'
+            : 'partial';
+          resultWithReceipt = { ...(req.result ?? {}), receipt, artifacts: artifactBundleSummary(bundle) };
+          patchContext(db, taskId, {
+            remote_artifacts: {
+              nodeId: assign.nodeId,
+              at: checkedAt,
+              targetDir: landing.targetDir,
+              landed: landing.landed.map((x) => ({ name: x.name, sha1: x.sha1, bytes: x.bytes, deliverableId: x.deliverableId })),
+              omitted: bundle.omitted,
+              failed: landing.failed,
+              report: artifactReport,
+            },
+          });
+        } catch (e) {
+          // 落件失败 ≠ 活没做：不改终态，只把缺件如实写进回执与任务上下文。
+          artifactReport = { declared: bundle.declared, landed: 0, omitted: bundle.omitted.length, failed: bundle.artifacts.length };
+          receipt = applyArtifactReport(baseReceipt, artifactReport);
+          artifactStatus = 'partial';
+          resultWithReceipt = { ...(req.result ?? {}), receipt, artifacts: artifactBundleSummary(bundle) };
+          patchContext(db, taskId, {
+            remote_artifacts: {
+              nodeId: assign.nodeId,
+              at: checkedAt,
+              targetDir: null,
+              landed: [],
+              omitted: bundle.omitted,
+              failed: bundle.artifacts.map((a) => ({ name: a.name, reason: 'write_failed' })),
+              report: artifactReport,
+            },
+          });
+          logger.warn({ taskId, requestId: req.id, nodeId: assign.nodeId, err: (e as Error)?.message }, '随单成果物落地失败（任务终态不改，缺件如实记账）');
+        }
+      }
+      const acceptance = {
+        ok: receipt.verdict !== 'failed',
+        basis: receiptNote(receipt),
+        evidence_ref: `node-request:${assign.requestId}`,
+      };
+      const receiptGate = verifyReceipt(
+        { status: req.status, verdict: receipt.verdict, missing: receipt.missing, task_id: taskId },
+        acceptance,
+      );
+      if (receiptGate.partial) {
+        logger.info({ taskId, requestId: req.id, nodeId: assign.nodeId }, '回执自洽但成果物缺件（按自报完成收口，不触发改派）');
+      }
+      /**
+       * zx_20261202_1 S4「收」（方案 §4.2.2 硬规则二：「远端 `done` **不等于**本地 `completed`
+       * （沿用 `node-remote-driver` 的 CAS 收口）」）：
+       *
+       * 走到这里说明 CAS 刚命中（`changes > 0`），但**判定仍走判据函数**——
+       * `remoteDoneToLocal` 回答"远端 done 是否真的落成了本地 completed"，
+       * `settleRemoteDone` 再把三道闸（回执 / CAS / 裁决账三件）串起来给出终点。
+       * 这样"哪一步挡下了它"在账上是**有名字的**（`E_RECEIPT_REJECTED` /
+       * `E_REMOTE_DONE_NOT_COMPLETED` / `E_NO_VERDICT_BASIS`），而不是一句"没成"。
+       */
+      const casResult = { ok: (cas?.changes ?? 0) > 0, reason: 'UPDATE ... WHERE id=? AND status=\'pending\' 命中' };
+      const remoteMapping = remoteDoneToLocal(req.status, casResult);
+      const verdictRecord: VerdictRecord = {
+        task_id: taskId,
+        verdict: 'accepted',
+        // 谁验的：回执自洽核对（`node-receipt`）+ 远端收口（本模块）。
+        verified_by: 'node-receipt + node-remote-driver（回执自洽核对）',
+        // 依据哪条判据：回执 verdict + 验收结论（可复核，不写空话）；缺件时把四数写进依据。
+        basis: `回执 verdict=${receipt.verdict}；验收 ok=${acceptance.ok}；CAS ok=${casResult.ok}`
+          + (artifactReport ? `；成果物 ${artifactReport.landed}/${artifactReport.declared}（未传 ${artifactReport.omitted}，失败 ${artifactReport.failed}）` : ''),
+        // 证据链接：本次派发单号（ANS 侧可按单号回查完整回传）。
+        evidence_ref: `node-request:${assign.requestId}`,
+        at: checkedAt,
+        ...(artifactStatus ? { artifact_status: artifactStatus } : {}),
+      };
+      const settlement = settleRemoteDone({
+        remoteStatus: req.status,
+        receipt: { status: req.status, verdict: receipt.verdict, missing: receipt.missing, task_id: taskId },
+        acceptanceResult: acceptance,
+        casResult,
+        verdict: verdictRecord,
+      });
+      if (!settlement.ok) {
+        // 三道闸在这里**理论上**都过了（回执已在上方拦、CAS 命中已判、裁决账本拍齐备）；
+        // 真走到这里说明有闸没对上——如实记一笔，但**不回滚已置的 completed**（CAS 已生效，
+        // 回滚会把"远端真跑完"的活退成未完成）。留痕供复盘，不改结局。
+        logger.warn({ taskId, requestId: req.id, code: settlement.code, reason: settlement.reason, mapping: remoteMapping.reason }, '远端收口裁决未全过（已按 CAS 结果置完成，留痕待复盘）');
+      } else {
+        // 裁决账落库：`dispatch_decision.verdict`（方案 §4.2.3「谁验的/依据/证据」三件齐才写）。
+        persistDispatchVerdict(db, taskId, { verdict: verdictRecord });
+      }
       markRemoteAttemptResult(db as unknown as OrchestrateDb, taskId, assign.requestId, 'done');
       const summary = summarizeResult('done', req.result);
       // 先写 context（含 `completion_summary` ⇒ 父任务逐子简报取得到），再恢复父。
@@ -378,7 +536,10 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
         [REMOTE_RESULT_AT_KEY]: checkedAt,
       });
       absorbRemoteLessons(db, String(row.project_id ?? ''), taskId, assign.nodeId, req.result);
-      appendSystemNote(db, taskId, `[协同·远端完成] 子任务已由他机（${assign.nodeId.slice(0, 8)}）执行并回传 done。${receiptNote(receipt)}（只核回执自洽，未重跑其产出）。回传摘要：${summary}`);
+      const shortfall = artifactStatus === 'partial' && artifactReport
+        ? ` [协同·缺件] 成果物声明 ${artifactReport.declared} 件，本机落地 ${artifactReport.landed} 件；未随单 ${artifactReport.omitted} 件，落地失败 ${artifactReport.failed} 件。任务按“自报完成”收口，件未全到。`
+        : '';
+      appendSystemNote(db, taskId, `[协同·远端完成] 子任务已由他机（${assign.nodeId.slice(0, 8)}）执行并回传 done。${receiptNote(receipt)}（只核回执自洽，未重跑其产出）。回传摘要：${summary}${shortfall}`);
       try {
         await emit('task.completed', { taskId, task_id: taskId, projectId: row.project_id, ...buildTaskOutcome(db, taskId, 0), remote_result: resultWithReceipt });
       } catch { /* 事件失败不该改收口结局 */ }
@@ -475,6 +636,27 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
         markRemoteAttemptResult(db as unknown as OrchestrateDb, taskId, assign.requestId, 'timeout');
         const mins = Math.round(timeoutMs / 60000);
         patchContext(db, taskId, { remote_reclaimed_at: new Date(nowMs()).toISOString() });
+        /**
+         * zx_20261202_1 S4「降」（方案 §4.2.3 第二行「超时/失联 ⇒ 回收租约 → 重派 → 降级本机；
+         * **用户可见"为什么降级"**」）：
+         *
+         * 步骤①（回收租约）刚在上面完成（`clearRemoteAssigned` = 撤归属）；本处把**出路链与原因**
+         * 写进裁决账与系统会话——否则用户只看到"活回到本机了"，不知道为什么。
+         * 取证：全仓无 `lease_expires_at` 列，跨节点"租约"的实际形态就是
+         * `assigned_at + 超时上限`（`isTimedOut`），故此处即"回收租约"的落地点。
+         */
+        const routing = routeFailure({ kind: 'timeout_or_lost' });
+        persistDispatchVerdict(db, taskId, {
+          verdict: {
+            task_id: taskId,
+            verdict: 'degraded',
+            verified_by: 'node-remote-driver（归属超时判定）',
+            basis: `超过 ${mins} 分钟未回传终态；出路链：${routing.chain.join(' → ')}`,
+            evidence_ref: `node-request:${assign.requestId}`,
+            at: new Date(nowMs()).toISOString(),
+          },
+        });
+        appendSystemNote(db, taskId, `[协同·为什么降级] ${degradeReasonText('timeout_or_lost')}`);
         appendSystemNote(db, taskId, `[协同·超时收回] 外派给 ${assign.nodeId.slice(0, 8)} 的子任务已等待超过 ${mins} 分钟仍未回传终态（对端崩/断网/慢），已**撤回外派归属**、退回本机调度。远端若稍后回传，本机不再据此改状态（该子任务已按本地路径重跑）。`);
         logger.warn({ taskId, requestId: req.id, nodeId: assign.nodeId, status: req.status, timeoutMs }, '外派超时 ⇒ 撤归属退回本机调度');
       }

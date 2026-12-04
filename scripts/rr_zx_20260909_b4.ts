@@ -26,7 +26,7 @@ const exe = engineSrc();
 const acc = rd('apps/worker-ant-desktop/src/main/core/task-accounting.ts');
 const ipc = rd('apps/worker-ant-desktop/src/main/ipc/project.ipc.ts');
 const adm = rd('apps/worker-ant-desktop/src/main/ipc/admin.ipc.ts');
-const tdp = rd('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskAcceptance.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskMilestones.tsx') + rd('apps/worker-ant-desktop/renderer/src/hooks/useMilestoneBoard.ts');
+const tdp = rd('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskAcceptance.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskMilestones.tsx') + rd('apps/worker-ant-desktop/renderer/src/components/task/TaskPickerDialog.tsx') + rd('apps/worker-ant-desktop/renderer/src/hooks/useMilestoneBoard.ts');
 
 console.log('模型·子任务继承 scheme_ref.plan_task_id(实施锚父→M 子任务)');
 const dbm = new DatabaseSync(':memory:') as any;
@@ -90,8 +90,8 @@ ok(acc.includes('export function milestoneFromTitle') && (acc.match(/milestoneFr
 ok((exe.match(/writeMilestoneDone\(db, taskId, ctxJson/g) || []).length >= 1 && exe.includes('writeMilestoneDone(db, args.targetTaskId, wctx'), 'finalize_task 与 update_task_status 共用 writeMilestoneDone(完成必落地里程碑)');
 ok(exe.includes("eventBus.emit('project.milestone_changed'"), '收口自动落地后补发 project.milestone_changed(交付单即时刷新)');
 ok(ipc.includes('scheme_ref') && ipc.includes('parent_task_id') && ipc.includes('$.scheme_ref'), 'task:create 子任务继承父 scheme_ref.plan_task_id');
-ok(adm.includes("plan:projectPlans") && adm.includes("plan:linkPlan") && adm.includes("plan:projectTasks"), 'admin 新增 关联方案/同项目方案清单/同项目任务清单 IPC');
-ok(tdp.includes('关联方案(规划)') && tdp.includes('plan:linkPlan') && tdp.includes('bindLanding') && tdp.includes('plan:projectTasks'), 'TaskDetail: 实施任务"关联方案"控件 + 方案面板每 M 行"选落地任务"');
+ok(adm.includes("plan:projectPlans") && adm.includes("plan:linkPlan") && adm.includes("plan:taskPicker"), 'admin 新增 关联方案/同项目方案清单/统一任务选择器 IPC');
+ok(tdp.includes('关联方案(规划)') && tdp.includes('plan:linkPlan') && tdp.includes('bindLanding') && tdp.includes('TaskPickerDialog'), 'TaskDetail: 实施任务"关联方案"控件 + 方案面板每 M 行"选落地任务"共用选择器');
 
 console.log('\n结果: pass=' + pass + ' fail=' + fail);
 if (fail > 0) process.exit(1);

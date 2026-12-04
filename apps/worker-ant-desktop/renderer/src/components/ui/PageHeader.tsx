@@ -34,7 +34,9 @@ export function PageHeader({ eyebrow, title, claim, actions, primaryAction, clas
         {eyebrow && (
           <p className="font-display text-mini tracking-[0.18em] text-ink-mute">{eyebrow}</p>
         )}
-        <h1 className="mt-1 font-display text-[22px] font-semibold leading-tight text-ink">{title}</h1>
+        {/* zx_20261202_1 S5：任意值 22px 归到方案 §4.3.1 的 20 档（Tailwind 默认 text-xl），
+            页标题仍是全页最大一号，不与正文小字 token 混台。 */}
+        <h1 className="mt-1 font-display text-xl font-semibold leading-tight text-ink">{title}</h1>
         <p className="measure mt-1.5 text-sm leading-relaxed text-ink-soft">{claim}</p>
       </div>
       {(actions || primaryAction) && (

@@ -106,6 +106,7 @@ export function generateDenialRuleProposals(db: Database.Database, opts: DenialS
       target,
       payload: { text, denyKind: kind, windowDays, evidenceCount: count },
       source: 'denial_audit',
+      requireCounter: true,
       verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
       note: `近 ${windowDays} 天同类工具拒绝 ${count} 次（${kind}）——建议写成执行期规则；批准后才生效。`,
     });
@@ -207,6 +208,7 @@ export function generateAcceptanceFailureProposals(db: Database.Database, opts: 
       kind: 'rule', target,
       payload: { text, criterion: key, windowDays, evidenceCount: count, signal: 'acceptance_fail' },
       source: 'acceptance_audit',
+      requireCounter: true,
       verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
       note: `近 ${windowDays} 天同一条验收判据失败 ${count} 次——建议写成执行期自检规则；批准后才生效。`,
     });
@@ -247,6 +249,7 @@ export function generateQualityLowProposals(db: Database.Database, opts: SignalS
     kind: 'rule', target,
     payload: { text, band, windowDays, evidenceCount: count, signal: 'quality_low' },
     source: 'quality_audit',
+    requireCounter: true,
     verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
     note: `近 ${windowDays} 天有 ${count} 次收口质量分低于 ${band}——建议写成收口自检规则；批准后才生效。`,
   });
@@ -322,6 +325,7 @@ export function generateSkillProposals(db: Database.Database, opts: { limit?: nu
       target,
       payload: { name, text: l.content, positionId: l.positionId, lessonId: l.lessonId },
       source: 'skill_promotion',
+      requireCounter: true,
       note: `岗位经验已采纳并晋升为技能——批准后以 draft 落库（不自动启用）。`,
       verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
     });
@@ -411,6 +415,7 @@ export function generatePauseReasonProposals(db: Database.Database, opts: Signal
       kind: 'rule', target,
       payload: { text, pauseReason: reason, windowDays, evidenceCount: count, signal: 'pause_reason' },
       source: 'pause_audit',
+      requireCounter: true,
       note: `近 ${windowDays} 天同类暂停「${reason}」${count} 次——建议写成执行期规则；批准后才生效。`,
       verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
     });
@@ -458,6 +463,7 @@ export function generatePrincipalContradictionProposals(db: Database.Database, o
       kind: 'rule', target,
       payload: { text: ruleText, contradiction: text, windowDays, evidenceCount: count, signal: 'principal_contradiction' },
       source: 'contradiction_audit',
+      requireCounter: true,
       note: `近 ${windowDays} 天同一关键约束出现 ${count} 次——建议写成执行期规则；批准后才生效。`,
       verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
     });
@@ -504,6 +510,7 @@ export function generateSimplificationFindingProposals(db: Database.Database): S
       kind: 'rule', target,
       payload: { text: ruleText, findingType: type, location, severity, signal: 'simplification_finding' },
       source: 'simplification_audit',
+      requireCounter: true,
       note: `最新架构简化审查报告有一项 ${severity} 发现（${type} @ ${location}）——建议写成执行期规则；批准后才生效。`,
       verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
     });

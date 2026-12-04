@@ -20,23 +20,31 @@ import { useEffect, useState } from 'react';
 import { confirmDialog } from '../lib/dialog';
 import { invoke, nodes as nodesApi, external as externalApi, type NodesClusterPayload, type ClusterNode, type TerminalGrant } from '../lib/ipc';
 import { useLiveQuery } from '../lib/useLiveQuery';
+// S6（方案 §4.3.4「一条事件通道替代 9 处轮询」）：本页三处定时器全部收编——
+//   秒针走 `useNowTick` 共用钟，派单读回与终端面兜底走 `nodes` / `devices` 键订阅。
+import { useNowTick } from '../lib/useNowTick';
+import { useAppEvent, useAppEvents, useAppEventRefresher } from '../lib/useAppEvents';
 // zx_20261018_2 批六「见新」：门态/留痕以事件驱动为主，轮询只作兜底——节拍一处真源。
-import { ACTIVE_POLL_MS, FALLBACK_POLL_MS } from '../lib/refresh';
+// S6：终端面的兜底节拍常量已不再被本页使用（改由 `nodes`/`devices` 事件 + 全局 60s 兜底）。
+
 import { FreshnessPill } from '../components/FreshnessPill';
 // zx_20261115_2 M5：读失败 ≠ 没有——五路查询各自带因由与重试，不再退化成「暂无」。
 import LoadFailure from '../components/LoadFailure';
-import { readNodeEnv, isNodeOnline, seenAgo, snapshotAgo, isSnapshotStale, dispatchFillView, slotFillView, fillColor, capacityView, capacityColor, diskUsageView, bottleneckView, adviceReliabilityOf, CALL_STATUS_LABEL, DISPATCH_STATUS_LABEL, nodeCategories, nodePositions, classLoadView, canRemovePeer, canEditNode, selectionReasonOf, type NodeEnvView } from '../lib/node-view';
+import { TeamPlanPanel } from '../components/team/TeamPlanPanel';
+import { readNodeEnv, readNodeBacklog, isNodeOnline, seenAgo, snapshotAgo, isSnapshotStale, dispatchFillView, slotFillView, fillColor, capacityView, capacityColor, diskUsageView, bottleneckView, adviceReliabilityOf, CALL_STATUS_LABEL, DISPATCH_STATUS_LABEL, nodeCategories, nodePositions, classLoadView, canRemovePeer, canEditNode, selectionReasonOf, type NodeEnvView } from '../lib/node-view';
 import { formatBytes, formatDbTime, parseDbTime } from '../lib/deliverable-view';
 import { resultBrief } from '../lib/result-brief';
 import { Network, RefreshCw, Cpu, HardDrive, MemoryStick, Check, Send, Trash2, DoorOpen, Gauge, RotateCcw, GitBranch } from 'lucide-react';
 // 角色枚举/人话名/可派单判据**一律取自共享真源**（M5「一处真源」）——此处不写第二份字符串表。
-import { NODE_ROLES, NODE_ROLE_LABEL, isDispatchable, NODE_CARD_CATEGORIES, NODE_CARD_CATEGORY_LABEL, type AnsNode, type NodeRole, type NodeCardCategory } from '../../../../../packages/shared-types/src/nodes.js';
+import { NODE_ROLES, NODE_ROLE_LABEL, isDispatchable, NODE_CARD_DISPATCH_CATEGORIES, NODE_CARD_CATEGORY_LABEL, type AnsNode, type NodeRole, type NodeCardCategory } from '../../../../../packages/shared-types/src/nodes.js';
 // M13 调用记录的形状取自 main 侧真源（`node-call-log.ts`）——不手抄镜像。仅类型引用，打包期擦除。
 import type { NodeCallRecord } from '../../../src/main/core/node-call-log.js';
 // zx_20261011 M4 出站记录的形状取自 main 侧真源（`node-dispatch-log.ts`）——不手抄镜像。仅类型引用，打包期擦除。
 import type { NodeDispatchRecord } from '../../../src/main/core/node-dispatch-log.js';
 // zx_20261012：「为何未入网」枚举取自 main 侧真源（`node-heartbeat.ts`）——不手抄字符串表。仅类型引用，打包期擦除。
 import type { NodeEnrollmentReason } from '../../../src/main/core/node-heartbeat.js';
+// zx_20261130_2 S6（M1）：档位人话名取 main 侧唯一一份（本页不手抄"社区版/专业版/团队版"）。
+import { TIER_LABEL } from '../../../src/main/core/feature-limits.js';
 // zx_20261014_4 批三：「门」留痕行的形状取自 main 侧真源（`external-calls.ts`）——不手抄镜像。仅类型引用，打包期擦除。
 import type { ExternalCallRow } from '../../../src/main/core/external-calls.js';
 // zx_20261023_5 批一：待派任务三分组的形状取 main 侧真源（`collab-dispatch.ts`），仅类型引用、打包期擦除。
@@ -45,18 +53,18 @@ import type { DispatchBoardPayload } from '../../../src/main/core/collab-dispatc
 import { PageHeader, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
 // zx_20261106_3 B7：发现到的 A2A 门牌形状取自 main 侧真源（`agent-discovery.ts`），仅类型引用、打包期擦除。
 import type { DiscoveredAgent } from '../../../src/main/core/agent-discovery.js';
+// zx_20261130_2 S7（M3）：按需拉卡的返回形状取 main 侧真源（仅类型引用）。
+import type { NodeProbeResult } from '../../../src/main/core/node-probe.js';
 // zx_20261108_1 B2：角色建议判据（pure、零 IO ⇒ 渲染层可直引；同 `node-receipt.js` 范式）。
 import { suggestNodeRole, type RoleAdvice, type SuggestedRole } from '../../../src/main/core/node-role-advice.js';
 
-/** 在线判据与"多久前"共用的节拍（10s 一推进）——阈值本身取自共享真源，见 node-view.ts。 */
-function useTick(ms = 10_000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), ms);
-    return () => window.clearInterval(t);
-  }, [ms]);
-  return now;
-}
+/**
+ * 在线判据与"多久前"共用的节拍（10s 一推进）——阈值本身取自共享真源，见 node-view.ts。
+ *
+ * S6（方案 §4.3.4）：这里原先是本页自开的 `setInterval`；现在直接复用 `lib/useNowTick` 的**共用钟**
+ * （全应用只此一处基准定时器），本页不再持有自己的节拍。
+ */
+const useTick = useNowTick;
 
 /**
  * zx_20261115_2 M5（名实·一个意思）: **「可派单」只有这一个判据**——参与 ∧ 非观察者（共享真源 `isDispatchable`）
@@ -111,6 +119,24 @@ function EnvLine({ env }: { env: NodeEnvView | null }) {
       {/* zx_20261108_1 B2：余力取严的**瓶颈一句**——无瓶颈数据就不说（不编）。 */}
       {bottleneck && <div className="mt-0.5 text-micro text-warn">{bottleneck}</div>}
     </>
+  );
+}
+
+/**
+ * zx_20261129_3 A5「见」：未收口的中转积压。
+ *   零积压/未上报都不占版面（旧 ANS 不回该字段 ⇒ 不画成 0）；>15 分钟（= 租约时长）标警示色，
+ *   因为超过它就该被 ANS 收口为 error，还挂着说明对端已失联或正在回收边缘。
+ */
+function BacklogLine({ node }: { node: AnsNode }) {
+  const b = readNodeBacklog(node);
+  if (b.assigned == null || b.assigned === 0) return null;
+  const mins = b.oldestSec != null ? Math.max(1, Math.round(b.oldestSec / 60)) : null;
+  const stale = b.oldestSec != null && b.oldestSec > 900;
+  return (
+    <div className={`mt-0.5 text-micro ${stale ? 'text-warn' : 'text-ink-mute'}`}>
+      待办积压 {b.assigned} 单{mins != null ? ` · 最久 ${mins} 分钟` : ''}
+      {stale ? '（超过租约，应已收口）' : ''}
+    </div>
   );
 }
 
@@ -422,7 +448,7 @@ function DispatchRow({ rec, nameOf, onDone }: { rec: NodeDispatchRecord; nameOf:
 
 /**
  * zx_20261011 M4（知行合一）: **派活卡**——把旧声明"暂不支持跨机派发"兑现成一个动作。
- *   类目（共享词表 `NODE_CARD_CATEGORIES`，缺省 `project_task`——内建恒在，必有靶）×
+ *   类目（可派活词表 `NODE_CARD_DISPATCH_CATEGORIES`——`presence` 不可派活，不列出；缺省 `project_task`）×
  *   目标（**自动** / 从"可派单 ∧ 卡含该类目"的他机里选——与 ANS 侧同源判据先收窄候选）×
  *   描述（落 `payload.prompt`；接收侧 `node-request-runner.ts` 据此建本地任务）。
  *   结果**如实上屏**：未入网 ⇒ 明确说"先入网"；其余失败原样给原因（不粉饰）。
@@ -468,7 +494,7 @@ function DispatchCard({ candidates, onDone }: { candidates: AnsNode[]; onDone: (
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-mini text-ink-soft inline-flex items-center gap-1">类目
           <select value={category} onChange={e => setCategory(e.target.value as NodeCardCategory)} className="px-1.5 py-0.5 border rounded text-xs bg-surface">
-            {NODE_CARD_CATEGORIES.map(c => <option key={c} value={c}>{NODE_CARD_CATEGORY_LABEL[c]}</option>)}
+            {NODE_CARD_DISPATCH_CATEGORIES.map(c => <option key={c} value={c}>{NODE_CARD_CATEGORY_LABEL[c]}</option>)}
           </select>
         </label>
         <label className="text-mini text-ink-soft inline-flex items-center gap-1">目标
@@ -510,20 +536,17 @@ function DispatchLedger({ nameOf }: { nameOf: (id: string) => string }) {
   const records = q.data?.records ?? [];
   const pendingKey = records.filter(r => r.status === 'pending').map(r => r.requestId).join(',');
 
-  useEffect(() => {
-    if (!pendingKey) return;
-    const ids = pendingKey.split(',');
-    // zx_20261011_2 D7（收口复看·实机照出）：**不设次数上限**——只要台账行还是 `pending`（未收口）就一直读回。
-    //   旧实现 40×5s＝200s 到点即停，而真任务常跑数分钟（实测 349s）⇒ 收口那一下被漏掉，
-    //   行**永远停在"待回"**（唯一出路是切页再回来重挂效应）。行离开 `pending` 本身即止
-    //   （`pendingKey` 变 ⇒ 效应重跑；空 ⇒ 提前 return 并清旧 interval），不再靠一个猜出来的窗长。
-    const t = window.setInterval(() => {
-      // zx_20261030_1 M2：读回落地后**重取台账**——进度是本机内存投影（不落事件日志），
-      //   没有事件驱动刷新，只能由这条既有轮询把最新一份带上来（同一条节拍，不另开时钟）。
-      void Promise.allSettled(ids.map((id) => nodesApi.dispatchResult(id))).then(() => q.reload());
-    }, 5000);
-    return () => window.clearInterval(t);
-  }, [pendingKey]);
+  /**
+   * S6（方案 §4.3.4「每迁一处，删一处 setInterval，不并存」）：
+   * 原「只要台账行还是 pending 就每 5s 读回一次」改为订阅 `nodes` 键
+   * （`node.request_result` / `node.request_completed` 都归 `node.presence` 类）。
+   * 语义保留：行离开 `pending` ⇒ `pendingKey` 变空 ⇒ 不再读（旧实现"行离开 pending 本身即止"）。
+   */
+  const pendingIds = pendingKey ? pendingKey.split(',') : [];
+  useAppEvent('nodes', () => {
+    if (pendingIds.length === 0) return;
+    void Promise.allSettled(pendingIds.map((id) => nodesApi.dispatchResult(id))).then(() => q.reload());
+  }, pendingIds.length > 0);
 
   return (
     <div className="mt-6 pt-5 border-t border-line">
@@ -687,6 +710,7 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
         <span className="text-mini text-ink-mute ml-auto tnum">心跳 {seenAgo(node.last_seen_at, nowMs)}</span>
       </div>
       <div className="mt-1.5"><EnvLine env={env} /></div>
+      <BacklogLine node={node} />
       <CardLine node={node} />
       <div className="mt-1.5 flex items-center gap-3 flex-wrap">
         <LoadBars env={env} />
@@ -1038,6 +1062,8 @@ function DoorCard() {
     liveTypes: ['external.lan_changed', 'external.status_changed'],
   });
   const [probeAddr, setProbeAddr] = useState('');
+  // zx_20261130_2 S7（M3）「问」：按需拉卡的最近一次结果（null = 还没问过）。
+  const [capResult, setCapResult] = useState<NodeProbeResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [discoveryNote, setDiscoveryNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [toggling, setToggling] = useState(false);
@@ -1045,6 +1071,9 @@ function DoorCard() {
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   // 勾选态按 `pairingId` 记——一批待批里逐条各勾各的（新来一条不会串味；已处理的条目的勾选自然失效）。
   const [picked, setPicked] = useState<Record<string, string[]>>({});
+  // zx_20261201_3 C2：批量签发（每行「名称,形制」；各端各拿各的核对码）。
+  const [batchText, setBatchText] = useState('');
+  const [batchOut, setBatchOut] = useState<Array<{ name: string; pairingId: string; pairCode: string; kind: string }> | null>(null);
   // zx_20261115_2 M5：门是**次级**——默认折叠，先让工蚁节点占首屏；有待批时标题旁带一个数，折叠也不漏看。
   const [open, setOpen] = useState(false);
 
@@ -1054,6 +1083,9 @@ function DoorCard() {
   const caps = list.data?.capabilities ?? [];
   // 勾选框初值由 main 一处真源下发（与 IM 审批同一份 `DEFAULT_TERMINAL_CAPABILITIES`）。
   const defaults = list.data?.defaultCapabilities ?? [];
+  // zx_20261201_3 C2：按形制取勾选初值（手机含 task_request、眼镜不含 device_control；老端 other 回全局缺省）。
+  const kindDefault = (kind: string) =>
+    list.data?.kinds?.find((k) => k.id === kind)?.defaultCapabilities ?? defaults;
   const records = calls.data?.calls ?? [];
   const approved = terminals.filter(t => t.status === 'approved');
   const lanItems = lan.data?.items ?? [];
@@ -1063,18 +1095,14 @@ function DoorCard() {
   const capLabel = (id: string) => caps.find(c => c.id === id)?.label ?? id;
   const termName = (id: string) => terminals.find(t => t.id === id)?.name || id.slice(0, 8);
 
-  // **有界兜底轮询**（zx_20261018_2 批六）：事件已覆盖开关/新待批/调用落账（见上方 `liveTypes`），
-  //   故常态只需 `FALLBACK_POLL_MS` 兜"崩溃/丢事件"；**门外有待批**时快一拍（`ACTIVE_POLL_MS`）——
-  //   外部来人是真实世界事件，短窗兜底仍值得。门关且无待批 ⇒ 不轮询（没有东西会变，不空转）。
-  // 待接入列表 30 秒过期是**时间**触发的（没有事件可等）——列表非空时靠这一拍兜底收起过期项。
+  // **有界兜底**（zx_20261018_2 批六 → S6 改造）：
+  //   事件已覆盖开关/新待批/调用落账，故常态不需要自开时钟；门关且无待批 ⇒ 不订阅（没有东西会变，不空转）。
+  //   S6（方案 §4.3.4「每迁一处，删一处 setInterval，不并存」）：原先 5s/30s 两档 `setInterval` 已删——
+  //     快路径 = `nodes` / `devices` 两个键的事件；
+  //     最终一致 = 全局唯一 60s 兜底（`useAppEventRefresher`，待接入列表 30s 过期也是它顺手收起）。
   const shouldPoll = status?.running === true || pending.length > 0 || lanItems.length > 0 || discoveryItems.length > 0;
-  const pollMs = pending.length > 0 ? ACTIVE_POLL_MS : FALLBACK_POLL_MS;
-  useEffect(() => {
-    if (!shouldPoll) return;
-    const t = window.setInterval(reloadAll, pollMs);
-    return () => window.clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldPoll, pollMs]);
+  useAppEvents(['nodes', 'devices'], reloadAll, shouldPoll);
+  useAppEventRefresher(reloadAll);
 
   async function toggle(on: boolean) {
     setToggling(true); setNote(null);
@@ -1090,6 +1118,22 @@ function DoorCard() {
     setBusyId(key); setNote(null);
     try { const msg = await fn(); setNote({ ok: true, text: typeof msg === 'string' ? msg : '已处理。' }); }
     catch (e) { setNote({ ok: false, text: (e as Error)?.message || String(e) }); }
+    finally { setBusyId(null); reloadAll(); }
+  }
+
+  // zx_20261201_3 C2：批量签发——每行「名称,形制」；空行忽略；形制留空 ⇒ other。
+  async function batchCreate() {
+    const ends = batchText.split('\n').map((l) => l.trim()).filter(Boolean).map((line) => {
+      const [name, kind] = line.split(/[,，]/).map((s) => s.trim());
+      return { name, ...(kind ? { kind } : {}) };
+    });
+    if (ends.length === 0) { setNote({ ok: false, text: '每行写一个「名称,形制」，至少一行。' }); return; }
+    setBusyId('batch'); setNote(null); setBatchOut(null);
+    try {
+      const r = await externalApi.batchRequest(ends);
+      setBatchOut(r.ends);
+      setNote({ ok: true, text: `已签发 ${r.ends.length} 个端；请在各自屏幕上核对短码后分别批准。` });
+    } catch (e) { setNote({ ok: false, text: (e as Error)?.message || String(e) }); }
     finally { setBusyId(null); reloadAll(); }
   }
 
@@ -1114,6 +1158,20 @@ function DoorCard() {
       setProbeAddr('');
     } catch (e) { setDiscoveryNote({ ok: false, text: (e as Error)?.message || String(e) }); }
     finally { reloadAll(); }
+  }
+
+  // zx_20261130_2 S7（M3）「问一下」：对同一地址做**一次**只读拉卡（main 侧 5 分钟缓存，不轮询）。
+  //   失败如实显示 reason（不显示空壳卡）；结果**不是授权**，不改变配对状态。
+  async function askCapability() {
+    const a = probeAddr.trim();
+    if (!a) return;
+    setCapResult(null);
+    try {
+      const r = await nodesApi.probeCapability(a);
+      setCapResult(r);
+    } catch (e) {
+      setCapResult({ ok: false, reason: (e as Error)?.message || String(e) });
+    }
   }
 
   // B7：局域网 `_a2a._tcp` 有界扫描（仅私网、4 秒窗口、最多探 8 个目标）。
@@ -1232,12 +1290,36 @@ function DoorCard() {
             className="flex-1 min-w-[180px] text-xs border border-line-strong rounded px-2 py-1" />
           <button disabled={!probeAddr.trim() || scanning} onClick={() => void probe()}
             className="text-mini px-2.5 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">探测</button>
+          {/* zx_20261130_2 S7（M3）「问一下」：问对端**此刻**能干什么（只读；单次点击单次请求，5 分钟内复用）。 */}
+          <button disabled={!probeAddr.trim()} onClick={() => void askCapability()}
+            title="对同一地址问一次能力卡（main 侧 5 分钟内复用结果，不轮询）"
+            className="text-mini px-2.5 py-0.5 border border-accent/40 text-accent rounded hover:bg-accent-soft disabled:opacity-50">问一下</button>
           <button disabled={scanning} onClick={() => void scanA2A()}
             className="text-mini px-2.5 py-0.5 border border-line-strong text-ink-soft rounded hover:bg-surface disabled:opacity-50">
             {scanning ? '扫描中…' : '扫描局域网 A2A'}
           </button>
         </div>
         {discoveryNote && <p className={`mt-1.5 text-mini ${discoveryNote.ok ? 'text-ok' : 'text-bad'}`}>{discoveryNote.text}</p>}
+        {/* S7：按需拉卡的结果——回卡则说「能干什么」，失败如实说原因（不含空壳卡）。 */}
+        {capResult && (
+          capResult.ok && capResult.card ? (
+            <div className="mt-1.5 rounded-control border border-accent/30 bg-accent-soft/60 px-3 py-2 text-mini">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-medium text-ink">{capResult.card.name}</span>
+                {capResult.card.version && <span className="text-micro text-ink-mute">v{capResult.card.version}</span>}
+                {capResult.fromCache && <span className="text-micro text-ink-mute">（5 分钟内问过，复用结果）</span>}
+                <span className="text-micro text-ink-mute ml-auto font-mono">{capResult.endpoint}</span>
+              </div>
+              <div className="mt-0.5 text-micro text-ink-mute">
+                技能：{capResult.card.skills.length ? capResult.card.skills.map(s => s.name).join(' / ') : '（未自述）'}
+                {capResult.card.intents.length ? ` · 意图：${capResult.card.intents.join(' / ')}` : ''}
+              </div>
+              <div className="mt-0.5 text-micro text-ink-mute">这只是「能干什么」的回答，<b>不等于</b>已授权——要接入仍走下方配对。</div>
+            </div>
+          ) : (
+            <p className="mt-1.5 text-mini text-bad">问不到能力卡：{capResult.reason ?? '原因未知'}</p>
+          )
+        )}
         {discovery.data?.locked && <p className="mt-1.5 text-mini text-warn">{discovery.data.detail}</p>}
         {!discovery.data?.locked && discoveryItems.length > 0 && (
           <div className="mt-1.5 space-y-1.5">{discoveryItems.map((d) => (
@@ -1271,17 +1353,43 @@ function DoorCard() {
         )}
       </div>
 
+      {/* zx_20261201_3 C2：批量签发——一次给同一 owner 下多端各建 pending；批准仍逐端、各拿各的凭据。 */}
+      <div className="mt-3 pt-3 border-t border-line">
+        <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">批量签发（多端）</p>
+        <p className="text-xs text-ink-mute mb-1.5">
+          每行一个：名称,形制（如「眼镜,glasses」「耳机,earbuds」；形制可省）。每端各拿各的核对码与凭据，不共享一把钥匙。
+        </p>
+        <textarea value={batchText} onChange={(e) => setBatchText(e.target.value)} rows={3}
+          className="w-full rounded-control border border-line bg-surface px-2 py-1 text-sm font-mono"
+          placeholder={'眼镜,glasses\n耳机,earbuds\n戒指,ring'} />
+        <div className="mt-1.5 flex items-center gap-2 flex-wrap">
+          <button onClick={() => void batchCreate()} disabled={busyId === 'batch'}
+            className="text-xs px-3 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
+            {busyId === 'batch' ? '签发中…' : '签发'}
+          </button>
+          <span className="text-micro text-ink-mute">形制：{(list.data?.kinds ?? []).map((k) => k.id).filter((id) => id !== 'other').join(' / ')}</span>
+        </div>
+        {batchOut && batchOut.length > 0 && (
+          <ul className="mt-1.5 space-y-0.5 text-mini text-ink-soft">
+            {batchOut.map((e) => (
+              <li key={e.pairingId}><span className="text-ink">{e.name}</span> · {e.kind} · 核对码 <span className="font-mono text-warn">{e.pairCode}</span></li>
+            ))}
+          </ul>
+        )}
+      </div>
+
       {/* 待审批：显名 + 短码 + 勾能力。 */}
       <div className="mt-3 pt-3 border-t border-line">
         <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">待审批申请（{pending.length}）</p>
         {pending.length === 0
           ? <p className="text-xs text-ink-mute py-1">暂无待批申请——外部终端发起配对后会出现在这里。</p>
           : <div className="space-y-2">{pending.map(p => {
-            const chosen = picked[p.id] ?? defaults;
+            const chosen = picked[p.id] ?? kindDefault(p.kind);
             return (
               <div key={p.id} className="rounded-control border border-warn/30 bg-warn-soft/60 p-3">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium text-sm text-ink">{p.name || '（未具名）'}</span>
+                  <span className="text-mini text-ink-mute" title="端自报的形制（只影响默认权限与文案，不是放行依据）">{p.kind_label}</span>
                   {p.source === 'lan' && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">局域网发现</span>}
                   {p.source === 'discovery' && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">A2A 地址发现</span>}
                   <span className="text-mini text-ink-mute">核对码
@@ -1336,6 +1444,7 @@ function DoorCard() {
             <Section padded={false} className="p-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-medium text-sm text-ink">{t.name || '（未具名）'}</span>
+                <span className="text-mini text-ink-mute">{t.kind_label}</span>
                 <span className="text-mini text-ink-mute font-mono" title="凭据 key 前缀">{t.key_prefix || '—'}</span>
                 <span className={`text-micro px-1.5 py-0.5 rounded ${t.delivered ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
                   {t.delivered ? '凭据已送达' : '凭据未送达（终端尚未取走）'}
@@ -1482,7 +1591,7 @@ function ClusterNodeRow({ n }: { n: ClusterNode }) {
         <span className={`w-2 h-2 rounded-full shrink-0 ${n.online ? 'bg-ok' : 'bg-line-strong'}`} />
         <span className="font-medium text-ink truncate max-w-[14rem]" title={n.name}>{n.name}</span>
         {n.local && <span className="text-micro px-1 rounded bg-accent-soft text-accent">本机</span>}
-        <span className="text-ink-mute">{NODE_ROLE_LABEL[n.role]}{n.tier ? ` · ${n.tier}` : ''}</span>
+        <span className="text-ink-mute">{NODE_ROLE_LABEL[n.role]}{n.tier ? ` · ${TIER_LABEL[n.tier]}` : ''}</span>
         {!n.online && <span className="text-ink-mute">离线</span>}
         {n.atCapacity && <span className="text-warn font-medium">满载</span>}
       </div>
@@ -1738,6 +1847,9 @@ export default function PeersPage() {
           <LoadFailure what="「集群一屏」" reason={cluster.error} onRetry={() => void cluster.reload()} busy={cluster.loading} />
         </div>
       )}
+
+      {/* zx_20261204_3 S8「队」：项目级组队建议——按匹配分数给任务分配与角色/权重建议，确认后采纳。 */}
+      <div className="mb-4"><TeamPlanPanel /></div>
 
       {/* zx_20261017_1 批三: 建单即派状态——开关在「设置 · 多机协同编排」；此处**如实**显示开/关、
           来由（缺省替用户开 / 用户自己设的）与最近一次自动外派。

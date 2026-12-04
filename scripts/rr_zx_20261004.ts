@@ -517,11 +517,14 @@ async function main(): Promise<void> {
     const appSrc = strip(APP_TSX);
     const layoutSrc = strip(APP_LAYOUT_TSX);
     const navCfgSrc = strip(NAV_CONFIG_TS);
-    crit('M4', /path="\/peers"/.test(appSrc) && /'\/peers'/.test(navCfgSrc) && navCfgSrc.includes("'协同与设备'")
+    // zx_20261204_8 S1：导航 5 组重命名为「下达/旁观/验收/资源/我的」，`/peers` 归「旁观」。
+    //   本断言守的是「上屏可达」：真源里仍有 `/peers` 条目 ∧ 侧栏仍从真源引入 ⇒ 不钉分组名，只钉条目与引入。
+    crit('M4', /path="\/peers"/.test(appSrc) && /'\/peers'/.test(navCfgSrc)
+      && /export const NAV_GROUPS/.test(navCfgSrc)
       && /import \{ NAV_GROUPS \} from '\.\.\/lib\/navConfig'/.test(layoutSrc)
       && fs.existsSync(path.join(root, PEERS_PAGE)),
-      `M4-D **上屏可达**：\`App.tsx\` 注册 \`/peers\` 路由；导航真源 \`navConfig.ts\` 有分组「协同与设备」，且 \`AppLayout\` 从它引入（仍真上屏）。`,
-      `路由=${/path="\/peers"/.test(appSrc)} · 导航=${navCfgSrc.includes("'协同与设备'")} · 引入=${/import \{ NAV_GROUPS \}/.test(layoutSrc)}`);
+      `M4-D **上屏可达**：\`App.tsx\` 注册 \`/peers\` 路由；导航真源 \`navConfig.ts\` 的 \`NAV_GROUPS\` 有条目 \`/peers\`，且 \`AppLayout\` 从它引入（仍真上屏）。`,
+      `路由=${/path="\/peers"/.test(appSrc)} · 导航=${/'\/peers'/.test(navCfgSrc)} · 引入=${/import \{ NAV_GROUPS \}/.test(layoutSrc)}`);
 
     // M4-E 页面实时刷新 + 按角色分组（米勒 7±2 的组块呈现，分组顺序由枚举派生而非手写）。
     crit('M4', /liveTypes:\s*\[[^\]]*'node\.presence_changed'/.test(pageSrc) && /NODE_ROLES\.map\(/.test(pageSrc),
@@ -934,9 +937,9 @@ async function main(): Promise<void> {
 
     // 接线那一跳：卡随**既有心跳**出门（心跳第三参 card；ANS 的 `/nodes/heartbeat` 本已支持 body.card）。
     const hb = strip(NODE_HEARTBEAT_SRC);
-    crit('M11', /buildNodeCard\(identity, db as unknown as DeviceDb, env\.platform\)/.test(hb)
+    crit('M11', /buildNodeCard\(identity, db as unknown as DeviceDb, env\.platform, presence\)/.test(hb)
       && /send\(identity\.id, payload, card\)/.test(hb),
-      `M11-D **卡随心跳出门（接线那一跳的形状）**：\`node-heartbeat.ts\` 组卡后作**第三参**喂 \`send(id,payload,card)\`——`
+      `M11-D **卡随心跳出门（接线那一跳的形状）**：\`node-heartbeat.ts\` 组卡（含 zx_20261201_1 S1 的在场探针 \`presence\`）后作**第三参**喂 \`send(id,payload,card)\`——`
       + `只建卡不上送，是他处"建了没用上"的病根形态。`);
 
     // 公开卡新增 ans_nodes 占位（只增不改）。

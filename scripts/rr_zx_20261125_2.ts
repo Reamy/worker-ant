@@ -85,7 +85,9 @@ function sectionA(): void {
   const banner = read('apps/worker-ant-desktop/renderer/src/lib/pause-banner.ts');
   ok(banner.includes('PAUSE_REASON_RUN_TIMEOUT') && banner.includes('单轮执行超时'), 'A21 暂停横幅说单轮超时');
   const settings = read('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
-  ok(settings.includes('engine.run_timeout_ms') && settings.includes('执行时限'), 'A22 设置页有单轮时限读写口');
+  // zx_20261204_11 A：设置页不再手抄键名，改从 `settings-keys.ts` 引 `RUN_TIMEOUT_SETTING_KEY`
+  //   ——把「同一把尺」钉到更深的真源（同时保留「有执行时限读写口」本意）。
+  ok(settings.includes('RUN_TIMEOUT_SETTING_KEY') && settings.includes('执行时限'), 'A22 设置页有单轮时限读写口（键取 settings-keys 真源）');
 }
 
 /* ── B「等」 ─────────────────────────────────────────────────────────────── */

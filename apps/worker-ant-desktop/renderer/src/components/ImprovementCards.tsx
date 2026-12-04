@@ -59,7 +59,7 @@ export default function ImprovementCards({ projectId, dependsOnTaskId }: { proje
   return (
     <Section
       title={<span className="flex items-center gap-2"><Lightbulb className="w-4 h-4 text-accent" />改进建议</span>}
-      description="来自简化审查 / 待批提案 / 当前主要矛盾；点「立项」会创建一条根任务（不并发、前置完成后再跑）。"
+      description="只列与本项目相关的简化发现与主要矛盾；全局自省提案在待办/自省页，不混入项目页。点「立项」会创建一条根任务（不并发、前置完成后再跑）。"
       actions={
         <button type="button" aria-label="刷新改进建议" onClick={() => void load()} disabled={loading}
           className="p-1.5 rounded-control border border-line text-ink-mute hover:text-ink hover:bg-paper disabled:opacity-50">
@@ -76,7 +76,7 @@ export default function ImprovementCards({ projectId, dependsOnTaskId }: { proje
       {loading ? (
         <p className="text-mini text-ink-mute">读取中…</p>
       ) : cards.length === 0 ? (
-        <p className="text-mini text-ink-mute">{errors.length > 0 ? '可读来源里暂无建议。' : '当前没有改进建议。'}</p>
+        <p className="text-mini text-ink-mute">{errors.length > 0 ? '可读来源里暂无本项目相关建议。' : '本项目暂无相关改进建议；全局系统改进见待办/自省。'}</p>
       ) : (
         <ul className="space-y-2">
           {cards.map((c) => {
@@ -88,6 +88,15 @@ export default function ImprovementCards({ projectId, dependsOnTaskId }: { proje
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-ink break-words">{c.title}</p>
                     <p className="mt-0.5 text-mini text-ink-soft whitespace-pre-wrap break-words">{c.detail}</p>
+                    {/* S8（方案 §3.1 C6）：反例只在**台账真有**时多显示一段；缺省不显示「无」——
+                        不假装有反例，也不把「没写」演成一条记录。 */}
+                    {c.counterEvidence && (
+                      <p className="mt-1 text-mini text-warn whitespace-pre-wrap break-words">
+                        反例（出现即说明这条改进是错的）
+                        {c.counterKind ? <span className="font-mono text-ink-mute"> · {c.counterKind}</span> : null}
+                        ：{c.counterEvidence}
+                      </p>
+                    )}
                     {c.suggestion && <p className="mt-1 text-mini text-ink-mute">建议：{c.suggestion}</p>}
                   </div>
                   <div className="shrink-0">

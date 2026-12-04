@@ -21,9 +21,11 @@ import { enqueueJob } from '../job-enqueuer.js';
 import { deliverPeerMessage } from '../peer-message.js';
 import { eventBus } from '../event-bus.js';
 import { failedChildren, childNames } from '../children-gate.js';
+import { blockingBackgroundJobs } from '../background-jobs.js';
 import { generateTensionContext, generateContradictionContext } from '../tension-engine.js';
 import { jsonSchema } from 'ai';
 import { pauseTask } from '../pause-task.js';
+import { clearTerminalPauseKeys } from '../pause-settlement.js';
 import { archiveTask } from '../task-archive.js';
 // zx_20261015_2 D2: 终态与暂停因由不可共存——陈旧暂停键表复用人工收口路的一处真源（不另抄键名）。
 import { STALE_PAUSE_KEYS } from '../finalize-by-human.js';
@@ -37,7 +39,7 @@ import { dependencyRefusal } from '../task-dep-gate.js';
 import { noInteractionAskRefusal } from '../no-interaction.js';
 // zx_20261011_1 M4（双向澄清）: 中继任务（派来的活）的提问器——先问上游（有界等待），答不到才退回 M11 自决。
 import { answerOf, getRequestAsker, requestIdOf } from '../node-clarify.js';
-import { resolveTaskMilestoneLink, writeMilestoneDone, revertMilestoneDoneForTask, selfCompleteBan, buildChildContext, resolveAncestorSchemeRef, goalDeviationCapReached, MAX_CHILD_BREADTH, MAX_TASK_DEPTH, childBreadthRefusal, collectAncestorIds, collectSubtreeIds } from '../task-accounting.js';
+import { resolveTaskMilestoneLink, writeMilestoneDone, revertMilestoneDoneForTask, selfCompleteBan, buildChildContext, resolveAncestorSchemeRef, goalDeviationCapReached, manualCompletionNeedsOverride, MAX_CHILD_BREADTH, MAX_TASK_DEPTH, childBreadthRefusal, collectAncestorIds, collectSubtreeIds } from '../task-accounting.js';
 // zx_20261120_3 M1「职·全」：create_task 也走同一派生（父岗位有效性校验 + 来源落库）。
 import { resolveDispatchPosition, positionContextFields, suggestPositionsForTask, type PositionSuggestion } from '../positions.js';
 import { readBoolSetting } from '../settings-bool.js';
@@ -46,6 +48,8 @@ import { truncationNote } from '../shell-exec.js';
 import { makeAnsDecomposeDeps, autoDecomposeForTask, loadDecompositionPatterns, recordInferredDeps, withAcceptanceSource, acceptanceSourcesNotice } from '../task-decompose.js';
 // zx_20260921 M7（D4 断点③）: 判"前置是否指向自己的祖先"要解析 id 串——用**既有真源**，不在此手抄 split/trim
 import { parseDepIds } from '../dep-graph.js';
+// zx_20261202_5 S1（A1）：普通子任务标题的唯一清洗入口——空标题不写库。
+import { cleanTaskTitle } from '../task-title.js';
 
 import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, readAcceptanceCheck, docNotProbe } from '../deliverable-lifecycle.js';
 // zx_20261116_2 M2「证」：完成/覆盖时写下本任务的贡献声明（供验收取证按归属判卷）。
@@ -204,10 +208,15 @@ export function controlTools(deps: ToolDeps) {
           priority: { type: 'number', description: '优先级 0-3（可选）' },
           depends_on: { type: 'string', description: '依赖的任务ID，该任务完成后子任务才启动（可选）' },
           acceptance_criteria: { type: 'string', description: '该子任务的验收标准（逐条写，可判定为准）；留空则收口时如实记为「未设验收标准」而非默认通过（可选）。涉及构建/测试的判据请写**命令原文**（如 `npm run build`）；只写「通过构建」会让执行方选更弱的命令满足字面' },
+          commit_policy: { type: 'string', enum: ['self', 'parent', 'forbid'], description: '提交策略：self=本任务自己路径限定提交；parent/forbid=由父任务统一提交、本任务不执行 git commit（可选）' },
         },
         required: ['title', 'description'],
       }),
-      execute: async (args: { title: string; description: string; priority?: number; depends_on?: string; acceptance_criteria?: string }) => {
+      execute: async (args: { title: string; description: string; priority?: number; depends_on?: string; acceptance_criteria?: string; commit_policy?: string }) => {
+        // zx_20261202_5 S1（A1）：先校验标题，空标题不写库。
+        const cleanedTitle = cleanTaskTitle(args.title);
+        if (!cleanedTitle.ok) return JSON.stringify({ error: cleanedTitle.reason });
+        const title = cleanedTitle.title;
         // 深度限制：子任务深度=父任务深度+1
         const parentRow = db.prepare('SELECT context_json, position_id FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null; position_id?: string | null } | undefined;
         const parentCtx = JSON.parse(parentRow?.context_json || '{}') as Record<string, unknown>;
@@ -245,6 +254,11 @@ export function controlTools(deps: ToolDeps) {
         // zx_20260911_3 M2a(知行合一): 关联事实源在祖先链上——直接父无 scheme_ref 不等于整棵树无关联（E2: 11/0）
         const ancestorSr = resolveAncestorSchemeRef(db, taskId);
         if (ancestorSr) parentCtx.scheme_ref = ancestorSr;
+        // zx_20261202_5 S1（A2）：提交策略随单落库；显式优先，否则继承父；非法值按缺省（不猜）。
+        const rawCommitPolicy = typeof args.commit_policy === 'string' && args.commit_policy.trim()
+          ? args.commit_policy.trim()
+          : (typeof parentCtx.commit_policy === 'string' ? parentCtx.commit_policy.trim() : '');
+        const commitPolicy = ['self', 'parent', 'forbid'].includes(rawCommitPolicy) ? rawCommitPolicy : '';
         const id = crypto.randomUUID();
         // zx_20260913 M3-1(王阳明·知行合一 / 名实相符): 旧代码带依赖者落 `paused`——而全库**无任何**路径
         // 把"依赖满足"的 paused 转 pending ⇒ 该子任务永不启动，与 tool hint「依赖完成后自动启动」正好相反。
@@ -258,20 +272,21 @@ export function controlTools(deps: ToolDeps) {
         let suggestedPosition: PositionSuggestion | null = null;
         if (!derivedPosition.positionId && readBoolSetting(db, 'position.suggest_on')) {
           try {
-            suggestedPosition = suggestPositionsForTask(db, { projectId, title: args.title, description: args.description })[0] ?? null;
+            suggestedPosition = suggestPositionsForTask(db, { projectId, title, description: args.description })[0] ?? null;
           } catch { suggestedPosition = null; }
         }
         db.prepare(
           "INSERT INTO wa_tasks (id, project_id, title, description, status, priority, parent_task_id, depends_on, source, acceptance_criteria, context_json, position_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agent', ?, ?, ?)"
-        ).run(id, projectId, args.title, args.description, status, args.priority ?? 0, taskId, args.depends_on || '', acceptanceText, JSON.stringify({
+        ).run(id, projectId, title, args.description, status, args.priority ?? 0, taskId, args.depends_on || '', acceptanceText, JSON.stringify({
           ...withAcceptanceSource(buildChildContext(parentCtx, childDepth), acceptanceText ? 'model' : 'missing'),
           ...positionContextFields(derivedPosition),
+          ...(commitPolicy ? { commit_policy: commitPolicy } : {}),
           ...(suggestedPosition ? { position_suggested: suggestedPosition } : {}),
         }), derivedPosition.positionId);
         // zx_20261105_1 M7（王阳明·知行合一 / 道德经·知不知）: 无用户判据时登记**文本有据**的候选，
         //   供人在任务详情「采用」。候选不是许诺——不写 `acceptance_criteria`、不改判卷语义。
         const suggestedCriteria = (args.acceptance_criteria || '').trim()
-          ? [] : suggestCriteriaFromText(args.title, args.description);
+          ? [] : suggestCriteriaFromText(title, args.description);
         if (suggestedCriteria.length > 0) {
           mergeTaskContext(db, id, { [PROPOSED_ACCEPTANCE_KEY]: suggestedCriteria });
         }
@@ -327,6 +342,16 @@ export function controlTools(deps: ToolDeps) {
           | { project_id: string | null; status: string; parent_task_id: string | null; quality_score: number | null; context_json?: string | null }
           | undefined;
         if (!trow) return JSON.stringify({ error: '任务不存在' });
+        // zx_20261130_5 S3：目标任务仍有 running/leftover 后台作业 ⇒ 不得人工置完成（先停/等）。
+        if (args.status === 'completed') {
+          const bgJobs = blockingBackgroundJobs(db, args.targetTaskId);
+          if (bgJobs.length > 0) {
+            return JSON.stringify({
+              error: `目标任务仍有 ${bgJobs.length} 个后台作业未结束（${bgJobs.map((j) => `${j.id.slice(0, 8)}:${j.status}`).join('、')}）；请先停止或等待退出后再置完成。`,
+              backgroundJobs: bgJobs.map((j) => ({ id: j.id, command: j.command, status: j.status })),
+            });
+          }
+        }
         // zx_20261027_1 M3（道德经·知止不殆，但须是**可纠正的止**）：终态守卫原样保留，另开两个**窄口**——
         //   只给「父任务处置**自己的直接子任务**」，且必须带 `reason`：
         //     ① failed → archived：失败子任务放弃掉。此前父被 `failedChildren` 闸死，
@@ -364,6 +389,29 @@ export function controlTools(deps: ToolDeps) {
           : 0;
         const overrideReason = String(args.overrideReason || '').trim();
         const existingOverride = !!tctx0.completion_override;
+        // zx_20261130_5 S4：0 步/0 成果/无摘要/未验收的子任务置完成 = 人工收口，必须留原因。
+        let targetDeliv = 0;
+        try { targetDeliv = Number((db.prepare('SELECT COUNT(*) AS c FROM wa_deliverables WHERE task_id = ?').get(args.targetTaskId) as { c?: number } | undefined)?.c ?? 0); } catch { /* 读不到按 0；仍要求 override */ }
+        // 只在“父任务把直接子任务置完成”时生效——这才是空心完成的真实形态；非父子/同值幂等
+        // 仍走既有“不硬拦”契约（rr_zx_20260915 的 u-never / rr_zx_20261021_2 的 c-pend 依赖它）。
+        const needsManualOverride = args.status === 'completed' && trow.parent_task_id === taskId && manualCompletionNeedsOverride(tctx0, targetDeliv);
+        if (needsManualOverride && !overrideReason && !existingOverride) {
+          return JSON.stringify({
+            error: '目标子任务没有完成摘要、没有已核验验收、也没有成果物；置 completed 属于“人工收口”，必须填写 overrideReason（谁/为什么接受）——不改验收账，只留覆盖痕。',
+            code: 'override_reason_required',
+            taskId: args.targetTaskId,
+            deliverables: targetDeliv,
+          });
+        }
+        if (needsManualOverride && overrideReason && !existingOverride) {
+          try {
+            db.prepare(
+              "UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.completion_override', json(?)) WHERE id = ?",
+            ).run(JSON.stringify({ by: taskId, reason: overrideReason, at: new Date().toISOString(), kind: 'manual_without_summary', deliverables: targetDeliv }), args.targetTaskId);
+            db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+              .run(crypto.randomUUID(), args.targetTaskId, `[人工收口] 任务 ${taskId.slice(0, 8)} 将本任务置为完成，但无完成摘要/验收/成果（0 步或 0 交付）。原因：${overrideReason}`);
+          } catch { /* 留痕失败不阻断 */ }
+        }
         if (args.status === 'completed' && acFailedCount > 0 && !overrideReason && !existingOverride) {
           return JSON.stringify({
             error: `目标任务的验收有 ${acFailedCount} 条未通过；置 completed 属于“覆盖完成”，必须填写 overrideReason（谁/为什么接受）——不改验收账，只留覆盖痕。`,
@@ -551,6 +599,8 @@ export function controlTools(deps: ToolDeps) {
             // zx_20261015_2 D2: 清陈旧暂停键——「终态与暂停因由不可共存」（第三条完成路同守此不变量）。
             //   键表复用 `finalize-by-human.ts` 的 `STALE_PAUSE_KEYS` 一处真源，不另抄键名。
             for (const k of STALE_PAUSE_KEYS) delete tctx[k];
+            // zx_20261203_5 S5「净」：终态也清「等用户/等批准」两键（不动 pause_note，它在上面已按既有口径清）。
+            clearTerminalPauseKeys(tctx);
             db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(tctx), args.targetTaskId);
             // zx_20261116_3 M3「判」：落库之后再同步列，保证 `quality_score` 与账上 `completion_quality.score` 同值。
             syncQualityColumn(db, args.targetTaskId);

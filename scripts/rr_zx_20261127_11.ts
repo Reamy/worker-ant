@@ -136,8 +136,10 @@ function sectionE(): void {
   const tm = fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskMilestones.tsx'), 'utf-8')
     + '\n' + fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/renderer/src/hooks/useMilestoneBoard.ts'), 'utf-8');
   eq(((td + tm).match(/重新扫描方案/g) ?? []).length >= 2, true, 'E1 卡片两态都给了入口（已登板 / 未登板）');
-  ok(td.includes("invoke<{ registered: string[]; linked: number }>('plan:backfill'"), 'E2 走既有 IPC plan:backfill（不新造通道）');
-  ok(td.includes('本文档未检出里程碑号'), 'E3 扫不到时如实说（不是静默空转）');
+  // zx_20261130_3：回填返回值加 docCount（分因文案需要）——E2 重钉新形，仍钉"走既有 IPC、不新造通道"。
+  ok(/invoke<\{ registered: string\[\]; linked: number; docCount: number \}>\('plan:backfill'/.test(td), 'E2 走既有 IPC plan:backfill（不新造通道；回传 docCount）');
+  // zx_20261130_3：单句"未检出里程碑号"已按文档数拆成两支——E3 重钉双支（无文档 / 有文档无号），强于旧单串。
+  ok(td.includes('均未挂任何方案文档') && td.includes('未检出里程碑号'), 'E3 扫不到时分因如实说（无文档 / 有文档无号，不是静默空转）');
   ok(td.includes('> 里程碑编号：S0–S4'), 'E4 提示里给出声明式写法（与 B2 的声明语法同源）');
   ok(td.includes('setPlanTick((x) => x + 1)'), 'E5 扫描后刷新看板（复用既有重载触发）');
 }

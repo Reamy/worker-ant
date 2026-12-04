@@ -9,16 +9,17 @@
  * ⚠ 时刻一律用 DB 格式 UTC 串（`YYYY-MM-DD HH:MM:SS`），与 `datetime('now')` 同基准；
  *   比较是字符串字典序——同格式下与时间顺序一致。
  */
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 
 export interface IntentPlanDb {
   prepare(sql: string): {
     run(...args: unknown[]): { changes?: number | bigint; lastInsertRowid?: number | bigint };
     get(...args: unknown[]): unknown;
+    all(...args: unknown[]): unknown[];
   };
 }
 
-export type IntentPlanStatus = 'planned' | 'executing' | 'executed' | 'failed';
+export type IntentPlanStatus = 'planned' | 'executing' | 'executed' | 'failed' | 'awaiting_approval' | 'rejected';
 
 /** 计划由谁排出（zx_20261029_2 M2）——`rule`＝确定性规则表，`model`＝规则排不出时的模型补充。 */
 export type IntentPlanSource = 'rule' | 'model';
@@ -45,6 +46,10 @@ export interface IntentPlanRow {
   expires_at: string;
   executed_at: string | null;
   result_json: string;
+  approval_code: string;
+  approval_expires_at: string | null;
+  request_id: string;
+  risk_json: string;
 }
 
 export interface IntentStep {
@@ -62,6 +67,9 @@ export interface IntentSkip {
 /** 计划寿命（秒）——一处真源（resolve 回包与到期判据同取此值）。 */
 export const INTENT_PLAN_TTL_SEC = 120;
 
+/** 高风险计划的**审批窗**（秒）——到点未答即 `rejected(approval_expired)`，不补执行。 */
+export const INTENT_APPROVAL_TTL_SEC = 600;
+
 /** 与 `datetime('now')` 同基准同格式（UTC）。 */
 export function dbNowUtc(at: Date = new Date()): string {
   return at.toISOString().slice(0, 19).replace('T', ' ');
@@ -72,9 +80,13 @@ export interface CreatedIntentPlan {
   expiresAt: string;
   expiresIn: number;
   source: IntentPlanSource;
+  status: 'planned' | 'awaiting_approval';
+  /** 高风险计划的 6 位人读审批码；低风险为空串。 */
+  approvalCode: string;
+  approvalExpiresAt: string | null;
 }
 
-/** 落一条计划（`status='planned'`）。**只写库，不碰设备**。 */
+/** 落一条计划。**只写库，不碰设备**。缺省 `status='planned'`（老调用点语义不变）。 */
 export function createIntentPlan(
   db: IntentPlanDb,
   input: {
@@ -87,28 +99,52 @@ export function createIntentPlan(
     source?: IntentPlanSource;
     now?: Date;
     ttlSec?: number;
+    /** `awaiting_approval` 用于高风险计划；缺省 `planned`。 */
+    status?: 'planned' | 'awaiting_approval';
+    approvalCode?: string;
+    approvalExpiresAt?: string;
+    requestId?: string;
+    risk?: unknown;
   },
 ): CreatedIntentPlan {
   const id = randomUUID();
   const now = input.now ?? new Date();
   const ttlSec = input.ttlSec ?? INTENT_PLAN_TTL_SEC;
   const source = input.source ?? 'rule';
+  const status = input.status ?? 'planned';
   const createdAt = dbNowUtc(now);
   const expiresAt = dbNowUtc(new Date(now.getTime() + ttlSec * 1000));
+  const approvalCode = input.approvalCode ?? '';
+  const approvalExpiresAt = input.approvalExpiresAt ?? null;
   db.prepare(
-    `INSERT INTO wa_intent_plans (id, terminal_id, capability, params_json, plan_json, status, source, created_at, expires_at, result_json)
-     VALUES (?, ?, ?, ?, ?, 'planned', ?, ?, ?, '{}')`,
+    `INSERT INTO wa_intent_plans (id, terminal_id, capability, params_json, plan_json, status, source, created_at, expires_at, result_json, approval_code, approval_expires_at, request_id, risk_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?)`,
   ).run(
     id,
     input.terminalId,
     input.capability,
     JSON.stringify(input.params),
     JSON.stringify({ steps: input.steps, skipped: input.skipped }),
+    status,
     source,
     createdAt,
     expiresAt,
+    approvalCode,
+    approvalExpiresAt,
+    input.requestId ?? '',
+    JSON.stringify(input.risk ?? {}),
   );
-  return { id, expiresAt, expiresIn: ttlSec, source };
+  return { id, expiresAt, expiresIn: ttlSec, source, status, approvalCode, approvalExpiresAt };
+}
+
+/** 同一终端 + 同一 `request_id` 的既有计划（幂等用；空 `requestId` 恒 `null`）。 */
+export function findIntentPlanByRequestId(db: IntentPlanDb, terminalId: string, requestId: string): IntentPlanRow | null {
+  const rid = String(requestId ?? '').trim();
+  if (!rid) return null;
+  const row = db.prepare(
+    `SELECT * FROM wa_intent_plans WHERE terminal_id = ? AND request_id = ? ORDER BY created_at DESC LIMIT 1`,
+  ).get(terminalId, rid) as IntentPlanRow | undefined;
+  return row ?? null;
 }
 
 export function getIntentPlan(db: IntentPlanDb, id: string): IntentPlanRow | null {
@@ -129,7 +165,7 @@ export function parsePlanJson(row: IntentPlanRow): { steps: IntentStep[]; skippe
 
 export type ClaimIntentPlanResult =
   | { ok: true; plan: IntentPlanRow }
-  | { ok: false; reason: 'plan_not_found' | 'plan_expired' | 'plan_already_executed' | 'plan_executing' };
+  | { ok: false; reason: 'plan_not_found' | 'plan_expired' | 'plan_already_executed' | 'plan_executing' | 'plan_awaiting_approval' | 'plan_rejected' };
 
 /**
  * 认领一条计划：`UPDATE ... WHERE status='planned' AND expires_at > now`。
@@ -149,7 +185,85 @@ export function claimIntentPlan(db: IntentPlanDb, id: string, now: Date = new Da
   if (!row) return { ok: false, reason: 'plan_not_found' };
   if (row.status === 'planned') return { ok: false, reason: 'plan_expired' };
   if (row.status === 'executing') return { ok: false, reason: 'plan_executing' };
+  if (row.status === 'awaiting_approval') return { ok: false, reason: 'plan_awaiting_approval' };
+  if (row.status === 'rejected') return { ok: false, reason: 'plan_rejected' };
   return { ok: false, reason: 'plan_already_executed' };
+}
+
+// ==================== zx_20261129_4 甲：高风险计划的二次确认 ====================
+
+export type IntentApprovalResult =
+  | { ok: true; plan: IntentPlanRow }
+  | { ok: false; reason: 'plan_not_found' | 'plan_not_awaiting' | 'approval_expired' | 'bad_code' };
+
+/** 6 位人读审批码（与设备授权码不同命名空间；由调用方随计划一起落库）。 */
+export function generateApprovalCode(): string {
+  return String(randomInt(0, 1_000_000)).padStart(6, '0');
+}
+
+/** 待确认的计划（面板与 IM 授权台同读这一份；按创建时间升序）。 */
+export function listAwaitingApprovals(db: IntentPlanDb, limit = 20): IntentPlanRow[] {
+  return db.prepare(
+    `SELECT * FROM wa_intent_plans WHERE status = 'awaiting_approval' ORDER BY created_at ASC LIMIT ?`,
+  ).all(limit) as IntentPlanRow[];
+}
+
+/** 过期未答的审批**惰性收口**为 `rejected`（无定时器；入口处调用）。返回收口条数。 */
+export function reclaimExpiredApprovals(db: IntentPlanDb, now: Date = new Date()): number {
+  const res = db.prepare(
+    `UPDATE wa_intent_plans SET status = 'rejected'
+     WHERE status = 'awaiting_approval' AND approval_expires_at IS NOT NULL AND approval_expires_at <= ?`,
+  ).run(dbNowUtc(now));
+  return Number(res.changes ?? 0);
+}
+
+/** 按人读码找待确认计划（精确或前缀；空码恒 `null`）。 */
+export function resolveAwaitingApprovalByCode(db: IntentPlanDb, code: string): IntentPlanRow | null {
+  const c = String(code ?? '').trim().toLowerCase();
+  if (!c) return null;
+  const rows = listAwaitingApprovals(db, 50).filter((r) => String(r.approval_code ?? '').toLowerCase() === c);
+  return rows.length === 1 ? rows[0]! : null;
+}
+
+/**
+ * 批准一条高风险计划：`awaiting_approval → planned`（**只改状态，不执行**）。
+ * 码必须对得上（防误批）；审批窗过期 ⇒ 如实收口为 `rejected`。
+ */
+export function approveIntentPlan(db: IntentPlanDb, id: string, code: string, now: Date = new Date()): IntentApprovalResult {
+  const row = getIntentPlan(db, id);
+  if (!row) return { ok: false, reason: 'plan_not_found' };
+  if (row.status !== 'awaiting_approval') return { ok: false, reason: 'plan_not_awaiting' };
+  if (row.approval_expires_at && row.approval_expires_at <= dbNowUtc(now)) {
+    db.prepare(`UPDATE wa_intent_plans SET status = 'rejected' WHERE id = ? AND status = 'awaiting_approval'`).run(id);
+    return { ok: false, reason: 'approval_expired' };
+  }
+  if (String(code ?? '').trim().toLowerCase() !== String(row.approval_code ?? '').toLowerCase()) {
+    return { ok: false, reason: 'bad_code' };
+  }
+  // 批准后**重起计划寿命**：审批可能耗时，不能让"计划 120s 过期"先于"用户刚点同意"生效。
+  const newExpiresAt = dbNowUtc(new Date(now.getTime() + INTENT_PLAN_TTL_SEC * 1000));
+  const res = db.prepare(
+    `UPDATE wa_intent_plans SET status = 'planned', approval_expires_at = NULL, expires_at = ? WHERE id = ? AND status = 'awaiting_approval'`,
+  ).run(newExpiresAt, id);
+  if (Number(res.changes ?? 0) !== 1) return { ok: false, reason: 'plan_not_awaiting' };
+  const plan = getIntentPlan(db, id);
+  return plan ? { ok: true, plan } : { ok: false, reason: 'plan_not_found' };
+}
+
+/** 拒绝一条高风险计划：`awaiting_approval → rejected`（码同样须对得上）。 */
+export function rejectIntentPlan(db: IntentPlanDb, id: string, code: string, now: Date = new Date()): IntentApprovalResult {
+  const row = getIntentPlan(db, id);
+  if (!row) return { ok: false, reason: 'plan_not_found' };
+  if (row.status !== 'awaiting_approval') return { ok: false, reason: 'plan_not_awaiting' };
+  if (String(code ?? '').trim().toLowerCase() !== String(row.approval_code ?? '').toLowerCase()) {
+    return { ok: false, reason: 'bad_code' };
+  }
+  const res = db.prepare(
+    `UPDATE wa_intent_plans SET status = 'rejected' WHERE id = ? AND status = 'awaiting_approval'`,
+  ).run(id);
+  if (Number(res.changes ?? 0) !== 1) return { ok: false, reason: 'plan_not_awaiting' };
+  const plan = getIntentPlan(db, id);
+  return plan ? { ok: true, plan } : { ok: false, reason: 'plan_not_found' };
 }
 
 export interface IntentStepResult {

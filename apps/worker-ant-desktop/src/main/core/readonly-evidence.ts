@@ -77,10 +77,18 @@ export function readonlyEvidence(input: {
     && input.finalContentChars >= 200;
 }
 
-/** 只读查本任务 `wa_task_runtime_evidence` 中 `ok=1` 的行数。读不到 ⇒ 0（读不到 ≠ 有证据）。 */
+/**
+ * 只读查本任务 `wa_task_runtime_evidence` 中 `ok=1` 的**去重**证据数。读不到 ⇒ 0（读不到 ≠ 有证据）。
+ *
+ * zx_20261204_9 S2：与展示折叠同键（`task_id|tool|command|created_at`，分隔符用 `char(0)` 防命令内 `|` 撞键）
+ * 计数。本判据只用 `>= 1`，去重不改变真假；不删行、不改判卷索引，只是让"同一命令被记两次"不再被数成两条独立证据。
+ */
 export function countSuccessfulRuntimeEvidence(db: Database.Database, taskId: string): number {
   try {
-    const r = db.prepare('SELECT COUNT(*) c FROM wa_task_runtime_evidence WHERE task_id = ? AND ok = 1').get(taskId) as { c?: number } | undefined;
+    const r = db.prepare(
+      `SELECT COUNT(DISTINCT task_id || char(0) || tool || char(0) || COALESCE(command, '') || char(0) || created_at) c
+         FROM wa_task_runtime_evidence WHERE task_id = ? AND ok = 1`,
+    ).get(taskId) as { c?: number } | undefined;
     return Math.max(0, Number(r?.c) || 0);
   } catch { return 0; }
 }

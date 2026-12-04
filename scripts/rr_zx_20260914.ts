@@ -588,6 +588,9 @@ console.log('\n【S12】整轮不变式（跨 M0.5–M3）');
   // ③ 两处工具登记表同长且同一集合（M3-1b）
   const db = mkdb();
   db.prepare("INSERT INTO wa_settings (key,value) VALUES ('ans_server_url','http://127.0.0.1:1')").run();
+  // zx_20261204_3：`retrieve_tool_output` 是 `on` 才注册的条件工具；本判据查的应是**功能全开**
+  //   的工具面（否则"登记了没实现"会把"按设置隐藏"误判成缺实现）。判据本身不放宽。
+  db.prepare("INSERT INTO wa_settings (key,value) VALUES ('engine.tool_result_fold','on')").run();
   const tools = buildTools({ db } as never, 't1', 'p1', process.cwd()) as unknown as Record<string, unknown>;
   const metaNames = TOOL_METAS.map((m) => (m as { name: string }).name).sort();
   const builtNames = Object.keys(tools).sort();

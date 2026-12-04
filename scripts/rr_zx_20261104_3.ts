@@ -43,7 +43,7 @@ import {
   deviceActionRefusal,
 } from '../apps/worker-ant-desktop/src/main/core/im/approval-inbox.js';
 import { planHomeAway, resolveHomeIntent } from '../apps/worker-ant-desktop/src/main/core/home-intent.js';
-import { publicIntents, validateIntent, HOME_AWAY_INTENT } from '../apps/worker-ant-desktop/src/main/core/intent-protocol.js';
+import { publicIntents, validateIntent, HOME_ASK_INTENT, HOME_AWAY_INTENT } from '../apps/worker-ant-desktop/src/main/core/intent-protocol.js';
 import { channelSettingRefusal, channelSettingTier, channelSettingOwner } from '../apps/worker-ant-desktop/src/main/core/device-channel.js';
 import { benefitCoverageProblems, BENEFIT_COVERAGE } from '../apps/worker-ant-desktop/src/main/core/tier-catalog.js';
 import { PRICING } from '../apps/worker-ant-desktop/src/main/core/pricing.js';
@@ -598,7 +598,7 @@ async function sectionE(): Promise<void> {
       'E13 未知意图如实报，并把可用的意图名说给用户');
 
     const intents = publicIntents();
-    eq(intents.map((i) => i.id), ['home.comfort', HOME_AWAY_INTENT], 'E14 门外协议恰两条（不虚报未落地意图）');
+    eq(intents.map((i) => i.id), ['home.comfort', HOME_AWAY_INTENT, HOME_ASK_INTENT], 'E14 门外协议恰三条（不虚报未落地意图）');
     const awaySpec = intents.find((i) => i.id === HOME_AWAY_INTENT)!;
     eq(awaySpec.params.map((p) => [p.key, p.required]), [['room', false]], 'E15 离家只有可选 room（省略＝全屋）');
 

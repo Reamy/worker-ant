@@ -479,8 +479,9 @@ function sectionI(): void {
 
   const execStep = readCode('apps/worker-ant-desktop/src/main/core/exec-step.ts');
   ok(execStep.includes(`toolRegistry.quotaKeyOf(tc.toolName) === SHELL_EXPLORE_QUOTA_KEY`)
-    && execStep.includes('deriveShellExploreQuota(d.maxSteps, d.archetype)'),
-    'I-12 接线：A3 只对 shell_explore 那本账派生（其余工具照读 meta 配额），且取本次 maxSteps/archetype');
+    && execStep.includes('quotaKeyOfTask(d.db, d.taskId')
+    && execStep.includes('deriveShellExploreQuota(d.maxSteps, exploreQuotaKey)'),
+    'I-12 接线：A3 只对 shell_explore 那本账派生（其余工具照读 meta 配额），且取本次 maxSteps/形态（含规划子档，经 quotaKeyOfTask 一处判定）');
   // zx_20261120_2 M2「通」：拒绝文案内联模板收进唯一纯函数 `explorationDenialReason`；
   //   按新真源重钉——闸门读 `limit`，文案调用**显式传 `limit.hard`**（派生一套、两处同源）。
   ok(execStep.includes('gate(toolRegistry.quotaKeyOf(tc.toolName), limit)')

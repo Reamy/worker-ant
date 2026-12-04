@@ -53,6 +53,11 @@ export interface RankableNode {
   last_seen_at: string | null;
   /** 历史可靠性；缺省（`undefined`/`null`）按中性处理——面板/回归可只喂容量。 */
   reliability?: NodeReliability | null;
+  /**
+   * zx_20261129_3 A3：该节点名下未收口件数（assigned + awaiting_answer）。
+   * 缺省/坏值按 0——旧调用方不必改；它只在**同层同分**时当次级键，不越过余力与净收益。
+   */
+  backlog?: number | null;
 }
 
 /** zx_20261108_1 B1：余力瓶颈来源（与心跳 `capacity_basis.bottleneck` 同一词表）。 */
@@ -95,6 +100,8 @@ export interface RankedCandidate<T> {
   score: number;
   /** 历史可靠性（缺省时 `samples: 0` 的中性态）。 */
   reliability: NodeReliability;
+  /** zx_20261129_3 A3：未收口件数（缺省/坏值为 0）。 */
+  backlog: number;
   /** B1：最紧的一项（仅解释用，不参与排序）；未知 ⇒ `null`。 */
   bottleneck: CapacityBottleneck | null;
   /** B1：四源余量快照（仅解释用）；未知 ⇒ `null`。 */
@@ -110,6 +117,8 @@ export interface SelectionSnapshot {
   score: number;
   ratio: number | null;
   freeSlots: number | null;
+  /** zx_20261129_3 A3：未收口件数（解释用；同层同分时它先于历史可靠性排序）。 */
+  backlog: number;
   /** zx_20261030_1 M1：历史可靠性快照（样本不足时为中性态，`samples` 照实）。 */
   reliability: NodeReliability;
   /** B1：最紧的一项（仅解释用）；心跳未给 ⇒ `null`。 */
@@ -293,6 +302,10 @@ function toCandidate<T extends RankableNode>(item: T): RankedCandidate<T> {
     lastSeenAt: item.last_seen_at,
     score,
     reliability: effectiveReliability(item.reliability),
+    backlog:
+      typeof item.backlog === 'number' && Number.isFinite(item.backlog) && item.backlog > 0
+        ? Math.floor(item.backlog)
+        : 0,
     bottleneck: capacity.bottleneck ?? null,
     basis: capacity.basis ?? null,
     diskFree: capacity.diskFree ?? null,
@@ -312,6 +325,9 @@ export function rankDispatchCandidates<T extends RankableNode>(nodes: readonly T
     const byGroup = GROUP_ORDER[a.group] - GROUP_ORDER[b.group];
     if (byGroup !== 0) return byGroup;
     if (b.score !== a.score) return b.score - a.score;
+    // zx_20261129_3 A3：同层同分先看积压——少者优先，避免快机被堆死。
+    //   ⚠ 与可靠性同属次级键：**绝不越过**上面的层级与净收益。
+    if (a.backlog !== b.backlog) return a.backlog - b.backlog;
     // zx_20261030_1 M1：同层同分才看「稳」与「快」——**绝不越过上面的层级与净收益**。
     if (b.reliability.successRate !== a.reliability.successRate) {
       return b.reliability.successRate - a.reliability.successRate;
@@ -370,6 +386,8 @@ export function explainSelection<T>(candidate: RankedCandidate<T>): SelectionSna
   } else if (rel.samples > 0) {
     reason += `；历史 ${rel.samples} 单（样本不足，按中性 50% 排序）`;
   }
+  // zx_20261129_3 A3：积压是**已确认的事实**（assigned 行），有才说；0 单不占字数。
+  if (candidate.backlog > 0) reason += `；已积压 ${candidate.backlog} 单`;
   // B1：说明"这个余力数是被哪一项压低的"——未知不编（没有 bottleneck 就不加这句话）。
   if (candidate.bottleneck) {
     const spare = candidate.basis?.[candidate.bottleneck] ?? null;
@@ -386,6 +404,7 @@ export function explainSelection<T>(candidate: RankedCandidate<T>): SelectionSna
     score: candidate.score,
     ratio: candidate.ratio,
     freeSlots: candidate.freeSlots,
+    backlog: candidate.backlog,
     reliability: rel,
     bottleneck: candidate.bottleneck,
     reason,

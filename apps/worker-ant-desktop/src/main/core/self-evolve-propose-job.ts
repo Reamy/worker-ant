@@ -16,6 +16,12 @@ import { auxModelRequest } from './model-request.js';
 import { recordCandidateProposals, type CandidateProposal } from './self-evolve-propose.js';
 import { DEFAULT_SELF_EVOLVE_VERIFY_CMDS, SELF_EVOLVE_KINDS, type SelfEvolveKind } from './self-evolve.js';
 import { parseDenyKind } from './self-evolve-scan.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult } from './aux-llm-usage.js';
+// zx_20261204_4 S7「进」：提案证据不再只看「被拒了多少次」，也看模型与跨机派发的实绩。
+import { collectModelPerformance } from './model-performance.js';
+import { listNodeDispatchRecords } from './node-dispatch-log.js';
+import { teamPlanImpact } from './team-plan-impact.js';
 
 export const SELF_EVOLVE_PROPOSE_LIMIT = 3;
 export const SELF_EVOLVE_PROPOSE_WINDOW_DAYS = 30;
@@ -26,6 +32,10 @@ export interface SelfEvolveSignals {
   acceptanceFailures: Array<{ criterion: string; count: number }>;
   qualityLow: number;
   pendingTargets: string[];
+  /** zx_20261204_4 S7：模型实绩（只读派生；样本不足时成功率是 null，不补 0）。 */
+  modelPerformance?: Array<{ model: string; tasks: number; successRate: number | null; tokensP50: number | null; avgCost: number | null }>;
+  /** zx_20261204_4 S7：跨机派发实绩（只读聚合；样本不足时成功率是 null）。 */
+  dispatchPerformance?: { total: number; done: number; error: number; successRate: number | null; avgDurationMs: number | null };
 }
 
 function utcSqlText(ms: number): string {
@@ -82,6 +92,32 @@ export function collectSelfEvolveSignals(
     ).all() as Array<{ target?: unknown }>).map((r) => String(r.target ?? '')).filter(Boolean);
   } catch { /* 读不到就不带既有 pending（落库口仍会去重） */ }
 
+  // zx_20261204_4 S7：两路实绩信号——读不到就少一段，不补 0。
+  try {
+    const perf = collectModelPerformance(db, { windowDays, now });
+    out.modelPerformance = perf.rows.slice(0, 5).map((r) => ({
+      model: r.model,
+      tasks: r.tasks,
+      successRate: r.successRate,
+      tokensP50: r.tokensP50,
+      avgCost: r.avgCost,
+    }));
+  } catch { /* 读不到模型实绩就不带 */ }
+
+  try {
+    const records = listNodeDispatchRecords(db as unknown as Parameters<typeof listNodeDispatchRecords>[0], 200);
+    if (records.length > 0) {
+      const imp = teamPlanImpact(records);
+      out.dispatchPerformance = {
+        total: imp.total,
+        done: imp.done,
+        error: imp.error,
+        successRate: imp.successRate,
+        avgDurationMs: imp.avgDurationMs,
+      };
+    }
+  } catch { /* 读不到派发账就不带 */ }
+
   return out;
 }
 
@@ -91,6 +127,8 @@ interface RawCandidate {
   text?: unknown;
   note?: unknown;
   verify_cmds?: unknown;
+  /** zx_20261204_10 S5：反例信号（`assert:`/`err:`/`log:`/`grep:` 前缀）；缺省则留空待人工补。 */
+  counter_evidence?: unknown;
 }
 
 /** 模型回答 → 结构化候选。只做形状校验；合法性（红线/去重）在落库口。 */
@@ -113,6 +151,10 @@ export function parseCandidateAnswer(text: string): { candidates: CandidatePropo
       text: textBody,
       note: String(r.note ?? '').trim() || '模型产出的候选改进方案——待人工批准后才生效。',
       verifyCmds: cmds,
+      // zx_20261204_10 S5：模型给的反例随候选落库；没给就留空，由人工闸在批准时补。
+      ...(typeof r.counter_evidence === 'string' && r.counter_evidence.trim()
+        ? { counterEvidence: String(r.counter_evidence).trim() }
+        : {}),
     });
   }
   return candidates.length > 0 ? { candidates } : { candidates: [], reason: 'no_valid_candidate' };
@@ -153,7 +195,7 @@ export async function runSelfEvolvePropose(
 
   const prompt = [
     '你是工蚁（桌面智能体）的自省候选提案生成器。只根据下面这份**已发生的事实**提出最多 3 条候选改进。',
-    '输出严格 JSON：{"proposals":[{"kind":"rule|threshold|skill","target":"self_rules.xxx 或 self_threshold.xxx 或 self_skills.xxx","text":"一句可执行的规则/阈值/技能正文","note":"为什么提这条","verify_cmds":["scripts/rr_zx_20261128_2.ts"]}]}',
+    '输出严格 JSON：{"proposals":[{"kind":"rule|threshold|skill","target":"self_rules.xxx 或 self_threshold.xxx 或 self_skills.xxx","text":"一句可执行的规则/阈值/技能正文","note":"为什么提这条","counter_evidence":"assert: 出现什么就说明这条改进是错的（必须以 assert:/err:/log:/grep: 开头，正文≥8字）","verify_cmds":["scripts/rr_zx_20261128_2.ts"]}]}',
     '硬约束：target 只允许 self_rules./self_threshold./self_skills. 前缀；绝不出现源码路径（apps/ packages/ scripts/ .github/）；没有把握就输出 {"proposals":[]}；不要输出 JSON 以外的任何文字。',
     `事实（近 ${signals.windowDays} 天）：`,
     JSON.stringify({
@@ -161,6 +203,9 @@ export async function runSelfEvolvePropose(
       acceptanceFailures: signals.acceptanceFailures,
       qualityLow: signals.qualityLow,
       existingPendingTargets: signals.pendingTargets,
+      // zx_20261204_4 S7：实绩只作「候选证据」；成功率 null = 样本不足，不得当成 0。
+      modelPerformance: signals.modelPerformance ?? [],
+      dispatchPerformance: signals.dispatchPerformance ?? null,
     }),
   ].join('\n');
 
@@ -178,6 +223,7 @@ export async function runSelfEvolvePropose(
         maxTokens: 1500,
         temperature: 0.2,
       });
+      reportAuxLlmResult(args.client as unknown as { post(p: string, b: unknown): Promise<unknown> }, model.model_name, result);
       answer = result.text || '';
     }
   } catch (err) {

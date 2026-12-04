@@ -260,7 +260,13 @@ async function main(): Promise<void> {
     ok(rIpc.includes("'devices:refresh_states'"), 'C-13 renderer 包装接线');
     const page = CODE(`${A}/renderer/src/pages/DevicesPage.tsx`);
     ok(page.includes("document.visibilityState === 'visible'"), 'C-14 ★仅页面可见时轮询');
-    ok(page.includes('setInterval(') && page.includes('30_000'), 'C-15 轮询周期 30s');
+    // S6（zx_20261202_1 §4.3.4「迁移顺序：… → Devices → …，每迁一处删一处 setInterval，不并存」）：
+    //   旧判据钉的是「本页自开 30s 时钟」（`setInterval(` + `30_000`）。该实现已被**有意替换**为
+    //   「`devices` 键订阅（快路径）+ 全局唯一 60s 兜底（`useAppEventRefresher`）」，故按**新真源**重钉：
+    //   只查「快路径在 + 兜底在 + 旧时钟已除」——判据不删不松（可见性判据 C-14 仍必须保留，C-16 手动入口不变）。
+    ok(page.includes("useAppEvent('devices'") && page.includes('useAppEventRefresher(')
+      && !page.includes('setInterval('),
+      'C-15 ★状态直查改「devices 键订阅 + 全局唯一 60s 兜底」：快路径与兜底均在册，本页不再自开 30s `setInterval`（一条通道，不并存）');
     ok(page.includes('devicesApi.refreshStates()'), 'C-16 手动「刷新状态」与轮询同一入口');
   }
 

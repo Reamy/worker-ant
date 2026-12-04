@@ -27,6 +27,8 @@ import { setDeliverableStatus, retireTaskDeliverables, countDeliverables, countD
 import { listTaskArtifacts, registerClaimedArtifacts } from '../core/task-artifacts.js';
 // zx_20261115_3 M6「简」：上下文成本账的读侧纯函数（缺键 = 未记录、坏 JSON = 如实报错）。
 import { buildContextLedgerView } from '../core/context-ledger-view.js';
+// zx_20261204_11 B「见」：压缩层的 shadow/on 账随详情回传（零依赖校验，坏形状 ⇒ null 不补 0）。
+import { sanitizeContextCompressStats } from '../core/context-compress-view.js';
 // zx_20260914 M2-2: 内联图片的白名单与上限取**真源**（零依赖模块，rr 断言读同一份）
 // zx_20260914 M2-2: 图片预览的判定/读取抽在 core（纯函数 + 注入 io），handler 只取行、转壳
 import { resolveImagePreview } from '../core/image-preview.js';
@@ -43,7 +45,7 @@ import { proFeatureRefusal } from '../core/pro-gate.js';
 // zx_20260914 M2-3③: 验收判据本身已不必在此 import——三个读点的**解析**整体收敛到
 //   `core/deliverable-lifecycle`（`verifiedAcceptanceMap` 是 `isAcceptanceVerified` 的唯一消费处），
 //   本文件只用它的派生结果。判据不变，只是不再需要自己判。
-import { resolveAncestorSchemeRef, collectSubtreeIds, childBreadthRefusal, decomposePriority, projectScanVerdict, PROJECT_PARKED_STATUSES, carryRetryContext } from '../core/task-accounting.js';
+import { resolveAncestorSchemeRef, collectSubtreeIds, childBreadthRefusal, projectScanVerdict, PROJECT_PARKED_STATUSES, carryRetryContext } from '../core/task-accounting.js';
 // zx_20260915 P0-3 A′: 完成事件带的「果」取**同一构造器**（与 agent-executor 两处 emit 同源同形）
 import { buildTaskOutcome, buildCompletionAccount, syncGoalAchievedFromAccount } from '../core/task-outcome.js';
 // zx_20260920_1 M3（面一）: 人工「标记完成」的收口清算——**一处真源**（清陈旧暂停键 / 保住判卷结论只换署名 /
@@ -56,12 +58,17 @@ import { finalizeTaskByHuman } from '../core/finalize-by-human.js';
 import { remoteTaskView } from '../core/node-orchestrate.js';
 // zx_20261112_1 B4「诊」: 族卡要成树——按父指针收集整棵子树（有界深度 + 防环），不再只取直系子。
 import { collectDescendants } from '../core/task-family.js';
+import { schemeDocStaleOf } from '../core/scheme-doc-stale.js';
 // zx_20261105_1 M4: 子代理结构化结论与「是否子代理」同取 core 一处真源，详情页不再解析 context_json。
 import { readSubagentResult, isSubagentTaskContext } from '../core/subagent-result.js';
 // zx_20261017_1 批三（孙子·知彼知己 / 王阳明·知行合一）: **建单即派**——建单成功且确属可外派时，当场交给他机。
 //   判据/预查/提交/记三键全在 `core/collab-dispatch.ts` 一处；本文件只**组准入事实**并接一跳。
 //   失败永不阻断建单（`dispatchCreatedTask` 永不抛），结局如实附在回执 `dispatch` 键上。
 import { CREATE_DISPATCH_REASON_LABEL, buildCreatedTaskDispatchFacts, dispatchCreatedTask, dispatchReasonForTask, persistDispatchDecision } from '../core/collab-dispatch.js';
+// zx_20261202_5 S5：派发预演/一键改派（只算不派；改派复用既有 dispatchCreatedTask）。
+import { previewBeforeDispatch, resolvePreviewDecision } from '../core/dispatch-preview.js';
+// zx_20261202_1 S2「查」：注入账单的**只读**读口（账单由执行期落在 `context_json.injection_bill`）。
+import { readInjectionBill } from '../core/injection-bill.js';
 import { isNodeEnrolled } from '../core/node-heartbeat.js';
 // zx_20261101_2 M3: 项目级节点分工——读/写口经**同一份**纯计算模块（`core/project-node-policy.ts`），
 //   界面只渲染、不手抄词表；Team 闸与 `nodes:list` 同源（`resolveTeamGate`）。
@@ -123,7 +130,8 @@ import { humanCompleteGate } from '../core/human-complete-gate.js';
 // zx_20261120_2 M1「明」：撞顶暂停「会不会自己续跑」的投影——判据复用 `core/step-budget.ts`，本层不手抄。
 import { autoResumeViewOf } from '../core/auto-resume-view.js';
 // zx_20261105_1 M6: 任务详情「运行证据」只读面——与本任务判卷引用的是**同一本账**（一条读口，不另立形状）。
-import { listRuntimeEvidence } from '../core/runtime-evidence.js';
+// zx_20261204_9 S2：详情口另做**只读展示折叠**（同命令重复行不并排）；判卷仍用原件，见 collapse 注释。
+import { listRuntimeEvidence, collapseRuntimeEvidenceForDisplay } from '../core/runtime-evidence.js';
 // zx_20261105_1 M7: 判据候选生成器与 `proposed_acceptance` 读口（候选只提示，须人工「采用」才入列）。
 import { suggestCriteriaFromText, readProposedAcceptance, buildCreateReplay, CRITERIA_SUGGESTION_LIMIT } from '../core/acceptance-check.js';
 // zx_20261105_1 M9: 「以原题面新建」草稿——只读已归档原行，原任务一字不改（终态不可覆写）。
@@ -135,11 +143,12 @@ import { appendTaskAttachments } from '../services/pending-media.js';
 import { analyzeBlockers, detectMilestones, projectQualityStats } from '../core/project-analytics.js';
 import { getTensions, updateTension, TENSION_CONFIGS } from '../core/tension-engine.js';
 import { decideTemplateMatch, matchTemplateSemantic, getTemplateEmbeddings, loadTemplatePool, invalidateTemplateEmbedding, describeAutoTemplateGates, autoTemplateRejectReason, TEMPLATE_SEMANTIC_MIN_SIMILARITY } from '../core/task-templates.js';
+import { applyStoredTemplateSubtasks } from '../core/template-apply.js';
 // zx_20261002 M11（康德·概念无直观则空）: 项目调用记账——同批次另两处真调用（MCP 在 tools/resource.ts）共用一处真源。
 import { recordServiceCall, describeServiceCalls } from '../core/service-call-ledger.js';
 // zx_20261003 M4（柏拉图·洞穴喻）: 项目"运行面"聚合——守护/作业两个环节补进知识全景（只读）。
 import { describeProjectRuntime } from '../core/project-runtime-summary.js';
-import { introducesCycle, parseDepIds, resolveIndexDeps } from '../core/dep-graph.js';
+import { introducesCycle, parseDepIds } from '../core/dep-graph.js';
 // zx_20261018_3 批二「序」: 「前置未满足 ⇒ 不得开跑」的**唯一闸**——三处人工入口（执行/重试/恢复）
 //   与调度器同问 `task-dep-gate`。此前这三条路一律不问，依赖只在自动调度那侧成立（侧门可绕）。
 import { dependencyRefusal } from '../core/task-dep-gate.js';
@@ -1050,6 +1059,16 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
             : { id: pid, name: '', enabled: false, missing: true, ...positionSource };
         }
       } catch { positionInfo = null; }
+      // zx_20261203_3「队」：团队工作流角色位单独投影——命中写 role，回落写 { role, missing }；
+      //   渲染层据此显示「工作流角色：X / 未启用（已回落）」，不自行解析 context_json。
+      let positionStep: { role: string; missing?: boolean } | null = null;
+      try {
+        const ctx = typeof ctxObj === 'string' ? JSON.parse(ctxObj || '{}') : (ctxObj || {});
+        const ps = (ctx as { position_step?: { role?: unknown; missing?: unknown } }).position_step;
+        if (ps && typeof ps === 'object' && typeof ps.role === 'string' && ps.role.trim()) {
+          positionStep = { role: ps.role.trim(), ...(ps.missing === true ? { missing: true } : {}) };
+        }
+      } catch { positionStep = null; }
       // zx_20261115_3 M6「简」：上下文成本账——七源分账（`execution_metrics.token_breakdown`）+ 注入账。
       //   只读派生：七源 token 取引擎落账值（同一把 `estimateTokensFromChars` 尺），
       //   缺字段如实 `null`（旧任务"未记录" ≠ "0 token"）；解析失败给 `contextLedgerError`，不冒充没有。
@@ -1126,12 +1145,16 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         task, conversations, conversationsTotal, deliverables, deliverablesTotal, retrospective, retiredCount,
         claimedArtifacts, artifactsNote,
         contextLedger, contextLedgerError, injectionSummary, roiBudget,
+        // zx_20261204_11 B：压缩层账（`shadow` 只记账 / `on` 已生效）；旧任务无键 ⇒ null。
+        contextCompress: sanitizeContextCompressStats(ctxObj ? ctxObj.context_compress : undefined),
         // zx_20261120_2 M1「明」：撞顶暂停「会不会自己续跑」——判据与调度器同一份（step-budget.ts）。
         //   旧任务无撞顶账 ⇒ due=false 且 reason 非空（如实说「本轮无撞顶账」），不是 null 假信号。
         autoResume: ctxObj ? autoResumeViewOf(ctxObj) : null,
         position: positionInfo,
         // zx_20261120_3 M2：无岗位也带来源（none/legacy/remote），界面据此说“未指派”而不是“读不到”。
         positionSource,
+        // zx_20261203_3：团队工作流角色位（命中/回落）；无键 ⇒ null（旧任务不编造）。
+        positionStep,
         dispatchDecision,
         // zx_20261122_3 M3「随」：跨机任务详情可见“随单知识 N 张（来自对端）”。
         dispatchKnowledge,
@@ -1149,9 +1172,17 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         suggestedCriteria,
         proposedAcceptance,
         modelSelection: sanitizeModelSelection(rawModelSelection),
+        // zx_20261203_4 S5：题面快照 vs 当前方案文档（只读派生；读不到 ⇒ null，不编造过时）。
+        schemeDocStale: schemeDocStaleOf(db, task as { id?: string; created_at?: string | null; context_json?: string | null }),
         // zx_20261105_1 M6: 被守卫拒绝/失败的命令与判卷引用的是**同一本账**；上限 50 条，
         //   只读回传，不在 IPC 层另做过滤或改写（脱敏已在写口完成）。
-        runtimeEvidence: listRuntimeEvidence(db, id, 50),
+        // zx_20261204_9 S2：**仅此处**（任务详情的展示口）做同键折叠；判卷索引仍读 `listRuntimeEvidence`
+        //   原件（`exec-evidence.ts` / `acceptance-check.ts`），`run:<id>` 一条不少。
+        //   开关 `engine.runtime_evidence_collapse` 缺省开；关 ⇒ 逐字回折叠前（同列表原件）。
+        runtimeEvidence: collapseRuntimeEvidenceForDisplay(
+          listRuntimeEvidence(db, id, 50),
+          readBoolSetting(db, 'engine.runtime_evidence_collapse'),
+        ),
       } };
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };
@@ -1239,6 +1270,96 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
     }
   });
 
+  // zx_20261202_1 S2「查」：本任务最近一次执行的**注入账单**——只读（不 UPDATE、不新建表）。
+  //   无账单 / 坏 JSON / 形状不全 ⇒ `data: null`（"未记录"如实分开，不编一份空账）。
+  ipcMain.handle('tasks:injectionBill', (_event, { id, taskId }: { id?: string; taskId?: string }) => {
+    const target = String(taskId ?? id ?? '');
+    try {
+      if (!target) return { error: { code: 'BAD_REQUEST', message: '缺少 taskId' } };
+      const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(target) as { context_json?: unknown } | undefined;
+      if (!row) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
+      return { data: readInjectionBill(row.context_json) };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
+  // zx_20261202_5 S5：派发预演（只读；不写节点/不改任务）。真台账 + 同源 node-match。
+  ipcMain.handle('task:dispatchPreview', async (_event, { taskId }: { taskId?: string }) => {
+    try {
+      const id = String(taskId ?? '');
+      if (!id) return { error: { code: 'BAD_REQUEST', message: '缺少 taskId' } };
+      const row = db.prepare('SELECT id, title, description FROM wa_tasks WHERE id = ?').get(id) as { id?: string; title?: string; description?: string } | undefined;
+      if (!row) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
+      const identity = ensureNodeIdentity(db as never);
+      const ledger = await fetchNodes(db as never, identity.id);
+      const preview = previewBeforeDispatch({
+        task: { id: String(row.id), title: String(row.title ?? ''), description: String(row.description ?? '') },
+        ledger,
+      });
+      return { data: { preview, ledgerError: ledger.error ?? null } };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
+  // zx_20261202_5 S5：一键改派/锁本机——判据 `resolvePreviewDecision`；改派复用既有 `dispatchCreatedTask({targetNodeId})`。
+  ipcMain.handle('task:dispatchDecide', async (_event, input: { taskId?: string; choice?: { kind?: string; nodeId?: string } }) => {
+    try {
+      const id = String(input?.taskId ?? '');
+      if (!id) return { error: { code: 'BAD_REQUEST', message: '缺少 taskId' } };
+      const choice = input?.choice;
+      const kind = String(choice?.kind ?? '');
+      if (!['accept', 'lock-local', 'reassign'].includes(kind)) {
+        return { error: { code: 'BAD_REQUEST', message: 'choice.kind 须为 accept / lock-local / reassign' } };
+      }
+      const row = db.prepare('SELECT id, title, description, project_id, parent_task_id, acceptance_criteria FROM wa_tasks WHERE id = ?').get(id) as
+        { id: string; title?: string; description?: string; project_id?: string; parent_task_id?: string; acceptance_criteria?: string } | undefined;
+      if (!row) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
+      const identity = ensureNodeIdentity(db as never);
+      const ledger = await fetchNodes(db as never, identity.id);
+      const preview = previewBeforeDispatch({
+        task: { id: String(row.id), title: String(row.title ?? ''), description: String(row.description ?? '') },
+        ledger,
+      });
+      const decision = resolvePreviewDecision(preview, kind === 'accept'
+        ? { kind: 'accept' }
+        : kind === 'lock-local'
+          ? { kind: 'lock-local' }
+          : { kind: 'reassign', nodeId: String(choice?.nodeId ?? '') });
+      if (!decision.ok) return { error: { code: 'BAD_REQUEST', message: decision.reason } };
+      if (kind === 'accept') return { data: { decision, accepted: true } };
+      if (kind === 'lock-local') {
+        try {
+          db.prepare(
+            "UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.dispatch_decision.lockedLocal', json('true'), '$.dispatch_decision.lock_reason', ?) WHERE id = ?",
+          ).run(decision.reason, id);
+        } catch { /* 意图标记写失败不阻断回执；如实回 decision */ }
+        return { data: { decision, lockedLocal: true } };
+      }
+      // 改派：复用既有派发路；策略/契约拒绝都如实回，不另开一条。
+      const facts = buildCreatedTaskDispatchFacts(db, {
+        taskId: id,
+        title: row.title,
+        description: row.description,
+        parentTaskId: row.parent_task_id,
+        hasAttachments: false,
+        decomposed: false,
+        projectId: String(row.project_id ?? ''),
+      });
+      const outcome = await dispatchCreatedTask(
+        db,
+        { id, title: String(row.title ?? ''), description: String(row.description ?? ''), acceptanceCriteria: String(row.acceptance_criteria ?? '') },
+        facts,
+        { targetNodeId: decision.targetNodeId ?? undefined },
+      );
+      persistDispatchDecision(db, id, outcome);
+      return { data: { decision, outcome } };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
   // zx_20261105_1 M7：新建任务弹窗的**实时候选**——纯函数直出，不落库、不改任务状态。
   ipcMain.handle('task:suggestCriteria', (_event, { title, description }: { title?: string; description?: string }) => {
     try {
@@ -1260,8 +1381,10 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
     }
   });
 
-  ipcMain.handle('task:create', async (_event, { projectId, title, description, priority, acceptance_criteria, parent_task_id, plan_task_id, client_request_id, attachment_paths, positionId, position_explicit }: {
+  ipcMain.handle('task:create', async (_event, { projectId, title, description, priority, acceptance_criteria, parent_task_id, plan_task_id, client_request_id, attachment_paths, positionId, position_explicit, deadline_at, permission_scope, deliverable_format }: {
     projectId: string; title: string; description?: string; priority?: number; acceptance_criteria?: string; parent_task_id?: string; plan_task_id?: string; client_request_id?: string; attachment_paths?: string[]; positionId?: string;
+    /** zx_20261202_5 S6：契约六件之三（可选；缺一不派由 dispatch.enforce_contract 决定）。 */
+    deadline_at?: string; permission_scope?: string; deliverable_format?: string;
     /** zx_20261115_3 M4：true = 用户**显式**做过岗位选择（含"不指派"）⇒ 不做默认；undefined = 未选过。 */
     position_explicit?: boolean
   }) => {
@@ -1317,8 +1440,9 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         ? { id: derivedPosition.positionId, name: derivedPosition.positionName || '' }
         : null;
       const id = crypto.randomUUID();
-      db.prepare(`INSERT INTO wa_tasks (id, project_id, title, description, priority, status, acceptance_criteria, position_id, context_json)
-        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`).run(id, projectId, title, description || '', priority || 0, acceptance_criteria || '', wantedPositionId, JSON.stringify({
+      db.prepare(`INSERT INTO wa_tasks (id, project_id, title, description, priority, status, acceptance_criteria, position_id, deadline_at, permission_scope, deliverable_format, context_json)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`).run(id, projectId, title, description || '', priority || 0, acceptance_criteria || '', wantedPositionId,
+        (deadline_at || '').trim() || null, (permission_scope || '').trim() || null, (deliverable_format || '').trim() || null, JSON.stringify({
           ...(reqId ? { client_request_id: reqId } : {}),
           ...positionContextFields(derivedPosition),
         }));
@@ -1430,28 +1554,17 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
             // zx_20260913 M3-1/M3-3: 子任务此前一律落 `paused` —— 全库**无任何**路径把它们的依赖转 pending，
             // 于是拆解出的子任务永远不启动（"已自动拆解为N个子任务"是空话）。现落 `pending`，由
             // `getReadyTasks`+`hasUnmetDependencies` 决定何时可跑；子项可用**同批序号**声明前置（先备齐 id 再映射）。
-            const childIds = tpl.subtasks.map(() => crypto.randomUUID());
-            let decomposedCount = 0;
-            for (let i = 0; i < tpl.subtasks.length; i++) {
-              const childId = childIds[i]!;
-              // zx_20260916_3 M1（D1 全覆盖 / 一处真源）：同一道广度闸——不写字面量上限，逐条查在途。
-              // 父为**刚建的新任务**（0 子）⇒ 现实中不会触发；接线是为了让"上限"这件事全系统只有一处判据。
-              if (childBreadthRefusal(db, id)) break;
-              // zx_20260921 M6（D4 断点②）: 第三参传**本子任务自己的 id** —— 模型/模板把前置写成自身序号时，
-              //   映射出的就是它自己，落库即自环（恒 waiting、永不执行）。此处在建行前就把它滤掉。
-              const depIds = resolveIndexDeps((tpl.subtasks[i] as { dependsOn?: unknown }).dependsOn, childIds, childId);
-              db.prepare('INSERT INTO wa_tasks (id, project_id, title, description, status, priority, context_json, parent_task_id, source, acceptance_criteria, depends_on, position_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-                // zx_20260924_1 M3-a（J-6）：priority 这一格装的是**拆解序号**（模板序），不是紧要度——
-                //   写 `decomposePriority(tpl.subtasks.length, i)`，与两处 `ORDER BY priority DESC` 读点同口径
-                //   （GUI 项目任务列表亦按 DESC 读 ⇒ 子任务**按模板序**排列）。改前写裸 `i` ⇒ 次序整个倒过来。
-                // zx_20261120_3 M1「职·全」：模板子任务继承**父任务本单最终岗位**（此前整列缺失）。
-                .run(childId, projectId, tpl.subtasks[i]!.title, tpl.subtasks[i]!.description, 'pending', decomposePriority(tpl.subtasks.length, i), JSON.stringify({
-                  depth: 1, auto_decomposed: true, parent_task_id: id, template: tpl.id,
-                  ...positionContextFields({ positionId: wantedPositionId, source: wantedPositionId ? 'parent' : 'none', parentTaskId: wantedPositionId ? id : undefined }),
-                }), id, 'template', tpl.subtasks[i]!.acceptance_criteria, depIds, wantedPositionId);
-              decomposedCount += 1;
-            }
-            decomposed = decomposedCount > 0;
+            // zx_20261203_3「队」：落行抽到 `applyStoredTemplateSubtasks`——逐子任务按
+            //   `position`（岗位名）解析角色；解析不到/项目未启用则回落 `wantedPositionId` 并如实落账
+            //   （`position_step.{role,missing}`）。行为除角色外与抽取前逐字一致
+            //   （同一 SQL / 广度闸 / 依赖序号解析 / `decomposePriority` 口径）。
+            const applied = applyStoredTemplateSubtasks(db, {
+              parentTaskId: id,
+              projectId,
+              template: { id: tpl.id, subtasks: tpl.subtasks },
+              fallbackPositionId: wantedPositionId,
+            });
+            decomposed = applied.created > 0;
             // B2: 命中模板累计 match_count（反馈闭环）
             try { db.prepare('UPDATE wa_task_templates SET match_count = match_count + 1, updated_at = datetime(\'now\') WHERE id = ?').run(tpl.id); } catch { /* 表缺失忽略 */ }
             // zx_20260913 M3-1: 父**留在** `pending`——此前写 `planning`，而 getReadyTasks 只选 `pending`，
@@ -1477,9 +1590,9 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
               .run(tpl.id, matchedMethod, JSON.stringify(hitKeywords), matchedSimilarity, matchedField || null, id);
             // zx_20260916_3 M1: 报数取**真实写入行数**（decomposedCount）——原写模板声明的 `subtasks.length`，
             //   一旦闸截断就成了"名实不符"（同 zx_20260915 P0-9(b) 的 INSERT OR IGNORE 照报"已登记"）。
-            const decomposedNote = decomposedCount < tpl.subtasks.length ? `（篇幅上限：模板声明 ${tpl.subtasks.length} 个，实建 ${decomposedCount} 个）` : '';
-            db.prepare('INSERT INTO wa_task_conversations (id, task_id, role, content) VALUES (?, ?, ?, ?)').run(crypto.randomUUID(), id, 'system', `[模板拆解] 任务匹配模板「${tpl.name}」，已拆分为${decomposedCount}个子任务（状态 pending，按依赖自动启动）${decomposedNote}。`);
-            logger.info({ taskId: id, title, template: tpl.id, subTaskCount: decomposedCount, declared: tpl.subtasks.length }, '任务创建命中模板，已自动拆解');
+            const decomposedNote = applied.created < tpl.subtasks.length ? `（篇幅上限：模板声明 ${tpl.subtasks.length} 个，实建 ${applied.created} 个）` : '';
+            db.prepare('INSERT INTO wa_task_conversations (id, task_id, role, content) VALUES (?, ?, ?, ?)').run(crypto.randomUUID(), id, 'system', `[模板拆解] 任务匹配模板「${tpl.name}」，已拆分为${applied.created}个子任务（状态 pending，按依赖自动启动）${decomposedNote}。`);
+            logger.info({ taskId: id, title, template: tpl.id, subTaskCount: applied.created, declared: tpl.subtasks.length }, '任务创建命中模板，已自动拆解');
           }
         }
       } catch (err) {
@@ -1523,6 +1636,17 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
           decomposed,
           projectId,
         }),
+        {
+          // zx_20261202_5 S6：契约三件随建单落库并参与校验；开关缺省开（`readBoolSetting` 缺省 true）。
+          contract: {
+            deadline_at: (deadline_at || '').trim() || null,
+            permission_scope: (permission_scope || '').trim() || null,
+            deliverable_format: (deliverable_format || '').trim() || null,
+            // 回执方式由本机派发链固定为 ans-dispatch-result（用户无需填第六件）。
+            receipt_via: 'ans-dispatch-result',
+          },
+          enforceContract: readBoolSetting(db, 'dispatch.enforce_contract'),
+        },
       );
       // zx_20261112_2 B1 M4：结局落 `context_json.dispatch_decision`（只 merge 一个键），任务详情据此说清。
       persistDispatchDecision(db, id, dispatchOutcome);
@@ -2196,7 +2320,24 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
   //   返回形状不变 `{ rows, total, retiredCount, limit, offset }`（旧调用方零改动）。
   ipcMain.handle('deliverable:list', async (_event, input: DeliverableListParams = {}) => {
     try {
-      return { data: queryDeliverables(db, input ?? {}) };
+      const result = queryDeliverables(db, input ?? {});
+      // zx_20261204_9 S3「标」：产出任务的 `quality_score` 可能来自收口自评（`finalize_task`），
+      //   聚合行不能把它长得像引擎六维分。此处按本页 task_id 一次补 `task_quality_via`；
+      //   取值语义仍只由 `core/quality-label.ts` 一处解释（renderer 经 `lib/task-badges` 转出）。
+      //   不改分值、不改 `quality_score` 列、不改 `completion_quality` 结构。
+      const taskIds = [...new Set(result.rows.map((r) => r.task_id).filter((x): x is string => typeof x === 'string' && x.length > 0))];
+      const viaOf = new Map<string, string | null>();
+      if (taskIds.length > 0) {
+        const viaRows = db.prepare(
+          `SELECT id, json_extract(context_json, '$.completion_quality.via') AS via
+             FROM wa_tasks WHERE id IN (${taskIds.map(() => '?').join(',')})`,
+        ).all(...taskIds) as Array<{ id: string; via: string | null }>;
+        for (const v of viaRows) viaOf.set(String(v.id), v.via ?? null);
+      }
+      for (const r of result.rows) {
+        r.task_quality_via = typeof r.task_id === 'string' ? (viaOf.get(r.task_id) ?? null) : null;
+      }
+      return { data: result };
     } catch (err) {
       const message = (err as Error).message;
       const code = /^时间格式无效|^不支持的排序/.test(message) ? 'INVALID_PARAM' : 'INTERNAL';
@@ -2757,7 +2898,15 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         ORDER BY t.created_at ASC
       `).all(id) as Array<{ plan_task_id: string; plan_title: string; plan_status: string; ms_count: number }>;
       const planMilestones = planTasks.map((pt) => {
-        const ms = db.prepare("SELECT milestone AS ms, status AS st, implemented_by_task_id AS impl FROM wa_plan_milestones WHERE plan_task_id = ? ORDER BY milestone ASC").all(pt.plan_task_id) as Array<{ ms: string; st: string; impl: string | null }>;
+        // zx_20261204_10 S2/S4：项目级聚合也带出落地任务的验收/收口态（与 plan:milestones 同口径）。
+        const ms = db.prepare(
+          `SELECT m.milestone AS ms, m.status AS st, m.implemented_by_task_id AS impl,
+                  CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.acceptance_check.verified') END AS acceptance_verified,
+                  CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.completion_quality.close_reason') END AS close_reason,
+                  CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.completion_quality.goal_achieved') END AS goal_achieved
+             FROM wa_plan_milestones m LEFT JOIN wa_tasks t ON t.id = m.implemented_by_task_id
+            WHERE m.plan_task_id = ? ORDER BY m.milestone ASC`,
+        ).all(pt.plan_task_id) as Array<{ ms: string; st: string; impl: string | null; acceptance_verified: number | null; close_reason: string | null; goal_achieved: number | null }>;
         const done = ms.filter(m => m.st === 'done').length;
         const doing = ms.filter(m => m.st === 'doing').length;
         const pending = ms.filter(m => m.st === 'pending').length;
@@ -2811,7 +2960,8 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         SELECT d.id AS deliverable_id, d.name, d.type, d.status AS d_status, COALESCE(d.is_primary, 0) AS is_primary,
                COALESCE(d.acceptance_verified, 0) AS acceptance_verified,
                d.updated_at, d.created_at, d.file_path,
-               t.id AS task_id, t.title AS task_title, t.status AS task_status, t.quality_score AS quality
+               t.id AS task_id, t.title AS task_title, t.status AS task_status, t.quality_score AS quality,
+               json_extract(t.context_json, '$.completion_quality.via') AS task_quality_via
         FROM wa_deliverables d
         JOIN wa_projects p ON p.id = d.project_id
         LEFT JOIN wa_tasks t ON t.id = d.task_id
@@ -2839,6 +2989,9 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
           file_path: r.file_path ?? null,
           task_id: r.task_id ?? null, task_title: r.task_title ?? null, task_status: r.task_status ?? null,
           quality: r.quality != null ? Number(r.quality) : null,
+          // zx_20261204_9 S3：带上分值来路（finalize_task=收口自评 / run_close=引擎六维）；
+          //   渲染层用 `qualityLabel(score, via)` 显示“自评”或“质量”，数值逐值不变。
+          quality_via: r.task_quality_via ?? null,
           acceptance: a ? { criteria_total: a.criteria_total, passed_total: a.passed_total, checked_at: a.checked_at } : null,
           updated_at: r.updated_at ?? r.created_at ?? null,
         };
@@ -2854,9 +3007,10 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         ? dRows.filter(r => isAcceptanceType(r.type) && (perDocD ? Number(r.acceptance_verified) === 1 : !!accMap.get(r.task_id as string)?.checked_at)).map(decorate).filter((r) => inWindow(accMap.get(String(r.task_id ?? ''))?.checked_at ?? null))
         : [];
       const hqParams: unknown[] = [id];
-      const hqSql = "SELECT id AS task_id, title, quality_score AS quality, status FROM wa_tasks WHERE project_id = ? AND status = 'completed' AND quality_score >= 80" + (sinceDays > 0 ? ` AND ${utcSql('updated_at')} > datetime('now', ?)` : "") + " ORDER BY updated_at DESC LIMIT 8";
+      // zx_20261204_9 S3：高质任务行同样带 `quality_via`，交付单上的 ★ 分不再冒充引擎六维分。
+      const hqSql = "SELECT id AS task_id, title, quality_score AS quality, status, json_extract(context_json, '$.completion_quality.via') AS quality_via FROM wa_tasks WHERE project_id = ? AND status = 'completed' AND quality_score >= 80" + (sinceDays > 0 ? ` AND ${utcSql('updated_at')} > datetime('now', ?)` : "") + " ORDER BY updated_at DESC LIMIT 8";
       if (sinceDays > 0) hqParams.push(`-${sinceDays} days`);
-      const highQualityTasks = db.prepare(hqSql).all(...hqParams) as Array<{ task_id: string; title: string; quality: number | null; status: string }>;
+      const highQualityTasks = db.prepare(hqSql).all(...hqParams) as Array<{ task_id: string; title: string; quality: number | null; quality_via: string | null; status: string }>;
       return { data: { milestonesDone: milestonesDone.filter((m) => inWindow(m.impl_updated as string | null)), primaryDeliverables, verifiedDocs, highQualityTasks } };
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };

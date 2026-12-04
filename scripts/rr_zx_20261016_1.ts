@@ -330,8 +330,8 @@ async function main(): Promise<void> {
       const j = idx.indexOf('startInboundGate(');
       const seg = i >= 0 && j > i ? idx.slice(i, j) : '';
       ok(seg.length > 0, 'N-5a 取到 `pairing` 包装处（按处理体定扫描起点）');
-      ok(/requestPair:\s*\(name, remoteAddr\)/.test(seg) && /basePairing\.requestPair\(name, remoteAddr\)/.test(seg),
-        'N-5b 包装**转发真实现**（不是另起一份配对逻辑）');
+      ok(/requestPair:\s*\(name, remoteAddr, opts\)/.test(seg) && /basePairing\.requestPair\(name, remoteAddr, opts\)/.test(seg),
+        'N-5b 包装**转发真实现**（不是另起一份配对逻辑；zx_20261201_1 S1 起原样透传形制 `opts`）');
       ok(/pushImOwnerNotice\(db!, buildPairNotice\(/.test(seg),
         'N-5c ★★推送那一跳在册：`requestPair` 内真调 `pushImOwnerNotice(db!, buildPairNotice(...))`（只定义不调＝"做了没用上"）');
       ok(/\.catch\(/.test(seg), 'N-5d ★推送是**旁路**：`.catch` 兜住（失败不阻断配对，也不静默）');

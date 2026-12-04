@@ -8,6 +8,8 @@ import { confirmDialog } from '../lib/dialog';
 import { invoke } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
 import { parseDbTime } from '../lib/deliverable-view';
+// S6（方案 §4.3.4）：后台作业面板的 15s 对账轮询改为 `tasks` 键订阅 + 全局 60s 兜底。
+import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 
 interface FeedItem {
   event_type: string;
@@ -110,12 +112,12 @@ export default function ActivityPage() {
   }, []);
 
   useEffect(() => { void loadBackground(); }, [loadBackground]);
-  // 命令落幕/残留是**别人在动**的状态 ⇒ 面板开着时每 15 秒对一次账（关闭时不打扰）。
-  useEffect(() => {
-    if (!bgOpen) return;
-    const t = window.setInterval(() => { void loadBackground(); }, 15_000);
-    return () => window.clearInterval(t);
-  }, [bgOpen, loadBackground]);
+  // 命令落幕/残留是**别人在动**的状态 ⇒ 面板开着时对一次账（关闭时不打扰）。
+  // S6（方案 §4.3.4「每迁一处，删一处 setInterval，不并存」）：原 15s 轮询已删，
+  //   改订阅 `tasks` 键（后台作业的起落都伴随 `task.*` / `file.*` 事件），
+  //   断线时由全局唯一 60s 兜底补齐。
+  useAppEvent('tasks', () => { void loadBackground(); }, bgOpen);
+  useAppEventRefresher(() => { if (bgOpen) void loadBackground(); });
 
   const stopJob = async (j: BackgroundJobView) => {
     if (!(await confirmDialog({ title: '停止后台进程组', danger: true, confirmText: '停止', body: `${j.command.slice(0, 200)}\n\n先发 SIGTERM，2 秒内未退出再发 SIGKILL。` }))) return;

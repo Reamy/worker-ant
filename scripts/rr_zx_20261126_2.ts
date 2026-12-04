@@ -240,7 +240,11 @@ console.log('\n【D】用户偏好注入真账');
   ok(exec.includes('preferences: userPrefInjections'), 'D5 执行器把偏好注入账交给记账口');
   const up = readLines(path.join(DESKTOP_SRC, 'core/user-preferences.ts')).join('\n');
   ok(exec.includes('readUserPreferenceBlock(db, projectId)'), 'D6 执行器经唯一读口取偏好（不再内联 SQL）');
-  ok(up.includes('out.injections = prefs.filter'), 'D6b 读口同时给出"真进了上下文"的那几条（带 id/字数）');
+  // zx_20261129_3 改真源：读口改走第三中心（`readInjectionPreferences`），但仍须给出"逐条 id + 字数"
+  //   ——按符号重定向到新的唯一实现，语义只收紧不放宽。
+  ok(up.includes('readInjectionPreferences(db, uid, USER_PREFERENCE_MAX_CHARS)') &&
+    up.includes('ref_id: p.id') && up.includes('chars: p.content.length'),
+    'D6b 读口同时给出"真进了上下文"的那几条（带 id/字数）', 'readInjectionPreferences + ref_id/chars');
   const mm = readLines(path.join(DESKTOP_SRC, 'core/memory-manager.ts')).join('\n');
   ok(mm.includes('INJECTION_SOURCE.userPreference'), 'D7 写口按新来源落行');
   const ledger = readLines(path.join(DESKTOP_SRC, 'core/knowledge-ledger.ts')).join('\n');

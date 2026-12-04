@@ -21,34 +21,50 @@ import { randomUUID } from 'node:crypto';
 import type { DeviceDb } from './device-registry.js';
 import { capacityRefusal, countCloudAccounts, type CapacityVerdict } from './tier-capacity.js';
 import type { LicenseTier } from './feature-limits.js';
+import {
+  configFieldsOf,
+  descriptorOf,
+  missingConfigFields,
+  supportedProviderIds,
+  type ProviderId,
+} from './providers/provider-descriptors.js';
 
-/** 已落地的云厂商基名。新增厂商：这里加一项 + 对应 Provider 注册 + 渲染层词表。 */
-export const CLOUD_ACCOUNT_PROVIDERS = ['tuya', 'homeassistant'] as const;
-export type CloudAccountProvider = (typeof CLOUD_ACCOUNT_PROVIDERS)[number];
+/** 已落地的云厂商基名——**从描述符派生**（新增一家只改 `provider-descriptors.ts`）。 */
+export const CLOUD_ACCOUNT_PROVIDERS: readonly ProviderId[] = supportedProviderIds();
+export type CloudAccountProvider = ProviderId;
 
 /** 旧涂鸦账号的固定 id——**只有它**的注册表 id 是裸 `tuya`（存量地址兼容）。 */
 export const LEGACY_TUYA_ACCOUNT_ID = 'legacy-tuya';
+/** 旧美的/小米全局设置键迁成的账号 id（裸 provider id，存量地址兼容）。 */
+export const LEGACY_MIDEA_ACCOUNT_ID = 'legacy-midea';
+export const LEGACY_MIOT_ACCOUNT_ID = 'legacy-miot';
 
 /** 动态凭据键前缀（`secret-settings.ts` 的同名前缀兜底；两处须同值）。 */
 export const CLOUD_ACCOUNT_SECRET_PREFIX = 'device.cloud.';
 
 export function isCloudAccountProvider(v: unknown): v is CloudAccountProvider {
-  return typeof v === 'string' && (CLOUD_ACCOUNT_PROVIDERS as readonly string[]).includes(v);
+  return descriptorOf(v) != null;
 }
 
-/** 该厂商的凭据种类：涂鸦是 `access_secret`（secret），HA 是长期令牌（token）。 */
+/** 旧单值凭据的种类（**只用于兼容存量账号**；新写口一律走多字段 `credential_json`）。 */
 export function secretKindOf(provider: CloudAccountProvider): 'secret' | 'token' {
   return provider === 'homeassistant' ? 'token' : 'secret';
 }
 
-/** 账号凭据在 `wa_settings` 里的键名（唯一拼法）。 */
+/** 旧单值凭据键（兼容存量；新账号不再写它）。 */
 export function secretKeyFor(accountId: string, kind: 'secret' | 'token'): string {
   return `${CLOUD_ACCOUNT_SECRET_PREFIX}${accountId}.${kind}`;
 }
 
-/** 注册表 id：旧涂鸦账号保持裸 `tuya`；其余一律 `<provider>@<accountId>`。 */
+/** 多字段凭据 JSON 的键（唯一拼法；值同样是密文，经 `device-secrets` 加解密）。 */
+export function credentialKeyFor(accountId: string): string {
+  return `${CLOUD_ACCOUNT_SECRET_PREFIX}${accountId}.credential`;
+}
+
+/** 注册表 id：旧账号（`legacy-<provider>`）保持裸 id；其余一律 `<provider>@<accountId>`。 */
 export function providerIdFor(provider: CloudAccountProvider, accountId: string): string {
-  return provider === 'tuya' && accountId === LEGACY_TUYA_ACCOUNT_ID ? 'tuya' : `${provider}@${accountId}`;
+  const legacy = accountId === `legacy-${provider}` || (provider === 'tuya' && accountId === LEGACY_TUYA_ACCOUNT_ID);
+  return legacy ? provider : `${provider}@${accountId}`;
 }
 
 /** 从注册表 id 取基名（`tuya@x` / `tuya` ⇒ `tuya`）——界面标签与诊断文案的唯一派生处。 */
@@ -148,10 +164,14 @@ export function getCloudAccountByProviderId(db: DeviceDb, providerId: string): C
 export function sanitizeAccountConfig(provider: CloudAccountProvider, raw: unknown): CloudAccountConfig {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
-  if (provider === 'homeassistant') {
-    return { base_url: normalizeCloudBaseUrl(str(src.base_url)) };
+  const out: CloudAccountConfig = {};
+  for (const f of configFieldsOf(provider)) {
+    const v = str(src[f.key]);
+    out[f.key] = f.kind === 'url' ? normalizeCloudBaseUrl(v) : v;
   }
-  return { region: str(src.region) || 'cn', access_id: str(src.access_id) };
+  // 涂鸦区域有存量缺省（旧账号/旧调用不带 region ⇒ cn）；其余厂商不编默认值。
+  if (provider === 'tuya' && !out.region) out.region = 'cn';
+  return out;
 }
 
 /**
@@ -175,17 +195,15 @@ export function normalizeCloudBaseUrl(raw: string): string {
   return url.toString().replace(/\/+$/, '');
 }
 
-/** 账号配置是否齐到"可以试连接"（不含密钥；密钥单独判）。 */
+/** 账号配置是否齐到"可以试连接"（不含凭据；凭据单独判）。 */
 export function accountConfigProblem(account: Pick<CloudAccount, 'provider' | 'config'>): string | null {
-  if (account.provider === 'tuya') {
-    const accessId = String(account.config.access_id ?? '').trim();
-    if (!accessId) return '缺少 Access ID';
-    const region = String(account.config.region ?? '').trim();
-    if (!region) return '缺少区域';
-    return null;
+  const missing = missingConfigFields(account.provider, account.config as Record<string, unknown>);
+  if (missing.length > 0) return `缺少 ${missing.join('、')}`;
+  for (const f of configFieldsOf(account.provider)) {
+    if (f.kind !== 'url') continue;
+    const v = String((account.config as Record<string, unknown>)[f.key] ?? '').trim();
+    if (v && !normalizeCloudBaseUrl(v)) return `${f.label} 不是合法的 http/https 地址`;
   }
-  const baseUrl = normalizeCloudBaseUrl(String(account.config.base_url ?? ''));
-  if (!baseUrl) return 'Base URL 缺失或不是合法的 http/https 地址';
   return null;
 }
 
@@ -210,7 +228,7 @@ export function cloudAccountCapacityVerdict(tier: LicenseTier, db: DeviceDb): Ca
 
 function labelFor(provider: CloudAccountProvider, label: string): string {
   const trimmed = String(label ?? '').trim();
-  return trimmed || (provider === 'homeassistant' ? 'Home Assistant' : '涂鸦云');
+  return trimmed || descriptorOf(provider)?.defaultLabel || provider;
 }
 
 /** 建一行账号（容量闸由调用方先判——本函数不解析档位，避免两处各判一次）。 */
@@ -220,9 +238,8 @@ export function createCloudAccount(db: DeviceDb, input: CloudAccountInput): Clou
   }
   const id = randomUUID();
   const config = sanitizeAccountConfig(input.provider, input.config);
-  if (input.provider === 'homeassistant' && !config.base_url) {
-    return { ok: false, code: 'INVALID', note: 'Home Assistant 需要一个合法的 http/https 地址（如 http://192.168.1.10:8123）' };
-  }
+  const configProblem = accountConfigProblem({ provider: input.provider, config });
+  if (configProblem) return { ok: false, code: 'INVALID', note: configProblem };
   const providerId = providerIdFor(input.provider, id);
   try {
     db.prepare(
@@ -248,9 +265,8 @@ export function updateCloudAccount(db: DeviceDb, id: string, patch: CloudAccount
   const account = getCloudAccount(db, id);
   if (!account) return { ok: false, code: 'INVALID', note: `设备云账号不存在：${id}` };
   const config = patch.config === undefined ? account.config : sanitizeAccountConfig(account.provider, patch.config);
-  if (account.provider === 'homeassistant' && !config.base_url) {
-    return { ok: false, code: 'INVALID', note: 'Home Assistant 需要一个合法的 http/https 地址（如 http://192.168.1.10:8123）' };
-  }
+  const configProblem = accountConfigProblem({ provider: account.provider, config });
+  if (configProblem) return { ok: false, code: 'INVALID', note: configProblem };
   const label = patch.label === undefined ? account.label : labelFor(account.provider, patch.label);
   const enabled = patch.enabled === undefined ? account.enabled : patch.enabled;
   db.prepare(
@@ -327,4 +343,50 @@ export function ensureLegacyTuyaAccount(
     return { account: null, created: false, warning: `旧涂鸦账号落库失败：${(e as Error)?.message || String(e)}` };
   }
   return { account: getCloudAccount(db, LEGACY_TUYA_ACCOUNT_ID), created: true };
+}
+
+export interface LegacyCredentialAccountInput {
+  id: string;
+  provider: CloudAccountProvider;
+  label: string;
+  /** 非空凭据（键须是描述符声明的字段）；空对象 ⇒ 不迁。 */
+  credentials: Record<string, string>;
+}
+
+/**
+ * 把**旧全局设置键**迁成一行裸 provider id 的账号（美的/小米；**幂等**；旧键不删）。
+ *
+ * 与旧涂鸦迁移同一范式：凭据写不进加密仓 ⇒ **不建行**并如实告警；宁可继续走全局兜底，
+ * 也不把明文塞进新键。
+ */
+export function ensureLegacyCredentialAccount(
+  db: DeviceDb,
+  input: LegacyCredentialAccountInput,
+  writeSecretFn: (db: DeviceDb, key: string, value: string) => { ok: boolean; error?: string },
+): LegacyMigrationResult {
+  const existing = getCloudAccountByProviderId(db, input.provider) ?? getCloudAccount(db, input.id);
+  if (existing) return { account: existing, created: false };
+  const credentials: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input.credentials ?? {})) {
+    const s = String(v ?? '').trim();
+    if (s) credentials[k] = s;
+  }
+  if (Object.keys(credentials).length === 0) return { account: null, created: false };
+  const written = writeSecretFn(db, credentialKeyFor(input.id), JSON.stringify(credentials));
+  if (!written.ok) {
+    return {
+      account: null,
+      created: false,
+      warning: `${input.provider} 旧凭据未能迁入加密账号存储（${written.error ?? '加密后端不可用'}）；旧配置仍可用。`,
+    };
+  }
+  try {
+    db.prepare(
+      `INSERT INTO wa_device_cloud_accounts (id, provider, provider_id, label, config_json, enabled)
+       VALUES (?, ?, ?, ?, '{}', 1)`,
+    ).run(input.id, input.provider, providerIdFor(input.provider, input.id), input.label);
+  } catch (e) {
+    return { account: null, created: false, warning: `${input.provider} 旧账号落库失败：${(e as Error)?.message || String(e)}` };
+  }
+  return { account: getCloudAccount(db, input.id), created: true };
 }

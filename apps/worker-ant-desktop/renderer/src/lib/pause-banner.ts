@@ -58,7 +58,7 @@ export function pausedBannerHint(reason: string, autoResume?: AutoResumeBannerVi
     return '单轮执行时长上限已到——已保留本轮进度，不是 AI 引擎故障。点「恢复」按原目标继续；若反复到点，请拆成更小的任务，或在「设置 → 执行时限」调大单轮时限。';
   }
   if (reason === PAUSE_REASON_WAITING_BACKGROUND_JOB) {
-    return '长命令已交给后台作业，本轮先让出。作业退出后会自动恢复；无需手动点「恢复」（手动点会提前接管）。';
+    return '长命令已交给后台作业，本轮先让出。作业退出后会自动恢复；无需手动点「恢复」（手动点会提前接管）。具体命令/状态/jobId 见下方「后台作业」卡；leftover 表示进程组仍在跑，需在卡里停止或继续等。';
   }
   if (reason === PAUSE_REASON_NO_OUTPUT) {
     return '收口时未发现任何真实产出证据（无落盘成果、无交付物登记、无写入类工具调用）——已暂停而非标完成。若确有产出，请核验后「恢复」；若确认无需产出，可点「完成」。';

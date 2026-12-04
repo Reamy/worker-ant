@@ -14,10 +14,13 @@
  *   应用层先查 + 部分唯一索引 + `INSERT OR IGNORE` 三保险。
  */
 import type Database from 'better-sqlite3';
+import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { listProposals } from './self-evolve.js';
 import { readLatestSimplificationReport } from './simplification-audit.js';
 import { getBottleneckSummary } from './bottleneck-analyzer.js';
+// S8（方案 §4.5）：改进账五字段与采纳四件的唯一真源（本文件只引用，不另抄一份字段清单）。
+import { formatAccountBlock, ADOPTION_REQUIREMENT_TEXT, type ImprovementAccount } from './improvement-ledger.js';
 
 export type ImprovementCardKind = 'simplification_finding' | 'evolve_proposal' | 'principal_contradiction';
 
@@ -32,6 +35,18 @@ export interface ImprovementCard {
   projectId: string;
   location?: string;
   suggestion?: string;
+  /**
+   * S8（方案 §4.5）：改进账（预期收益 / 影响面 / 影子验证 / 前后指标 / 回滚点 + 证据 + 观察窗）。
+   * 来源能带就带（如简化审查的预期收益），带不了的留空——**不猜**，由立项时人在任务里补。
+   */
+  account?: ImprovementAccount;
+  /**
+   * S8（方案 §3.1 C6）：提案带来的**反例原文**（「出现什么就说明这条改进是错的」）。
+   * 只在台账里**真有**反例时才带——缺省不带、界面也就不显示（**不假装有反例**，更不显示一个「无」）。
+   */
+  counterEvidence?: string;
+  /** S8：反例信号种类（`assert` / `err` / `log` / `grep`），随 `counterEvidence` 一起带。 */
+  counterKind?: string;
   /** 已有同 source_ref 的立项任务（可重复点也不新建） */
   existingTaskId?: string | null;
 }
@@ -59,6 +74,26 @@ export function buildImprovementCards(
   const limit = Math.max(1, Math.min(100, Math.floor(Number(opts.limit) || 40)));
   const cards: ImprovementCard[] = [];
   const errors: ImprovementCardsResult['errors'] = [];
+  // zx_20261130_5 S6「项目相关」：项目详情的改进建议必须与本项目有关。
+  //   简化审查是**全局快照**（wa_jobs/wa_projects 等 findings 与项目无关）；自省提案也是全局系统规则。
+  //   旧实现给它们贴上 projectId 就塞进项目页 ⇒ 用户看到“改进建议和项目无关”。
+  let projName = '';
+  let projDir = '';
+  if (projectId) {
+    try {
+      const p = db.prepare('SELECT name, working_dir FROM wa_projects WHERE id = ?').get(projectId) as { name?: string; working_dir?: string } | undefined;
+      projName = String(p?.name ?? '').trim();
+      projDir = String(p?.working_dir ?? '').trim();
+    } catch { /* 读不到项目行 ⇒ 只按 projectId 过滤（不把全局卡当项目卡） */ }
+  }
+  const belongsToProject = (location: string): boolean => {
+    if (!projectId) return true;
+    const loc = location.toLowerCase();
+    const dirBase = projDir ? path.basename(projDir).toLowerCase() : '';
+    return (!!projName && loc.includes(projName.toLowerCase()))
+      || (!!projDir && loc.includes(projDir.toLowerCase()))
+      || (!!dirBase && loc.includes(dirBase));
+  };
 
   // ① 架构简化审查（全局快照；location 稳定、description 带计数会变，故用 type+location 做 id）
   try {
@@ -68,6 +103,8 @@ export function buildImprovementCards(
         const type = norm((f as { type?: unknown }).type);
         const location = norm((f as { location?: unknown }).location);
         if (!type || !location) continue;
+        // 项目作用域只收 location 落到本项目（名称/工作目录）的发现；全局 wa_jobs 等不进项目页。
+        if (!belongsToProject(location)) continue;
         const severityRaw = norm((f as { severity?: unknown }).severity);
         const severity = severityRaw === 'high' || severityRaw === 'medium' ? severityRaw : 'low';
         cards.push({
@@ -90,9 +127,14 @@ export function buildImprovementCards(
   try {
     for (const p of listProposals(db, 200)) {
       if (p.status !== 'pending') continue;
+      // 自省提案是**全局系统规则/阈值**，没有项目归属字段；项目页不展示（避免“和项目无关”）。
+      if (projectId) continue;
       let payload: Record<string, unknown> = {};
       try { payload = JSON.parse(p.payload_json || '{}') as Record<string, unknown>; } catch { payload = {}; }
       const text = norm(payload.text ?? payload.name ?? '');
+      // S8：反例同口径——台账有才带（空串不冒充「已写反例」）。
+      const counterEvidence = norm(p.counter_evidence);
+      const counterKind = norm(p.counter_kind);
       cards.push({
         id: `proposal:${p.id}`,
         kind: 'evolve_proposal',
@@ -101,6 +143,7 @@ export function buildImprovementCards(
         severity: 'medium',
         projectId,
         suggestion: text,
+        ...(counterEvidence ? { counterEvidence, ...(counterKind ? { counterKind } : {}) } : {}),
       });
     }
   } catch (err) {
@@ -190,8 +233,15 @@ export function createImprovementTaskFromCard(opts: CreateImprovementTaskOptions
     card.location ? `位置：${card.location}` : '',
     card.suggestion ? `建议：${card.suggestion}` : '',
     '完成后给出可复核证据（文件:行 / 命令与输出），并说明该改进是否已消除。',
+    // S8（方案 §4.5）：改进账五字段随任务描述落盘——立项时就写清"预期/影响面/影子验证/前后指标/回滚点"。
+    //   未填的字段渲染成「（待补）」，`parseAccountBlock` 会把它读回成空（占位符不得冒充已填）。
+    formatAccountBlock(card.account ?? {}),
   ].filter(Boolean).join('\n');
-  const acceptance = '给出可复核证据（文件:行 / 命令与输出）；说明改进已落地且未引入回归。';
+  const acceptance = [
+    '给出可复核证据（文件:行 / 命令与输出）；说明改进已落地且未引入回归。',
+    // S8：采纳四件（前后指标 / 回滚点 / 证据 / 观察窗 ≥7 天）——缺一不得标「已采纳」。
+    ADOPTION_REQUIREMENT_TEXT,
+  ].join('\n');
   const contextJson = JSON.stringify({
     depth: 1,
     improvement_card: true,

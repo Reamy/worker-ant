@@ -158,7 +158,8 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
   const code = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8')).join('\n');
   ok(code.includes('Array.isArray(r.files)'), 'F7 回放分支读取 r.files');
   ok(/setFileStream\(prev\s*=>\s*files\.length\s*>=\s*prev\.length\s*\?\s*files\.map/.test(code), 'F7 终态以日志回放窗口为准（实时仅兜底）');
-  ok(code.includes("executingNow ? '实时文件变更' : '文件变更'"), 'F7 标题按运行态切换（终态不说实时）');
+  const stream = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskFileStream.tsx'), 'utf-8')).join('\n');
+  ok(stream.includes("executingNow ? '实时文件变更' : '文件变更'"), 'F7 标题按运行态切换（终态不说实时，组件内）');
 }
 
 // F9 实时+回放：文件回放不得被"步骤已实时捕获"的早退门挡掉（审查 Important #1）

@@ -28,6 +28,16 @@ export interface RemoteReceipt {
   /** 本次是否为跨机只读分析回执。 */
   readonly: boolean;
   checkedAt: string;
+  /** zx_20261204_2 S3：成果物随单落地结果（缺省 = 旧对端没有该键，按原口径）。 */
+  artifactReport?: RemoteArtifactReport;
+}
+
+/** 随单成果物的落地账（声明/落地/未传/失败四数）。 */
+export interface RemoteArtifactReport {
+  declared: number;
+  landed: number;
+  omitted: number;
+  failed: number;
 }
 
 /** done 路唯一合法终态（error 路不走本核对：它本就按失败收口）。 */
@@ -86,6 +96,21 @@ export function verifyRemoteReceipt(input: {
   };
 }
 
+/**
+ * zx_20261204_2 S3：把“成果物落地结果”追加到**已过身份核对**的回执上。
+ *
+ * 只改三样：`verdict`（verified → self-reported）、`missing`（补 `artifacts`）、`artifactReport`。
+ * **不重跑身份核对**（driving 端先核身份、CAS、落件，再调本函数；再核一次会读两次事件/时序漂移）。
+ * `failed` 保持 failed（身份就不符，不必再叠一层缺件）；全到则原样返回。
+ */
+export function applyArtifactReport(receipt: RemoteReceipt, report: RemoteArtifactReport): RemoteReceipt {
+  const short = report.failed > 0 || report.landed < report.declared || report.omitted > 0;
+  if (!short) return { ...receipt, artifactReport: report };
+  if (receipt.verdict === 'failed') return { ...receipt, artifactReport: report };
+  const missing = receipt.missing.includes('artifacts') ? receipt.missing : [...receipt.missing, 'artifacts'];
+  return { ...receipt, verdict: 'self-reported', missing, artifactReport: report };
+}
+
 /** 缺项 → 人话（`missing` 里的键是机器可读的，面板/会话不吃英文键）。 */
 const RECEIPT_MISSING_LABEL: Record<string, string> = {
   taskId: '任务号不符',
@@ -93,6 +118,7 @@ const RECEIPT_MISSING_LABEL: Record<string, string> = {
   outputs: '无产出清单',
   summary: '无分析结论',
   event: '本机台账无痕',
+  artifacts: '成果物未全到',
 };
 
 /** 回执核对结论 → 一句人话（会话留痕与面板同一套词，不各说各的）。 */

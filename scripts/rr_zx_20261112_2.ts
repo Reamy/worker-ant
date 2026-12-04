@@ -379,8 +379,11 @@ function sectionD(): void {
   ok(modelsSrc.includes('qualityCount > 0'), 'D-15 质量分只在有质量行时算（不把「没评过」算成 0 分）');
   ok(codeOf(`${A}/renderer/src/pages/ModelsPage.tsx`).includes('暂无经 ANS 记账的调用'),
     'D-16 空数据文案不说成「没使用」');
-  ok(codeOf(`${A}/src/main/core/memory-manager.ts`).includes("endpoint_id: 'memory-embed'"),
-    'D-17 embedding 成功调用只报次数');
+  // zx_20261204_1 S4 重定向（改钉更强、非放宽）：`endpoint_id` 从 memory-manager 收进
+  //   `embedding-usage.ts` 一处真源；且 memory-manager 必须真调它（只建模块不接 = 假绿）。
+  ok(codeOf(`${A}/src/main/core/embedding-usage.ts`).includes("endpoint_id: 'memory-embed'")
+    && codeOf(`${A}/src/main/core/memory-manager.ts`).includes('reportEmbeddingUsage(this.ansClient'),
+    'D-17 embedding 成功调用走统一记账（endpoint 真源 + 接线在册）');
   ok(codeOf(`${A}/src/main/core/exec-step.ts`).includes("'/api/v1/billing/quality'"),
     'D-18 桌面每步补质量账（供选型学习）');
 }

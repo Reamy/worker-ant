@@ -52,6 +52,9 @@ export const SAFE_READONLY_COMMANDS = new Set([
   'file', 'du', 'df', 'diff', 'which', 'whoami', 'date', 'env', 'uname', 'git', 'python3', 'node',
   // zx_20261105_1 M6：验证者要能内省产物（字节码/文件元信息/校验和），此前一律被白名单挡回。
   'javap', 'stat', 'shasum', 'md5sum',
+  // zx_20261204_9 S7「器」：`test` 是 shell 内建、只读判断（-f/-e/-d/-s/-x…均不写盘）——
+  //   验收判据此前被迫走 `execute_command`。只放命令名，不特判参数。
+  'test',
 ]);
 
 /**

@@ -167,6 +167,13 @@ export interface AnsNode {
   status: Record<string, unknown> | null;
   enrolled_at: string;
   last_seen_at: string | null;
+  /**
+   * zx_20261129_3 A5「见」：该节点名下**未收口**的中转件数（`assigned` + `awaiting_answer`）。
+   *   **可选**：旧 ANS / 旧客户端没有该字段 ⇒ 读端按「未上报」处理，不画成 0。
+   */
+  assigned_count?: number;
+  /** 最久一件的已等待秒数（无积压为 `null`；同上，可选）。 */
+  oldest_assigned_sec?: number | null;
 }
 
 /** 改档请求（`PATCH /api/v1/nodes/:nodeId`）——缺省字段不动。 */
@@ -199,12 +206,39 @@ export interface NodeListResult {
  *   那张表是"任务原型 → 放行哪些工具类别"（**执行闸**），这里"节点 → 自称能做哪些类目"（**能力自述**）。
  *   前者收窄执行面，后者是对外承诺；两者取值域**刻意不一致**（如 `project_task` 只在此处）。
  */
-export const NODE_CARD_CATEGORIES = ['text', 'code', 'research', 'media', 'device', 'project_task'] as const;
+export const NODE_CARD_CATEGORIES = [
+  'text',
+  'code',
+  'research',
+  'media',
+  'device',
+  'project_task',
+  'presence',
+] as const;
 export type NodeCardCategory = (typeof NODE_CARD_CATEGORIES)[number];
+
+/**
+ * zx_20261201_1 S1（O1 门牌与能力卡加"在场"类目）：
+ * **可被派活**的类目——从 `NODE_CARD_CATEGORIES` 里剔掉 `presence`。
+ *
+ * 为什么要单独一张表：`presence`（在场）说的是"我这台有已批准的端、门开着，能就近感知与回话"，
+ *   它**不是**一类任务（没有人会"派一件在场给他做"）。派活下拉若把它列出来，用户会选一个
+ *   永远不会被满足的类目（ANS 侧按 `categories` 匹配派单目标）。故"能自称"与"能派活"分开：
+ *   前者＝`NODE_CARD_CATEGORIES`，后者＝本表。两处同源派生，不手抄名单。
+ */
+export type NodeCardDispatchCategory = Exclude<NodeCardCategory, 'presence'>;
+export const NODE_CARD_DISPATCH_CATEGORIES: readonly NodeCardDispatchCategory[] = NODE_CARD_CATEGORIES.filter(
+  (c): c is NodeCardDispatchCategory => c !== 'presence',
+);
 
 /** 运行期收窄：来自网络/DB 的类目串须先过这里（承 `feedback_enum_value_sweep_readers`）。 */
 export function isNodeCardCategory(value: unknown): value is NodeCardCategory {
   return typeof value === 'string' && (NODE_CARD_CATEGORIES as readonly string[]).includes(value);
+}
+
+/** 该类目**能不能被派活**（`presence` 不能；见 `NODE_CARD_DISPATCH_CATEGORIES`）。 */
+export function isDispatchCategory(value: unknown): value is NodeCardDispatchCategory {
+  return typeof value === 'string' && (NODE_CARD_DISPATCH_CATEGORIES as readonly string[]).includes(value);
 }
 
 /**
@@ -219,6 +253,8 @@ export const NODE_CARD_CATEGORY_LABEL: Record<NodeCardCategory, string> = {
   media: '媒体',
   device: '设备',
   project_task: '任务',
+  // zx_20261201_1 S1：有已批准的端 ∧ 入站门开着 ⇒「在场」（能就近感知/回话）。
+  presence: '在场',
 };
 
 /**
@@ -386,6 +422,18 @@ export interface AnsNodeRequest {
    *   旧版本执行方不读该位 ⇒ 仍会跑完——界面据 `status` 的最终值如实说话，不假设"点了就停"。
    */
   cancel_requested: boolean;
+  /**
+   * zx_20261129_3 A1「约」：派单优先级（0–9，高者先认领）。**可选**：旧 ANS 不回该字段。
+   *   它只决定**同节点认领顺序**，不参与选人。
+   */
+  priority?: number;
+  /**
+   * zx_20261129_3 A2：执行租约到期时刻（库内 UTC 串）。执行方每心跳续租；
+   *   过期即由 ANS 如实收口为 `error`（`result.reason='lease_expired'`）。旧 ANS/旧行为 `null`。
+   */
+  lease_expires_at?: string | null;
+  /** 已被回收的次数（0 = 从未过期）。可选，旧 ANS 不回。 */
+  attempts?: number;
   created_at: string;
   claimed_at: string | null;
   done_at: string | null;
@@ -445,6 +493,12 @@ export interface NodeRequestSubmit {
    *   `weight_scale` 只缩放层内分数，**不越过**三层分组与可靠性次级键。
    */
   dispatch_policy?: NodeDispatchPolicy;
+  /**
+   * zx_20261129_3 A1：派单优先级（0–9；越界被夹，非数忽略）。缺省 0。
+   *   来源：桌面派单时自动沿用任务行的 `priority`；手工派活也可显式给。
+   *   ⚠ 只影响**同节点认领顺序**，不改变 ANS 选人（选人仍看余力/权重/可靠性/积压）。
+   */
+  priority?: number;
 }
 
 /** 工蚁回传体（`POST /api/v1/nodes/requests/:id/result`）。 */

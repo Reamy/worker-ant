@@ -13,7 +13,7 @@ import { assessComplexity, isComplexOrPlanish } from '../task-archetype.js';
 import { describeExecutionError } from '../exec-error.js';
 // zx_20260915 P0-3(c): 「有失败子」这一问只在 children-gate.ts 一处回答（含回退开关），五处闸同取
 import { failedChildren, childNames, countFailedChildrenStrict } from '../children-gate.js';
-import { PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_CHILDREN_FAILED, PAUSE_REASON_GOAL_DEVIATION, PAUSE_REASON_ABNORMAL_END, PAUSE_REASON_GHOST_LOOP, PAUSE_REASON_RELAY_TREE_EXPIRED, PAUSE_REASON_LABEL, PAUSE_REASON_AWAITING_INPUT, recordedPauseReason, pauseReasonLabel } from '../pause-reason.js';
+import { PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_CHILDREN_FAILED, PAUSE_REASON_GOAL_DEVIATION, PAUSE_REASON_ABNORMAL_END, PAUSE_REASON_GHOST_LOOP, PAUSE_REASON_RELAY_TREE_EXPIRED, PAUSE_REASON_LABEL, PAUSE_REASON_AWAITING_INPUT, recordedPauseReason, pauseReasonLabel, rewriteStalledNoteOnAutoResume } from '../pause-reason.js';
 // zx_20261118_2 M6：完成账「未达目标」的判据只在零依赖模块一处（与 task-accounting 同引）。
 import { isIncompleteCompletion } from '../completion-truth.js';
 // zx_20261115_2 M1：中继任务树的时窗——起跑前读一次预算，过期即停（不把 LLM 的拆解预算白花掉）。
@@ -585,7 +585,7 @@ export function checkParentTaskAfterChildDone(
     if (!isTerminalTask(db, taskId) && me.status !== 'paused') return;
     const pid = me.parent_task_id;
     // 先问父任务是否处于等子态——不在等子态则本函数无话可说（早退，不做任何写）
-    const parent = db.prepare('SELECT status, context_json FROM wa_tasks WHERE id = ?').get(pid) as { status: string; context_json?: string | null } | undefined;
+    const parent = db.prepare('SELECT status, context_json, project_id, title FROM wa_tasks WHERE id = ?').get(pid) as { status: string; context_json?: string | null; project_id?: string | null; title?: string | null } | undefined;
     if (!parent || (parent.status !== 'paused' && parent.status !== 'pending')) return;
     // zx_20260915 P0-3(c)（**先失败、后未完成**）: 有失败子 ⇒ 父**不得**恢复。
     // 若在此放行，父会被置回 pending、resume 又被收口闸拦回 paused：pause→resume→re-pause 空转，
@@ -593,6 +593,16 @@ export function checkParentTaskAfterChildDone(
     // 此处只把父的暂停因**如实升级**为 children_failed——原来的 children_incomplete 会让用户以为
     // "子任务跑完就自动好"，而事实是有一个子已经失败了。
     const failedKids = failedChildren(db, pid);
+    // zx_20261130_5 S6：父通知不只数 failed——`acceptance_failed` / `quality_below_bar` / `awaiting_input`
+    //   等 paused 子任务同样“在等人处置”，旧通知只列 failed，M3 暂停时父只报“1 个失败（端到端）”。
+    const PAUSED_NEEDS_ACTION = new Set(['acceptance_failed', 'quality_below_bar', 'awaiting_input', 'output_insufficient', 'output_missing', 'output_insufficient_but_changed', 'policy_paused']);
+    const pausedNeedingAction = (db.prepare("SELECT id, title, context_json FROM wa_tasks WHERE parent_task_id = ? AND status = 'paused'").all(pid) as Array<{ id: string; title: string; context_json: string | null }>)
+      .filter((k) => {
+        try {
+          const r = String((JSON.parse(k.context_json || '{}') as { pause_reason?: unknown }).pause_reason ?? '');
+          return PAUSED_NEEDS_ACTION.has(r);
+        } catch { return false; }
+      });
     // zx_20261116_1 M1（续·反者道之动）：失败子已恢复/已处置 ⇒ 把父的因由从 children_failed
     //   **降回** children_incomplete。病根：升级只发生在“有失败子”的那一刻，失败子后来重试成功时
     //   本函数因“仍有 pending 兄弟”早退（下方 `pending === 0`），因由便永远停在 children_failed；
@@ -613,9 +623,41 @@ export function checkParentTaskAfterChildDone(
         .run(crypto.randomUUID(), pid, `[因由订正] 失败子已恢复/已处置，暂停因由由「${pauseReasonLabel(PAUSE_REASON_CHILDREN_FAILED)}」订正为「${pauseReasonLabel(PAUSE_REASON_CHILDREN_INCOMPLETE)}」；剩余子任务将继续。`);
       console.log(`[D1] 父任务暂停因由订正: ${pid.slice(0, 8)}（children_failed → children_incomplete）`);
     }
+    if (failedKids.length === 0 && pausedNeedingAction.length > 0 && parent.status === 'paused') {
+      try {
+        const sig = `paused:${pausedNeedingAction.map((k) => k.id).sort().join(',')}`;
+        const pctx = JSON.parse(String(parent.context_json || '{}')) as { children_failed_notified?: unknown };
+        if (String(pctx.children_failed_notified || '') !== sig) {
+          const title = String(parent.title || `任务 ${pid.slice(0, 8)}`);
+          const names = pausedNeedingAction.map((k) => k.title).join('; ');
+          const body = `任务「${title}」仍在暂停：${pausedNeedingAction.length} 个子任务暂停待处置（${names}）。请到桌面任务详情查看并恢复/豁免；处置后本任务会自动重新放行。`;
+          db.prepare("INSERT INTO wa_notifications (id, type, task_id, project_id, title, body, created_at) VALUES (?, 'task.paused', ?, ?, ?, ?, datetime('now'))")
+            .run(crypto.randomUUID(), pid, parent.project_id ?? null, `任务暂停：${title}`, body);
+          db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.children_failed_notified', ?) WHERE id = ?").run(sig, pid);
+        }
+      } catch { /* 通知失败不阻断 */ }
+    }
     if (failedKids.length > 0) {
       if (parent.status === 'paused') {
         db.prepare("UPDATE wa_tasks SET updated_at = datetime('now'), context_json = json_set(COALESCE(context_json, '{}'), '$.pause_reason', ?) WHERE id = ?").run(PAUSE_REASON_CHILDREN_FAILED, pid);
+        // zx_20261130_4 S4：因由升级**必须出声**。此前只改 context_json，14:40 那条「无需操作」通知
+        //   成了唯一的用户告知，而 14:58 之后父任务实际已需要处置。按失败子集合签名去重，不重复刷。
+        try {
+          const sig = `failed:${failedKids.map((k) => k.id).sort().join(',')}|paused:${pausedNeedingAction.map((k) => k.id).sort().join(',')}`;
+          const pctx = JSON.parse(String(parent.context_json || '{}')) as { children_failed_notified?: unknown };
+          if (String(pctx.children_failed_notified || '') !== sig) {
+            const title = String(parent.title || `任务 ${pid.slice(0, 8)}`);
+            const pausedNote = pausedNeedingAction.length > 0
+              ? `；另有 ${pausedNeedingAction.length} 个子任务暂停待处置（${pausedNeedingAction.map((k) => k.title).join('; ')}）`
+              : '';
+            const body = `任务「${title}」仍在暂停：${failedKids.length} 个子任务失败（${childNames(failedKids)}）${pausedNote}。`
+              + '请到桌面任务详情处置：重试或归档失败子任务；暂停子任务按验收/质量提示恢复或豁免；处置后本任务会自动重新放行。';
+            db.prepare("INSERT INTO wa_notifications (id, type, task_id, project_id, title, body, created_at) VALUES (?, 'task.paused', ?, ?, ?, ?, datetime('now'))")
+              .run(crypto.randomUUID(), pid, parent.project_id ?? null, `任务暂停：${title}`, body);
+            db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.children_failed_notified', ?) WHERE id = ?")
+              .run(sig, pid);
+          }
+        } catch { /* 通知失败不阻断父因由升级 */ }
         console.log(`[D1] 父任务因有失败子保持暂停: ${pid.slice(0, 8)}（失败子 ${failedKids.length} 个：${childNames(failedKids)}）`);
       }
       return;
@@ -665,6 +707,17 @@ export function checkParentTaskAfterChildDone(
         return;
       }
       db.prepare("UPDATE wa_tasks SET status = 'pending', updated_at = datetime('now') WHERE id = ?").run(pid);
+      // zx_20261203_5 S5「净」：父任务被自动恢复时，把 `[停摆] …不会自动恢复…` 的**当前**说明改写为已恢复；
+      //   `[停摆]` 历史会话不删。重读一次上下文，避免用旧快照覆盖兄弟键。
+      try {
+        const pctxRow = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(pid) as { context_json?: string | null } | undefined;
+        const pctx = JSON.parse(String(pctxRow?.context_json || '{}')) as Record<string, unknown>;
+        const rewritten = rewriteStalledNoteOnAutoResume(pctx.pause_note, '子任务已全部定局，任务已由调度自动续跑。');
+        if (rewritten) {
+          pctx.pause_note = rewritten;
+          db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(pctx), pid);
+        }
+      } catch { /* 说明改写失败不阻断恢复 */ }
       // zx_20260915 P0-3(d): 该转移此前**无事件**（事件溯源里不存在，界面停在 paused 需手刷）——
       // zx_20260910_1 M3「暂停点补发 status_changed」的同一条病，此处是唯一漏网的那一个转移。
       const projectId = (db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(pid) as { project_id: string })?.project_id;
@@ -807,6 +860,21 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
         } catch { return ''; }
       })();
       const withDetail = (s: string): string => (s && prematureFeedback && !s.includes(prematureFeedback) ? `${s}\n${prematureFeedback}` : s);
+      // zx_20261204_2 S3：跨机回传缺件要在完成通知里说得清（不把“自报完成”播成“全部成果已到”）。
+      const remoteArtifactsLine = ((): string => {
+        try {
+          const ra = (JSON.parse(ctxJson || '{}') as { remote_artifacts?: { report?: { declared?: unknown; landed?: unknown; omitted?: unknown; failed?: unknown } } }).remote_artifacts;
+          const r = ra?.report;
+          if (!r) return '';
+          const declared = Number(r.declared ?? 0);
+          const landed = Number(r.landed ?? 0);
+          const omitted = Number(r.omitted ?? 0);
+          const failed = Number(r.failed ?? 0);
+          if (declared <= 0 || (landed >= declared && omitted <= 0 && failed <= 0)) return '';
+          return `协同成果物：落地 ${landed}/${declared} 件（未随单 ${omitted}，失败 ${failed}）`;
+        } catch { return ''; }
+      })();
+      const withRemoteArtifacts = (s: string): string => (s && remoteArtifactsLine && !s.includes(remoteArtifactsLine) ? `${s}\n${remoteArtifactsLine}` : s);
       const sumCfg = db.prepare("SELECT value FROM wa_settings WHERE key = 'im.completion_summary'").get() as { value?: string } | undefined;
       if (boolSetting(sumCfg?.value)) {
         // zx_20260911_2 M4-G5(矛盾律): 候选补探针滤除——与列表/交付单/全景同一 docNotProbe 谓词，
@@ -837,11 +905,11 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
             snippet: snippet ? plainTextSnippet(snippet, 150) : undefined,
             ...(unmet ? { title: '本轮产出' } : {}),
           });
-          if (block) return withDetail(block);
+          if (block) return withRemoteArtifacts(withDetail(block));
         }
       }
       // 旧行为(im.completion_summary=false 或本任务无可报 doc): 产出物文件前 800 字 > completion_summary > AI 输出
-      return withDetail(completionNoticeFallback(db, taskId, aiContent));
+      return withRemoteArtifacts(withDetail(completionNoticeFallback(db, taskId, aiContent)));
     } catch { return aiContent ? aiContent.slice(0, 600) : ''; }
   };
 
@@ -1325,7 +1393,7 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
         db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.parent_artifact_precheck', json(?)) WHERE id = ?")
           .run(JSON.stringify(precheck), taskId);
       } catch { /* 机检失败不阻断收口 */ }
-      const forceFinalizeMsg = markEngineDrafted('你是工蚁系统的AI助手。你的所有子任务已经全部完成，请现在整合所有产出（特别是工作目录中的.md文件），生成最终报告，然后立即调用finalize_task完成任务。不要探索、不要创建新任务、不要搜索——只需要整合已有成果并finalize。'
+      const forceFinalizeMsg = markEngineDrafted('你是工蚁系统的AI助手。你的所有子任务已经全部完成，请现在整合所有产出（特别是工作目录中的.md文件），生成最终报告，然后立即调用finalize_task完成任务。不要新建任务、不要重复探索、不要搜索；但必须**完整读一遍最终交付物**（至少与验收标准相关的章节），不要只读标题或片段，并在 finalize summary 中逐条对应验收标准。'
         + (artifactPrecheckNote ? `\n\n${artifactPrecheckNote}` : ''));
       // P0-5(c) 注入三规则（①替掉自造块 ②前置不吞真实消息 ③forceFinalize 亦前置）由
       //   `composeResumeInput` 一处实现——回归直跑它，而非在此复刻一份判据。

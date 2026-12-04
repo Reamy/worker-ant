@@ -11,6 +11,7 @@ import {
   type PositionDetail,
   type PositionListRow,
   type PositionProfile,
+  type PositionCoverageView,
   type PositionWriteBody,
   type RoutineBoard,
   type RoutineListRow,
@@ -147,6 +148,15 @@ export default function PositionsPage() {
   const [routineNotify, setRoutineNotify] = useState(false);
   // zx_20261120_3 M6「积·账」：能力页签——可调用技能 + 经验生命周期。
   const [detailTab, setDetailTab] = useState<'overview' | 'skills'>('overview');
+  // zx_20261202_5 S5：岗位能力卡 v2（只读视图；缺字段如实列 undeclared，不猜默认值）。
+  const [cardView, setCardView] = useState<{ card: Record<string, unknown>; validation: { ok: boolean; missing: string[]; errors: string[]; unverifiable: string[] } } | null>(null);
+  const [cardBusy, setCardBusy] = useState(false);
+  const [cardError, setCardError] = useState('');
+  // zx_20261202_5 S5：能力卡最小写口（duties / approval_chain）；其余字段只读。
+  const [cardDuties, setCardDuties] = useState('');
+  const [cardChain, setCardChain] = useState('[]');
+  const [cardSaving, setCardSaving] = useState(false);
+  const [cardMsg, setCardMsg] = useState('');
   const [skills, setSkills] = useState<PositionSkill[]>([]);
   const [skillError, setSkillError] = useState('');
   const [skillSaving, setSkillSaving] = useState(false);
@@ -156,9 +166,42 @@ export default function PositionsPage() {
   const [promoSelected, setPromoSelected] = useState<string[]>([]);
   const [promoBusy, setPromoBusy] = useState(false);
   const [promoFailed, setPromoFailed] = useState<Array<{ id: string; message: string }>>([]);
+  // zx_20261129_4 乙：岗位覆盖（只读；读不到如实说「未采集」，不写 0）。
+  const [coverage, setCoverage] = useState<PositionCoverageView | null>(null);
+  const [coverageError, setCoverageError] = useState('');
+
+  async function loadCoverage(): Promise<void> {
+    try {
+      setCoverage(await positionsIpc.coverage());
+      setCoverageError('');
+    } catch (e) {
+      setCoverageError((e as Error)?.message || String(e));
+    }
+  }
+
+  /** zx_20261202_5 S5：读岗位能力卡 v2（只读；读失败如实显示，不把"读不到"当"没有"）。 */
+  async function loadPositionCard(): Promise<void> {
+    if (!detail?.position?.id || cardBusy) return;
+    setCardBusy(true);
+    setCardError('');
+    try {
+      const r = await positionsIpc.card(detail.position.id);
+      setCardView({ card: r.card as Record<string, unknown>, validation: r.validation });
+      const card = r.card as Record<string, unknown>;
+      setCardDuties(Array.isArray(card.duties) ? (card.duties as string[]).join('\n') : '');
+      setCardChain(JSON.stringify(card.approval_chain ?? [], null, 2));
+      setCardMsg('');
+    } catch (e) {
+      setCardView(null);
+      setCardError((e as Error)?.message || String(e));
+    } finally {
+      setCardBusy(false);
+    }
+  }
 
   useEffect(() => {
     void loadList();
+    void loadCoverage();
     void invoke<{ data?: Record<string, string> }>('settings:getAll')
       .then((res) => setRoutineNotify(res?.data?.['routine.notify_on_success'] === '1'))
       .catch(() => { /* 读不到按缺省（不推） */ });
@@ -169,12 +212,30 @@ export default function PositionsPage() {
     void loadDetail(selectedId);
   }, [selectedId]);
 
+  /** zx_20261202_5 S5：保存能力卡两字段（duties / approval_chain），失败如实显示。 */
+  async function savePositionCard(): Promise<void> {
+    if (!detail?.position?.id || cardSaving) return;
+    setCardSaving(true);
+    setCardMsg('');
+    try {
+      await positionsIpc.updateCard(detail.position.id, { duties: cardDuties, approvalChain: cardChain });
+      setCardMsg('已保存');
+      await loadPositionCard();
+      await loadDetail(detail.position.id);
+    } catch (e) {
+      setCardMsg(`保存失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      setCardSaving(false);
+    }
+  }
+
   async function loadList(preferId?: string) {
     setLoading(true);
     setError('');
     try {
       const r = await positionsIpc.list();
       setRows(r.positions);
+      void loadCoverage();
       const next = preferId || selectedId || r.positions[0]?.id || '';
       if (next !== selectedId) setSelectedId(next);
       else if (next) await loadDetail(next);
@@ -656,6 +717,28 @@ export default function PositionsPage() {
     <div>
       {header}
 
+      {/* zx_20261129_4 乙：岗位覆盖（只读；读不到如实说「未采集」，不写 0）。 */}
+      <Section padded={false} className="p-3 mb-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-mini text-ink-soft">
+          <span className="text-ink-mute">岗位覆盖</span>
+          {coverage ? (
+            <>
+              <span>
+                带岗 {coverage.tasks.total != null && coverage.tasks.withPosition != null && coverage.tasks.total > 0
+                  ? `${Math.round((coverage.tasks.withPosition / coverage.tasks.total) * 100)}%`
+                  : '未采集'}
+                {coverage.tasks.withPosition != null && coverage.tasks.total != null && `（${coverage.tasks.withPosition}/${coverage.tasks.total}）`}
+              </span>
+              <span>建议待采纳 {coverage.suggestions.pendingAdopt ?? '未采集'}</span>
+              <span>技能 草案 {coverage.skills.draft ?? '未采集'} · 已批 {coverage.skills.approved ?? '未采集'}</span>
+              <span>经验 已采纳 {coverage.lessons.accepted ?? '未采集'} · 待审 {coverage.lessons.pending ?? '未采集'}</span>
+            </>
+          ) : (
+            <span className="text-ink-mute">{coverageError ? `未采集：${coverageError}` : '读取中…'}</span>
+          )}
+        </div>
+      </Section>
+
       {/* zx_20261121_3 M5：读失败走 ErrorState（原文原因 + 重试）；有列表时的失败是操作失败，分开说。 */}
       {error && rows.length === 0 && <div className="mb-3"><ErrorState title="岗位列表读取失败" reason={error} onRetry={() => void loadList()} /></div>}
       {error && rows.length > 0 && <div className="mb-3"><ErrorState title="操作失败" reason={error} /></div>}
@@ -705,6 +788,79 @@ export default function PositionsPage() {
               <span className="text-micro text-ink-mute ml-1">本机积累全档可用；带走（Pro）与团队共享（Team）是另一道闸。</span>
             </div>
             <div className={detailTab === 'skills' ? 'hidden' : 'space-y-4'}>
+              {/* zx_20261202_5 S5：岗位能力卡 v2（只读；没声明就显示 null + undeclared）。 */}
+              {(cardView || cardError) && (
+                <Section padded={false} className="p-4">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="font-semibold">岗位能力卡 v2</h3>
+                    <div className="flex items-center gap-2">
+                      {cardView && (
+                        <span className={`text-micro px-1.5 py-0.5 rounded ${cardView.validation.ok ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
+                          {cardView.validation.ok ? '校验通过' : `缺 ${cardView.validation.missing.length} 项`}
+                        </span>
+                      )}
+                      <button type="button" onClick={() => { setCardView(null); setCardError(''); }} className="text-micro px-2 py-0.5 border rounded hover:bg-paper">关闭</button>
+                    </div>
+                  </div>
+                  {cardError ? (
+                    <p className="text-xs text-bad">读取失败：{cardError}（不把“读不到”当成“没有能力卡”）</p>
+                  ) : cardView && (
+                    <div className="space-y-2 text-xs">
+                      {([
+                        ['职责 duties', 'duties'],
+                        ['工具 tools', 'tools'],
+                        ['技能 skills', 'skills'],
+                        ['模型 models', 'models'],
+                        ['数据权限 data_scope', 'data_scope'],
+                        ['审批链 approval_chain', 'approval_chain'],
+                        ['产出模板 deliverable_templates', 'deliverable_templates'],
+                      ] as const).map(([label, key]) => {
+                        const v = cardView.card[key];
+                        const empty = v == null || (Array.isArray(v) && v.length === 0);
+                        return (
+                          <div key={key} className="flex items-start gap-2">
+                            <span className="w-40 shrink-0 text-ink-mute">{label}</span>
+                            <span className={`flex-1 min-w-0 break-words ${empty ? 'text-warn' : 'text-ink-soft'}`} title={empty ? '未声明（不猜默认值）' : JSON.stringify(v)}>
+                              {empty ? '未声明' : Array.isArray(v) ? `${v.length} 项` : '已声明'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <div className="flex items-start gap-2">
+                        <span className="w-40 shrink-0 text-ink-mute">缺失 undeclared</span>
+                        <span className={`flex-1 min-w-0 break-words ${(cardView.card.undeclared as unknown[] | undefined)?.length ? 'text-warn' : 'text-ok'}`}>
+                          {((cardView.card.undeclared as string[] | undefined) ?? []).join('、') || '无'}
+                        </span>
+                      </div>
+                      {(cardView.validation.missing.length > 0 || cardView.validation.errors.length > 0 || cardView.validation.unverifiable.length > 0) && (
+                        <div className="text-mini text-ink-mute">
+                          {cardView.validation.missing.length > 0 && <span className="mr-2 text-warn">缺失：{cardView.validation.missing.join('、')}</span>}
+                          {cardView.validation.errors.length > 0 && <span className="mr-2 text-bad">错误：{cardView.validation.errors.join('；')}</span>}
+                          {cardView.validation.unverifiable.length > 0 && <span>无法核验：{cardView.validation.unverifiable.join('、')}（注册表读不到，不判错）</span>}
+                        </div>
+                      )}
+                      {/* zx_20261202_5 S5：最小写口——只编辑 duties / approval_chain；其余字段只读。 */}
+                      <details className="rounded-control border border-line bg-paper/60 px-3 py-2">
+                        <summary className="cursor-pointer select-none text-mini text-ink-soft">编辑 duties / approval_chain（其余字段只读）</summary>
+                        <div className="mt-2 space-y-2">
+                          <div>
+                            <label className="block text-mini text-ink-mute mb-1">duties（每行一条）</label>
+                            <textarea value={cardDuties} onChange={(e) => setCardDuties(e.target.value)} rows={4} className="w-full px-2 py-1.5 border rounded-control text-xs font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-mini text-ink-mute mb-1">approval_chain（JSON 对象数组，如 [&quot;action&quot;:&quot;git_push&quot;,&quot;approver&quot;:&quot;owner&quot;]）</label>
+                            <textarea value={cardChain} onChange={(e) => setCardChain(e.target.value)} rows={5} className="w-full px-2 py-1.5 border rounded-control text-xs font-mono" />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button type="button" onClick={() => void savePositionCard()} disabled={cardSaving} className="text-xs px-2 py-1 rounded bg-accent text-paper hover:bg-accent/90 disabled:opacity-50">{cardSaving ? '保存中…' : '保存能力卡'}</button>
+                            {cardMsg && <span className={`text-mini ${cardMsg.startsWith('保存失败') ? 'text-bad' : 'text-ok'}`}>{cardMsg}</span>}
+                          </div>
+                        </div>
+                      </details>
+                    </div>
+                  )}
+                </Section>
+              )}
               <Section padded={false} className="p-4">
                 <div className="flex items-center justify-between mb-3">
                   <div className="flex items-center gap-2">
@@ -715,6 +871,13 @@ export default function PositionsPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     {detail.position.enabled && dispatchProjects.length === 0 && <span className="text-mini text-warn">先在下方「项目启用」勾选一个项目</span>}
+                    <button
+                      type="button"
+                      onClick={() => void loadPositionCard()}
+                      disabled={cardBusy}
+                      title="查看岗位能力卡 v2（7 字段齐备率 / 缺失如实列出 / 高危动作审批链校验）"
+                      className="text-xs px-2 py-1 rounded bg-paper hover:bg-line disabled:opacity-50"
+                    >{cardBusy ? '读取中…' : '能力卡 v2'}</button>
                     <button
                       onClick={openDispatch}
                       disabled={!detail.position.enabled || dispatchProjects.length === 0}

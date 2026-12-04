@@ -74,7 +74,7 @@ export function deriveShellExploreQuota(maxSteps: number, archetype?: string): T
     //   旧文案只说"去写产出"，模型随后仍反复用 grep 碰壁（真库标本：同一任务链路 18 次 exploration_limit）。
     // zx_20261127_4 B3-c「度」：加一句"未复核须标注"——真标本 `06f9ecf0` 配额耗尽后凭记忆写了
     //   "自写 spinner 只有 SkillsPage 1 页"（实测 16 页 31 处），产出因此带过时数字而不自知。
-    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。`,
+    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。${archetype === 'plan_profile' || archetype === 'research' ? '规划子任务按 plan_profile 派生；宽搜优先 search_content，不占本账。' : ''}`,
   };
 }
 
@@ -140,10 +140,11 @@ export class ExploreQuotaLedger {
 }
 
 /**
- * 72 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
+ * 73 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
  * zx_20260921 M5 新增 `view_image` / `read_document` → 57+2；zx_20261004 M8 新增
  * `list_devices` / `device_status` / `device_control` → 59+3；zx_20261018_1 批五新增 `device_intent` → 62+1；
- * zx_20261030_2 M3 新增 `await_subagents` → 63+1；zx_20261125_2 B2 新增 `wait_background_job` / `yield_to_background` → 64+2）。
+ * zx_20261030_2 M3 新增 `await_subagents` → 63+1；zx_20261125_2 B2 新增 `wait_background_job` / `yield_to_background` → 64+2；
+ * zx_20261204_3 S2 新增 `retrieve_tool_output` → 73+1）。
  *
  * `list_skills` 须在册：`toolRegistry.listReadOnlyNames()` 供 Step1 只读工具集派生（agent-executor），
  * 缺登即被剔出只读步——而「开跑第一步先看看有哪些技能」正是只读步最需要的场景。
@@ -158,8 +159,10 @@ export class ExploreQuotaLedger {
  *  - write   写入修改（写文件/改文件/记忆写入/交付物/偏好）
  *  - control 流程控制与审批（询问用户/完成任务/建任务/计划模式/中断/子代理通信）
  *  - shell   命令执行（execute_command/bash/git_clone/run_privileged）
- *            · `execute_command` = 通用命令（**可 `cd`、可写**）；不支持 `&&`/`;`/`|` 等分隔符
- *            · `bash`             = **只读**白名单命令；**支持 `|` 管道**；不支持 `;`/`&`/`cd`/重定向
+ *            · `execute_command` = 通用命令（**可 `cd`、可写**）；`engine.shell_multi_segment` 开启时
+ *              可用 `;`/`&&`/`||`（逐段检查），**不支持 `|` 管道与后台 `&`**
+ *            · `bash`             = **只读**白名单命令；**支持 `|` 管道**；`engine.shell_multi_segment`
+ *              开启时可用 `;`/`&&`/`||`（逐段检查），不支持 `&`/`cd`/重定向
  *            · 两者 cwd 均已是任务项目目录（一般无需 `cd`），写文件走 `write_file`/`edit_file`
  *            （zx_20260915 M5/P0-7：分工写进两把工具的 `description`，此处为类目侧的同一口径）
  *  - memory  记忆检索（项目记忆/知识图谱）
@@ -177,6 +180,8 @@ export class ExploreQuotaLedger {
 export const TOOL_METAS: ToolMeta[] = [
   // readonly
   { name: 'read_file', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '读取文件' },
+  // zx_20261204_3 S2「省」：折叠后的原文回取（只读、无副作用；`on` 模式才注册）。
+  { name: 'retrieve_tool_output', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '回取本轮被折叠的工具输出原文' },
   { name: 'file_retrieval', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '检索文件内容' },
   { name: 'get_current_time', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '获取当前时间' },
   { name: 'list_project_tasks', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '列出项目任务' },

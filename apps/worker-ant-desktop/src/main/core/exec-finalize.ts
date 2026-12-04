@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { eventBus } from './event-bus.js';
 import { pauseTask } from './pause-task.js';
+import { clearTerminalPauseKeysInDb } from './pause-settlement.js';
 import { PAUSE_REASON_ACCEPTANCE_FAILED, PAUSE_REASON_ACCEPTANCE_UNJUDGED, PAUSE_REASON_AWAITING_INPUT, PAUSE_REASON_CHILDREN_INCOMPLETE } from './pause-reason.js';
 import { isTerminalStatus } from './task-jobs.js';
 import { readBoolSetting } from './settings-bool.js';
@@ -229,6 +230,8 @@ export function finalizeRunClose(o: {
     return { content: finalContent, steps: stepCount };
   }
   db.prepare("UPDATE wa_tasks SET status = 'completed', updated_at = datetime('now') WHERE id = ?").run(taskId);
+  // zx_20261203_5 S5「净」：终态清掉残留的等待键（只清 awaiting_input/pending_approval，不动 pause_note）。
+  try { clearTerminalPauseKeysInDb(db, taskId); } catch { /* 清理失败不阻断收口 */ }
   // zx_20261110_2 B5「损」：记下"这一 run 完成了"——后置账（通知/记忆强化）凭它去重、凭它重放；
   //   与 `finalize_task` 出口（`agent-executor.ts` 同一写点）**同一函数**，不在两处各拼一个键名。
   markCompletedRun(db, taskId, ctx.runId);

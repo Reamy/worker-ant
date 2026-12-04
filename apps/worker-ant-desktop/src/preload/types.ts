@@ -1,8 +1,28 @@
 export interface ElectronAPI {
   platform: string;
   isElectron: boolean;
+  /**
+   * S6（方案 §4.3.4）：**唯一**实时事件订阅入口——一条 IPC 通道、一个回调。
+   * 信封：`{ type: 白名单类别, key: 订阅键, payload: 原始事件体, at: ISO }`。
+   * @returns 退订函数
+   */
+  onAppEvent(callback: (event: { type: string; key: string; payload: { type: string; taskId?: string; task_id?: string; projectId?: string; newStatus?: string; new_status?: string; [key: string]: unknown }; at: string }) => void): () => void;
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
   invoke(channel: string, arg1: unknown, arg2: unknown): Promise<unknown>;
+  /**
+   * zx_20261204_8 S6「简·留」：按句柄取回被压缩/被裁掉的原文副本（仅本机 SQLite）。
+   * 入参可带 `ctx:` 前缀；`ok:false` 时 `text` 为空，`reason` 如实说明（未找到 / 已驱逐 / 校验不符）。
+   */
+  retrieveContextPayload(handle: string): Promise<{
+    ok: boolean; handle: string; text: string; sha256: string; evicted: boolean; reason?: string;
+  }>;
+  /** zx_20261204_8 S6：原文留存容量口径（`capBytes` 为硬上限，设置页显示「上限 / 已用」）。 */
+  getContextPayloadUsage(): Promise<{
+    ok: boolean; error?: string;
+    rows: number; liveRows: number; evictedRows: number; usedBytes: number; usedChars: number; capBytes: number;
+  }>;
+  /** zx_20261204_11 D：清空本机已存原文正文（句柄保留、置 evicted）。 */
+  clearContextPayloads(): Promise<{ cleared: number }>;
   getToken(): Promise<string | null>;
   /** zx_20261125_1 批5：当前用户身份（与 getToken 同源 `_cachedToken`；无 token ⇒ user=null）。 */
   me(): Promise<{ user: { id: string; email: string; name: string; role: string } | null }>;

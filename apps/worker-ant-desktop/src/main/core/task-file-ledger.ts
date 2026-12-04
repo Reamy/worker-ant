@@ -155,7 +155,11 @@ export async function renderOwnedRepoEvidence(db: Database.Database, taskId: str
 }
 
 export interface GitGateInput {
-  /** 题面是否要求提交（title+description 命中 提交|commit|git） */
+  /**
+   * 题面/策略是否**要求本任务提交**。
+   * zx_20261202_5 S1：由 `commit-policy.ts` 的三态判据给出，`forbidden`（「不得 git commit」/父任务统一提交）
+   * **不再**传 true；本字段名沿用旧名只为不破坏既有 rr 调用点，语义已是 `requiresCommit`。
+   */
   mentionsGit: boolean;
   /** 本形态工具面是否含 shell（无 shell ⇒ 无论多脏都只能警示） */
   hasShell: boolean;

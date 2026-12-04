@@ -9,6 +9,8 @@ import { Check, Star, FileText, Trophy } from 'lucide-react';
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
 // 类型词表与库内时间——与其他产出物渲染点共此一份真源
 import { DELIVERABLE_TYPE_LABEL, formatDbTime } from '../lib/deliverable-view';
+// zx_20261204_9 S3「标」：质量分文案唯一真源经 `lib/task-badges` 转出（与 main 的 quality-label 同引一份）。
+import { qualityLabel } from '../lib/task-badges';
 
 /**
  * zx_20260908 M2(B1/B2): 项目「成果交付单」凝练卡——
@@ -18,6 +20,8 @@ import { DELIVERABLE_TYPE_LABEL, formatDbTime } from '../lib/deliverable-view';
 interface DigestRow {
   deliverable_id?: string; name?: string; type?: string; status?: string; is_primary?: boolean;
   task_id?: string | null; task_title?: string | null; quality?: number | null;
+  /** zx_20261204_9 S3：分值来路（finalize_task=收口自评）；旧载荷缺键 ⇒ null ⇒ 按“质量”显示。 */
+  quality_via?: string | null;
   acceptance?: { criteria_total?: number; passed_total?: number; checked_at?: string } | null;
   updated_at?: string | null;
 }
@@ -60,7 +64,7 @@ export default function DeliveryDigestCard({ projectId }: { projectId: string })
   const mDone = (digest.milestonesDone || []) as Array<{ milestone?: string; impl_task_id?: string; impl_title?: string | null; impl_status?: string | null }>;
   const primary = (digest.primaryDeliverables || []) as DigestRow[];
   const verified = (digest.verifiedDocs || []).filter(r => !primary.some(p => p.deliverable_id === r.deliverable_id)) as DigestRow[];
-  const hqTasks = (digest.highQualityTasks || []) as Array<{ task_id?: string; title?: string; quality?: number | null; status?: string }>;
+  const hqTasks = (digest.highQualityTasks || []) as Array<{ task_id?: string; title?: string; quality?: number | null; quality_via?: string | null; status?: string }>;
   const sections = [mDone.length > 0, (primaryEnabled && primary.length > 0), verified.length > 0, hqTasks.length > 0].filter(Boolean).length;
   // 下面两节（主要成果 / 已验收文档成果）同为「主成果」，合计即两段之和（verified 已去重掉 primary 的 id）
   const mainCount = (primaryEnabled ? primary.length : 0) + verified.length;
@@ -125,9 +129,10 @@ export default function DeliveryDigestCard({ projectId }: { projectId: string })
           <div className="flex items-center gap-1.5 flex-wrap">
             {hqTasks.map((t, i) => (
               t.task_id ? (
-                <button key={i} type="button" onClick={() => navigate(`/tasks/${t.task_id}`)} title={t.title}
+                <button key={i} type="button" onClick={() => navigate(`/tasks/${t.task_id}`)}
+                  title={`${t.title || ''} — 质量分含收口自评，未必是引擎六维分`}
                   className="text-xs px-2 py-0.5 rounded-full bg-ok-soft text-ok hover:bg-ok-soft border border-ok/30 max-w-[220px] truncate">
-                  {String(t.title || '').slice(0, 18)}<span className="ml-1">★{t.quality}</span>
+                  {String(t.title || '').slice(0, 18)}<span className="ml-1">★{qualityLabel(Number(t.quality), t.quality_via)}</span>
                 </button>
               ) : null
             ))}
@@ -162,7 +167,7 @@ function DigestRowItem({ r, navigate }: { r: DigestRow; navigate: (p: string) =>
         </span>
       )}
       {/* zx_20260911_2 M4b(Q9 名实相符): 此 quality 是**任务级** quality_score（digest 行上挂的是任务分），紧邻成果名易被读成成果自身质量——标签冠「任务」+ title 明示 */}
-      {r.quality != null && <span title={`任务级质量分 ${r.quality}（该成果所属任务 finalize 的评分，非本成果自身质量）`} className={`text-meta px-1 py-0.5 rounded-full font-medium shrink-0 ${r.quality >= 80 ? 'bg-ok-soft text-ok' : r.quality >= 60 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>任务★{r.quality}</span>}
+      {r.quality != null && <span title="任务级质量分（该成果所属任务的评分，非本成果自身质量；含收口自评，未必是引擎六维分）" className={`text-meta px-1 py-0.5 rounded-full font-medium shrink-0 ${r.quality >= 80 ? 'bg-ok-soft text-ok' : r.quality >= 60 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>任务★{qualityLabel(r.quality, r.quality_via)}</span>}
       {r.task_id ? (
         <button type="button" onClick={() => navigate(`/tasks/${r.task_id}`)} title={r.task_title || '打开产出任务'} className="ml-auto text-micro text-accent hover:underline shrink-0 truncate max-w-[160px]">↳ {r.task_title || r.task_id.slice(0, 8)}</button>
       ) : <span className="ml-auto text-micro text-ink-mute shrink-0">{formatDbTime(r.updated_at)}</span>}

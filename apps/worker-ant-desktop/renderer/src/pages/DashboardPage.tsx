@@ -10,13 +10,22 @@ import { JOB_STATUS_LABEL } from '../lib/status-view';
 import { formatTokens } from '../lib/format';
 import { FreshnessPill } from '../components/FreshnessPill';
 import { useStaleness } from '../lib/useLiveQuery';
+// S6（方案 §4.3.4 迁移顺序 5/7）：总览原 30s 自动刷新改为事件订阅 + 全局唯一 60s 兜底。
+import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 // zx_20260924_1 M6（F7）: 自省两本账的形状由 main 侧真源提供（与 lib/ipc.ts 的 `admin.diagnostics()` 同源）——
 //   此前在此手抄过一份窄镜像并用 `as unknown as` 强转，强转会把"类型漂移"盖住。
 import type { SimplificationReport } from '../../../src/main/core/simplification-audit.js';
 import type { HealingRecord } from '../../../src/main/core/self-healing-monitor.js';
 // zx_20261016_3 批四（M34）：自产提案的**状态词表第二落点**——同引自 main 侧零运行期 import 的真源
 //   （`self-evolve.ts`），不在此手抄一份"pending/applied 各叫什么"。手抄的那份会在真源加态时悄悄骗人。
-import { SELF_EVOLVE_STATUSES, type SelfEvolveProposal, type ProposalDecision } from '../../../src/main/core/self-evolve.js';
+import {
+  SELF_EVOLVE_STATUSES,
+  closureOf,
+  type SelfEvolveProposal,
+  type ProposalDecision,
+} from '../../../src/main/core/self-evolve.js';
+// zx_20261204_10 S5：Dashboard 与 Inbox 共用的反例输入（唯一校验文案，不在两处各写一份）。
+import { ProposalCounterInput } from '../components/task/ProposalCounterInput';
 // zx_20260930 M14-1（维特根斯坦·一个用途一个词）：自愈结果态的**词表第二落点**——渲染层跨 root 引
 //   `healing-outcome.ts`（零 import ⇒ 引得动），不在此手抄一份"什么算成功"。改前这里按 `h.success` 二值
 //   显示，于是"仅记录 / 需人工 / 已熔断"三种结果**全被显示成"失败"**（与"真的修好了"只差一个颜色）。
@@ -41,7 +50,10 @@ import { skipOnboarding, isOnboardingSkipped } from '../lib/onboardingSkip';
 import TourOverlay from '../components/TourOverlay';
 import type { ModelProbe } from '../../../src/main/core/model-availability.js';
 // zx_20261121_3 M5：页头与三态收进共用原语（只换呈现，不碰本页任何判据/请求）
-import { PageHeader, Button, ErrorState } from '../components/ui';
+import { PageHeader, Button, ErrorState, EmptyState, Skeleton } from '../components/ui';
+// zx_20261204_8 S3（方案 §1.1 A4/A5/A6/A7）：首屏「一句话下达 + 三行预检」。
+//   组件内含输入、预检与建单后的派发预演；本页只做**一处挂载**，不新增页面、不引第三方 UI。
+import { DispatchComposer } from '../components/task/DispatchComposer';
 
 // zx_20260930 M14-4: `report` 是 M14-3 的**真健康自检**结果（五面 × 三态 × 一句依据），
 //   由 `admin:health` 一并下发——界面若只读 `status` 一个词，五面的**依据**就全丢了。
@@ -65,16 +77,17 @@ const HEAL_OUTCOME_CLASS: Record<HealOutcome, string> = {
 };
 
 /**
- * 自产提案五态的观感（zx_20261016_3 批四）。与上面两份**同一把尺**：`Record<SelfEvolveStatus, …>` 是
- * **穷举**——真源加了态这里立刻类型报错，不会出现"新态悄悄沿用旧色"。色义按"离生效多远"：
- * `pending`（等人工）灰 / `approved`（批了但没有应用器）淡蓝 / `applied`（**行为真变了**）绿 /
- * `rejected` 红 / `rolled_back`（生效过、已还原）琥珀。
+ * 自产提案六态的观感（zx_20261016_3 批四；zx_20261204_4 S5 加 `quarantined`）。
+ * 与上面两份**同一把尺**：`Record<SelfEvolveStatus, …>` 是**穷举**——真源加了态这里立刻类型报错，
+ * 不会出现"新态悄悄沿用旧色"。色义按"离生效多远"：`pending` 灰 / `approved` 淡蓝 /
+ * `applied` 绿 / `quarantined`（生效过、被自动停效、可解除）琥珀 / `rejected` 红 / `rolled_back` 琥珀。
  */
 type ProposalStatusMeta = { label: string; cls: string };
 const PROPOSAL_STATUS_META: Record<(typeof SELF_EVOLVE_STATUSES)[number], ProposalStatusMeta> = {
   pending: { label: '待批', cls: 'bg-paper text-ink-soft' },
   approved: { label: '已批准（未生效）', cls: 'bg-accent-soft text-accent' },
   applied: { label: '已生效', cls: 'bg-ok-soft text-ok' },
+  quarantined: { label: '已隔离（可解除）', cls: 'bg-warn-soft text-warn' },
   rejected: { label: '已拒绝', cls: 'bg-bad-soft text-bad' },
   rolled_back: { label: '已回滚', cls: 'bg-warn-soft text-warn' },
 };
@@ -82,6 +95,25 @@ const PROPOSAL_STATUS_META: Record<(typeof SELF_EVOLVE_STATUSES)[number], Propos
 function proposalStatusMeta(status: string): ProposalStatusMeta {
   const m = (PROPOSAL_STATUS_META as Record<string, ProposalStatusMeta | undefined>)[status];
   return m ?? { label: status, cls: 'bg-paper text-ink-soft' };
+}
+
+/**
+ * S8（方案 §3.3「三段可见」· 一段「正」）：提案载荷摘要——只读解析 `payload_json`。
+ * 坏 JSON / 非对象一律当空载荷（**不抛**、也不编一个看起来完整的摘要）。
+ */
+function proposalPayloadOf(p: SelfEvolveProposal): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(String(p.payload_json ?? '{}')) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** S8：载荷里的 `verify_cmds`（回归门命令）——只认字符串数组，其余当未绑定。 */
+function proposalVerifyCmds(p: SelfEvolveProposal): string[] {
+  const v = proposalPayloadOf(p).verify_cmds;
+  return Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
 }
 
 /**
@@ -145,6 +177,9 @@ export default function DashboardPage() {
   const [overview, setOverview] = useState<{bottlenecks:Array<Record<string,unknown>>;recentTasks:Array<Record<string,unknown>>;resourceSummary:Array<Record<string,unknown>>;projectDeps:Array<Record<string,unknown>>;projectOutcomes:Array<Record<string,unknown>>}>({bottlenecks:[],recentTasks:[],resourceSummary:[],projectDeps:[],projectOutcomes:[]});
   // zx_20261016_3 批四（M34）：`proposals` 与另两本账同走唯一诊断出口（`admin.diagnostics`）。
   const [diagnostics, setDiagnostics] = useState<{invariants:Array<Record<string,unknown>>;failureClusters:Array<Record<string,unknown>>;simplification:SimplificationReport|null;selfHealing:HealingRecord[];proposals:SelfEvolveProposal[]}>({invariants:[],failureClusters:[],simplification:null,selfHealing:[],proposals:[]});
+  // S8：批准时**当场补写反例**的草稿（按提案 id 存）。只存在于本次界面会话——
+  //   没批准就没落库（不悄悄替人存一条"半成品反例"）。
+  const [counterDrafts, setCounterDrafts] = useState<Record<string, string>>({});
   // 内部取值 → 中文口径（low/medium/high 是库里的取值，不直接摆给用户看）
   const SEVERITY_LABEL: Record<string, string> = { high: '高', medium: '中', low: '低' };
   const SEVERITY_CLS: Record<string, string> = { high: 'bg-bad-soft text-bad', medium: 'bg-warn-soft text-warn', low: 'bg-paper text-ink-soft' };
@@ -219,10 +254,12 @@ export default function DashboardPage() {
 
   // zx_20261016_3 批四（M34）：自产提案的人工闸。**只有这一个入口**——引擎侧无任何自动应用路径。
   //   "未生效"必须如实显形：`decide` 返回错误时把原因摆出来（如红线拒、状态不符），不假装已办。
-  const handleProposalDecide = useCallback(async (id: string, decision: ProposalDecision, label: string) => {
+  // S8（方案 §3.2）：批准时可当场补写反例（`counterEvidence`）——主进程的必填闸会校验格式；
+  //   不合规/缺反例时它**拒批并回原因**，这里原样显示那句原因（不吞成"未知错误"）。
+  const handleProposalDecide = useCallback(async (id: string, decision: ProposalDecision, label: string, counterEvidence?: string) => {
     if (!(await confirmDialog({ title: label, confirmText: '执行', body: '该操作会留痕（可回滚），但不会删除记录。' }))) return;
     try {
-      const r = await admin.selfEvolveDecide(id, decision);
+      const r = await admin.selfEvolveDecide(id, decision, undefined, counterEvidence);
       setDiagMsg(`✓ ${r.detail || `已${label}`}`);
       await loadAll();
     } catch (e) {
@@ -235,11 +272,14 @@ export default function DashboardPage() {
   // zx_20261011_5: 挂载即现探一次模型可用性（`force`）——`modelAvailability` 永不抛，失败如实回 null。
   useEffect(() => { modelAvailability(true).then(setModelProbe).catch(() => setModelProbe(null)); }, []);
   useEffect(() => { if (tab === 'logs') { invoke<string[]>('admin:logs', { lines: 200, level: logLevel || undefined }).then(lg => setLogs(Array.isArray(lg) ? lg : [])).catch(() => {}); } }, [logLevel]);
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const t = setInterval(loadAll, 30_000);
-    return () => clearInterval(t);
-  }, [autoRefresh, loadAll]);
+  /**
+   * S6（方案 §4.3.4「迁移顺序：… → Dashboard → …」，删轮询不并存）：
+   * 原来「自动刷新」开关 = 每 30s `loadAll()`。现在同一个开关改为**订阅 `tasks` 键**：
+   * 任务/项目/文件任一变化即由 store（100ms 合并）唤醒一次 loadAll；开关语义（用户可关）不变。
+   * 兜底仍在全局唯一 60s（`useAppEventRefresher`），关掉自动刷新时也注册——它是"断线恢复"而非"自动刷新"。
+   */
+  useAppEvent('tasks', () => { void loadAll(); }, autoRefresh);
+  useAppEventRefresher(() => { void loadAll(); });
 
   // zx_20260905 批6: 窗口恢复可见/聚焦时自动刷新——长挂起(最小化/切走/休眠)后回到看板数据立即追赶，不再以陈旧示人
   const lastFocusReload = useRef(0);
@@ -358,11 +398,15 @@ export default function DashboardPage() {
           : <Button variant="primary" size="sm" onClick={loadAll} icon={<RefreshCw className="w-3.5 h-3.5" />}>刷新</Button>}
       />
 
-      {/* zx_20261127_10 RSI-5「记分卡」：五格只读派生。无样本 ⇒ 明说，不写 0。 */}
+      {/* zx_20261127_10 RSI-5「记分卡」：五格只读派生。无样本 ⇒ 明说，不写 0。
+          zx_20261204_4 S9：首屏只留三格（米勒 7±2 / 一屏一事），其余进运维周报。 */}
       <section className="mb-5 rounded-card border border-line bg-surface p-4">
-        <h3 className="font-display text-sm font-semibold text-ink mb-3">RSI 记分卡（近 30 天 · 只读）</h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
-          {scorecard.map((c) => (
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-display text-sm font-semibold text-ink">RSI 记分卡（近 30 天 · 只读）</h3>
+          <button type="button" onClick={() => navigate('/ops')} className="text-micro text-accent hover:underline">全量见运维看板</button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+          {scorecard.slice(0, 3).map((c) => (
             <button key={c.key} type="button"
               onClick={() => { const d = c.drill?.[0]; if (d?.kind === 'task') navigate(`/tasks/${d.id}`); else navigate('/activity'); }}
               title={c.value === null ? (c.reason ?? '未采集') : `样本 ${c.sample} · 点击回看`}
@@ -376,6 +420,22 @@ export default function DashboardPage() {
         </div>
       </section>
       {error && <div className="mb-4"><ErrorState reason={error} onRetry={() => void loadAll()} /></div>}
+      {/* zx_20261204_4 S11：载入态与空态同形（此前首帧是一片空白，看起来像坏了）。 */}
+      {!health && !error && (
+        <div className="mb-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" role="status" aria-live="polite">
+          <span className="sr-only">载入中…</span>
+          {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-24" />)}
+        </div>
+      )}
+      {health && health.projects === 0 && health.tasks === 0 && !error && (
+        <div className="mb-5">
+          <EmptyState
+            title="还没有项目"
+            description="一个项目圈住一摊事：目标、记忆、产出都归它管。先建一个项目，再让工蚁干活。"
+            action={<Button variant="primary" size="sm" onClick={() => navigate('/projects')}>去创建项目</Button>}
+          />
+        </div>
+      )}
 
       {/* F1 (2026-09-04_2): 全局此刻最需你介入（矛盾论·抓主要矛盾实时化） */}
       {mainIssue && (
@@ -422,11 +482,17 @@ export default function DashboardPage() {
           <div key={label} className="rounded-card border border-line bg-surface p-4"><p className="text-xs text-ink-mute">{label}</p><p className={`mt-1 font-mono text-2xl font-medium tnum ${tone} ${animate?'animate-pulse':''}`}>{value}</p>{sub ? <p className="mt-1 truncate text-mini text-ink-mute" title="长单步期间由 task.heartbeat(每~20s)驱动跳动——已入账总额不重复叠加心跳 token(同源于对话 token_count)">{sub}</p> : null}</div>
         ))}
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
-        {[{label:'已启用渠道',value:health?.enabledChannels??'—'},{label:'系统记忆',value:stats?.totalMemories??'—'},{label:'产出物',value:stats?.totalDeliverables??'—'},{label:'运行时间',value:health?formatUptime(health.uptime):'—'}].map(({label,value})=>(
-          <Section padded={false} className="p-4"><p className="text-xs text-ink-mute">{label}</p><p className="text-xl font-bold mt-1 tnum">{value}</p></Section>
+      {/* zx_20261204_4 S9：其余四个计数不再各占一张卡（信息仍在，只是降为一行）。 */}
+      <p className="mb-6 text-xs text-ink-mute flex items-center gap-x-4 gap-y-1 flex-wrap">
+        {[
+          {label:'已启用渠道',value:health?.enabledChannels??'—'},
+          {label:'系统记忆',value:stats?.totalMemories??'—'},
+          {label:'产出物',value:stats?.totalDeliverables??'—'},
+          {label:'运行时间',value:health?formatUptime(health.uptime):'—'},
+        ].map(({ label, value }) => (
+          <span key={label}>{label} <b className="text-ink-soft tnum">{value}</b></span>
         ))}
-      </div>
+      </p>
 
       {/* Tab 切换 */}
       <div className="flex gap-2 mb-4 flex-wrap">
@@ -440,6 +506,9 @@ export default function DashboardPage() {
 
       {tab === 'overview' ? (
         <div className="space-y-4">
+          {/* zx_20261204_8 S3：首屏第一件事——「此刻要不要我」→ 先说清要做什么。
+              三行预检全绿才可提交；建单后就地展开派发预演（A7）。 */}
+          <DispatchComposer />
           {/* D1 (2026-09-04_2): 长任务心跳——离开详情页仍"知天下"（克制陪伴） */}
           {Object.keys(heartbeats).length > 0 && (
             <Section padded={false} className="p-4">
@@ -456,6 +525,17 @@ export default function DashboardPage() {
               </div>
             </Section>
           )}
+          {/* zx_20261204_4 S9：首屏只答「此刻要不要我」；系统状态、调度、成果、瓶颈、资源、最近任务、DAG 收进一处可展开。 */}
+          {health && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-card bg-surface px-4 py-3 text-xs text-ink-soft shadow-raise">
+              {(() => { const lvl = healthLevelOf(health); return lvl ? <span>整体 <b className={lvl === 'ok' ? 'text-ok' : 'text-warn'}>{HEALTH_LEVEL_LABEL[lvl]}</b></span> : null; })()}
+              <span>调度 待执行 <b className="tnum">{scheduler.counts.pending || 0}</b> · 执行中 <b className="tnum">{scheduler.counts.running || 0}</b></span>
+              <span>失败 <b className={`tnum ${(scheduler.counts.failed || 0) > 0 ? 'text-bad' : ''}`}>{scheduler.counts.failed || 0}</b></span>
+              <span className="text-ink-mute">需要时点下方展开看细节</span>
+            </div>
+          )}
+          <details className="rounded-card bg-surface shadow-raise">
+            <summary className="px-6 py-3 cursor-pointer select-none text-sm font-semibold text-ink-soft hover:text-ink">系统状态 · 调度 · 成果 · 瓶颈 · 资源 · 最近任务 · DAG（点开看）</summary>
           <Section padded={false} className="p-6">
             <h3 className="font-semibold mb-4 flex items-center gap-2"><Activity className="w-4 h-4"/>系统状态</h3>
             <div className="space-y-2 text-sm">
@@ -648,6 +728,7 @@ export default function DashboardPage() {
               </div>
             </Section>
           )}
+          </details>
         </div>
       ) : tab==='health' ? (
         <Section padded={false} className="p-4">
@@ -662,7 +743,7 @@ export default function DashboardPage() {
       ) : tab==='stats' ? (
         <div className="space-y-4">
           {/* 使用趋势 */}
-          {trends.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><TrendingUp className="w-4 h-4"/>Token 使用趋势 (近30天·自然日·ANS记账)</h3><div className="flex gap-0.5 h-32">{trends.map((t,i)=>{const maxT=Math.max(...trends.map(x=>x.tokens));const barPx=maxT>0?(t.tokens>0?Math.max(2,Math.round(t.tokens/maxT*112)):0):0;return <div key={i} className="flex-1 h-full min-w-0 flex flex-col justify-end items-center" title={`${t.date}: ${formatTokens(t.tokens)}`}><div className={`w-full rounded-t transition-colors ${barPx>0?'bg-accent hover:bg-accent':''}`} style={{height:`${barPx}px`}}/><span className="text-[8px] text-ink-mute leading-4 whitespace-nowrap overflow-hidden w-full text-center hidden sm:block">{t.date.slice(5)}</span></div>;})}</div></Section>}
+          {trends.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><TrendingUp className="w-4 h-4"/>Token 使用趋势 (近30天·自然日·ANS记账)</h3><div className="flex gap-0.5 h-32">{trends.map((t,i)=>{const maxT=Math.max(...trends.map(x=>x.tokens));const barPx=maxT>0?(t.tokens>0?Math.max(2,Math.round(t.tokens/maxT*112)):0):0;return <div key={i} className="flex-1 h-full min-w-0 flex flex-col justify-end items-center" title={`${t.date}: ${formatTokens(t.tokens)}`}><div className={`w-full rounded-t transition-colors ${barPx>0?'bg-accent hover:bg-accent':''}`} style={{height:`${barPx}px`}}/><span className="text-meta text-ink-mute leading-4 whitespace-nowrap overflow-hidden w-full text-center hidden sm:block">{t.date.slice(5)}</span></div>;})}</div></Section>}
           {/* Token 消耗按模型 */}
           {billing.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><BarChart3 className="w-4 h-4"/>Token 消耗 (按模型·近30×24h·ANS记账)</h3><div className="space-y-2">{billing.slice(0,8).map((b,i)=>{const total=b.total_tokens_in+b.total_tokens_out;const max=Math.max(...billing.map(x=>x.total_tokens_in+x.total_tokens_out));return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-32 text-xs text-ink-mute truncate">{b.model_name||b.model_id?.slice(0,20)||'unknown'}</span><div className="flex-1 bg-paper rounded-full h-4"><div className="bg-accent rounded-full h-4" style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-20 text-right text-xs text-ink-mute">{formatTokens(total)}</span></div>);})}</div></Section>}
           {/* 工具调用统计 */}
@@ -825,24 +906,63 @@ export default function DashboardPage() {
             {diagnostics.proposals.length === 0 ? <p className="text-ink-mute text-center py-4">暂无提案（自愈熔断反复命中时才会产生）</p> : (
               <div className="space-y-1">{diagnostics.proposals.map((p) => {
                 const st = proposalStatusMeta(p.status);
+                const payload = proposalPayloadOf(p);
+                const verifyCmds = proposalVerifyCmds(p);
+                const closure = closureOf(p);
+                const payloadText = Object.entries(payload).filter(([k]) => k !== 'verify_cmds')
+                  .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' · ').slice(0, 240);
+                const counterRequired = Number(p.counter_required ?? 0) === 1;
+                const counterText = p.counter_evidence
+                  ? `${p.counter_kind ? `${p.counter_kind}: ` : ''}${p.counter_evidence}`
+                  : (counterRequired ? '未填（不得批准）' : '未写（历史）');
                 return (
-                  <div key={p.id} className="flex items-center gap-2 text-sm py-1.5 border-b last:border-0">
-                    <span className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${st.cls}`} title={p.status}>{st.label}</span>
-                    <div className="flex-1 min-w-0">
-                      <div className="truncate" title={p.note || p.target}>{p.note || p.target}</div>
-                      <div className="text-mini text-ink-mute font-mono truncate" title={p.target}>{p.kind} · {p.target}</div>
-                      {p.apply_result && <div className="text-mini text-ink-mute truncate" title={p.apply_result}>{p.apply_result}</div>}
+                  <div key={p.id} className="py-1.5 border-b last:border-0">
+                    <div className="flex items-center gap-2 text-sm">
+                      <span className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${st.cls}`} title={p.status}>{st.label}</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="truncate" title={p.note || p.target}>{p.note || p.target}</div>
+                        <div className="text-mini text-ink-mute font-mono truncate" title={p.target}>{p.kind} · {p.target}</div>
+                        {p.apply_result && <div className="text-mini text-ink-mute truncate" title={p.apply_result}>{p.apply_result}</div>}
+                      </div>
+                      <span className="shrink-0 text-xs text-ink-mute font-mono">{p.created_at ? p.created_at.slice(0, 19) : ''}</span>
+                      <div className="shrink-0 flex gap-1">
+                        {p.status === 'pending' && (<>
+                          <button onClick={() => handleProposalDecide(p.id, 'approve', '批准', counterDrafts[p.id])} className="text-xs px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">批准</button>
+                          <button onClick={() => handleProposalDecide(p.id, 'reject', '拒绝')} className="text-xs px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">拒绝</button>
+                        </>)}
+                        {p.status === 'applied' && (
+                          <button onClick={() => handleProposalDecide(p.id, 'rollback', '回滚')} disabled={!p.rollback_point}
+                            title={p.rollback_point ? '按账上回滚点恢复原值' : '未记录回滚点，回滚会无依据'}
+                            className="text-xs px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50 disabled:cursor-not-allowed">回滚</button>
+                        )}
+                      </div>
                     </div>
-                    <span className="shrink-0 text-xs text-ink-mute font-mono">{p.created_at ? p.created_at.slice(0, 19) : ''}</span>
-                    <div className="shrink-0 flex gap-1">
-                      {p.status === 'pending' && (<>
-                        <button onClick={() => handleProposalDecide(p.id, 'approve', '批准')} className="text-xs px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">批准</button>
-                        <button onClick={() => handleProposalDecide(p.id, 'reject', '拒绝')} className="text-xs px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">拒绝</button>
-                      </>)}
-                      {p.status === 'applied' && (
-                        <button onClick={() => handleProposalDecide(p.id, 'rollback', '回滚')} className="text-xs px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft">回滚</button>
-                      )}
-                    </div>
+                    {/* zx_20261204_10 S5：三段同屏——正（提案）/ 反（反例）/ 合（回滚点 + 闭环判定）。 */}
+                    <details className="mt-1 pl-2 text-mini text-ink-soft">
+                      <summary className="cursor-pointer">三段：提案 / 反例 / 回滚点 · {closure.state === 'closed' ? '闭环' : '开环'}</summary>
+                      <div className="mt-1 space-y-1">
+                        <p><span className="font-medium">正 · 提案</span>：{payloadText || '（无载荷）'}</p>
+                        <p className={p.counter_evidence ? '' : counterRequired ? 'text-bad' : 'text-ink-mute'}>
+                          <span className="font-medium">反 · 反例</span>：{counterText}
+                          {!counterRequired && !p.counter_evidence ? <span className="text-ink-mute">（历史提案不追溯，不计作「已改进」）</span> : null}
+                        </p>
+                        <p><span className="font-medium">合 · 回滚点</span>：{p.rollback_point || '未记录回滚点（回滚按钮已禁用）'}{verifyCmds.length > 0 ? ` · 回归门 ${verifyCmds.join(' / ')}` : ''}</p>
+                        <p className={closure.state === 'closed' ? 'text-ok' : 'text-warn'}>{closure.text}</p>
+                        {/* zx_20261204_11 C「闭」：有回归门命令、却无实跑证据时，把「为什么开环」说到开关上——
+                            缺省关是刻意的（无 A/B 不切闸），但不该让人猜。 */}
+                        {verifyCmds.length > 0 && !String(p.apply_result ?? '').includes('回归门通过') && (
+                          <p className="text-warn">回归门未跑（系统设置 → 高级：「提案应用后跑回归门」缺省关）⇒ 不计闭环；开启后批准会真跑 verify_cmds，失败即回滚。</p>
+                        )}
+                        {p.status === 'pending' && (
+                          <ProposalCounterInput
+                            value={counterDrafts[p.id] ?? ''}
+                            onChange={(v) => setCounterDrafts((prev) => ({ ...prev, [p.id]: v }))}
+                            stored={p.counter_evidence}
+                            kind={p.counter_kind}
+                          />
+                        )}
+                      </div>
+                    </details>
                   </div>
                 );
               })}</div>

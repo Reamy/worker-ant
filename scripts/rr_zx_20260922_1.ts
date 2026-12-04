@@ -1219,7 +1219,9 @@ CREATE INDEX idx_order_payment_trade_no ON t_order_payment (trade_no);
     //   `control-finalize.ts`（M8 后 finalize 门所在）里另有 4 处**正当**用途（验收标准 / 任务行查询 …），拿它扫全文件必得一片假红。
     //   故**按符号切块**到那条门禁自身（起于 `const finalizeTargets`，止于该 `try` 的 `catch`），
     //   并配一条"扫描面非空"的自证——否则切错块会得到"空空如也 ⇒ 全过"的假绿。
-    const iF7 = controlCode.indexOf('const finalizeTargets = docValidationTargets(db, taskId, workingDir);');
+    // zx_20261130_2 M1 就地重定向：finalize 门补传 `ctx.dataDir`（否则噪声过滤整段失效）——
+    //   起点随新真源改钉到四参调用形状，仍钉**这条门禁本身**，不是放宽。
+    const iF7 = controlCode.indexOf('const finalizeTargets = docValidationTargets(db, taskId, workingDir, ctx.dataDir);');
     // ⚠ 止端**不可**取 `} catch { /* 校验失败不阻断 finalize`——`stripKeepingLines` 会**整块删掉**
     //   `/* … */` 注释，那个锚点在去注释面上根本不存在（取它 ⇒ 切出空块 ⇒ 下条断言假绿）。
     //   改取块后第一条**真代码**：zx_20260928 M2 **就地订正**——原止端是「质量门取值」

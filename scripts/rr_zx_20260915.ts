@@ -1498,8 +1498,10 @@ async function main(): Promise<void> {
         '★ 主体判定函数亦在该真源内（rr 直引真实现，不切片复刻）');
       ok(!/const isPlanish = \/\(规划\|排期\|方案\)\//.test(aeSrc),
         '★ `agent-executor.ts` 里旧裸正则 `/(规划|排期|方案)/` 已删（判据代码只剩一处）');
-      ok(aeSrc.includes('isPlanOrImplTask(') && aeSrc.includes('milestoneSubjectVerdict('),
-        '★ 改为调用真源函数（就地裸正则 → 同源函数）');
+      // zx_20261202_2 O1：收口改走**标题优先**入口（原 `milestoneSubjectVerdict(` 被它取代）。
+      //   按"改钉更强的新真源、不放宽"处理：仍要求走 task-accounting 的共享判据，且钉在更具体的入口名上。
+      ok(aeSrc.includes('isPlanOrImplTask(') && aeSrc.includes('milestoneSubjectVerdictForTask('),
+        '★ 改为调用真源函数（就地裸正则 → 同源函数；收口走标题优先入口）');
       ok(aeSrc.includes("engine.milestone_subject_check"), '★ 回退开关在登记段被读');
       ok(BOOL_SETTING_KEYS.includes('engine.milestone_subject_check'),
         '★ 回退开关 `engine.milestone_subject_check` 在 `BOOL_SETTING_KEYS` 名册内（否则关不掉＝白设）');

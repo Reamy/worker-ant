@@ -11,7 +11,7 @@ import { jsonSchema } from 'ai';
 import { runShellCommand, truncationNote } from '../shell-exec.js';
 import { resolveCommandTimeoutMs } from '../command-timeout.js';
 // zx_20261125_2 B2「等」：长命令后台作业（start/wait/yield）+ 日志尾部。
-import { startBackgroundCommand, waitBackgroundJob, getBackgroundJob, readBackgroundLogTail, backgroundLogPath } from '../background-jobs.js';
+import { startBackgroundCommand, waitBackgroundJob, getBackgroundJob, resolveBackgroundJobId, readBackgroundLogTail, backgroundLogPath } from '../background-jobs.js';
 // zx_20261113_2 M3「通」：网络失败分类与「责任应用」提示（一处真源，零依赖）。
 import { networkNoteFor } from '../network-diagnosis.js';
 
@@ -25,9 +25,13 @@ import { makeShellHooks, leftoverNote } from '../background-jobs.js';
 import { recordRuntimeEvidence, evidenceIdOf } from '../runtime-evidence.js';
 // zx_20261124_3 批1「闸」：提交/推送前扫 staged diff / 待推送提交，命中明文凭据即拒（fail closed）。
 import { secretGateForCommand } from '../secret-scan.js';
+// zx_20261202_5 S1（A2）：git 写操作形状闸——子任务禁止裸 commit/-a，任何任务禁止 --amend。
+import { gitWriteRefusal } from '../git-write-policy.js';
+// zx_20261204_9 S8「界」：任务级写作用域——先影子（scope_shadow）、用户显式开 `engine.task_scope_enforce` 后才拒。
+import { parseTaskScope, isWriteShapedCommand } from '../task-scope.js';
 
 export function shellTools(deps: ToolDeps) {
-  const { ctx, db, taskId, projectId, workingDir, pauseForDecision, commandWriteQueue, requestBackgroundYield } = deps;
+  const { ctx, db, taskId, projectId, workingDir, pauseForDecision, commandWriteQueue, requestBackgroundYield, permissionScope } = deps;
   // zx_20261105_1 M6：拒绝原因与 `deny_kind` 一并落证据账（传入 payload 时自动取出，字符串照旧）。
   const noteDeny = (tool: string, command: string, reason: unknown): string | null => {
     const o = reason && typeof reason === 'object'
@@ -48,6 +52,54 @@ export function shellTools(deps: ToolDeps) {
       outputTail: [r.stdout, r.stderr].filter(Boolean).join('\n'),
     });
     return id ? evidenceIdOf({ id }) : null;
+  };
+  /**
+   * zx_20261202_5 S1（A2）：git 写操作形状闸——在执行任何 git 之前跑。
+   * 只读 `wa_tasks` 两列；读不到按 root/无策略处理（不因读库抖动把 parent 的收口提交误拒）。
+   */
+  const gitWriteGuard = (tool: string, command: string): string | null => {
+    let isSubtask = false;
+    let commitPolicy = '';
+    try {
+      const row = db.prepare('SELECT parent_task_id, context_json FROM wa_tasks WHERE id = ?').get(taskId) as
+        { parent_task_id?: string | null; context_json?: string | null } | undefined;
+      isSubtask = !!String(row?.parent_task_id ?? '').trim();
+      try {
+        const c = JSON.parse(String(row?.context_json || '{}')) as { commit_policy?: unknown };
+        commitPolicy = typeof c.commit_policy === 'string' ? c.commit_policy : '';
+      } catch { /* 坏 ctx 按无策略 */ }
+    } catch { /* 读不到按 root */ }
+    const refusal = gitWriteRefusal(command, { isSubtask, commitPolicy });
+    if (!refusal) return null;
+    noteDeny(tool, command, refusal);
+    return JSON.stringify(refusal);
+  };
+  /**
+   * zx_20261204_9 S8「界」：任务级写作用域（shell 侧）。
+   *
+   * 只在任务 scope **显式受限**（read-only / plans-only）且命令**写形**时介入：
+   *   · `engine.task_scope_enforce` 关（缺省）⇒ 记一条 `deny_kind=scope_shadow` 证据后**照常执行**；
+   *   · 开 ⇒ 记 `deny_kind=scope` 证据并返回错误、**不执行**。
+   * 只读命令（ls/grep/git status/test/pnpm test…）不命中 `isWriteShapedCommand`，零影响。
+   */
+  const taskScopeGuard = (tool: string, command: string): string | null => {
+    const scope = parseTaskScope(permissionScope);
+    if (scope.mode === 'unrestricted') return null;
+    if (!isWriteShapedCommand(command)) return null;
+    const label = scope.mode === 'read-only' ? '仅读' : '仅方案';
+    if (readBoolSettingDefaultOff(db, 'engine.task_scope_enforce')) {
+      const reason = `本任务权限边界为「${label}」，不允许执行写形命令：${command.slice(0, 200)}`;
+      noteDeny(tool, command, { error: reason, deny_kind: 'scope' });
+      return JSON.stringify({ error: reason, deny_kind: 'scope' });
+    }
+    // 影子期命令**确实执行成功**：`ok: true` 才不会把“合法跑过的命令”混进
+    // `subagent-result` 的 `ok=0` 局限清单；`deny_kind=scope_shadow` 仍保留为“本会被拒”的观测信号。
+    recordRuntimeEvidence(db, {
+      taskId, tool, command, ok: true,
+      denyReason: `任务写作用域影子：${label}任务的写形命令已执行（未拒绝）`,
+      denyKind: 'scope_shadow',
+    });
+    return null;
   };
   return {
     execute_command: {
@@ -105,6 +157,9 @@ export function shellTools(deps: ToolDeps) {
             return JSON.stringify(cmdReject);
           }
         }
+        // zx_20261202_5 S1（A2）：先判 git 写形状（amend/子任务裸 commit/-a），再走密钥闸。
+        const gitBlocked = gitWriteGuard('execute_command', args.command);
+        if (gitBlocked) return gitBlocked;
         // zx_20261124_3 批1「闸」：`git commit`/`git push` 执行前扫 staged diff / 待推送提交。
         //   只拦会改变世界的动作；读不到 diff 时 fail closed（宁可不提交，也不把口令带出去）。
         const secretGate = secretGateForCommand(args.command, workingDir);
@@ -112,6 +167,9 @@ export function shellTools(deps: ToolDeps) {
           noteDeny('execute_command', args.command, secretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
           return JSON.stringify(secretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
         }
+        // zx_20261204_9 S8「界」：任务写作用域先于构建锁/真执行（影子期只记不拒）。
+        const scopeBlocked = taskScopeGuard('execute_command', args.command);
+        if (scopeBlocked) return scopeBlocked;
         // zx_20261119_2 M6「序」：全仓构建/清理加**同仓构建锁**——有主即拒（给出路），过期自愈，只删自己那把。
         let buildLock: { repoRoot: string; lockPath: string } | null = null;
         if (readBoolSetting(db, 'engine.repo_build_lock') && isRepoWideBuildCommand(args.command)) {
@@ -190,13 +248,20 @@ export function shellTools(deps: ToolDeps) {
         required: ['jobId'],
       }),
       execute: async (args: { jobId: string; timeoutSeconds?: number }) => {
-        const row = getBackgroundJob(db, args.jobId);
+        const resolved = resolveBackgroundJobId(db, args.jobId);
+        if ('error' in resolved) {
+          if (resolved.error === 'ambiguous') {
+            return JSON.stringify({ error: `后台作业 ID 前缀不唯一：${args.jobId}`, candidates: resolved.candidates });
+          }
+          return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
+        }
+        const row = getBackgroundJob(db, resolved.id);
         if (!row) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
         if (row.task_id !== taskId) return JSON.stringify({ error: '该后台作业不属于当前任务' });
         const timeoutSeconds = Math.max(1, Math.min(25, Math.floor(Number(args.timeoutSeconds) || 25)));
-        const after = await waitBackgroundJob(db, args.jobId, timeoutSeconds * 1000);
+        const after = await waitBackgroundJob(db, resolved.id, timeoutSeconds * 1000);
         if (!after) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
-        const logPath = backgroundLogPath(ctx.dataDir, taskId, args.jobId);
+        const logPath = backgroundLogPath(ctx.dataDir, taskId, resolved.id);
         const outputTail = readBackgroundLogTail(logPath);
         if (after.status === 'running') {
           return JSON.stringify({
@@ -226,7 +291,14 @@ export function shellTools(deps: ToolDeps) {
         required: ['jobId'],
       }),
       execute: async (args: { jobId: string; label?: string }) => {
-        const row = getBackgroundJob(db, args.jobId);
+        const resolved = resolveBackgroundJobId(db, args.jobId);
+        if ('error' in resolved) {
+          if (resolved.error === 'ambiguous') {
+            return JSON.stringify({ error: `后台作业 ID 前缀不唯一：${args.jobId}`, candidates: resolved.candidates });
+          }
+          return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
+        }
+        const row = getBackgroundJob(db, resolved.id);
         if (!row) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
         if (row.task_id !== taskId) return JSON.stringify({ error: '该后台作业不属于当前任务' });
         if (row.status !== 'running') {
@@ -236,13 +308,13 @@ export function shellTools(deps: ToolDeps) {
         try {
           const latest = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
           const c = JSON.parse(latest?.context_json || '{}') as Record<string, unknown>;
-          c.background_wait = { jobId: args.jobId, label: args.label || '', startedAt: new Date().toISOString() };
+          c.background_wait = { jobId: resolved.id, label: args.label || '', startedAt: new Date().toISOString() };
           db.prepare("UPDATE wa_tasks SET context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(c), taskId);
         } catch (e) {
           return JSON.stringify({ error: `记录等待状态失败：${(e as Error).message}` });
         }
-        requestBackgroundYield(args.jobId, args.label);
-        return JSON.stringify({ ok: true, yielded: true, jobId: args.jobId });
+        requestBackgroundYield(resolved.id, args.label);
+        return JSON.stringify({ ok: true, yielded: true, jobId: resolved.id });
       },
     },
     bash: {
@@ -268,12 +340,18 @@ export function shellTools(deps: ToolDeps) {
           }
           return JSON.stringify(verdict.payload);
         }
+        // zx_20261202_5 S1（A2）：先判 git 写形状（amend/子任务裸 commit/-a），再走密钥闸。
+        const bashGitBlocked = gitWriteGuard('bash', command);
+        if (bashGitBlocked) return bashGitBlocked;
         // zx_20261124_3 批1「闸」：白名单里 `git` 可执行，`bash` 同样可能是提交/推送入口。
         const bashSecretGate = secretGateForCommand(command, workingDir);
         if (bashSecretGate.blocked) {
           noteDeny('bash', command, bashSecretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
           return JSON.stringify(bashSecretGate.payload ?? { error: '提交/推送被密钥闸拦截', deny_kind: 'secret_in_commit' });
         }
+        // zx_20261204_9 S8「界」：bash 白名单本身已挡掉多数写形命令；此处只做同一把尺的兜底。
+        const bashScopeBlocked = taskScopeGuard('bash', command);
+        if (bashScopeBlocked) return bashScopeBlocked;
         const tracked = makeShellHooks(db, { projectId, taskId, tool: 'bash', command, cwd: workingDir });
         const r = await runShellCommand(command, { cwd: workingDir, timeoutMs: 30_000, maxBuffer: 1024 * 1024, ...tracked.hooks });
         const runRef = noteRun('bash', command, r);
@@ -348,6 +426,9 @@ export function shellTools(deps: ToolDeps) {
             return JSON.stringify({ error: '该命令不可通过特权执行（破坏性命令）。', deny_kind: 'destructive' });
           }
         } catch {}
+        // zx_20261202_5 S1（A2）：特权通道同样先判 git 写形状。
+        const privGitBlocked = gitWriteGuard('run_privileged', args.command);
+        if (privGitBlocked) return privGitBlocked;
         // zx_20261124_3 批1「闸」：特权通道也不给提交/推送留旁路——密钥闸在用户审批之前跑。
         const privSecretGate = secretGateForCommand(args.command, workingDir);
         if (privSecretGate.blocked) {

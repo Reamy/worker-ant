@@ -116,7 +116,7 @@ function main(): void {
     const c = fs.readFileSync(cf, 'utf-8');
     ok(c.includes('function FileChangeItem') && c.includes('export { FileChangeItem }'), 'F2 组件定义与导出都在新文件');
     const page = fs.readFileSync(PAGE, 'utf-8');
-    ok(page.includes("from '../components/task/FileChangeItem'"), 'F3 页面改为 import');
+    ok(page.includes("from '../components/task/TaskFileStream'") && fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskFileStream.tsx'),'utf-8').includes("from './FileChangeItem'"), 'F3 页面改为 import（经 TaskFileStream）');
     ok(!page.includes('function FileChangeItem'), 'F4 页面不再自带该组件定义');
     const nowLines = page.split('\n').length - 1;
     ok(nowLines <= 2993, 'F5 行数跌破 3,000', `实测 ${nowLines} 行`);
@@ -158,10 +158,12 @@ function main(): void {
     const hp = path.join(root, 'apps/worker-ant-desktop/renderer/src/hooks/useMilestoneBoard.ts');
     ok(fs.existsSync(hp), 'I1 hook 文件在册');
     const h = fs.readFileSync(hp, 'utf-8');
-    for (const k of ['planMilestones', 'projPlans', 'projTasks', 'rescanPlanMilestones', 'setMilestone', 'bindLanding', 'linkPlan']) {
+    for (const k of ['planMilestones', 'projPlans', 'createMsg', 'rescanPlanMilestones', 'setMilestone', 'bindLanding', 'linkPlan']) {
       ok(h.includes(k), `I2 hook 返回/提供「${k}」`);
     }
-    ok(h.includes("'plan:projectTasks', { planTaskId: taskId }"), 'I3 取数入参与页面原实现一致（planTaskId 不是 projectId）');
+    ok(!h.includes("'plan:projectTasks'") && !h.includes('projTasks'), 'I3 旧扁平候选已退役（hook 不再维护 projTasks）');
+    const picker = fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskPickerDialog.tsx'), 'utf-8');
+    ok(picker.includes('taskPicker.list(projectId') && picker.includes('mode'), 'I3b 新选择器按 projectId + 模式取数（不再用 planTaskId 猜项目）');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('useMilestoneBoard({'), 'I4 页面已接入');
     ok(!page.includes('setPlanMilestones'), 'I5 页面不再自己持状态（无第二份真源）');
@@ -277,7 +279,9 @@ function main(): void {
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskConversationCard'), 'R5 页面已改用组件');
     ok(!page.includes('const isToolCallRow =') && !page.includes('function reusedSubagentOf'), 'R6 页面无第二份判据定义');
-    ok(page.split('\n').length - 1 <= 2353, 'R7 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    // zx_20261203_4 S5：题面快照 stale 的读写收进 useSchemeDocStale / useMilestoneBoard 出口，
+    //   页面不持状态、不重算；R7 预算维持 2405。
+    ok(page.split('\n').length - 1 <= 2405, 'R7 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【S】§31 折叠头统一（用户 2026-11-28 点名：三种折叠方式统一）');

@@ -15,7 +15,7 @@
  *
  * ⚠ 纯函数、零 IO / 零时钟：rr 可直跑真实现；**本机与他机必须用同一个 `matchNode`**。
  */
-import type { NodeCardCategory } from '@worker-ant/shared-types';
+import { isDispatchCategory, type NodeCardCategory, type NodeCardDispatchCategory } from '@worker-ant/shared-types';
 import type { DeviceKindClass } from './device-kind.js';
 import type { DispatchRequirements } from './task-capability.js';
 
@@ -62,7 +62,7 @@ export interface NodeMatchProfile {
   /** zx_20261128_3 P1-b：岗位公示是否真的上报过（区分「上报了但没有」与「未上报」）。 */
   positionsReported?: boolean;
   /** B5：六类目在跑数；缺省/`null` = 未知（不加不减，绝不按 0 读成"空闲"）。 */
-  classRunning?: Record<NodeCardCategory, number> | null;
+  classRunning?: Record<NodeCardDispatchCategory, number> | null;
   /** B5：机器并发上限；缺省/`null`/≤0 = 未知（类目压力不生效）。 */
   machineLimit?: number | null;
 }
@@ -148,6 +148,9 @@ const CATEGORY_LABEL: Record<NodeCardCategory, string> = {
   media: '媒体',
   device: '设备',
   project_task: '任务编排',
+  // zx_20261201_1 S1（O1）：`presence`（在场）不是任务类目，但**能力比对**里仍可能出现
+  //   （对方卡上自称在场而我没有 ⇒ 说得出缺的是"在场"）。人话名在此与词表同处，不另写一份。
+  presence: '在场',
 };
 
 /**
@@ -249,6 +252,8 @@ export function classPressurePenalty(
   const span = Math.max(1, limit - threshold + 1);
   let worst: { category: NodeCardCategory; penalty: number; running: number } | null = null;
   for (const category of req.categories) {
+    // `presence` 不是任务类目：未入可派活词表的要求类目不参与类目压力计算。
+    if (!isDispatchCategory(category)) continue;
     const n = running[category] ?? 0;
     if (n < threshold) continue;
     const penalty = CLASS_PRESSURE_PENALTY_MAX * Math.min(1, (n - threshold + 1) / span);

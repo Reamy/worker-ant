@@ -26,9 +26,17 @@ import { assertSeatAvailable, SeatLimitError } from './core/seat-quota.js';
 // zx_20261029_2 M1: 设备品类归一的唯一真源（零依赖纯函数；此处只用它做旧行回填）。
 import { kindClassOf } from './core/device-kind.js';
 // zx_20261029_3 M3: 后台进程登记表的 DDL 真源（rr 夹具同引，防夹具与生产建表漂移）。
-import { BACKGROUND_JOBS_DDL } from './core/background-jobs.js';
+// zx_20261204_9 S1：旧库补 `tracking_only` 与回填的 SQL 也取同一份真源（见 background-jobs.ts）。
+import {
+  BACKGROUND_JOBS_DDL,
+  BACKGROUND_JOBS_TRACKING_ONLY_COLUMN,
+  BACKGROUND_JOBS_TRACKING_ONLY_BACKFILL,
+} from './core/background-jobs.js';
 // zx_20261124_1「准·常」：模型配置建议台账的 DDL 真源（单独模块，不把建议引擎的依赖拖进启动路径）。
 import { MODEL_ADVISORIES_DDL } from './core/model-advisor-schema.js';
+// zx_20261204_8 S6「简·留」：被压缩/被裁掉的**原文副本**留存表（DDL 真源在 core/context-payloads.ts，
+//   与 DAO 同源，避免"建表一份、读写真源另一份"）。`CREATE TABLE IF NOT EXISTS` ⇒ 旧库自动补，无数据迁移。
+import { CONTEXT_PAYLOAD_DDL } from './core/context-payloads.js';
 import { PROJECT_NODES_DDL } from './core/project-node-policy.js';
 // zx_20261112_1 B1: 岗位库 DDL 真源与内置种子幂等播种（rr 夹具同引 DDL）。
 import { POSITIONS_DDL, seedBuiltinPositions, seedBuiltinPositionsV2 } from './core/positions.js';
@@ -36,10 +44,14 @@ import { POSITIONS_DDL, seedBuiltinPositions, seedBuiltinPositionsV2 } from './c
 import { POSITION_SKILLS_DDL } from './core/position-skills.js';
 // zx_20261121_1 M1「属·表」：项目可调用技能表（DDL 真源在 project-skills.ts；rr 夹具同引）。
 import { PROJECT_SKILLS_DDL, migrateLegacyProjectSkills } from './core/project-skills.js';
+// zx_20261129_3 B1「我」：用户偏好第三记忆中心（DDL 与旧行迁移真源在 user-preferences-store.ts）。
+import { USER_PREFERENCES_DDL, migrateLegacyUserPreferences } from './core/user-preferences-store.js';
 // zx_20261120_1 M1: 岗位例行两表 DDL 真源（rr 夹具同引，防夹具与生产建表漂移）。
 import { POSITION_ROUTINES_DDL } from './core/position-routines.js';
 // zx_20261105_1 M1: 运行证据表 DDL 真源（rr 夹具同引，防夹具与生产建表漂移）。
 import { RUNTIME_EVIDENCE_DDL } from './core/runtime-evidence.js';
+// zx_20261202_2 O5：旧行时间格式幂等归一（ISO → SQLite 口径；只改格式不改时刻）。
+import { normalizeSqlTimestamps } from './core/db-compat.js';
 // zx_20261121_2 M4：设备联动规则/运行账 DDL 真源（rr 夹具同引）。
 import { DEVICE_AUTOMATION_DDL } from './core/device-automation.js';
 import { withTransaction } from './core/db-compat.js';
@@ -135,6 +147,12 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
       position_id TEXT NOT NULL DEFAULT '',
       -- zx_20261128_3 P1-c（RSI-6）：建议卡 → 立项任务的幂等键（improvement_card 来源）。
       source_ref TEXT NOT NULL DEFAULT '',
+      -- zx_20261201_1 S6（F11 会话接力）：跨端线程键。空串＝不挂任何线程（存量语义不变）。
+      thread_id TEXT NOT NULL DEFAULT '',
+      -- zx_20261202_5 S6：契约六件里不在别处的三件（nullable = 未声明，不补默认值）。
+      deadline_at TEXT,
+      permission_scope TEXT,
+      deliverable_format TEXT,
       aggregate_version INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now'))
     );
@@ -356,6 +374,10 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     "ALTER TABLE wa_projects ADD COLUMN context_json TEXT DEFAULT '{}'",
     "ALTER TABLE wa_projects ADD COLUMN sandbox_mode TEXT DEFAULT 'workspace'",
     "ALTER TABLE wa_tasks ADD COLUMN aggregate_version INTEGER DEFAULT 0",
+    // zx_20261202_5 S6：契约六件之三（旧库补列；新库由 CREATE TABLE 建出）。
+    "ALTER TABLE wa_tasks ADD COLUMN deadline_at TEXT",
+    "ALTER TABLE wa_tasks ADD COLUMN permission_scope TEXT",
+    "ALTER TABLE wa_tasks ADD COLUMN deliverable_format TEXT",
     "ALTER TABLE wa_projects ADD COLUMN aggregate_version INTEGER DEFAULT 0",
     // Phase 1.3: 记忆访问追踪
     "ALTER TABLE wa_memories ADD COLUMN use_count INTEGER DEFAULT 0",
@@ -487,6 +509,10 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     "ALTER TABLE wa_tasks ADD COLUMN position_id TEXT NOT NULL DEFAULT ''",
     // zx_20261128_3 P1-c：建议卡立项的幂等键（旧库补列；新库由 CREATE TABLE 建出）。
     "ALTER TABLE wa_tasks ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''",
+    // zx_20261201_1 S6（F11 会话接力）：`thread_id` —— 同一个"我"在不同端上做的事，挂到**同一条线**上。
+    //   空串＝没有跨端线程（桌面自发的任务，今天的行为逐字不变）；有值＝端协议透传进来的线。
+    //   判据与回放上限在 `core/presence-router.ts`（`replayThread`），本列只负责"存得住"。
+    "ALTER TABLE wa_tasks ADD COLUMN thread_id TEXT NOT NULL DEFAULT ''",
     // zx_20261113_1 B2（托尔文·情景 vs 语义 / 夏克特·错误归因）: 岗位经验**可迁移**标记与来源边界。
     //   项目摘要不冒充岗位规范：source=summary / reusable=0 的候选留档但不注入、不晋升。
     //   老库的 source 列已由 zx_20261112_1 建出（本次不重复加列），只补四个新列 + 旧值归一。
@@ -511,15 +537,32 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     "ALTER TABLE wa_positions ADD COLUMN mcp_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE wa_positions ADD COLUMN sandbox_scope TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE wa_positions ADD COLUMN participate INTEGER NOT NULL DEFAULT 1",
+    // zx_20261202_5 S5：岗位能力卡 v2 字段（旧库补列；新库由 POSITIONS_DDL 建出）。
+    //   全部 nullable/空数组——"没声明"如实保留，不补默认值（尤其 data_scope 不编最小权限）。
+    "ALTER TABLE wa_positions ADD COLUMN duties_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE wa_positions ADD COLUMN models_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE wa_positions ADD COLUMN data_scope_json TEXT",
+    "ALTER TABLE wa_positions ADD COLUMN approval_chain_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE wa_positions ADD COLUMN deliverable_templates_json TEXT NOT NULL DEFAULT '[]'",
     // zx_20261127_2 B1「证」（维特根斯坦·意义即用法）: 后台作业也要能被验收引用——
     //   `run_id` = 终态时写入的运行证据原始 id（引用时 `run:<id>`）；`log_path` = 作业日志绝对路径，
     //   settle/stop 时按它读尾部写证据。旧行留 NULL，不回溯编造。
     "ALTER TABLE wa_background_jobs ADD COLUMN run_id TEXT",
     "ALTER TABLE wa_background_jobs ADD COLUMN log_path TEXT",
+    // zx_20261204_9 S1「省·证」（维特根斯坦·意义即用法）: 前台命令的登记行与真后台作业分账。
+    //   旧库补 `tracking_only` 后按 `COALESCE(log_path,'')=''` 回填 1（此前没日志的多是前台跟踪行）；
+    //   `AND tracking_only = 0` 使重复启动不重扫已回填行。SQL 真源在 `background-jobs.ts`，
+    //   rr 夹具同引这两条常量（不手抄）。新库由 `BACKGROUND_JOBS_DDL` 直接建出该列。
+    BACKGROUND_JOBS_TRACKING_ONLY_COLUMN,
+    BACKGROUND_JOBS_TRACKING_ONLY_BACKFILL,
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch { /* 列已存在，跳过 */ }
   }
+
+  // zx_20261202_2 O5：归一旧行的 `updated_at` 格式（ISO → `YYYY-MM-DD HH:MM:SS`）。
+  //   只改格式、不改时刻；幂等，表/列不存在时静默跳过。
+  try { normalizeSqlTimestamps(db as unknown as Parameters<typeof normalizeSqlTimestamps>[0]); } catch { /* 归一失败不阻断启动 */ }
 
   // ===== 迁移后才能建的索引 =====
   // 凡索引列由上面的 migrations 补出（不在建表语句里），建索引必须排在迁移**之后**——
@@ -675,6 +718,8 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   db.exec(POSITION_SKILLS_DDL);
   // zx_20261121_1 M1：项目技能表（项目归属；批准后才注册进项目作用域）。
   db.exec(PROJECT_SKILLS_DDL);
+  // zx_20261129_3 B1：用户偏好独立表（旧 semantic 偏好行在下方迁移；新表优先）。
+  db.exec(USER_PREFERENCES_DDL);
   // zx_20261120_3 M3：旧本地经验“收口即验证”——回填 verified_at=created_at（幂等；导入行保持未验证）。
   //   ⚠ 必须排在 POSITIONS_DDL 之后（建表前跑会被 try/catch 吞掉）。
   try {
@@ -794,12 +839,22 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     --   缺省 all/不限/允许 = 与现状一致，不静默收紧存量授权。
     scope_json TEXT NOT NULL DEFAULT '{}',
     rate_json TEXT NOT NULL DEFAULT '{}',
-    linkage_allowed INTEGER NOT NULL DEFAULT 1
+    linkage_allowed INTEGER NOT NULL DEFAULT 1,
+    -- zx_20261201_1 S1（F1/F2）: 端的**形制**与**通道**，以及所属**主人**。
+    --   kind 的取值真源在 shared-types/terminals.ts（缺列/表外 ⇒ 读时归一 other，行为与今天一致）；
+    --   channels_json 是端自报的通道（JSON 数组）；owner_id 缺省 local（归属，不是权限继承）。
+    kind TEXT DEFAULT 'other',
+    channels_json TEXT DEFAULT '[]',
+    owner_id TEXT DEFAULT 'local'
   )`);
   // 老库补列（幂等；列已存在即跳过）。
   try { db.exec("ALTER TABLE wa_external_terminals ADD COLUMN scope_json TEXT NOT NULL DEFAULT '{}'"); } catch { /* 列已存在 */ }
   try { db.exec("ALTER TABLE wa_external_terminals ADD COLUMN rate_json TEXT NOT NULL DEFAULT '{}'"); } catch { /* 列已存在 */ }
   try { db.exec("ALTER TABLE wa_external_terminals ADD COLUMN linkage_allowed INTEGER NOT NULL DEFAULT 1"); } catch { /* 列已存在 */ }
+  // zx_20261201_1 S1：形制/通道/主人三列（老库补列；读口对缺列一律兜底，故"补不上"也不影响启动）。
+  try { db.exec("ALTER TABLE wa_external_terminals ADD COLUMN kind TEXT DEFAULT 'other'"); } catch { /* 列已存在 */ }
+  try { db.exec("ALTER TABLE wa_external_terminals ADD COLUMN channels_json TEXT DEFAULT '[]'"); } catch { /* 列已存在 */ }
+  try { db.exec("ALTER TABLE wa_external_terminals ADD COLUMN owner_id TEXT DEFAULT 'local'"); } catch { /* 列已存在 */ }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_ext_term_prefix ON wa_external_terminals(key_prefix)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_ext_term_status ON wa_external_terminals(status, created_at DESC)`);
 
@@ -818,6 +873,48 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     created_at TEXT DEFAULT (datetime('now'))
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_external_calls_terminal ON wa_external_calls(terminal_id, created_at DESC)`);
+
+  // zx_20261201_3 C4-a（F10 会话接力）：`thread_id` 的**事实线**——端/桌面在同一件事上的结论逐条落这里。
+  //   只存结论一句（不存附件原文/路径）；回放上限由 `core/presence-router.replayThread` 一处收紧。
+  db.exec(`CREATE TABLE IF NOT EXISTS wa_thread_events (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    end_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    attachment_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now'))
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_thread_events_thread ON wa_thread_events(thread_id, created_at ASC)`);
+
+  // zx_20261201_3 C4-b（F11/F7）：端回执——端拉取后 ack；未 ack 的永不自动删，已 ack 超 30 天才清。
+  db.exec(`CREATE TABLE IF NOT EXISTS wa_end_receipts (
+    id TEXT PRIMARY KEY,
+    terminal_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    haptic_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT DEFAULT (datetime('now')),
+    acked_at TEXT
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_end_receipts_terminal ON wa_end_receipts(terminal_id, acked_at, created_at ASC)`);
+
+  // zx_20261201_3 C5（F12 端参与派活）：轻活派给最近的端。**不建子任务**、不进 ANS 台账。
+  //   60s TTL；超时 ⇒ `expired` + `end_no_response`，由装配层回落桌面（`fallback_task_id` 只记那条桌面任务）。
+  db.exec(`CREATE TABLE IF NOT EXISTS wa_end_actions (
+    id TEXT PRIMARY KEY,
+    terminal_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL,
+    delivered_at TEXT,
+    result_json TEXT NOT NULL DEFAULT '{}',
+    fallback_task_id TEXT
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_end_actions_terminal ON wa_end_actions(terminal_id, status, created_at ASC)`);
 
   // zx_20261023_5 批四（罗尔斯·无知之幕 / 管子·度量衡）: **局域网发现终端**的 24 小时静默名单——
   //   用户对"浏览到的终端"点「忽略」⇒ 24h 内不再出现在待接入列表（防骚扰）。
@@ -848,12 +945,25 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     created_at TEXT DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     executed_at TEXT,
-    result_json TEXT NOT NULL DEFAULT '{}'
+    result_json TEXT NOT NULL DEFAULT '{}',
+    -- zx_20261129_4 甲：高风险计划的**二次确认**与**幂等**。
+    --   approval_code 6 位人读码（与设备授权码不同命名空间）；approval_expires_at 审批窗止点；
+    --   request_id 同终端内幂等键；risk_json 风险分级结果（reasons 可回读）。
+    approval_code TEXT NOT NULL DEFAULT '',
+    approval_expires_at TEXT,
+    request_id TEXT NOT NULL DEFAULT '',
+    risk_json TEXT NOT NULL DEFAULT '{}'
   )`);
   // 老库补列：本表建在 migrations 数组**之后**，故 ALTER 只能跟在这里（放前面会被 try/catch 静默吞掉）。
   try { db.exec("ALTER TABLE wa_intent_plans ADD COLUMN source TEXT NOT NULL DEFAULT 'rule'"); } catch { /* 列已存在 */ }
+  try { db.exec("ALTER TABLE wa_intent_plans ADD COLUMN approval_code TEXT NOT NULL DEFAULT ''"); } catch { /* 列已存在 */ }
+  try { db.exec("ALTER TABLE wa_intent_plans ADD COLUMN approval_expires_at TEXT"); } catch { /* 列已存在 */ }
+  try { db.exec("ALTER TABLE wa_intent_plans ADD COLUMN request_id TEXT NOT NULL DEFAULT ''"); } catch { /* 列已存在 */ }
+  try { db.exec("ALTER TABLE wa_intent_plans ADD COLUMN risk_json TEXT NOT NULL DEFAULT '{}'"); } catch { /* 列已存在 */ }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_intent_plans_status ON wa_intent_plans(status, expires_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_intent_plans_terminal ON wa_intent_plans(terminal_id, created_at DESC)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_intent_plans_request ON wa_intent_plans(terminal_id, request_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_intent_plans_approval ON wa_intent_plans(status, approval_expires_at)`);
 
   // ===== 项目域知识册（zx_20261014_4 批四: 维特根斯坦·不要想，要看／为学日益为道日损）=====
   //   项目知识**结构化的一册**：由四类真源（三元组/交付物/调用账/运行面）**派生**（**零 LLM**、可复现）
@@ -1000,6 +1110,22 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_project_domain_packs_pack ON wa_project_domain_packs(pack_id)`);
 
+  // ===== 已安装团队包登记（zx_20261202_8: 维特根斯坦·意义即使用 / 管子·度量衡）=====
+  //   一行 = 一个已装包（`manifest_id` 唯一）；卸载只删登记、不删组件（组件可能已被用户改过）。
+  //   `component_json` 记安装时各组件的新行 id / 落点，供卸载回执如实列出。
+  //   ⚠ 语义单一真源在 `core/team-bundle.ts`，此处只建表；建表必须在 `CREATE TABLE` 段。
+  db.exec(`CREATE TABLE IF NOT EXISTS wa_installed_bundles (
+    id TEXT PRIMARY KEY,
+    remote_item_id TEXT NOT NULL DEFAULT '',
+    manifest_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    source_node_id TEXT NOT NULL,
+    installed_at TEXT DEFAULT (datetime('now')),
+    component_json TEXT NOT NULL DEFAULT '[]'
+  )`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_installed_bundles_manifest ON wa_installed_bundles(manifest_id)`);
+
   // ===== 项目知识蒸馏卡（zx_20261023_5 批二: 维特根斯坦·意义即使用 / 道德经·少则得）=====
   //   知识册按"节"给，卡按"一句"给：从九节册 + 三类记忆 + 已归档产出物标题**确定性**压成小卡
   //   （每张 ≤60 token），注入时按任务形态/关键词只挑 ≤5 张。`status` ∈ active|pending：
@@ -1048,6 +1174,15 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
 
   // zx_20261124_1「准·常」：模型配置建议台账（只产 pending，人工接受后才落地）。
   db.exec(MODEL_ADVISORIES_DDL);
+
+  // ===== 原文副本留存（zx_20261204_8 S6「简·留」: 兵法·致人而不致于人／管子·度量衡）=====
+  //   被压缩/被裁掉的原文片段留在**本机** SQLite（不上传、不进 ANS），换成一个可引用的句柄：
+  //   「账上写了句柄 ⇒ 就能取回；取不回（已驱逐）⇒ 如实说取不回」。
+  //   · 句柄永驻、正文可驱逐（超 64 MiB 按 `last_read_at` 最旧先抹正文、标 `evicted=1`，行不删）；
+  //   · 停用口是 setting `context.payload_store`（停用即不落盘，**表与数据保留不删**）；
+  //   · 语义单一真源在 `core/context-payloads.ts`（含索引 DDL 的 `ensureContextPayloadTable`），
+  //     此处只建表——索引由 `ensureContextPayloadTable` 幂等补齐（DAO 首次调用即建）。
+  db.exec(CONTEXT_PAYLOAD_DDL);
 
   // 默认 ANS 配置（首次启动写入）
   const ensureSetting = (k: string, v: string) => {
@@ -1193,6 +1328,25 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     }
   } catch (e) {
     console.warn('[DB] 项目技能迁移跳过:', (e as Error).message);
+  }
+
+  // zx_20261129_3 B1：旧「借住 semantic 记忆」的用户偏好迁入独立表（幂等；旧行不删，可回滚）。
+  try {
+    const prefMig = migrateLegacyUserPreferences(db);
+    if (prefMig.legacy > 0) {
+      console.log(
+        '[DB] 用户偏好迁移:',
+        prefMig.legacy,
+        '行 → 新建',
+        prefMig.migrated,
+        '；已存在跳过',
+        prefMig.skipped,
+        '；无归属跳过',
+        prefMig.unattributed,
+      );
+    }
+  } catch (e) {
+    console.warn('[DB] 用户偏好迁移跳过:', (e as Error).message);
   }
 
   console.log('[DB] 数据库已初始化:', dbPath);

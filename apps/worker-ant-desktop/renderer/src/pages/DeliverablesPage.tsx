@@ -18,7 +18,8 @@ import { DELIVERABLE_TYPE_LABEL, DELIVERABLE_STATUS_LABEL, formatDbTime, formatB
 import { LIST_PAGE_SIZE, pageExhausted } from '../lib/list-page';
 import Portal from '../components/Portal';
 // zx_20261018_2 批六「见新」：运行态以事件驱动为主，轮询只作兜底——节拍一处真源。
-import { FALLBACK_POLL_MS } from '../lib/refresh';
+// S6（方案 §4.3.4）：兜底节拍已收归 `lib/appEvents.ts` 的**唯一 60s**，本页不再直接引 `FALLBACK_POLL_MS`。
+import { useAppEvents, useAppEventRefresher } from '../lib/useAppEvents';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——渲染层不再自带第二份写法
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
 // zx_20260915 P0-2(e): 未核验成因词表跨 root 引 main 侧**同一份**（与 TaskDetailPage 同源，不各抄一版）
@@ -40,6 +41,8 @@ import NextActionBar from '../components/NextActionBar';
 // zx_20261121_3 M5：页头 / 按钮 / 三态统一走共用原语（一处形状），逻辑与文案保持原样。
 import { PageHeader, Button, EmptyState, Skeleton } from '../components/ui';
 import { nextActionForDeliverables, type NextActionId } from '../../../src/main/core/next-action.js';
+// zx_20261204_9 S3「标」：质量分文案唯一真源经 `lib/task-badges` 转出（与 main 的 quality-label 同引一份）。
+import { qualityLabel } from '../lib/task-badges';
 // zx_20260914 M2-1(王阳明·知行合一): 正文「读得动」——本页**两处**预览(版本快照 :535 / 当前内容 :597)
 // 与抽屉、任务详情共用同一渲染器（上轮"能翻开"但只有 `<pre>`，打开≠读得动）。
 import MarkdownSubset from '../lib/markdown-subset';
@@ -53,7 +56,10 @@ import { buildDeliverableTree, type DeliverableTreeChild } from '../../../src/ma
 // zx_20260906 批3 (3b): 产出物携带任务溯源（task_id/task_title/task_status 由 deliverable:list JOIN 回传）
 // zx_20260906_1 3a: 列表补 updated_at(最近变更) 与 task_quality_score(产出任务质量分) 数据位
 // zx_20260907 M2(B2): 验收透出数据位——acceptance 由 deliverable:list 同源派生自产出任务 ctxJson.acceptance_check(doc 已核才显徽标)
-interface Deliverable { id: string; project_id: string; project_name?: string; task_id?: string | null; task_title?: string | null; task_status?: string | null; task_quality_score?: number | null; acceptance?: { criteria_total?: number; passed_total?: number; checked_at?: string } | null; task_acceptance?: { verified?: boolean; criteria_total?: number; passed_total?: number; reason?: string; checked_at?: string; proposed?: string[] } | null; name: string; type: string; status: string; description?: string; file_path?: string; registry_id?: string; created_at: string; updated_at?: string | null; is_primary?: number;
+interface Deliverable { id: string; project_id: string; project_name?: string; task_id?: string | null; task_title?: string | null; task_status?: string | null; task_quality_score?: number | null;
+  // zx_20261204_9 S3：分值来路（`finalize_task`=收口自评 / `run_close`=引擎六维 / 其它原样），由 main 补。
+  task_quality_via?: string | null;
+  acceptance?: { criteria_total?: number; passed_total?: number; checked_at?: string } | null; task_acceptance?: { verified?: boolean; criteria_total?: number; passed_total?: number; reason?: string; checked_at?: string; proposed?: string[] } | null; name: string; type: string; status: string; description?: string; file_path?: string; registry_id?: string; created_at: string; updated_at?: string | null; is_primary?: number;
   // zx_20260924_1 M5-b: 盘上真实字节数——由 main 侧 `deliverable:list` 按 file_path 现场 stat 逐行补上
   //   （本表无 size 列，renderer 无 fs）。文件不在/无路径 ⇒ null ⇒ 界面印 `—`，"不知道"不冒充"零"。
   size_bytes?: number | null;
@@ -309,7 +315,13 @@ export default function DeliverablesPage() {
   // zx_20261018_2 批六：进程启停/退出由 main 侧发 `deliverable.runtime_changed`（见下方订阅）——
   //   轮询降为 `FALLBACK_POLL_MS`（30s）兜底，管的是"崩溃/丢事件"而不是日常刷新。
   useEffect(() => { if (items.length > 0) loadRuntime(); }, [items, loadRuntime]);
-  useEffect(() => { const t = setInterval(loadRuntime, FALLBACK_POLL_MS); return () => clearInterval(t); }, [loadRuntime]);
+  // S6（方案 §4.3.4「每迁一处，删一处 setInterval，不并存」）：
+  //   原 30s `setInterval(loadRuntime, FALLBACK_POLL_MS)` 已删。现在：
+  //   · `deliverables` 键 = 成果注册/状态/运行态（`deliverable.*` 全归这一类）；
+  //   · `tasks` 键 = 任务终态（成果行上写"所属任务 + 任务状态 + 验收标注"，任务态一变该行就变）；
+  //   · "进程自己死了"这类无人发事件的情形，由全局唯一 60s 兜底（`useAppEventRefresher`）兜。
+  useAppEvents(['deliverables', 'tasks'], () => { void loadRuntime(); });
+  useAppEventRefresher(() => { void loadRuntime(); });
 
   // A1 事件驱动刷新：交付物注册/文件事件/运行态变更触发列表重载（轮询保留为兜底）
   // zx_20260930 M4-5：订阅集补**任务终态**（`task.completed`/`task.failed`）——成果行上写着
@@ -768,7 +780,7 @@ export default function DeliverablesPage() {
             <thead className="bg-paper border-b">
               <tr>
                 {([['name','名称'],['project','所属项目'],['type','类型'],['status','状态'],['quality','质量'],['size','大小'],['updated','最近变更'],['created','创建时间']] as Array<[typeof sortBy,string]>).map(([f,label], idx) => (
-                  <th key={f} className={`text-left p-3 font-medium ${f==='created'?'hidden md:table-cell':''} ${idx===7?'text-xs text-ink-mute':''}`}>
+                  <th key={f} className={`text-left p-3 font-medium whitespace-nowrap ${f==='created'?'hidden md:table-cell':''} ${idx===7?'text-xs text-ink-mute':''}`}>
                     <button type="button" onClick={() => toggleSort(f)} title={`按${label}排序`}
                       className={`uppercase tracking-wide ${f==='created'?'hidden md:table-cell':''} inline-flex items-center gap-1 hover:text-ink-soft ${sortBy===f?'text-accent':''}`}>
                       {label}<span className="text-meta">{sortBy===f?(sortAsc?'▲':'▼'):'⇅'}</span>
@@ -898,10 +910,10 @@ export default function DeliverablesPage() {
                         )}
                       </div>
                     </td>
-                    <td className="p-3"><span className={`text-xs px-2 py-0.5 rounded-full font-medium ${TYPE_COLORS[d.type] || 'bg-paper'}`}>{DELIVERABLE_TYPE_LABEL[d.type] || d.type}</span></td>
-                    <td className="p-3">
+                    <td className="p-3 whitespace-nowrap"><span className={`text-xs px-2 py-0.5 rounded-full font-medium ${TYPE_COLORS[d.type] || 'bg-paper'}`}>{DELIVERABLE_TYPE_LABEL[d.type] || d.type}</span></td>
+                    <td className="p-3 whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
-                        <span className={`text-xs px-2 py-0.5 rounded-full ${STATUS_CLS[d.status] || (d.status === 'registered' ? 'bg-accent-soft text-accent' : d.status === 'running' ? 'bg-ok-soft text-ok' : d.status === 'failed' ? 'bg-bad-soft text-bad' : d.status === 'stopped' ? 'bg-warn-soft text-warn' : d.status === 'stale' ? 'bg-warn-soft text-warn' : 'bg-paper')}`}>
+                        <span className={`text-xs px-2 py-0.5 rounded-full whitespace-nowrap ${STATUS_CLS[d.status] || (d.status === 'registered' ? 'bg-accent-soft text-accent' : d.status === 'running' ? 'bg-ok-soft text-ok' : d.status === 'failed' ? 'bg-bad-soft text-bad' : d.status === 'stopped' ? 'bg-warn-soft text-warn' : d.status === 'stale' ? 'bg-warn-soft text-warn' : 'bg-paper')}`}>
                           {DELIVERABLE_STATUS_LABEL[d.status] || d.status}
                         </span>
                         {isServiceType && (d.status === 'registered' || d.status === 'running') && (
@@ -913,7 +925,8 @@ export default function DeliverablesPage() {
                     <td className="p-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {d.task_quality_score != null ? (
-                          <span title="产出任务质量分" className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${d.task_quality_score >= 80 ? 'bg-ok-soft text-ok' : d.task_quality_score >= 60 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>{d.task_quality_score}分</span>
+                          // zx_20261204_9 S3：`finalize_task` 的分是收口自评，明确冠「自评」；数值不动。
+                          <span title="产出任务质量分（含收口自评，未必是引擎六维分；来路见任务详情）" className={`text-xs px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap ${d.task_quality_score >= 80 ? 'bg-ok-soft text-ok' : d.task_quality_score >= 60 ? 'bg-warn-soft text-warn' : 'bg-bad-soft text-bad'}`}>{qualityLabel(d.task_quality_score, d.task_quality_via)}</span>
                         ) : <span className="text-xs text-ink-mute">-</span>}
                         {/* zx_20260915 P0-2(e): 质量分旁如实标出"验收到底有没有"——分数高 ≠ 验过 */}
                         {taHint && (

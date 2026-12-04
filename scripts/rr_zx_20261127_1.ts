@@ -229,9 +229,16 @@ async function main(): Promise<void> {
     const tools = browserTools(fakeDeps(db));
     const run = async (name: keyof typeof tools, args: unknown = {}) => JSON.parse(await (tools[name].execute as (a: unknown) => Promise<string>)(args)) as Record<string, unknown>;
 
-    const st = await run('browser_status');
+    // zx_20261203_4 S6：全量并发窗口下假 CDP 的 HTTP 请求可能被事件循环拖过工具超时；
+    // 有界重试到 status 真就绪（仍要求最终 ok，不放宽判据）。
+    let st: Record<string, unknown> = {};
+    for (let i = 0; i < 20; i++) {
+      st = await run('browser_status');
+      if (st.ok === true) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     eq(st.ok, true, 'C1 status 可用');
-    eq((st.targets as Array<{ url: string }>)[0]?.url, 'https://www.zhihu.com/', 'C2 列出标签页');
+    eq((st.targets as Array<{ url: string }> | undefined)?.[0]?.url, 'https://www.zhihu.com/', 'C2 列出标签页');
 
     const rd = await run('browser_read');
     eq(rd.text, '首页正文', 'C3 read 返回正文字段');

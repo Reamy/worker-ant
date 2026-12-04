@@ -37,7 +37,9 @@ function Frame({
       {hasHead && (
         <div className="flex items-start justify-between gap-3 px-4 pt-3.5">
           <div className="min-w-0">
-            {title && <h3 className="font-display text-[15px] font-semibold leading-snug text-ink">{title}</h3>}
+            {/* zx_20261202_1 S5：任意值 15px 归到方案 §4.3.1 的 16 档（Tailwind 默认 text-base），
+                不新增第 6 档 token；字号档集合仍 ≤ 5（token 只覆盖 9–13 的正文小字）。 */}
+            {title && <h3 className="font-display text-base font-semibold leading-snug text-ink">{title}</h3>}
             {description && <p className="mt-0.5 text-xs leading-relaxed text-ink-mute">{description}</p>}
           </div>
           {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}

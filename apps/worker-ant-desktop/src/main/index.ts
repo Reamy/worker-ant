@@ -33,6 +33,8 @@ import { initAuditIpc } from './ipc/audit.ipc.js';
 import { initTeamIpc } from './ipc/team.ipc.js';
 import { initKnowledgeIpc } from './ipc/knowledge.ipc.js';
 import { initPacksIpc } from './ipc/packs.ipc.js';
+// zx_20261204_8 S6「简·留」：按句柄取回被压缩/被裁掉的原文副本（`context:retrieve`）+ 容量口径（`context:payloadUsage`）。
+import { initContextPayloadsIpc } from './ipc/context-payloads.ipc.js';
 import { initExternalIpc, type InboundControl, type InboundStatusPayload, type TerminalBrowseLifecycle } from './ipc/external.ipc.js';
 // zx_20261014_4 批三（管子·度量衡 / 道德经·善闭无关楗而不可开）: 「门」的**能力面 + 起停控制面**。
 //   ⚠ 一律**静态**引入：`device-registry` / `tools/device` / `external-terminals` 本已在模块图内
@@ -51,7 +53,28 @@ import { sendImText } from './core/im/im-send.js';
 import { recordNotifyIntent } from './core/im/im-notify-log.js';
 import { enqueueImOutbox, outboxStats, retryImOutbox } from './core/im/im-outbox.js';
 import { createLogger } from './core/logger.js';
-import { createExternalCapabilityPort } from './core/external-calls.js';
+import { createExternalCapabilityPort, recordExternalCall } from './core/external-calls.js';
+// zx_20261201_1 S2（F3 感官上行）：装配感知端口——落盘在 `data/sense/`，审计走同一本外部调用账。
+import { createSensePort } from './core/sense-ingest.js';
+import { adoptSenseFiles } from './services/sense-adopt.js';
+import { appendThreadEvent } from './core/thread-events.js';
+import { appendEndReceipt, createEndReceiptPort } from './core/end-receipts.js';
+import { createEndActionPort, dispatchEndAction } from './core/end-dispatch.js';
+// zx_20261201_3 C1：语音转写后的短意图门（可逆直接交任务；不可逆落草稿+批准码）。
+import { classifyVoiceUtterance, isCapturePrompt } from './core/voice-intake.js';
+// zx_20261201_1 S4（F8 异步任务）：端交完就走——落真任务库（source='terminal'），由既有调度器拾起。
+import { createAsyncTaskPort } from './core/async-tasks.js';
+import { createAsyncTaskStore, type AsyncTaskStoreDb } from './core/async-task-store.js';
+import { ensureRelayProject } from './core/node-request-runner.js';
+// zx_20261201_1 §19 B 批（S2 转写链）：复用既有 `makeAudioTranscriber`（ffmpeg 归一 + ANS `audio` 模型）。
+import { makeAudioTranscriber, transcribeTmpDirFor } from './core/audio-transcribe.js';
+// zx_20261201_1 §19 F 批（S5）：手机端只读面（审批列表 / 成果列表）。
+import { createMobileDataPort } from './core/mobile-data.js';
+// zx_20261201_3 C4-b：任务完成回执的在场投递——设置 `presence.route` 缺省**开**（只写回执/走路由），
+//   桌面口播由 `presence.speak_desktop` 显式开；env `WA_PRESENCE_ROUTE=0` 仅作强制关（rr/运维）。
+import { deliverReceipt, endsFromTerminalRows } from './core/presence-deliver.js';
+import { createSystemSynth } from './core/tts-synth.js';
+import { terminalKindOf } from './core/external-terminals.js';
 // zx_20261018_2 批六「见新」：门态/门内调用**发生即上屏**（瞬态事件；面板轮询降为兜底）。
 import { emitExternalCallRecorded, emitExternalStatusChanged } from './core/refresh-events.js';
 import { getDevice, listDevices, listRooms, resolveDeviceByName, type AnsDevice, type DeviceControlOutcome } from './core/device-registry.js';
@@ -71,7 +94,9 @@ import { runDeviceControl, defaultDeviceControl } from './core/tools/device.js';
 //   门外 `/intent/resolve`、设备面板预览、任务工具 `device_intent` 三处**共用** `resolveHomeIntent`
 //   （zx_20261104_3 M4：舒适可走模型；离家只走规则）。
 import { resolveHomeIntent } from './core/home-intent.js';
-import { runComfortModelPlan, type IntentModelClient } from './core/intent-model-plan.js';
+import { runAskModelPlan, runComfortModelPlan, type IntentModelClient } from './core/intent-model-plan.js';
+import { INTENT_APPROVAL_TTL_SEC } from './core/intent-plans.js';
+import { buildIntentApprovalNotice } from './core/im/intent-approval.js';
 import { ensureNodeIdentity } from './core/node-identity.js';
 // zx_20261010_1 M3: 起心跳/中转的可注入 starter（注册成功后可再调 ⇒ 免重启即时生效）。
 import { setNodeRuntimeStarter } from './core/node-runtime.js';
@@ -80,6 +105,9 @@ import type { TeamGate } from './core/team-gate.js';
 // zx_20261012：仅类型引用「为何未入网」枚举（真源在 `node-heartbeat.ts`），打包期擦除。
 import type { NodeEnrollmentReason } from './core/node-heartbeat.js';
 import { eventBus } from './core/event-bus.js';
+// S6（方案 §4.3.4）：main → preload 的**唯一一条**事件通道（白名单归类 + 单一 sink）。
+//   通道名与白名单都只在 `app-event-channel.ts` 一处定义，本文件只负责"把事件喂给它"。
+import { APP_EVENT_CHANNEL, createAppEventForwarder } from './core/app-event-channel.js';
 // zx_20261121_2 M5：联动规则运行留痕（失败不影响执行；`recordAudit` 永不抛）。
 import { recordAudit } from './core/audit-log.js';
 import { boolSetting, readBoolSetting, readBoolSettingDefaultOff, normalizeBooleanSettingValues } from './core/settings-bool.js';
@@ -152,6 +180,14 @@ function writeCronHeartbeat(projectId: string, cronExpression: string, success: 
 
 let db: Database.Database | null = null;
 let mainWindow: BrowserWindow | null = null;
+/**
+ * S6（方案 §4.3.4「main: event-bus → 白名单事件 → preload 单一 onAppEvent」）：
+ * 渲染进程推送的**唯一出口**。全文件只有这一个 `webContents.send(APP_EVENT_CHANNEL, …)` 调用，
+ * 谁要推事件都必须经 `appEventForwarder.forward(...)`（白名单之外一律不转发）。
+ */
+const appEventForwarder = createAppEventForwarder((env) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(APP_EVENT_CHANNEL, env);
+});
 let isQuitting = false;
 /** zx_20261129_2：更新安装前的收尾只做一次，避免 before-quit 与 Squirrel 互相等。 */
 let updateInstallPrepared = false;
@@ -378,7 +414,23 @@ app.whenReady().then(async () => {
   // zx_20261120_1 M9：运维概览（只读；八块读数 + 原因，不编 0）。
   initOpsIpc(db, { dataDir });
   // zx_20260930 M5: 传 `memory` 的惰性取用（与上一行 `initProjectIpc` 同形）——本行执行时它尚未构造。
-  initImIpc(db, dataDir, () => memory);
+  // zx_20261201_3 C7：IM 语音件先转写再判短意图（复用既有 `makeAudioTranscriber` + ANS audio 模型）。
+  //   缺 ffmpeg/模型 ⇒ `{ok:false}`，IM 回“没听清（转写失败）”，不假装语音没内容。
+  initImIpc(db, dataDir, () => memory, {
+    transcribeAudio: async (filePath) => {
+      try {
+        const dir = transcribeTmpDirFor('im-voice');
+        const transcribe = makeAudioTranscriber(
+          (await getAnsClient()) as unknown as Parameters<typeof makeAudioTranscriber>[0],
+          dir,
+        );
+        const r = await transcribe(filePath);
+        return r.ok ? { ok: true as const, text: r.text } : { ok: false as const, error: r.reason };
+      } catch (e) {
+        return { ok: false as const, error: (e as Error).message };
+      }
+    },
+  });
   // zx_20260930 M14-3: 真健康自检的三个外部世界——心跳文件路径、调度器活体（**惰性取用**：
   //   本行执行时 `_scheduler` 尚未构造，与上一行 `initImIpc` 传 `() => memory` 同形）、磁盘量取卷。
   initAdminIpc(db, {
@@ -413,6 +465,8 @@ app.whenReady().then(async () => {
   initKnowledgeIpc(db, dataDir);
   // zx_20261021_3 批五: 领域包（生成/启用挂 Pro 闸，撤销不挂；导入≠启用）。
   initPacksIpc(db);
+  // zx_20261204_8 S6「简·留」：原文副本取回口（只读；建表已在 database.ts 的 CREATE TABLE 段完成）。
+  initContextPayloadsIpc(db);
   // zx_20261023_5 批三: 设备凭据**盘上加密**（MQTT 密码 / 涂鸦 Secret / miIO token）。
   //   装配须先于设备 IPC——它的 settings 读口要在首次读凭据前就能解密/迁移旧明文。
   //   ⚠ safeStorage 不可用（Linux 无 keyring）⇒ 写口如实拒，不悄悄退回明文。
@@ -477,6 +531,144 @@ app.whenReady().then(async () => {
   //   不再等用户打开「协同面板」。控制器在 `initExternalIpc` 里铸出（它才知道库与门态注入面），
   //   此处先声明，起停发生在下面的 `applyInboundDoor`（启动那一跳与用户开关那一跳共用）。
   let terminalBrowseLifecycle: TerminalBrowseLifecycle | null = null;
+  // zx_20261201_3 C3：感知端口的 onUtterance 需要 capability 端口，而后者在 applyInboundDoor 内创建。
+  //   用一次性引用把两者接起来（未开门 ⇒ 不判意图），端口本身仍只造一份、gate 与清理 job 共用。
+  let capabilityRef: ReturnType<typeof createExternalCapabilityPort> | undefined;
+  /** zx_20261201_3 C5：端动作超时回落到桌面时用的任务端口（在 applyInboundDoor 内创建）。 */
+  let asyncTasksRef: ReturnType<typeof createAsyncTaskPort> | undefined;
+  const sensePort = createSensePort({
+        root: path.join(dataDir, 'sense'),
+        fs: {
+          mkdir: (dir) => { fs.mkdirSync(dir, { recursive: true }); },
+          writeFile: (file, data) => { fs.writeFileSync(file, data); },
+          list: (dir) => { try { return fs.readdirSync(dir); } catch { return []; } },
+          stat: (file) => { try { const s = fs.statSync(file); return { size: s.size, mtimeMs: s.mtimeMs }; } catch { return null; } },
+          remove: (file) => { try { fs.unlinkSync(file); } catch { /* 已不在 */ } },
+        },
+        audit: (e) => {
+          try {
+            recordExternalCall(db!, {
+              terminalId: e.terminalId,
+              capability: 'sense_uplink',
+              result: e.result,
+              ...(e.reason ? { reason: e.reason } : {}),
+              ...(e.file ? { args: { file: e.file, bytes: e.bytes ?? 0, channel: e.channel } } : {}),
+            });
+          } catch { /* 留痕失败不打断上行本身（但不静默吞掉它：下面一行如实打日志） */ console.warn('[工蚁] 感知上行留痕失败'); }
+        },
+        kindOf: (terminalId) => terminalKindOf(db!, terminalId),
+        // zx_20261201_3 C4-a：感知结论写进 thread 事实线（只写一句，不存原文/路径）。
+        onThreadEvent: ({ terminalId, threadId, summary, attachmentCount }) => {
+          if (!threadId) return;
+          try {
+            appendThreadEvent(db as unknown as Parameters<typeof appendThreadEvent>[0], {
+              threadId, endId: terminalId, kind: 'sense', summary, attachmentCount,
+            });
+          } catch { /* 事实线写失败不影响上行 */ }
+        },
+        // zx_20261201_1 S2（F3）转写链：音频字节（base64）→ 临时件 → 既有 `makeAudioTranscriber`
+        //   （ffmpeg 归一 + ANS `audio` 能力模型）。**缺农具/无模型/失败一律 null**，由端口如实转 502。
+        //   非音频 mime：端已给的是转写文本，原样回传（不把一段文字再送去转写）。
+        transcribe: async ({ mime, data }) => {
+          const isAudio = typeof mime === 'string' && /^audio\//i.test(mime);
+          if (!isAudio) return typeof data === 'string' && data.trim() ? data : null;
+          try {
+            const buf = Buffer.from(data, 'base64');
+            if (buf.length === 0) return null;
+            const dir = transcribeTmpDirFor('sense-upload');
+            fs.mkdirSync(dir, { recursive: true });
+            const ext = /mpeg|mp3/i.test(mime || '') ? 'mp3' : 'wav';
+            const tmp = path.join(dir, `sense-${randomUUID()}.${ext}`);
+            fs.writeFileSync(tmp, buf);
+            try {
+              const transcribe = makeAudioTranscriber(
+                (await getAnsClient()) as unknown as Parameters<typeof makeAudioTranscriber>[0],
+                dir,
+              );
+              const r = await transcribe(tmp);
+              return r.ok ? r.text : null;
+            } finally {
+              try { fs.unlinkSync(tmp); } catch { /* 已不在 */ }
+            }
+          } catch {
+            return null;
+          }
+        },
+        // zx_20261201_3 C1：转写后的下一跳——判短意图；可逆直接交任务，不可逆落草稿 + 批准码。
+        //   复用 `capability.resolveIntent`（与 /api/v1/intent/resolve 同一份判据/同一本计划账），
+        //   不在这里写第二套“要不要建任务”的逻辑。
+        onUtterance: async ({ terminalId, capabilities, threadId, text, file }) => {
+          const route = classifyVoiceUtterance(text);
+          if (route.kind === 'none') return null;
+          if (route.kind !== 'task') return { reason: 'needs_task_id' };
+          // zx_20261201_3 C5：轻活（“记一下/记录/备忘”）且开了 end.dispatch ⇒ 派给最近的端；
+          //   无端/关闸/派活失败 ⇒ 走既有任务路（不静默丢）。
+          // ⚠ **必须可逆才派端**：不可逆话语（“记一下，把邮件发给客户”）要先走草稿 + 确认，
+          //   不能因为带“记一下”就被当轻活派出去（超时回落会绕过确认闸直接建桌面任务）。
+          if (route.reversible && isCapturePrompt(route.prompt) && readBoolSettingDefaultOff(db!, 'end.dispatch')) {
+            try {
+              const rows = db!.prepare(
+                "SELECT id, last_seen_at, channels_json, capabilities_json FROM wa_external_terminals WHERE status = 'approved' AND revoked_at IS NULL",
+              ).all() as Array<Record<string, unknown>>;
+              const arr = (raw: unknown): string[] => {
+                try { const a = JSON.parse(String(raw ?? '[]')); return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+              };
+              const seenAt = (raw: unknown): number => {
+                const s = String(raw ?? '').trim();
+                if (!s) return Number.NaN;
+                return Date.parse(s.includes('T') ? s : `${s.replace(' ', 'T')}Z`);
+              };
+              const ends = rows.map((r) => ({
+                terminalId: String(r.id ?? ''),
+                channels: arr(r.channels_json),
+                lastSeenAt: seenAt(r.last_seen_at),
+                approved: true,
+                capabilities: arr(r.capabilities_json),
+              }));
+              const d = dispatchEndAction(db as unknown as Parameters<typeof dispatchEndAction>[0], {
+                ends, nowMs: Date.now(),
+                action: { kind: 'capture', payload: { prompt: route.prompt, ...(threadId ? { threadId } : {}) } },
+              });
+              if (d.ok) return { reason: 'dispatched_to_end', dispatchedTo: d.terminalId };
+            } catch { /* 派活失败 ⇒ 回落既有任务路 */ }
+          }
+          const params: Record<string, unknown> = {
+            prompt: route.prompt,
+            ...(route.acceptance ? { acceptance: route.acceptance } : {}),
+            ...(route.reversible
+              ? { reversibility: 'reversible' }
+              : { reversibility: 'irreversible', carrier: 'desk' }),
+            request_id: path.basename(file),
+          };
+          // `thread_id` 走**顶层**（`resolveIntent` 从 `body.thread_id` 读；放进 `params` 会被
+          //   `validateTaskIntent` 当未知参数 400 拒掉——语音带线程时整条建单链会断）。
+          const r = capabilityRef
+            ? await capabilityRef.resolveIntent(terminalId, [...capabilities], {
+              intent: route.intent, params, ...(threadId ? { thread_id: threadId } : {}),
+            })
+            : null;
+          if (!r) return { reason: 'gate_closed' };
+          const body = (r.body ?? {}) as Record<string, unknown>;
+          // 可逆任务已真提交 ⇒ 把这次语音的原始件复制进 attachments/ 并挂到任务（幂等重放不重复挂）。
+          if (route.reversible && typeof body.task_id === 'string' && body.idempotent !== true) {
+            try {
+              adoptSenseFiles({
+                db: db as unknown as Parameters<typeof adoptSenseFiles>[0]['db'],
+                dataDir, terminalId, taskId: body.task_id, files: [file],
+              });
+            } catch { /* 挂件失败不影响已提交的任务 */ }
+          }
+          return {
+            ...(typeof body.task_id === 'string' ? { taskId: body.task_id } : {}),
+            ...(body.approvalRequired === true ? { approvalRequired: true } : {}),
+            ...(typeof body.planId === 'string' ? { planId: body.planId } : {}),
+            ...(typeof body.approvalCode === 'string' ? { approvalCode: body.approvalCode } : {}),
+            ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+            ...(r.status >= 400 && typeof body.error === 'string' ? { reason: body.error } : {}),
+          };
+        },
+  });
+
   const applyInboundDoor = async (enabled: boolean): Promise<{ started: boolean; reason: string; port: number }> => {
     if (!enabled) {
       stopInboundGate();
@@ -484,7 +676,40 @@ app.whenReady().then(async () => {
       return { started: false, reason: 'disabled', port: 0 };
     }
     const identity = ensureNodeIdentity(db!);
+    // zx_20261201_1 §19 A/D 批（S4/S7）：异步任务端口**只造一次**——`/api/v1/tasks` 与 `task.*`
+    //   意图走同一个 store（一份幂等表、一份配额账）。落真任务库（source='terminal'），既有调度器拾起。
+    const asyncTasks = createAsyncTaskPort({
+      store: createAsyncTaskStore({
+        db: db as unknown as AsyncTaskStoreDb,
+        ensureProject: () => ensureRelayProject(db!),
+      }),
+      audit: (e) => {
+        try {
+          recordExternalCall(db!, {
+            terminalId: e.terminalId,
+            capability: 'task_request',
+            result: e.result,
+            ...(e.reason ? { reason: e.reason } : {}),
+            ...(e.taskId ? { args: { taskId: e.taskId } } : {}),
+          });
+        } catch { /* 留痕失败不打断受理 */ }
+      },
+      kindOf: (terminalId) => terminalKindOf(db!, terminalId),
+      // zx_20261201_3 C4-a：端交的任务写进 thread 事实线（幂等重放不写，端口内已判）。
+      onThreadEvent: ({ terminalId, threadId, summary }) => {
+        if (!threadId) return;
+        try {
+          appendThreadEvent(db as unknown as Parameters<typeof appendThreadEvent>[0], {
+            threadId, endId: terminalId, kind: 'task', summary,
+          });
+        } catch { /* 事实线写失败不影响受理 */ }
+      },
+    });
+    // zx_20261201_3 C5：端动作超时回落桌面时复用**同一个**任务端口（一份幂等表/配额账）。
+    asyncTasksRef = asyncTasks;
     const capability = createExternalCapabilityPort(db!, {
+      // zx_20261201_1 §19 D 批（S7）：`task.*` 短意图走同一任务端口。
+      tasks: asyncTasks,
       listDevices: () => listDevices(db!),
       // zx_20261121_2 M2：门内三把尺——终端 grant 读口 + 按 id/名解析设备（与 controlDevice 同一解析尺）。
       getGrant: (terminalId) => readTerminalGrant(db!, terminalId) ?? defaultGrant(),
@@ -505,7 +730,11 @@ app.whenReady().then(async () => {
         return resolveHomeIntent(input, {
           listDevices: () => listDevices(db!),
           ...(modelFallback
-            ? { modelPlan: (m) => runComfortModelPlan(m, { getAnsClient: getAnsClientForSide }) }
+            ? {
+                modelPlan: (m) => runComfortModelPlan(m, { getAnsClient: getAnsClientForSide }),
+                // zx_20261129_4 甲：自由文本的模型兜底与舒适同一开关、同一套严格校验。
+                askModelPlan: (m) => runAskModelPlan(m, { getAnsClient: getAnsClientForSide }),
+              }
             : {}),
         });
       },
@@ -537,6 +766,21 @@ app.whenReady().then(async () => {
       },
       // zx_20261018_2 批六: 每次调用落账后**旁挂**一声（含被拒）——`external-calls` 保持零 eventBus 依赖。
       onCallRecorded: (entry) => emitExternalCallRecorded(entry),
+      // zx_20261201_3 C3：任务提交成功后，把被采用的 sense 件复制进 attachments/ 并挂到该任务。
+      //   `senseFile` 取计划里的 `request_id`（语音路＝原始 sense 文件名）；非语音/不存在 ⇒ 助手自行拒，不抛。
+      onTaskSubmitted: ({ terminalId, taskId, senseFile }) => {
+        if (!senseFile) return;
+        try { adoptSenseFiles({ db: db as unknown as Parameters<typeof adoptSenseFiles>[0]['db'], dataDir, terminalId, taskId, files: [senseFile] }); } catch { /* 挂件失败不影响任务 */ }
+      },
+      // zx_20261129_4 甲：高风险计划落 awaiting_approval 后**问一声**（IM 推送 + 瞬态事件）。
+      //   旁挂：推送失败不影响已落库的计划（面板仍可批、终端仍可轮询）。
+      onApprovalRequired: ({ plan, risk }) => {
+        // 只推 IM；**不新增 `eventBus.EventType`**（闭合联合，新增须穷举读取谓词）。
+        //   面板沿用已有的 5s 轮询（同终端配对审批的取舍），终端的 execute 会如实回 409 —— 不多等。
+        try {
+          void pushImOwnerNotice(db!, buildIntentApprovalNotice(plan, risk, INTENT_APPROVAL_TTL_SEC), 'intent_approval');
+        } catch { /* 旁挂不阻断 */ }
+      },
       controlDevice: async (inner): Promise<DeviceControlOutcome> => {
         // 「按名使唤」的解析移交装配层（工具/面板/门**同一把尺**：`resolveDeviceByName`）。
         //   解析失败**如实回**（含歧义时并列候选），**不猜**、**不落设备审计**（没有可挂靠的设备 id）——
@@ -568,6 +812,8 @@ app.whenReady().then(async () => {
         }, defaultDeviceControl);
       },
     });
+    // zx_20261201_3 C3：把 capability 端口交给已上提的感知端口（语音 → 任务/草稿走同一判据）。
+    capabilityRef = capability;
     // zx_20261016_1 批二（王阳明·知行合一 / 维特根斯坦·意义即用法）: 配对申请**推得到人**——
     //   门开了就得**有人应声**（用户不在电脑前，也能在 IM 里把机器人放进来，kickoff §四 场景第③步）。
     //   病根：`createPairRequest` 是唯一新申请入口却**零通知**（面板只能靠 5 秒轮询，离开电脑就批不了）。
@@ -576,13 +822,16 @@ app.whenReady().then(async () => {
     const basePairing = createPairingPort(db!);
     const pairing: PairingPort = {
       ...basePairing,
-      requestPair: (name, remoteAddr) => {
-        const r = basePairing.requestPair(name, remoteAddr);
+      requestPair: (name, remoteAddr, opts) => {
+        // zx_20261201_1 S1：端的**形制/通道声明**必须原样透传（否则"它是什么"在装配层就丢了，
+        //   默认能力与通知文案都回落到 other——那是"看起来支持形制、实际不生效"的假接线）。
+        const r = basePairing.requestPair(name, remoteAddr, opts);
         // zx_20261018_3 批三：被上限拒下的申请**没建行**——不上屏、不推 IM（否则推送与账目对不上）。
         if (!r.ok) return r;
         // zx_20261018_2 批六: 门外来人**发生即上屏**——面板不再等 5s 轮询才见「待审批」。
         emitExternalStatusChanged('inbound:pair_request', { pairingId: r.pairingId, name });
-        void pushImOwnerNotice(db!, buildPairNotice({ name, pairCode: r.pairCode }), 'external_pairing')
+        // zx_20261201_1 S1：通知里带上形制（"它是什么"是核对的一部分）。
+        void pushImOwnerNotice(db!, buildPairNotice({ name, pairCode: r.pairCode, kind: r.kind }), 'external_pairing')
           .catch((e: unknown) => console.error('[工蚁] 配对申请推送失败：', (e as Error).message));
         return r;
       },
@@ -598,6 +847,22 @@ app.whenReady().then(async () => {
       capability,
       // zx_20261029_2 M3：门牌自报设备**类目**（只读品类，实例仍不出门）。
       listDevices: () => listDevices(db as unknown as Parameters<typeof listDevices>[0]),
+      // zx_20261201_1 S2（F3）：感知上行端口——原始件只落 `data/sense/`（**不**写 attachments），
+      //   审计走同一本外部调用账（`capability='sense_uplink'`，被拒也留痕）。
+      //   zx_20261201_1 §19 B 批：转写链**已装配**（音频字节 → 临时件 → `makeAudioTranscriber`）；
+      //   缺 ffmpeg / 无 `audio` 能力模型 / 转写失败一律回 null ⇒ 端口如实 502 `transcribe_failed`。
+      sense: sensePort,
+      // zx_20261201_1 S4（F8）：异步任务面——复用**同一个** `asyncTasks` 端口
+      //   （`/api/v1/tasks` 与 `task.*` 意图一份幂等表、一份配额账）。
+      tasks: asyncTasks,
+      // zx_20261201_1 S5：手机端两个只读面（审批/成果，按终端归属过滤）。
+      mobile: createMobileDataPort({ db: db! }),
+      // zx_20261201_3 C4-b：端回执拉取（GET /api/v1/receipts + ack）。
+      receipts: createEndReceiptPort(db as unknown as Parameters<typeof createEndReceiptPort>[0]),
+      // zx_20261201_3 C5：端接轻活（拉取/回报）。
+      endActions: createEndActionPort(db as unknown as Parameters<typeof createEndActionPort>[0]),
+      // zx_20261201_1 S5：手机壳默认开（只读静态件，免凭据；数据接口仍要凭据）。
+      pwa: true,
     });
     // 门真在监听 ⇒ 常驻发现随之而起（门没起来则不空转；状态 IPC 会如实说"门未开"）。
     if (res.started) terminalBrowseLifecycle?.start();
@@ -745,9 +1010,12 @@ app.whenReady().then(async () => {
       try { await memory.loadSkillsFromDb(); } catch (e) { console.warn('[工蚁] 已批准技能加载跳过:', (e as Error).message); }
       // zx_20261120_3 M4：已批准的**岗位技能**按岗位注册（未批准不注册、不注入）。
       try {
-        const { loadApprovedPositionSkills } = await import('./core/position-skills.js');
+        const { loadApprovedPositionSkills, ensurePositionSkillDraftsFromLessons } = await import('./core/position-skills.js');
         const n = loadApprovedPositionSkills(db);
         if (n > 0) console.log(`[工蚁] 已加载 ${n} 条岗位技能（按岗位可见/可调用）`);
+        // zx_20261204_2 S5-A：存量「已采纳 + 已晋升 skills」经验补成岗位技能**草案**（幂等；永不自动批准）。
+        const drafts = ensurePositionSkillDraftsFromLessons(db);
+        if (drafts.created > 0) console.log(`[工蚁] 岗位技能草案回填 ${drafts.created} 条（待人工批准）`);
       } catch (e) { console.warn('[工蚁] 岗位技能加载跳过:', (e as Error).message); }
     }
   } catch (e) { console.warn('[工蚁] ANS/Memory初始化跳过:', (e as Error).message); }
@@ -948,7 +1216,21 @@ app.whenReady().then(async () => {
 
   // L2: 注册后台作业（embed-memory + background-review + consolidate-memories）
   if (memory && ansClientForJobs) {
-    registerAllJobs({ db, ansClient: ansClientForJobs, scheduler, memory });
+    registerAllJobs({
+      db, ansClient: ansClientForJobs, scheduler, memory,
+      senseCleanup: () => sensePort.cleanup(),
+      // zx_20261201_3 C5：端动作超时 ⇒ 用同一个任务端口建一条**桌面任务**（不建“端上的子任务”）。
+      endActionFallback: async (a) => {
+        const prompt = String(a.payload?.prompt ?? '').trim();
+        if (!prompt || !asyncTasksRef) return null;
+        const r = asyncTasksRef.submit('desktop', ['task_request'], {
+          prompt,
+          ...(typeof a.payload?.threadId === 'string' ? { thread_id: a.payload.threadId } : {}),
+        });
+        const taskId = (r.body as { task_id?: string } | undefined)?.task_id;
+        return r.status < 400 && taskId ? taskId : null;
+      },
+    });
     console.log('[工蚁] 后台作业已注册 (embed-memory + background-review + consolidate)');
   }
 
@@ -1042,6 +1324,8 @@ app.whenReady().then(async () => {
           void driveRemoteSubtasks(driverDb, {
             io: dispatchIo,
             listLedger: () => fetchNodes(driverDb, ensureNodeIdentity(driverDb).id),
+            // zx_20261204_2 S2：随单成果物落 `<dataDir>/remote-artifacts/<taskId>/`。
+            dataDir,
           });
           // zx_20261106_3 B6（知止）：父任务已失败 ⇒ 收口仍在跑的子任务（本机归档 / 远端叫停）。
           //   排在读回之后、外派之前：先按远端真实回传收口，再把没人认领的活停下来，最后才考虑新派发。
@@ -1072,9 +1356,8 @@ app.whenReady().then(async () => {
       try {
         const due = memoryRef.scanDueProspective(Date.now());
         for (const m of due) {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('task:event', { type: 'prospective.due', projectId: m.projectId, content: m.content });
-          }
+          // S6：不再各写一处 `webContents.send`——前瞻到期属「要你管」类，走统一转发器。
+          appEventForwarder.forward('prospective.due', { type: 'prospective.due', projectId: m.projectId, content: m.content });
           if (Notification.isSupported()) {
             const n = new Notification({ title: '工蚁·前瞻记忆到期', body: m.content.slice(0, 100) });
             n.show();
@@ -1180,9 +1463,8 @@ app.whenReady().then(async () => {
             if (changes.length > 0) {
               console.log('[张力自动调节]', p.id.slice(0, 8), JSON.stringify(changes));
               // zx_20260905 批6 (2026-09-05): 张力自调结果实时回推 UI——此前仅 console.log，项目页策略/瓶颈为"死区"
-              if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send('task:event', { type: 'tension.auto_adjusted', projectId: p.id, changes });
-              }
+              // S6：走统一转发器（归 task.updated 类），不再自开一条 `webContents.send`。
+              appEventForwarder.forward('tension.auto_adjusted', { type: 'tension.auto_adjusted', projectId: p.id, changes });
             }
           } catch { /* 单项目自动调节失败跳过 */ }
         }
@@ -1374,11 +1656,17 @@ app.whenReady().then(async () => {
       return (db.prepare('SELECT title FROM wa_tasks WHERE id = ?').get(taskId) as { title?: string } | undefined)?.title || undefined;
     } catch { return undefined; }
   };
+  /**
+   * S6（方案 §4.3.4）：**唯一的转发函数**——补齐 taskTitle 后交给 `appEventForwarder`。
+   *
+   * 与既有行为的差别只有一处：此前直接 `webContents.send('task:event', …)`（另一种细粒度通道），
+   * 现在统一走 `app:event` 信封 `{ type(白名单类别), key, payload, at }`。
+   * `payload` 里仍带原始 `type` 与 `taskTitle`，故 renderer 侧既有 `onTaskEvent` 消费点语义不变
+   * （preload 已把 `onTaskEvent` 实现成 `onAppEvent` 的派生视图，见 `preload/index.ts`）。
+   */
   const forwardToRenderer = (channel: string, data: Record<string, unknown>) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      const taskTitle = data.taskTitle ?? (STREAMING_CHANNELS.has(channel) ? undefined : taskTitleOf(data.taskId ?? data.task_id));
-      mainWindow.webContents.send('task:event', { type: channel, ...data, ...(taskTitle ? { taskTitle } : {}) });
-    }
+    const taskTitle = data.taskTitle ?? (STREAMING_CHANNELS.has(channel) ? undefined : taskTitleOf(data.taskId ?? data.task_id));
+    appEventForwarder.forward(channel, { type: channel, ...data, ...(taskTitle ? { taskTitle } : {}) });
   };
   eventBus.on('task.completed', async (e) => { forwardToRenderer('task.completed', e.data as Record<string, unknown>); });
   eventBus.on('task.failed', async (e) => { forwardToRenderer('task.failed', e.data as Record<string, unknown>); });
@@ -1522,7 +1810,41 @@ app.whenReady().then(async () => {
 
   // A2 (2026-09-03): 原生系统通知（关键事态 + 聚焦/当前页判定 + 点击跳转任务详情）
   const { setupTaskNativeNotifications, showSystemNotification } = await import('./core/notification-service.js');
-  setupTaskNativeNotifications({ db, eventBus });
+  // zx_20261201_1 S6（用户裁定：可选层、缺省关）：完成回执走「在场路由 → 桌面口播」。
+  //   env 开关不开 ⇒ 一行都不跑（既有行为零变化）；端目标目前只如实标 `end_delivery_pending`
+  //   （本机没有向端推送的口，端靠自己的轮询取；不谎称已送达）。
+  setupTaskNativeNotifications({
+    db,
+    eventBus,
+    onCompleted: (info) => {
+      // zx_20261201_3 C4-a：任务完成写 thread 事实线（无论是否开在场投递）。
+      try {
+        const row = db!.prepare('SELECT thread_id FROM wa_tasks WHERE id = ?').get(info.taskId) as { thread_id?: string } | undefined;
+        if (row?.thread_id) {
+          appendThreadEvent(db as unknown as Parameters<typeof appendThreadEvent>[0], {
+            threadId: row.thread_id, endId: 'desktop', kind: 'done', summary: info.summary ?? info.title,
+          });
+        }
+      } catch { /* 事实线写失败不影响通知 */ }
+      // zx_20261201_3 C4-b：设置优先；env `WA_PRESENCE_ROUTE=0` 可强制关（rr/运维）。
+      const routeOn = process.env.WA_PRESENCE_ROUTE === '0' ? false : readBoolSetting(db!, 'presence.route');
+      if (!routeOn) return;
+      try {
+        const nowMs = Date.now();
+        // 通道也要取（上一轮漏了 `channels_json` ⇒ 所有端都被当 voice，通道过滤形同虚设）。
+        const rows = db!
+          .prepare("SELECT id, last_seen_at, channels_json FROM wa_external_terminals WHERE status = 'approved' AND revoked_at IS NULL")
+          .all() as Array<{ id?: unknown; last_seen_at?: unknown; channels_json?: unknown }>;
+        const ends = endsFromTerminalRows(rows, nowMs);
+        void deliverReceipt({
+          ends, nowMs, taskId: info.taskId, title: info.title, status: info.status, summary: info.summary,
+          synth: createSystemSynth(),
+          appendReceipt: (r) => appendEndReceipt(db as unknown as Parameters<typeof appendEndReceipt>[0], r),
+          speakDesktop: readBoolSettingDefaultOff(db!, 'presence.speak_desktop'),
+        }).catch(() => { /* 回执失败不打断通知 */ });
+      } catch { /* 读端台账失败不影响通知落账 */ }
+    },
+  });
   // zx_20261004 §4 #7：自助注册换掉共享默认 key 后**一次性**提示（放在通知服务装配之后，
   //   故上面只记事实）。`showSystemNotification` 自身守开关/免打扰（早于本行调用会因 db 未注入而静默）。
   if (nodeKeyUpgraded) {
@@ -1593,9 +1915,8 @@ app.whenReady().then(async () => {
     //   「已读归零」那一刻也由此抵达：markImRead → refreshImUnread → 此处。
     setImUnreadSink((n) => {
       updateTrayImUnread(n, onOpenIm);
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('task:event', { type: 'im.unread', unread: n });
-      }
+      // S6：走统一转发器（白名单里 `im.*` 归 `node.presence` 在场类），不再直接 send 旧通道。
+      appEventForwarder.forward('im.unread', { type: 'im.unread', unread: n });
     });
     if (db) refreshImUnread(db);
     // zx_20260912 M3: 启动先对一次出站 dead 账(与 20s tick 同源同尺)——

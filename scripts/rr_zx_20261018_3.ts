@@ -1624,8 +1624,12 @@ CREATE TABLE wa_audit_events (
       ok(chunk.length === 1, 'D′-6d renderer 产物含 SettingsPage 独立 chunk', chunk.join(',') || '缺失（须先跑 renderer build）');
       if (chunk.length === 1) {
         const c = fs.readFileSync(path.join(assetsDir, chunk[0]!), 'utf-8');
-        ok(c.includes(MACHINE_CONCURRENCY_SETTING_KEY) && c.includes('机器并发'),
-          'D′-6e ★产物里**确有**设置键与「机器并发」卡片（不是只改了源码）');
+        // zx_20261204_10 S6/S7：新增卡片后 Vite 把 `settings-keys` 常量提到共享 chunk，
+        //   故按「整个 renderer 产物」核键、「SettingsPage 自己的 chunk」核可见卡片——判据更强（不是放宽）。
+        const allJs = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js'))
+          .map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf-8')).join('\n');
+        ok(allJs.includes(MACHINE_CONCURRENCY_SETTING_KEY) && c.includes('机器并发'),
+          'D′-6e ★产物里**确有**设置键（任一 chunk）与「机器并发」卡片（SettingsPage chunk）');
       }
     }
   }
@@ -1747,10 +1751,16 @@ CREATE TABLE wa_audit_events (
       'E-5a 全局 ActivityProvider 经 `useTaskEvents` 直连 `onTaskEvent`（两页共用的那一跳）');
     ok(an.includes('useActivity()') && /const unsubscribe = subscribe\(/.test(an) && an.includes('LIVE_TYPES.has(e.type)'),
       'E-5b ActionNeeded 订阅事件，且只在相关类型上刷新');
-    ok(an.includes('15_000'), 'E-5c ★15s 轮询保留作兜底（事件是快路径，不是唯一路径）');
+    // S6（zx_20261202_1 §4.3.4「断线兜底：60s 全量刷新（**只保留 1 处**）」）：方案把"事件是快路径 +
+    //   兜底"升级为**全局唯一 60s**，故各页自留的 15s/30s 表按迁移纪律删除——旧判据钉的正是被删的那两条。
+    //   重钉为「兜底仍在（唯一那处）+ 本页不再自留时钟」：仍钉住"事件不是唯一路径"，只是兜底换了落点。
+    const evStore = noComment(`${A}/renderer/src/lib/appEvents.ts`);
+    ok(/60_000/.test(evStore) && /setInterval\(/.test(evStore) && !an.includes('15_000') && !an.includes('setInterval('),
+      'E-5c ★兜底仍在：全局唯一 60s 刷新（`appEvents.ts`）；ActionNeeded 不再自留 15s 表（S6 §4.3.4）');
     ok(/const \{ subscribe \} = useActivity\(\)/.test(dash) && /return subscribe\(\(e\)/.test(dash),
       'E-5d Dashboard 订阅事件触发 loadAll');
-    ok(dash.includes('30_000'), 'E-5e ★30s 轮询保留作兜底');
+    ok(/60_000/.test(evStore) && !dash.includes('30_000') && !dash.includes('setInterval('),
+      'E-5e ★兜底仍在（全局唯一 60s）；Dashboard 不再自留 30s 表（S6 §4.3.4）');
     ok(dash.includes('window.electronAPI.onTaskEvent'), 'E-5f Dashboard 心跳直连 onTaskEvent（瞬态事件不入 Activity 缓冲）');
   }
 

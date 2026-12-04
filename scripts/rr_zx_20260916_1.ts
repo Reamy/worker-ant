@@ -76,7 +76,7 @@ import {
   type AcceptanceCheckPayload, type AcceptanceUnverifiedReason,
 } from '../apps/worker-ant-desktop/src/main/core/acceptance-check.js';
 import { assessCompletionQuality, countsTowardToolQuota, isExplorationCall } from '../apps/worker-ant-desktop/src/main/core/agent-executor.js';
-import { resolveMaxSteps, stepsCapReached, buildStepCapNote, budgetCapReached } from '../apps/worker-ant-desktop/src/main/core/step-budget.js';
+import { resolveMaxSteps, stepsCapReached, buildStepCapNote, stepCapRemainingText, budgetCapReached } from '../apps/worker-ant-desktop/src/main/core/step-budget.js';
 import { bumpResumeLedger, resumeLedgerTotal, autoPullJobType, EXECUTION_TRACE_ROLES } from '../apps/worker-ant-desktop/src/main/core/resume-ledger.js';
 import { toolRegistry, TOOL_METAS } from '../apps/worker-ant-desktop/src/main/core/tool-registry.js';
 import {
@@ -680,11 +680,14 @@ async function main(): Promise<void> {
     ok(resolveMaxSteps(20, 1.5, 0) > 0, '★ M4-2 正面断言：缺省时上限**为正**——"缺估时"绝不等于"不给步数"');
 
     // ── M4-3 撞顶事实真的进交付文本（建好文案 ≠ 用上文案，下面还有接线断言）──
-    const capNote = buildStepCapNote(72, '把 M0–M6 全部落地');
+    // zx_20261130_4 S5 就地重定向（钉更强的新真源）：剩余工作不再取整段 goal，而取**进度**。
+    const progress = stepCapRemainingText({ goal: '把 M0–M6 全部落地', workingMemory: 'M0–M4 已完成；M5–M6 待验证' });
+    const capNote = buildStepCapNote(72, progress);
     ok(capNote.includes('未完成'), 'M4-3 告知文案含「未完成」（用户能读出"没做完"，而非以为做完了）');
     ok(capNote.includes('72'), 'M4-3 且含**步数上限字面量**（读者可据此判断截在何处）');
-    ok(capNote.includes('把 M0–M6 全部落地'), 'M4-3 带上剩余工作（供人接手），不是一句空警告');
-    ok(!buildStepCapNote(72, '').includes('剩余工作'), 'M4-3 空目标不编"剩余工作"（无许诺者不得凭空造数）');
+    ok(capNote.includes('M0–M4 已完成'), 'M4-3 带上**进度**里的剩余工作（供人接手），不是一句空警告');
+    ok(!progress.includes('把 M0–M6 全部落地'), '★ M4-3 反证：不把整段 goal 当"剩余工作"（M1 真标本的病根）');
+    ok(!buildStepCapNote(72, '').includes('剩余工作'), 'M4-3 空进度不编"剩余工作"（无许诺者不得凭空造数）');
     eq(stepsCapReached(72, 72), true, 'M4-3 用满上限（72/72 步）⇒ 判为撞顶');
     eq(stepsCapReached(72, 71), false, '★ M4-3 反证：差 1 步**不**判撞顶——交付文本里的"已被截"是事实陈述，不是预警（预警留给闸门侧）');
     eq(stepsCapReached(0, 5), false, 'M4-3 `maxSteps` 缺省(0) ⇒ 不误报撞顶（0 是"不限"，不是"零步"）');
@@ -739,11 +742,14 @@ async function main(): Promise<void> {
       'M4-3 接线：撞顶注入在 assistant 回话落库**之前** ⇒ 该事实随本轮一起落库（锚点取语句，不取注释）');
     ok(aeSrc.indexOf('const prematureEnd =') > injectIdx,
       'M4-3 接线：注入在 `prematureEnd` **之前** ⇒ 其后所有 `return { content: finalContent }` 的非完成出口（无产出 failed/硬暂停/产出未落盘/内容不充分/paused）一律带上该事实');
-    ok(/buildStepCapNote\(maxSteps, String\(\(ctxJson\.task_goal as \{ goal\?: string \} \| undefined\)\?\.goal \|\| ''\)\)/.test(aeSrc),
-      'M4-3 接线：剩余工作取 `ctxJson.task_goal.goal`（非硬编码、非占位）');
+    ok(/stepCapRemainingFromCtx\(ctxJson, finalContent\)/.test(aeSrc)
+      && /buildStepCapNote\(maxSteps, stepCapRemainingFromCtx\(/.test(aeSrc),
+      'M4-3 接线：剩余工作由 `stepCapRemainingFromCtx(ctxJson, finalContent)` 从**进度**派生，再交 `buildStepCapNote`（不把整段 goal 当剩余）');
     // zx_20261021_4 批四重定向：上限公式多了一个**续额**入参，接线判据随之钉到新形状（更强：
     //   从"调了这个函数"升级为"续额确实取自任务上下文"）。
-    ok(/resolveMaxSteps\(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus\)/.test(aeSrc), 'M4-1 接线：生产 `maxSteps` 由 `resolveMaxSteps` 派生且叠加 `stepBudgetBonus`（公式不内联，rr 与生产同源）');
+    // zx_20261130_5 S6 重定向：多里程碑任务多传第 5 参 `milestoneCount`（有界 +20/额外里程碑）。
+    ok(/resolveMaxSteps\(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus, milestoneCount\)/.test(aeSrc),
+      'M4-1 接线：生产 `maxSteps` 由 `resolveMaxSteps` 派生，叠加 `stepBudgetBonus` 与 `milestoneCount`（公式不内联，rr 与生产同源）');
     ok(/estSteps = Number\(\(snapCtx\.task_estimate as \{ steps\?: number \} \| undefined\)\?\.steps\) \|\| 0;/.test(aeSrc),
       'M4-1 接线：`estSteps` 取 `task_estimate.steps`——该键自 `:3014` 起只被写过、**从无消费者**（"估了不用"），本轮起被消费');
     // zx_20261104_1 M4 重定向：末步预留在 zx_20260916_1 时是写死的 3 步；本轮改为按上限派生。

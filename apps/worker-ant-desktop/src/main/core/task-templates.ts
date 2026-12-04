@@ -13,8 +13,17 @@ export interface TaskTemplate {
   name: string;
   category: string;
   description: string;
-  /** zx_20260913 M3-3: `dependsOn` 为**同批序号**（1-based，指向 subtasks 内其它元素），落库前映射为任务 id。 */
-  subtasks: Array<{ title: string; description: string; acceptance_criteria: string; dependsOn?: number[] }>;
+  /**
+   * zx_20260913 M3-3: `dependsOn` 为**同批序号**（1-based，指向 subtasks 内其它元素），落库前映射为任务 id。
+   * zx_20261203_3：`position` = 这一步的岗位名（团队工作流角色位；空/缺省 = 继承或默认）。
+   */
+  subtasks: Array<{
+    title: string;
+    description: string;
+    acceptance_criteria: string;
+    position?: string;
+    dependsOn?: number[];
+  }>;
   keywords: string[];
   priority?: number;
   match_count?: number;

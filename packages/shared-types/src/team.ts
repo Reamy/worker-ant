@@ -6,8 +6,9 @@
  */
 
 /**
- * 共享件六类：任务模板 / 记忆 / 成果元数据 / 领域包 / 项目画像（zx_20261022_3 批八）/
- * 岗位（zx_20261115_4 M7：四段 + 已采纳经验——岗位是组织资产，不是个人收藏）。
+ * 共享件七类：任务模板 / 记忆 / 成果元数据 / 领域包 / 项目画像（zx_20261022_3 批八）/
+ * 岗位（zx_20261115_4 M7：四段 + 已采纳经验——岗位是组织资产，不是个人收藏）/
+ * 团队包（zx_20261202_8：manifest + 一组岗位/模板的可安装单元）。
  * ⚠ 新增一类须穷举全部读取谓词：ANS 路由（kind 校验与拒因文案）、`core/team-library.ts`
  *   （候选/分享/导入三分支）、`ipc/team.ipc.ts`、`renderer/.../TeamLibraryPage.tsx`（列由本表派生）。
  */
@@ -18,6 +19,7 @@ export const TEAM_ITEM_KINDS = [
   'domain_pack',
   'project_profile',
   'position',
+  'bundle',
 ] as const;
 export type TeamItemKind = (typeof TEAM_ITEM_KINDS)[number];
 
@@ -29,6 +31,22 @@ export function isTeamItemKind(v: unknown): v is TeamItemKind {
 export const TEAM_ITEM_MAX_TITLE = 200;
 /** 载荷上限（`JSON.stringify(body)` 的 UTF-8 字节数）。 */
 export const TEAM_ITEM_MAX_BODY_BYTES = 64 * 1024;
+/** 团队包载荷上限：一包内含多岗位/模板，64KB 不够；仍远小于单节点总量。 */
+export const TEAM_ITEM_MAX_BODY_BYTES_BUNDLE = 512 * 1024;
+/** 按类型的载荷上限（缺省 64KB，`bundle` 512KB）。新增类型须在此表落一项（编译期强制）。 */
+export const TEAM_ITEM_MAX_BODY_BYTES_BY_KIND: Record<TeamItemKind, number> = {
+  template: TEAM_ITEM_MAX_BODY_BYTES,
+  memory: TEAM_ITEM_MAX_BODY_BYTES,
+  deliverable: TEAM_ITEM_MAX_BODY_BYTES,
+  domain_pack: TEAM_ITEM_MAX_BODY_BYTES,
+  project_profile: TEAM_ITEM_MAX_BODY_BYTES,
+  position: TEAM_ITEM_MAX_BODY_BYTES,
+  bundle: TEAM_ITEM_MAX_BODY_BYTES_BUNDLE,
+};
+/** 取某类型的载荷上限（ANS 写口唯一调用点；改刻度只改上表）。 */
+export function maxBodyBytesForKind(kind: TeamItemKind): number {
+  return TEAM_ITEM_MAX_BODY_BYTES_BY_KIND[kind];
+}
 /** 单节点上限（**每个来源节点**自己的条数，不是全局）。 */
 export const TEAM_ITEM_MAX_PER_NODE = 500;
 
@@ -40,6 +58,7 @@ export const TEAM_ITEM_KIND_LABEL: Record<TeamItemKind, string> = {
   domain_pack: '领域包',
   project_profile: '项目画像',
   position: '岗位',
+  bundle: '团队包',
 };
 
 /** `POST /api/v1/team/items` 的请求体：**没有 `source_node_id`**——来源只由凭据派生。 */

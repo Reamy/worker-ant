@@ -302,12 +302,18 @@ ok(
   //   （既仍钉 buildChildContext/withAcceptanceSource，也钉岗位随树继承；不是放宽）。
   // zx_20261124_2「岗·单」：父岗为空时再落 `position_suggested`（只读建议，**不写** position_id）——
   //   按更强的新形状钉：三条既有表达式仍在，且建议键确实落在同一句 INSERT 上。
-  /INSERT INTO wa_tasks \(id, project_id, title, description, status, priority, parent_task_id, depends_on, source, acceptance_criteria, context_json, position_id\) VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, 'agent', \?, \?, \?\)"\s*\)\s*\.run\([\s\S]{0,900}?JSON\.stringify\(\{\s*\.\.\.withAcceptanceSource\(buildChildContext\(parentCtx, childDepth\), acceptanceText \? 'model' : 'missing'\),\s*\.\.\.positionContextFields\(derivedPosition\),\s*(?:\.\.\.\(suggestedPosition \? \{ position_suggested: suggestedPosition \} : \{\}\),\s*)?\}\), derivedPosition\.positionId\)/.test(exe),
-  'create_task 用 buildChildContext 落子任务 ctx(子任务继承 scheme_ref 与岗位)，并经 withAcceptanceSource 落判据来源',
+  // zx_20261202_5 S1：ctx 增 `commit_policy`（显式/继承）——按更强形状重钉：新增键在场，
+  //   且 buildChildContext/withAcceptanceSource/positionContextFields/suggestedPosition 仍绑在同一句 INSERT 上。
+  /INSERT INTO wa_tasks \(id, project_id, title, description, status, priority, parent_task_id, depends_on, source, acceptance_criteria, context_json, position_id\) VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, 'agent', \?, \?, \?\)"\s*\)\s*\.run\([\s\S]{0,1100}?JSON\.stringify\(\{\s*\.\.\.withAcceptanceSource\(buildChildContext\(parentCtx, childDepth\), acceptanceText \? 'model' : 'missing'\),\s*\.\.\.positionContextFields\(derivedPosition\),\s*(?:\.\.\.\(commitPolicy \? \{ commit_policy: commitPolicy \} : \{\}\),\s*)?(?:\.\.\.\(suggestedPosition \? \{ position_suggested: suggestedPosition \} : \{\}\),\s*)?\}\), derivedPosition\.positionId\)/.test(exe),
+  'create_task 用 buildChildContext 落子任务 ctx(子任务继承 scheme_ref 与岗位/提交策略)，并经 withAcceptanceSource 落判据来源',
 );
 ok(
-  /const ownerTaskId = milestoneBoardOwner\(bctx\) \?\? taskId;/.test(exe),
-  'finalize 登记板主 = 被关联方案 ?? 本任务(不再恒自建板)',
+  // zx_20261130_5 S2 重定向：板主决策收敛到 `milestoneBoardOwnerForTask`（显式 → 祖先 → 无父才自建），
+  //   并钉住两个输入都在场——比旧 `?? taskId` 更强（有父无板不再回落 self）。
+  /const ownerTaskId = milestoneBoardOwnerForTask\(\{/.test(exe)
+  && /explicitPlanTaskId: explicitOwner/.test(exe)
+  && /ancestorPlanTaskId: ancestorSr\?\.plan_task_id \?\? null/.test(exe),
+  'finalize 登记板主 = 显式关联/祖先板/无父自建（有父无板不自建，不再恒自建板）',
 );
 ok(
   /SELECT project_id FROM wa_tasks WHERE id = \?/.test(exe) && exe.includes('ownerProjectId'),

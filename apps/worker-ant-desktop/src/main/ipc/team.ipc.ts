@@ -14,7 +14,7 @@
  * ⚠ 上限（标题 / 载荷 / 单节点条数）**只在 ANS 判**：本文件只把 ANS 的拒因原样上屏。
  * ⚠ 审计只记 kind/title/远端 id，**不记 body**（共享内容本身不复制进审计账）。
  */
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import { ansFailureNote, ansSignedRequest, resolveAnsCreds, type AnsSettingDb, type AnsRequestResult } from '../core/ans-signed-request.js';
 import { teamFeatureRefusal } from '../core/team-gate.js';
@@ -23,6 +23,14 @@ import type { LicenseSettingDb } from '../core/license.js';
 import { importItem, listLocalItems, previewLocalItem, previewTeamBody, shareItem, TeamLibraryError, type LocalCandidates, type TeamLibraryDb } from '../core/team-library.js';
 import { recordAudit, type AuditDb } from '../core/audit-log.js';
 import { ensureNodeIdentity } from '../core/node-identity.js';
+import { resolveKnownMcpServers } from '../core/mcp-server-registry.js';
+import {
+  buildBundle,
+  deriveBundleMcpServers,
+  installBundle,
+  listInstalledBundles,
+  uninstallBundle,
+} from '../core/team-bundle.js';
 import { isTeamItemKind, type TeamItem, type TeamItemKind } from '@worker-ant/shared-types';
 
 const ITEMS_PATH = '/api/v1/team/items';
@@ -225,6 +233,223 @@ export function initTeamIpc(db: Database.Database): void {
         detail: {},
       });
       return { data: { id, deleted: true } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  // ===== zx_20261202_8：团队包（声明式资产包）——新建 / 安装 / 卸载 / 已装登记 =====
+  //   与单件共享同属 `team_library` 闸；闸先于任何网络调用（R-35 同一把尺）。
+  ipcMain.handle('team:installedBundles', async () => {
+    try {
+      const gate = gateError(db);
+      if (gate) return gate;
+      return { data: listInstalledBundles(lib) };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('team:bundleDefaults', async (_event, input?: { positionIds?: unknown }) => {
+    try {
+      const gate = gateError(db);
+      if (gate) return gate;
+      const positionIds = Array.isArray(input?.positionIds)
+        ? input.positionIds.filter((x): x is string => typeof x === 'string')
+        : [];
+      return { data: { mcpServers: deriveBundleMcpServers(lib, positionIds) } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('team:shareBundle', async (_event, input?: unknown) => {
+    try {
+      const gate = gateError(db);
+      if (gate) return gate;
+      const o = input && typeof input === 'object' && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {};
+      // zx_20261203_3：逐步骤角色覆盖（模板 id → 每步岗位名）；形状不合法时按空处理。
+      const templateRoles: Record<string, Array<string | null | undefined>> = {};
+      if (o.templateRoles && typeof o.templateRoles === 'object' && !Array.isArray(o.templateRoles)) {
+        for (const [key, value] of Object.entries(o.templateRoles as Record<string, unknown>)) {
+          if (!Array.isArray(value)) continue;
+          // 字符串 = 设角色；null = 显式清掉该步角色；其它 = 不改。
+          templateRoles[key] = value.map((x) => (typeof x === 'string' ? x : x === null ? null : undefined));
+        }
+      }
+      const built = buildBundle(lib, {
+        name: typeof o.name === 'string' ? o.name : '',
+        version: typeof o.version === 'string' ? o.version : undefined,
+        description: typeof o.description === 'string' ? o.description : undefined,
+        minAppVersion: typeof o.minAppVersion === 'string' ? o.minAppVersion : undefined,
+        requiresMcpServers: Array.isArray(o.requiresMcpServers)
+          ? o.requiresMcpServers.filter((x): x is string => typeof x === 'string')
+          : [],
+        positionIds: Array.isArray(o.positionIds)
+          ? o.positionIds.filter((x): x is string => typeof x === 'string')
+          : [],
+        templateIds: Array.isArray(o.templateIds)
+          ? o.templateIds.filter((x): x is string => typeof x === 'string')
+          : [],
+        templateRoles,
+      });
+      if (!built.ok) return { error: { code: built.code, message: built.message } };
+      const payload = {
+        kind: 'bundle' as const,
+        title: built.value.manifest.name.slice(0, 200),
+        body: built.value as unknown as Record<string, unknown>,
+      };
+      const r = await ansSignedRequest(resolveAnsCreds(settingDb), ITEMS_PATH, { method: 'POST', body: payload });
+      if (!r.ok) return await errorFromResponse(r);
+      const body = (await r.response?.json()) as { data?: TeamItem } | undefined;
+      const item = body?.data;
+      recordAudit(db as unknown as AuditDb, {
+        actorKind: 'local',
+        action: 'team.library.share',
+        targetType: 'team_item',
+        targetId: item?.id ?? '',
+        detail: { kind: 'bundle', title: payload.title },
+      });
+      return { data: item };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('team:installBundle', async (_event, input?: { item?: unknown }) => {
+    try {
+      const gate = gateError(db);
+      if (gate) return gate;
+      const item = input?.item as TeamItem | undefined;
+      if (!item || typeof item !== 'object' || item.kind !== 'bundle') {
+        return { error: { code: 'INVALID_REQUEST', message: '缺少团队包条目（kind 须为 bundle）' } };
+      }
+      const sourceNodeId = ensureNodeIdentity(
+        db as unknown as Parameters<typeof ensureNodeIdentity>[0],
+      ).id;
+      // 机器级 known-set：全库项目 `type='mcp'` 名字并集 ∪ ANS 注册表。
+      //   ANS 不可读 ⇒ `knownMcp=null`（放行 + 警告），不拿"没查到"冒充"不存在"。
+      let projectNames: string[] = [];
+      try {
+        projectNames = (db
+          .prepare("SELECT DISTINCT name FROM wa_deliverables WHERE type = 'mcp'")
+          .all() as Array<{ name?: string }>)
+          .map((r) => String(r.name ?? ''))
+          .filter(Boolean);
+      } catch {
+        projectNames = [];
+      }
+      const readAns = async (): Promise<
+        { ok: true; servers: Array<{ name: string; status?: string; endpoint?: string }> } | { ok: false; reason: string }
+      > => {
+        const r = await ansSignedRequest(resolveAnsCreds(settingDb), '/api/v1/mcp/', { timeoutMs: 5000 });
+        if (!r.ok) return { ok: false, reason: ansFailureNote(r) };
+        const data = (await r.response!.json()) as {
+          data?: Array<{ name?: string; status?: string; endpoint?: string }>;
+        };
+        return {
+          ok: true,
+          servers: (data.data || [])
+            .filter((s) => s.name)
+            .map((s) => ({ name: String(s.name), status: s.status, endpoint: s.endpoint })),
+        };
+      };
+      const known = await resolveKnownMcpServers({
+        projectNames,
+        readAns,
+        cacheKey: `bundles|${resolveAnsCreds(settingDb).baseUrl}`,
+      });
+      const result = installBundle(db as unknown as Parameters<typeof installBundle>[0], {
+        body: item.body,
+        sourceNodeId,
+        remoteItemId: item.id,
+        appVersion: app.getVersion(),
+        knownMcp: known.ok ? known.names : null,
+      });
+      if (!result.ok) return { error: { code: result.code, message: result.message } };
+      recordAudit(db as unknown as AuditDb, {
+        actorKind: 'local',
+        action: 'team.library.install',
+        targetType: 'team_item',
+        targetId: item.id ?? '',
+        detail: {
+          kind: 'bundle',
+          title: item.title ?? '',
+          installedId: result.installedId,
+          components: result.components.length,
+        },
+      });
+      return { data: result };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('team:uninstallBundle', async (_event, input?: { installedId?: unknown }) => {
+    try {
+      const gate = gateError(db);
+      if (gate) return gate;
+      const installedId = typeof input?.installedId === 'string' ? input.installedId : '';
+      if (!installedId) {
+        return { error: { code: 'INVALID_REQUEST', message: '缺少安装记录 id' } };
+      }
+      const result = uninstallBundle(lib, installedId);
+      if (!result.ok) return { error: { code: result.code, message: result.message } };
+      recordAudit(db as unknown as AuditDb, {
+        actorKind: 'local',
+        action: 'team.library.uninstall',
+        targetType: 'team_item',
+        targetId: installedId,
+        detail: { components: result.components.length },
+      });
+      return { data: result };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  // zx_20261203_3：读所选模板的步骤（供新建弹层逐步骤选角色）；只读、过 Team 闸。
+  ipcMain.handle('team:bundleTemplateSteps', async (_event, input?: { templateIds?: unknown }) => {
+    try {
+      const gate = gateError(db);
+      if (gate) return gate;
+      const ids = Array.isArray(input?.templateIds)
+        ? [...new Set(input.templateIds.filter((x): x is string => typeof x === 'string' && x.trim() !== ''))]
+        : [];
+      const stmt = db.prepare('SELECT id, name, subtasks FROM wa_task_templates WHERE id = ?');
+      const templates: Array<{
+        id: string;
+        name: string;
+        steps: Array<{ title: string; position?: string; dependsOn?: unknown }>;
+      }> = [];
+      for (const id of ids) {
+        const row = stmt.get(id) as { id?: string; name?: string; subtasks?: string } | undefined;
+        if (!row?.id) continue;
+        let steps: Array<{ title: string; position?: string; dependsOn?: unknown }> = [];
+        try {
+          const parsed: unknown = JSON.parse(row.subtasks || '[]');
+          if (Array.isArray(parsed)) {
+            steps = parsed.map((s) => {
+              const step = s && typeof s === 'object' && !Array.isArray(s)
+                ? (s as Record<string, unknown>)
+                : {};
+              return {
+                title: typeof step.title === 'string' ? step.title : '',
+                ...(typeof step.position === 'string' && step.position.trim()
+                  ? { position: step.position.trim() }
+                  : {}),
+                ...(step.dependsOn !== undefined ? { dependsOn: step.dependsOn } : {}),
+              };
+            });
+          }
+        } catch {
+          steps = [];
+        }
+        templates.push({ id: row.id, name: String(row.name ?? ''), steps });
+      }
+      return { data: { templates } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }

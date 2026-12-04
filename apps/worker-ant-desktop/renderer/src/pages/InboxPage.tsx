@@ -11,6 +11,9 @@
 // zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
 import { Section } from '../components/ui/Card';
 import { useEffect, useState } from 'react';
+// zx_20261204_10 S5：与 Dashboard 共用的反例输入（唯一校验文案）。
+import { ProposalCounterInput } from '../components/task/ProposalCounterInput';
+import { useNavigate } from 'react-router-dom';
 import { Inbox, RefreshCw, ShieldAlert } from 'lucide-react';
 import {
   approvalApi,
@@ -28,7 +31,9 @@ import type { InboxGroup, KnowledgeInbox } from '../../../src/main/core/knowledg
 import { confirmDialog } from '../lib/dialog';
 import { useLiveQuery } from '../lib/useLiveQuery';
 import { Button, PageHeader } from '../components/ui';
-import { APPROVAL_LIVE_TYPES, APPROVAL_POLL_MS } from '../lib/approval-live';
+import { APPROVAL_LIVE_TYPES } from '../lib/approval-live';
+// S6（方案 §4.3.4 迁移顺序 4/7）：本页原 15s 兜底轮询改为事件订阅 + 全局唯一 60s 兜底。
+import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 import type { PendingTerminalPublic } from '../../../src/main/core/external-terminals.js';
 import type { AnsDevice } from '../../../src/main/core/device-registry.js';
 import type { NodeDispatchRecord } from '../../../src/main/core/node-dispatch-log.js';
@@ -55,7 +60,14 @@ function SectionTitle({ label, count }: { label: string; count: number }) {
   return <h3 className="text-sm font-semibold text-ink-soft mb-2">{label}（{count}）</h3>;
 }
 
+/** 文档名只取 basename（renderer 不引 node:path）。 */
+function docName(p: string): string {
+  const s = String(p ?? '');
+  return s.split(/[\\/]/).pop() || s;
+}
+
 export default function InboxPage() {
+  const navigate = useNavigate();
   const q = useLiveQuery(() => approvalApi.inbox(), [], {
     liveTypes: APPROVAL_LIVE_TYPES,
     debounceMs: 700,
@@ -71,14 +83,32 @@ export default function InboxPage() {
   });
   const [kbusy, setKbusy] = useState<string | null>(null);
   const [kerr, setKerr] = useState<string | null>(null);
+  // zx_20261204_10 S5：待审提案的「批准前当场补反例」草稿（按提案 id；不批准不落库）。
+  const [counterDrafts, setCounterDrafts] = useState<Record<string, string>>({});
   const [selectedLessons, setSelectedLessons] = useState<Set<string>>(new Set());
   const [packTargets, setPackTargets] = useState<Record<string, string>>({});
 
-  // 兜底轮询：漏事件 / 崩溃恢复后最迟 15s 对齐（与页面同源，不另算计数）。
-  useEffect(() => {
-    const t = window.setInterval(() => { void q.reload(); void kq.reload(); }, APPROVAL_POLL_MS);
-    return () => window.clearInterval(t);
-  }, [q.reload, kq.reload]);
+  // zx_20261129_4 甲：待确认的设备计划（高风险多设备计划问一声；批准后终端才可执行）。
+  const pq = useLiveQuery(() => external.intentPending(), [], { debounceMs: 700 });
+
+  async function decideIntent(planId: string, code: string, kind: 'approve' | 'reject'): Promise<void> {
+    setBusy(`${kind}:${planId}`); setErr(null);
+    try {
+      if (kind === 'approve') await external.intentApprove(planId, code);
+      else await external.intentReject(planId, code);
+      await Promise.all([q.reload(), pq.reload()]);
+    } catch (e) {
+      setErr((e as Error)?.message || String(e));
+    } finally { setBusy(null); }
+  }
+
+  // S6（方案 §4.3.4「迁移顺序：… → InboxPage → …」，删轮询不并存）：
+  //   原「漏事件/崩溃恢复后最迟 15s 对齐」的三连 reload 轮询已删。现在：
+  //   · 快路径 = `approvals` 键（等待输入/知识待办/设备计划/未读都归这一类）；
+  //   · 最终一致 = 全局唯一 60s 兜底（`useAppEventRefresher`），不再由本页自开时钟。
+  const reloadAll = () => { void q.reload(); void kq.reload(); void pq.reload(); };
+  useAppEvent('approvals', reloadAll);
+  useAppEventRefresher(reloadAll);
 
   async function act(key: string, fn: () => Promise<unknown>) {
     setBusy(key);
@@ -128,23 +158,37 @@ export default function InboxPage() {
   const data = q.data;
   const ki: KnowledgeInbox | null = kq.data;
   const groupCount = (g: InboxGroup<unknown> | undefined): number => (g?.status === 'ok' ? g.count : 0);
+  // 「方案待确认」（planPending）**不计入** knowledgeTotal/knowledgeError：它问的是方案里的取舍，
+  //   不是可采纳的知识资产；该组在下方自带精确计数与错误行（error 时不显示 0）。
   const knowledgeTotal = ki ? groupCount(ki.lessons) + groupCount(ki.skills) + groupCount(ki.packs) + groupCount(ki.proposals) : 0;
   const knowledgeError = ki ? [ki.lessons, ki.skills, ki.packs, ki.proposals].some((g) => g.status === 'error') : false;
+  // zx_20261130_2 S5「一张改进账」：汇总读口（读不到 ⇒ null，页面如实说读不到，不显示全 0）。
+  const impSummary = ki?.impactSummary.status === 'ok' ? ki.impactSummary.summary : null;
+  // 三类同尺的逐条改进：rule 已在上面「已生效的自省规则」逐条复盘，这里只列技能 / 阈值，避免同一行出现两遍。
+  const otherImprovements = ki?.improvements.status === 'ok'
+    ? ki.improvements.items.filter((p) => p.kind !== 'rule')
+    : [];
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-2">
-          <Inbox className="w-5 h-5 text-accent" />
-          <PageHeader eyebrow="协同" title="待办" claim="有事等你点头的都汇总在这：设备接入、外部终端、跨机问题、知识待办——就地办完，不必翻三页。" />
-          {data && <span className="text-xs text-ink-mute">授权 {data.counts.total} 件{ki ? ` · 知识 ${knowledgeTotal} 条` : ''}</span>}
-          <span className="text-xs text-ink-mute hidden sm:inline">授权与知识，都在这一屏办完</span>
-        </div>
-        <Button variant="ghost" size="sm" aria-label="刷新" onClick={() => { void q.reload(); void kq.reload(); }}
-          icon={<RefreshCw className={`w-4 h-4 ${q.loading ? 'animate-spin' : ''}`} />}>
-          刷新
-        </Button>
-      </div>
+      <PageHeader
+        eyebrow="协同"
+        title={<span className="inline-flex items-center gap-2"><Inbox className="w-5 h-5 text-accent" />待办</span>}
+        claim="有事等你点头的都汇总在这：设备接入、外部终端、跨机问题、知识待办——就地办完，不必翻三页。"
+        actions={
+          <>
+            {data && (
+              <span className="whitespace-nowrap text-xs text-ink-mute">
+                授权 {data.counts.total} 件{ki ? ` · 知识 ${knowledgeTotal} 条` : ''}
+              </span>
+            )}
+            <Button variant="ghost" size="sm" aria-label="刷新" onClick={() => { void q.reload(); void kq.reload(); }}
+              icon={<RefreshCw className={`w-4 h-4 ${q.loading ? 'animate-spin' : ''}`} />}>
+              刷新
+            </Button>
+          </>
+        }
+      />
 
       {err && (
         <div className="mb-3 rounded-control border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">{err}</div>
@@ -162,6 +206,46 @@ export default function InboxPage() {
 
       {data && (
         <div className="space-y-6">
+          {/* ── 待确认的设备计划（zx_20261129_4 甲）────────────────── */}
+          <Section padded={false} className="p-4">
+            <SectionTitle label="待确认的设备计划" count={pq.data?.plans.length ?? 0} />
+            <p className="text-mini text-ink-mute">高风险的多设备计划会先问一声；批准后终端才可执行。也可在 IM 回「同意执行 &lt;码&gt;」。</p>
+            {pq.error && <p className="mt-1 text-xs text-bad">读不到待确认计划：{pq.error}</p>}
+            {pq.data && pq.data.plans.length === 0 ? (
+              <p className="mt-1 text-xs text-ink-mute">没有待确认的设备计划。</p>
+            ) : (
+              <div className="mt-2 space-y-2">
+                {(pq.data?.plans ?? []).map((p) => (
+                  <div key={p.id} className="flex items-start gap-2 text-xs py-1.5 px-2 rounded bg-paper">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-ink">
+                        「{p.text || '（未附原句）'}」<span className="ml-2 font-mono text-ink-mute">码 {p.approvalCode}</span>
+                      </div>
+                      <div className="text-ink-mute truncate" title={p.steps}>计划：{p.steps}</div>
+                      <div className="text-warn">风险：{p.risk.message || '—'}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void decideIntent(p.id, p.approvalCode, 'approve')}
+                      className="shrink-0 text-micro px-1.5 py-0.5 bg-ok-soft text-ok rounded hover:bg-ok-soft disabled:opacity-40"
+                    >
+                      同意执行
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void decideIntent(p.id, p.approvalCode, 'reject')}
+                      className="shrink-0 text-micro px-1.5 py-0.5 bg-paper text-ink-soft rounded hover:bg-line disabled:opacity-40"
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Section>
+
           {/* ── 待接入终端 ─────────────────────────────────────── */}
           <Section padded={false} className="p-4">
             <SectionTitle label="待接入终端" count={data.counts.terminals} />
@@ -433,10 +517,21 @@ export default function InboxPage() {
                           <div className="flex-1 min-w-0">
                             <p className="text-ink break-words">{p.note || p.target}</p>
                             <p className="text-mini text-ink-mute font-mono">{p.kind} · {p.target}</p>
+                            {/* zx_20261204_10 S5：反例必填闸的提案就地可写——不逼用户跳 Dashboard。 */}
+                            {Number(p.counterRequired ?? 0) === 1 && (
+                              <div className="mt-1">
+                                <ProposalCounterInput
+                                  value={counterDrafts[p.id] ?? ''}
+                                  onChange={(v) => setCounterDrafts((prev) => ({ ...prev, [p.id]: v }))}
+                                  stored={p.counterEvidence}
+                                  kind={p.counterKind}
+                                />
+                              </div>
+                            )}
                           </div>
                           <div className="shrink-0 flex gap-1">
                             <button type="button" disabled={kbusy !== null}
-                              onClick={() => void kact(`pra:${p.id}`, () => admin.selfEvolveDecide(p.id, 'approve'))}
+                              onClick={() => void kact(`pra:${p.id}`, () => admin.selfEvolveDecide(p.id, 'approve', undefined, counterDrafts[p.id]))}
                               className="px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft disabled:opacity-50">批准</button>
                             <button type="button" disabled={kbusy !== null}
                               onClick={() => void kact(`prr:${p.id}`, () => admin.selfEvolveDecide(p.id, 'reject'))}
@@ -448,9 +543,44 @@ export default function InboxPage() {
                   )}
                 </div>
 
-                {/* ⑤ 已生效的自省规则：不是待办，只做「批准前后同类拒绝」复盘 */}
+                {/* ⑤ 方案待确认（zx_20261204_9 S5）：只读展示方案里的 P/Q 待确认项；
+                    点击跳任务详情核对，不替用户裁定。读失败如实标出错，不显示 0。 */}
                 <div>
-                  <h4 className="text-xs font-semibold text-ink-soft">已生效的自省规则（{groupCount(ki.rulesInEffect) ?? 0}）</h4>
+                  <h4 className="text-xs font-semibold text-ink-soft">
+                    方案待确认（{ki.planPending.status === 'ok' ? ki.planPending.count : '—'}）
+                  </h4>
+                  {ki.planPending.status === 'error' ? (
+                    <p className="mt-1 text-xs text-bad">读取失败：{ki.planPending.error}（不当作「没有」）</p>
+                  ) : ki.planPending.count === 0 ? (
+                    <p className="mt-1 text-xs text-ink-mute">没有待确认的方案条目。</p>
+                  ) : (
+                    <div className="mt-1.5 space-y-1.5">
+                      {ki.planPending.items.map((p, i) => (
+                        <button
+                          key={`${p.taskId}:${p.docPath}:${i}`}
+                          type="button"
+                          onClick={() => navigate(`/tasks/${p.taskId}`)}
+                          className="w-full text-left rounded bg-paper px-2 py-1.5 text-xs hover:bg-accent-soft"
+                          title={`打开任务核对：${p.docPath}`}
+                        >
+                          <p className="text-ink break-words">{p.item}</p>
+                          <p className="mt-0.5 text-mini text-ink-mute">
+                            任务：{p.taskTitle || p.taskId.slice(0, 8)} · {docName(p.docPath)}
+                          </p>
+                        </button>
+                      ))}
+                      {ki.planPending.count > ki.planPending.items.length && (
+                        <p className="text-mini text-ink-mute">
+                          仅显示前 {ki.planPending.items.length} 条（共 {ki.planPending.count} 条）。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* ⑥ 已生效的自省规则：不是待办，只做「批准前后同类拒绝」复盘 */}
+                <div>
+                  <h4 className="text-xs font-semibold text-ink-soft">生效过 / 已隔离的自省规则（{groupCount(ki.rulesInEffect) ?? 0}）</h4>
                   {ki.rulesInEffect.status === 'error' ? (
                     <p className="mt-1 text-xs text-bad">读取失败：{ki.rulesInEffect.error}（不当作「没有」）</p>
                   ) : ki.rulesInEffect.count === 0 ? (
@@ -464,21 +594,106 @@ export default function InboxPage() {
                           <div key={p.id} className="rounded bg-paper px-2 py-1.5 text-xs">
                             <div className="flex items-center gap-2">
                               <span className="flex-1 min-w-0 text-ink break-words">{p.note || p.target}</span>
-                              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${p.status === 'rolled_back' ? 'bg-line text-ink-soft' : 'bg-accent-soft text-accent'}`}>
-                                {p.status === 'rolled_back' ? '已回滚' : '已生效'}
+                              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${p.status === 'rolled_back' ? 'bg-line text-ink-soft' : p.status === 'quarantined' ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
+                                {p.status === 'rolled_back' ? '已回滚' : p.status === 'quarantined' ? '已隔离' : '已生效'}
                               </span>
                               {p.status === 'applied' && i?.verdict === 'worse' && (
                                 <button type="button" disabled={kbusy !== null}
                                   onClick={() => void kact(`prb:${p.id}`, () => admin.selfEvolveDecide(p.id, 'rollback'))}
-                                  className="shrink-0 px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50">回滚</button>
+                                  className="shrink-0 px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50">建议回滚</button>
+                              )}
+                              {p.status === 'quarantined' && (
+                                <>
+                                  <button type="button" disabled={kbusy !== null}
+                                    onClick={() => void kact(`prr:${p.id}`, () => admin.selfEvolveDecide(p.id, 'release'))}
+                                    className="shrink-0 px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft disabled:opacity-50">解除隔离</button>
+                                  <button type="button" disabled={kbusy !== null}
+                                    onClick={() => void kact(`prb:${p.id}`, () => admin.selfEvolveDecide(p.id, 'rollback'))}
+                                    className="shrink-0 px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50">回滚</button>
+                                </>
                               )}
                             </div>
+                            {p.quarantined && p.quarantineReason ? (
+                              <p className="mt-0.5 text-mini text-warn">隔离原因：{p.quarantineReason}</p>
+                            ) : null}
                             {i ? (
                               <p className={`mt-0.5 text-mini ${i.verdict === 'worse' ? 'text-bad' : i.verdict === 'better' ? 'text-ok' : 'text-ink-mute'}`}>
                                 同类拒绝：批准前 {i.windowDays} 天 {i.before} 次（{i.beforePerDay.toFixed(1)}/天）→ 批准后 {i.daysSince.toFixed(1)} 天 {i.after} 次（{i.afterPerDay.toFixed(1)}/天）· {verdict}
                               </p>
                             ) : (
                               <p className="mt-0.5 text-mini text-ink-mute">影响尚不可算（未满观察期或缺少证据）。</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* ⑦ 改进账（zx_20261130_2 S5）：三类提案同一把尺；worse 只给「建议回滚」，回滚仍过人闸 */}
+                <div>
+                  <h4 className="text-xs font-semibold text-ink-soft">改进账 · 三类提案同一把尺</h4>
+                  {ki.impactSummary.status === 'error' ? (
+                    <p className="mt-1 text-xs text-bad">读不到改进账：{ki.impactSummary.error}（不当作「没有改进」）</p>
+                  ) : impSummary ? (
+                    <p className="mt-1 text-xs text-ink-soft">
+                      改进账：变好 {impSummary.better} / 无变化 {impSummary.flat} / 变坏 {impSummary.worse} / 样本不足 {impSummary.insufficient}
+                      <span className="ml-1 text-mini text-ink-mute">
+                        （共 {impSummary.total} 条已生效 · 规则 {impSummary.byKind.rule.total} 条{impSummary.byKind.rule.worse > 0 ? `（${impSummary.byKind.rule.worse} 条变坏）` : ''} · 技能 {impSummary.byKind.skill.total} 条 · 阈值 {impSummary.byKind.threshold.total} 条；样本不足 ≠ 无变化）
+                      </span>
+                    </p>
+                  ) : null}
+                  {ki.improvements.status === 'error' ? (
+                    <p className="mt-1 text-xs text-bad">读取失败：{ki.improvements.error}（不当作「没有改进」）</p>
+                  ) : otherImprovements.length === 0 ? (
+                    <p className="mt-1 text-xs text-ink-mute">还没有已生效的技能 / 阈值类改进（规则类的复盘见上方一节）。</p>
+                  ) : (
+                    <div className="mt-1.5 space-y-1.5">
+                      {otherImprovements.map((p) => {
+                        const r = p.impactReport;
+                        const verdictLabel = r?.verdict === 'better' ? '好转' : r?.verdict === 'worse' ? '变差' : r?.verdict === 'flat' ? '持平' : '证据不足';
+                        const reasonLabel = r?.reason === 'no_signal_source' ? '本机没有可查的信号真源'
+                          : r?.reason === 'no_before_sample' ? '批准前没有同类样本'
+                          : r?.reason === 'too_early' ? '未满观察期'
+                          : r?.reason === 'bad_payload' ? '提案载荷读不出计数键' : '';
+                        return (
+                          <div key={p.id} className="rounded bg-paper px-2 py-1.5 text-xs">
+                            <div className="flex items-center gap-2">
+                              <span className="shrink-0 text-micro px-1.5 py-0.5 rounded bg-line text-ink-soft font-mono">{p.kind}</span>
+                              <span className="flex-1 min-w-0 text-ink break-words">{p.note || p.target}</span>
+                              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${p.status === 'rolled_back' ? 'bg-line text-ink-soft' : p.status === 'quarantined' ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
+                                {p.status === 'rolled_back' ? '已回滚' : p.status === 'quarantined' ? '已隔离' : '已生效'}
+                              </span>
+                              {p.status === 'applied' && p.recommendRollback && (
+                                <button type="button" disabled={kbusy !== null}
+                                  onClick={() => void kact(`irb:${p.id}`, () => admin.selfEvolveDecide(p.id, 'rollback'))}
+                                  className="shrink-0 px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50">建议回滚</button>
+                              )}
+                              {p.status === 'quarantined' && (
+                                <>
+                                  <button type="button" disabled={kbusy !== null}
+                                    onClick={() => void kact(`irr:${p.id}`, () => admin.selfEvolveDecide(p.id, 'release'))}
+                                    className="shrink-0 px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft disabled:opacity-50">解除隔离</button>
+                                  <button type="button" disabled={kbusy !== null}
+                                    onClick={() => void kact(`irb:${p.id}`, () => admin.selfEvolveDecide(p.id, 'rollback'))}
+                                    className="shrink-0 px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50">回滚</button>
+                                </>
+                              )}
+                            </div>
+                            <p className="text-mini text-ink-mute font-mono break-all">{p.target}</p>
+                            {p.quarantined && p.quarantineReason ? (
+                              <p className="mt-0.5 text-mini text-warn">隔离原因：{p.quarantineReason}</p>
+                            ) : null}
+                            {r ? (
+                              <p className={`mt-0.5 text-mini ${r.verdict === 'worse' ? 'text-bad' : r.verdict === 'better' ? 'text-ok' : 'text-ink-mute'}`}>
+                                {r.before == null || r.after == null ? (
+                                  <>{r.metricLabel}：{reasonLabel || '读不到真源'} · {verdictLabel}</>
+                                ) : (
+                                  <>{r.metricLabel}：批准前 {r.windowDays} 天 {r.before} 次（{(r.beforePerDay ?? 0).toFixed(1)}/天）→ 批准后 {r.daysSince.toFixed(1)} 天 {r.after} 次（{(r.afterPerDay ?? 0).toFixed(1)}/天）· {verdictLabel}{reasonLabel ? `（${reasonLabel}）` : ''}</>
+                                )}
+                              </p>
+                            ) : (
+                              <p className="mt-0.5 text-mini text-ink-mute">影响尚不可算（未生效或时间不可解析）。</p>
                             )}
                           </div>
                         );

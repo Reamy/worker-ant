@@ -358,3 +358,17 @@ export function buildPauseNotice(f: PauseNoticeFacts): string {
   // 需人工族：原样保留「待复核 + 可在桌面处理/恢复」——这些停不会自己走。
   return `任务「${f.name}」${f.word}，待复核：${facts.join(' · ')}——可在桌面处理/恢复`;
 }
+
+/**
+ * zx_20261203_5 S5「净」：自动恢复时改写**当前**停摆说明的唯一口。
+ *
+ * 病根：`self-healing-monitor` 写的 `[停摆] …不会自动恢复…` 是当时的判断；后台作业退出/子任务全部定局后，
+ * 调度确实自动恢复了任务，但旧说明仍留在 `context_json.pause_note`，用户读到的是过期结论。
+ * 只改“以 `[停摆]` 开头”的当前说明；历史 `[停摆]` 会话行不删（那是审计）。
+ * 返回 `null` ⇒ 不是停摆说明，调用方不得覆盖。
+ */
+export function rewriteStalledNoteOnAutoResume(note: unknown, detail: string): string | null {
+  const s = typeof note === 'string' ? note : '';
+  if (!s.startsWith('[停摆]')) return null;
+  return `[已自动恢复] ${String(detail || '').trim() || '任务已由调度自动续跑。'}`;
+}

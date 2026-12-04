@@ -592,7 +592,9 @@ async function main(): Promise<void> {
       // zx_20261115_1 M1/M4：岗位级"不参与跨机派单" + 本机"不派出去"（新枚举成员，逐成员枚举须同步）。
       'position-local-only', 'participate-out-off', 'no-category',
       // zx_20261120_1 M5：研究类只读外派的两条细分理由（无 origin / 开关关）。
-      'repo-binding-missing', 'readonly-code-off'];
+      'repo-binding-missing', 'readonly-code-off',
+      // zx_20261202_1 S4：派发契约六件（输入/产出/验收/截止/权限/回执）缺一不派 ⇒ 新枚举成员 `contract-incomplete`。
+      'contract-incomplete'];
     eq(Object.keys(CREATE_DISPATCH_REASON_LABEL).sort(), [...reasons].sort(),
       'R-14d 理由词表逐成员枚举（机器码与上屏文案成对，漏一项是编译期错）');
     for (const r of reasons) {
@@ -962,7 +964,8 @@ async function main(): Promise<void> {
     // 词表与上限：唯一真源在 shared-types（ANS 与桌面同引）
     // zx_20261022_3 批八：`project_profile` 入册（4→5；逐成员枚举仍不放宽）。
     // zx_20261115_4 M7：`position` 入册（5→6；逐成员枚举仍不放宽——加类目必须是一次有意的动作）。
-    eq([...TEAM_ITEM_KINDS], ['template', 'memory', 'deliverable', 'domain_pack', 'project_profile', 'position'],
+    // zx_20261202_8：`bundle` 入册（6→7；团队包 = manifest + 一组岗位/模板的可安装单元）。
+    eq([...TEAM_ITEM_KINDS], ['template', 'memory', 'deliverable', 'domain_pack', 'project_profile', 'position', 'bundle'],
       'R-34a 共享类型词表**逐成员枚举**（唯一定处 `packages/shared-types/src/team.ts`）');
     for (const k of TEAM_ITEM_KINDS) {
       ok(isTeamItemKind(k) && TEAM_ITEM_KIND_LABEL[k].length > 0,
@@ -1003,10 +1006,18 @@ async function main(): Promise<void> {
     const local = listLocalItems(d as unknown as Parameters<typeof listLocalItems>[0]);
     const candidateLists = [local.templates, local.memories, local.deliverables, local.domainPacks, local.profiles, local.positions];
     eq(candidateLists.map((l) => l.length), [1, 1, 1, 1, 1, 1], 'R-34e 候选六列各 1 条');
+    // zx_20261202_8：团队包槽 v1 恒空（作者走「新建团队包」入口，不落本机草稿）。
+    eq(local.bundles.length, 0, 'R-34e1 团队包候选槽 v1 恒空（不落本机草稿）');
     ok(!local.truncated, 'R-34e2 未截断');
-    // 类目集合**由词表派生**（不写死 3/4）：下次再加一维时，此判据只问"实现是否覆盖词表"。
-    eq([...new Set(candidateLists.flat().map((x) => x.kind))].sort(), [...TEAM_ITEM_KINDS].sort(),
-      'R-34e3 ★候选列覆盖词表全部类目（由 `TEAM_ITEM_KINDS` 派生）');
+    // 类目集合**由词表派生**（不写死 3/4）：每个共享类目都必须有本机候选槽；
+    //   bundle 槽 v1 恒空，但槽位必须在（否则渲染层会落到成果兜底）。
+    const candidateSlots: Array<[string, unknown[]]> = [
+      ['template', local.templates], ['memory', local.memories], ['deliverable', local.deliverables],
+      ['domain_pack', local.domainPacks], ['project_profile', local.profiles], ['position', local.positions],
+      ['bundle', local.bundles],
+    ];
+    eq(candidateSlots.map(([k]) => k).sort(), [...TEAM_ITEM_KINDS].sort(),
+      'R-34e3 ★每个共享类目都有本机候选槽（bundle 槽 v1 恒空；由 `TEAM_ITEM_KINDS` 派生）');
     eq([local.templates[0]!.kind, local.templates[0]!.localId, local.templates[0]!.title, local.templates[0]!.subtitle],
       ['template', 'tpl-1', '周报模板', 'report'], 'R-34f 模板候选形状（kind/localId/title/subtitle）');
     eq([local.memories[0]!.title, local.memories[0]!.subtitle], ['用户偏好中文回复', 'semantic'],
@@ -1151,8 +1162,12 @@ async function main(): Promise<void> {
     // zx_20261113_5 M2：通道数从「幻数计数」改为**逐成员枚举**——新增只读预览两通道后，
     //   计数会红而枚举只问「实现是否覆盖已列成员」（与「改钉更强真源」的纪律一致）。
     const channelNames = handlers.map((h) => (h.match(/'([^']+)'/) ?? [])[1] ?? '?').sort();
-    eq(channelNames, ['team:delete', 'team:import', 'team:items', 'team:localPreview', 'team:preview', 'team:share'],
-      'R-35c 通道逐成员在册（items / share / import / delete / localPreview / preview）');
+    // zx_20261202_8：团队包新增五通道（installedBundles / bundleDefaults / shareBundle / installBundle / uninstallBundle）。
+    eq(channelNames, [
+      'team:bundleDefaults', 'team:bundleTemplateSteps', 'team:delete', 'team:import', 'team:installBundle',
+      'team:installedBundles', 'team:items', 'team:localPreview', 'team:preview', 'team:share',
+      'team:shareBundle', 'team:uninstallBundle',
+    ], 'R-35c 通道逐成员在册（单件六通道 + 团队包六通道）');
     let networkBlocks = 0;
     for (const h of handlers) {
       const name = (h.match(/'([^']+)'/) ?? [])[1] ?? '?';
@@ -1164,7 +1179,9 @@ async function main(): Promise<void> {
           `R-35e ★${name}：闸门判据在**网络调用之前**（锁定不触 ANS）`);
       }
     }
-    eq(networkBlocks, 3, 'R-35f 恰三个通道触网（import 纯本地），逐块次序钉死');
+    // 触网：items / share / delete / shareBundle / installBundle（installBundle 经 readAns 取注册表）。
+    // 纯本地：import / localPreview / preview / installedBundles / bundleDefaults / uninstallBundle。
+    eq(networkBlocks, 5, 'R-35f 恰五个通道触网（其余纯本地），逐块次序钉死');
   }
 
   // ═══ R-36 显式分享（批六）══════════════════════════════════════════════════
@@ -1421,7 +1438,9 @@ async function main(): Promise<void> {
     const proj = STRIPPED(`${A}/src/main/ipc/project.ipc.ts`);
     // zx_20261105_1 M7：重放回执体收敛到 `buildCreateReplay`（同一份纯函数），早返回位置不变。
     const replayAt = proj.indexOf('if (hit) return { data: buildCreateReplay(hit) };');
-    const dispatchAt = proj.indexOf('dispatchCreatedTask(');
+    // zx_20261202_5 S6：preview/decide 处理器也含同名调用，且位于 create 之前——
+    //   按“重放早返回之后的**第一个** create 路调用”取，钉的仍是建单即派那一跳（不放宽）。
+    const dispatchAt = proj.indexOf('dispatchCreatedTask(', replayAt);
     ok(replayAt >= 0 && dispatchAt > replayAt,
       'W-12 ★建单即派在 `client_request_id` 重放**早返回之后**（重放不再派一次）');
     // zx_20261112_2 B1：准入事实收成**一处具名组装**（IPC 与 E2E 共用）⇒ 键钉扫那个载体，
@@ -1436,7 +1455,8 @@ async function main(): Promise<void> {
     ok(/\.\.\.parentDispatchFacts\(db, input\.parentTaskId\)/.test(cd),
       'W-13b ★父任务事实由 `parentDispatchFacts` 一处派生（暂停等待态不再被误拦）');
     ok(/teamFeatureRefusal\([^)]*'multi_node'/.test(proj), 'W-14 档位闸取 Team 词表真源（不另写档位判断）');
-    ok(/decomposed\s*=\s*decomposedCount\s*>\s*0/.test(proj), 'W-15 拆解事实取**真实写入行数**（不是"命中模板"就算）');
+    // zx_20261203_3：模板块抽出后，拆解事实取 `applyStoredTemplateSubtasks` 的真实写入行数。
+    ok(/decomposed\s*=\s*applied\.created\s*>\s*0/.test(proj), 'W-15 拆解事实取**真实写入行数**（不是"命中模板"就算）');
     ok(/task\.dispatch\s*=\s*dispatchOutcome/.test(proj), 'W-16 外派结局如实回执（`dispatch` 键，机器可读理由）');
 
     const nIpc = STRIPPED(`${A}/src/main/ipc/nodes.ipc.ts`);
@@ -1543,8 +1563,8 @@ async function main(): Promise<void> {
       && !/body\.source_node_id|payload\.source_node_id/.test(ansTeam),
       'W-43 ★★来源节点由凭据派生（`deriveRequesterNodeId`），从不读 body 的 source_node_id');
     ok(/from '@worker-ant\/shared-types'/.test(ansTeam) && /TEAM_ITEM_MAX_TITLE/.test(ansTeam)
-      && /TEAM_ITEM_MAX_BODY_BYTES/.test(ansTeam) && /TEAM_ITEM_MAX_PER_NODE/.test(ansTeam),
-      'W-44 三道上限同引 shared-types 真源（ANS 不手抄刻度）');
+      && /maxBodyBytesForKind/.test(ansTeam) && /TEAM_ITEM_MAX_PER_NODE/.test(ansTeam),
+      'W-44 三道上限同引 shared-types 真源（`maxBodyBytesForKind` 按 kind 取值，ANS 不手抄刻度）');
     ok(!/65536/.test(ansTeam) && !/\b500\b/.test(ansTeam),
       'W-45 ★ANS 路由内无上限幻数（改上限只改一处）');
     const ansNodes2 = RD('apps/ans-server/src/routes/nodes.ts');
@@ -1898,15 +1918,18 @@ async function main(): Promise<void> {
 
     // zx_20261101_2 M1：设备页改为**按账号**管理（列表/保存/同步/测试/删除五出口）。
     //   钉更强形状：五个动作都真调 IPC，不再只摆 UI；旧单例三出口仍在 ipc 层兼容保留（W-74）。
-    ok(/devicesApi\.cloudAccounts\(\)/.test(devPage) && /devicesApi\.cloudAccountSave\(/.test(devPage)
-      && /devicesApi\.cloudAccountSync\(/.test(devPage) && /devicesApi\.cloudAccountTest\(/.test(devPage)
-      && /devicesApi\.cloudAccountDelete\(/.test(devPage),
+    // zx_20261204_3 S5：云账号面板搬入 `CloudAccountsBlock.tsx`（描述符驱动）——钉新载体，不放宽。
+    const cloudBlock = RD(`${A}/renderer/src/components/devices/CloudAccountsBlock.tsx`);
+    const providerDescriptors = RD(`${A}/src/main/core/providers/provider-descriptors.ts`);
+    ok(/devicesApi\.cloudAccounts\(\)/.test(cloudBlock) && /devicesApi\.cloudAccountSave\(/.test(cloudBlock)
+      && /devicesApi\.cloudAccountSync\(/.test(cloudBlock) && /devicesApi\.cloudAccountTest\(/.test(cloudBlock)
+      && /devicesApi\.cloudAccountDelete\(/.test(cloudBlock),
       'W-76 设备页真调账号五出口（列表/保存/同步/测试/删除，不是只摆 UI）');
     ok(/<CloudConfigBlock locked=\{discoveryLocked\} \/>/.test(devPage),
       'W-77 ★三方云区块真挂载，锁随 `discoveryLocked`（M6 起云同步归专业版，与设备发现同闸）');
-    ok(/type="password"[\s\S]{0,220}Secret 已配置（留空不修改）/.test(devPage),
+    ok(/type=\{secret \? 'password'/.test(cloudBlock) && /已配置（留空不修改）/.test(cloudBlock),
       'W-78 ★Secret 输入框只回显"已配置"提示（不把存储值填进输入框）');
-    ok(/官方区域端点/.test(devPage), 'W-79 界面如实写明"只发官方区域端点"');
+    ok(/官方区域端点/.test(providerDescriptors), 'W-79 界面如实写明"只发官方区域端点"');
     ok(/K-6/.test(devPage), 'W-80 界面如实写明控制仍走本机授权闸（不绕过）');
   }
 

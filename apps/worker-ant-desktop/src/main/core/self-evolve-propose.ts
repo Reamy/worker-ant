@@ -32,6 +32,11 @@ export interface CandidateProposal {
   note?: string;
   /** RSI-3：回归门命令（只接受 `scripts/rr_*.ts`，其余丢弃） */
   verifyCmds?: unknown;
+  /**
+   * S8：反例信号（形如 `assert: …` / `err: …` / `log: …` / `grep: …`，见 `validateCounterEvidence`）。
+   * 模型给了就随提案落库；不给也能落，但**批准前**必须由人补齐（`requireCounter` 恒为 true）。
+   */
+  counterEvidence?: string;
 }
 
 export interface RecordCandidatesResult {
@@ -72,6 +77,9 @@ export function recordCandidateProposals(
       source: opts.source ?? 'model_proposal',
       note: String(c.note ?? '').trim() || '模型产出的候选改进方案——待人工批准后才生效。',
       ...(c.verifyCmds !== undefined ? { verifyCmds: c.verifyCmds } : {}),
+      // S8：模型候选同样受反例必填闸约束——模型给了反例就落下来，没给就留空由人补。
+      ...(c.counterEvidence !== undefined ? { counterEvidence: c.counterEvidence } : {}),
+      requireCounter: true,
     });
     if (!rec.ok) { out.rejected.push({ target, reason: rec.reason }); continue; }
     out.created.push(rec.id);

@@ -129,6 +129,66 @@ export function createPositionSkillDraft(db: PositionDb, input: CreatePositionSk
   }
 }
 
+/**
+ * zx_20261129_4 乙：**已采纳且晋升为「技能」的经验** ⇒ 幂等生成 `wa_position_skills` 草案。
+ *
+ * 纪律：
+ *   · 只认 `accepted ∧ reusable=1 ∧ promoted_to='skills' ∧ 未退役/未被替代`（与晋升同一把尺）；
+ *   · 以 `source_lesson_id` 去重（一条经验至多一条技能草案）；
+ *   · 只产 `draft`——**永不自动批准**（`createPositionSkillDraft` 固定写 draft）。
+ */
+export function ensurePositionSkillDraftFromLesson(db: PositionDb, lessonId: string): { created: boolean; reason?: string } {
+  const id = String(lessonId ?? '').trim();
+  if (!id) return { created: false, reason: 'empty_lesson_id' };
+  const row = db.prepare(
+    `SELECT id, position_id, content, status, reusable, promoted_to, retired_at, superseded_by
+     FROM wa_position_lessons WHERE id = ?`,
+  ).get(id) as {
+    id?: string; position_id?: string; content?: string; status?: string; reusable?: number;
+    promoted_to?: string | null; retired_at?: string | null; superseded_by?: string | null;
+  } | undefined;
+  if (!row) return { created: false, reason: 'lesson_not_found' };
+  if (row.status !== 'accepted') return { created: false, reason: 'not_accepted' };
+  if (!row.reusable) return { created: false, reason: 'not_reusable' };
+  if (row.promoted_to !== 'skills') return { created: false, reason: 'not_promoted_to_skills' };
+  if (row.retired_at || row.superseded_by) return { created: false, reason: 'retired_or_superseded' };
+  const exists = db.prepare('SELECT 1 AS n FROM wa_position_skills WHERE source_lesson_id = ? LIMIT 1')
+    .get(id) as { n?: number } | undefined;
+  if (exists?.n) return { created: false, reason: 'already' };
+
+  const text = String(row.content ?? '').trim();
+  if (!text) return { created: false, reason: 'empty_content' };
+  const name = text.replace(/[，。；;、,.\s]+/g, ' ').trim().slice(0, Math.min(24, POSITION_SKILL_NAME_MAX)) || '经验技能';
+  const r = createPositionSkillDraft(db, {
+    positionId: String(row.position_id ?? ''),
+    name,
+    description: text.slice(0, POSITION_SKILL_DESCRIPTION_MAX),
+    steps: [text],
+    sourceLessonId: id,
+  });
+  if (r.ok) return { created: true };
+  if (r.code === 'DUPLICATE') return { created: false, reason: 'duplicate' };
+  return { created: false, reason: r.code };
+}
+
+/** 扫全表：把所有「已采纳 + 已晋升为技能」的经验补成草案（幂等；晋升后调用一次即可）。 */
+export function ensurePositionSkillDraftsFromLessons(db: PositionDb): { created: number; skipped: number } {
+  const rows = db.prepare(
+    `SELECT id FROM wa_position_lessons
+     WHERE status = 'accepted' AND reusable = 1 AND promoted_to = 'skills'
+       AND retired_at IS NULL AND superseded_by IS NULL`,
+  ).all() as Array<{ id?: string }>;
+  let created = 0;
+  let skipped = 0;
+  for (const r of rows) {
+    const id = String(r.id ?? '');
+    if (!id) continue;
+    if (ensurePositionSkillDraftFromLesson(db, id).created) created += 1;
+    else skipped += 1;
+  }
+  return { created, skipped };
+}
+
 export function listPositionSkills(db: PositionDb, positionId: string, status?: PositionSkillStatus): PositionSkill[] {
   const pid = String(positionId ?? '').trim();
   if (!pid) return [];

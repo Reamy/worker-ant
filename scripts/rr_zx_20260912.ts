@@ -430,7 +430,13 @@ async function m2(): Promise<void> {
     // 行为等同（running⇒ok、error⇒fail），且从此两处不可能再各写一份清单。
     ok(/if \(q && cid === q\.id\)[\s\S]{0,320}?statusMeta\(String\(event\.status \?\? ''\)\)\.qrClose[\s\S]{0,120}?qr === 'ok'\) \{ closeQr\(\); \}/.test(pageC), 'channel.status_changed(status=running) → 即时收口弹窗（扫码成功；经词表 qrClose）');
     ok(/qr === 'fail'\) \{ closeQr\(\); setError\(String\(event\.detail/.test(pageC), 'channel.status_changed(status=error) → 收口并如实显示原因（过期/失败不再冒充"加载中"）');
-    ok(/\},5000\);/.test(pageC) && /轮询降为\*\*兜底\*\*/.test(RD(`${A}/renderer/src/pages/IMPage.tsx`)), '轮询间隔 2000→5000 且注明"兜底"（事件为主，不再靠轮询当主通道）');
+    // S6（zx_20261202_1 §4.3.4「每迁一处，删一处 setInterval，不并存」）：二维码那条 5s 兜底轮询已删，
+    //   收口改由两条路：① `nodes` 键事件即时查一次；② 全局唯一 60s 兜底（`useAppEventRefresher`）。
+    //   判据按新真源重钉（不删不松）：事件为主 + 兜底仍在（换了落点）+ 本页不自留时钟。
+    ok(/useAppEvent\('nodes', \(\) => \{ const q = qrChannelRef\.current; if \(q\) void checkQrOnce\(q\.id\); \}\)/.test(pageC)
+      && /useAppEventRefresher\(\(\) => \{ const q = qrChannelRef\.current; if \(q\) void checkQrOnce\(q\.id\); \}\)/.test(pageC)
+      && !/setInterval\(/.test(pageC),
+      '扫码收口：事件为主（`nodes` 键）+ 全局唯一 60s 兜底；本页不再自开 5s 表（S6 §4.3.4）');
   }
 
   // ── S2 重发/补发到场：复用 im.message_outbound（不新增事件名）────────────────

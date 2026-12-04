@@ -6,14 +6,15 @@ import type Database from 'better-sqlite3';
 import { eventBus } from './event-bus.js';
 // zx_20261113_2 M11：目标事件按「新识别/复用缓存」如实分型。
 import { goalEventType } from './goal-event.js';
-import { persistTurnMessage } from './pause-settlement.js';
+import { persistTurnMessage, clearTerminalPauseKeysInDb } from './pause-settlement.js';
 // zx_20260929 M9: `MAX_CHILD_BREADTH`/`countActiveChildren` 随步回调外移到 `exec-step.ts` 后此处不再引用
 //   —— 但**真源仍在 `task-accounting.ts` 一处**，`exec-step.ts` 直接从那里取（不经执行体转手）。
-import { writeMilestoneDone, backfillBoardRemainderToSelf, selfCompleteBan, buildChildContext, resolveAncestorSchemeRef, classifyChildCompletion, childCompletionCheckLabel, milestoneBoardOwner, goalDeviationCapReached, milestoneSubjectVerdict, MAX_TASK_DEPTH, childBreadthRefusal, collectSubtreeIds, taskTreeIds } from './task-accounting.js';
+import { writeMilestoneDone, backfillBoardRemainderToSelf, selfCompleteBan, buildChildContext, resolveAncestorSchemeRef, classifyChildCompletion, childCompletionCheckLabel, milestoneBoardOwner, goalDeviationCapReached, milestoneSubjectVerdict, milestoneRefsInPrefixes, MAX_TASK_DEPTH, childBreadthRefusal, collectSubtreeIds, taskTreeIds } from './task-accounting.js';
 import { validateReadonlyBashCommand, sanitizeLoneSurrogates, searchPathForPattern, paginateReadFile, shellRejectPayload, shellRejectPayloadForChar, buildToolConstraintBrief } from './tool-guards.js';
-import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, selectProbeDeliverables, disposeProbeDeliverables, readAcceptanceCheck, docNotProbe, findDeliverableByPath, isEngineDataArtifact, isRealDeliverableRow } from './deliverable-lifecycle.js';
+import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, selectProbeDeliverables, disposeProbeDeliverables, readAcceptanceCheck, docNotProbe, findDeliverableByPath, isNonDeliverableNoisePath, isRealDeliverableRow } from './deliverable-lifecycle.js';
 // zx_20261116_2 M1「属」：run_close 的 document 类封顶也要把“共享成果”算作有产出物。
-import { taskDeliverableCounts } from './deliverable-attribution.js';
+// zx_20261202_6 S1-A：父任务“自身 ∪ 后代”的登记产出物同样算——“父任务把活派给子任务，子任务交出了东西”。
+import { taskDeliverableCounts, taskOwnTreeDeliverableCount } from './deliverable-attribution.js';
 // zx_20261115_3 M1「归」：finalize_task 出口同样按写作账补登记（与 run_close 出口同一实现）。
 import { registerClaimedArtifacts } from './task-artifacts.js';
 import { parseDepIds } from './dep-graph.js';
@@ -45,6 +46,7 @@ import { buildTaskOutcome, buildCompletionAccount, goalAchievedOf, markGoalNotAc
 import { emitCompletionEvent, verifyCompletionEvent } from './completion-emit.js';
 import { enqueueJob } from './job-enqueuer.js';
 import { truncateHistoryTail, planSystemContextCompaction, estimateContentTokens, contentChars } from './context-compaction.js';
+import { keptBlockRows } from './context-injection-rows.js';
 // zx_20261110_2 B5：压缩的**运行段**（取数→分段问模型→合并→落边界）已抽到独立模块（R-75a 行数额度）；
 //   执行体只留"何时压、压完怎么用"这一句调用。纯逻辑（分段/规则摘要）仍在 `context-compaction.ts`。
 import { compactTaskConversations } from './context-compaction-run.js';
@@ -84,6 +86,7 @@ import { toAcceptanceSummary, acceptanceVerdictOf, goalEvidenceOf, capScoreByAcc
 import { newRunId } from './run-trace.js';
 // zx_20261124_3 批6：交付物类型按扩展名判（`.java/.py/...` ⇒ code），不再一律 doc。
 import { deliverableTypeForPath } from './deliverable-types.js';
+import { collectRepoChangeFilter } from './working-tree.js';
 // zx_20261124_3 批3：只读核验判据抽到独立模块（执行体行数门禁 R-75a < 4000）；
 //   这里 re-export 保持既有消费面（`deps.ts` / rr）不变。
 import { ARTIFACT_WRITE_LIKES, ARTIFACT_WRITE_TOOLS, hasArtifactWrite, shouldAllowReadonlyCompletion } from './readonly-evidence.js';
@@ -104,16 +107,24 @@ import { buildMemoryContext, memoryConfTag, dropMemorySections, keptSectionInjec
 import { readUserPreferenceBlock } from './user-preferences.js';
 import { createLogger } from './logger.js';
 import { classifyExecutionFailure, describeExecutionError, isRateLimitedError } from './exec-error.js';
+import { handleTransportFailure } from './exec-transport.js';
 import { finishBackgroundYield, finishRunTimeout, makeBackgroundYieldController, runTimeoutMsOf } from './exec-stop-branches.js';
 // zx_20261018_1 批七「账」：七源分账 / 上下文预算 / `execution_metrics` 唯一写口。
 import { ledgerFromChars, withSourceChars, type TokenLedger, type TokenChars } from './token-ledger.js';
-import { writeExecutionMetrics, type TokenBreakdownRecord } from './exec-metrics.js';
+import { writeExecutionMetrics, writeRunCloseMetrics, type TokenBreakdownRecord } from './exec-metrics.js';
+import { finalizeToolFace, toolFoldStatsOf } from './tool-result-fold-wire.js';
+import { ANSWER_BRIEF_BLOCK } from './answer-brief.js';
 import { KNOWLEDGE_INJECT_MAX_TOKENS } from './project-knowledge.js';
 // zx_20261101_2 M5: 记忆预算随窗口与任务体量走的**唯一实现**。
 import { memoryBudgetCharsFor, MEMORY_BUDGET_DEFAULT_CHARS } from './memory-budget.js';
+// zx_20261202_1 S2「账」：注入账单——预算/检索/结构在 `injection-bill.ts`（纯函数段）；本文件只接线（真分段账 + 真预算），落 `context_json.injection_bill`。
+import { buildInjectionBillFromMemoryContext, persistInjectionBill, persistInjectionContextHandles } from './injection-bill.js';
+// E1 (2026-09-03_1): 记忆召回理由（记忆类型 + 存储时 encoding 关键词与任务文本命中）——维特根斯坦私人语言论证：召回可公共检验。
+//   zx_20261204_8 S9：实现原样搬到 `core/memory-reason.ts`（R-75a：执行体只保留编排），本文件只引用。
+import { deriveMemoryReason } from './memory-reason.js';
 // zx_20261012_3 批二（「算得真」）：字÷4 的分度走**一处真源**（core/token-estimate.ts），不各写一份。
 import { estimateTokensFromChars, TOKEN_CHARS_PER_UNIT } from './token-estimate.js';
-import { jsonSchema, NoSuchToolError, type CoreMessage, type ImagePart, type TextPart } from 'ai';
+import { jsonSchema, NoSuchToolError, type CoreMessage, type ImagePart, type TextPart, type Tool } from 'ai';
 import { toolRegistry, ExploreQuotaLedger } from './tool-registry.js';
 import { hydrateExploreLedger, createExploreLedgerPersistingStepHandler, writeExploreLedger } from './quota-ledger.js';
 // zx_20261023_3 批二（越界即拒）：变更类工具清单与调用时判据的**唯一真源**。
@@ -128,7 +139,8 @@ import { shellTools } from './tools/shell.js';
 import { memoryTools } from './tools/memory.js';
 import { resourceTools } from './tools/resource.js';
 import { deviceTools } from './tools/device.js';
-import { classifyArchetypeDetailed, classifyArchetypeKeyword, classifyByFamilyResemblance, FAMILY_REPRESENTATIVES, getAdaptiveStrategy, ARCHETYPE_BUDGETS, ARCHETYPE_TOOL_CATEGORIES, capabilityNeedsOf, applyPriorityTilt, determineExecutionMode, applyExecutionMode, assessComplexity, narrowToolFace, applySubagentToolScope, restrictToolFaceByPosition, buildToolFaceBrief, buildUnavailableNotice, applyArchetypeFloor, type TaskArchetype, type ArchetypeDecision } from './task-archetype.js';
+import { classifyArchetypeDetailed, classifyArchetypeKeyword, classifyByFamilyResemblance, FAMILY_REPRESENTATIVES, getAdaptiveStrategy, ARCHETYPE_BUDGETS, ARCHETYPE_TOOL_CATEGORIES, capabilityNeedsOf, applyPriorityTilt, determineExecutionMode, applyExecutionMode, assessComplexity, narrowToolFace, applySubagentToolScope, restrictToolFaceByPosition, buildToolFaceBrief, buildUnavailableNotice, applyArchetypeFloor, resolvePlanningDocCorrection, type TaskArchetype, type ArchetypeDecision } from './task-archetype.js';
+import { applyCompletionEfficiency, recordCompletionEfficiency } from './completion-efficiency.js';
 import { getSubagentType } from './subagent-registry.js';
 import { getLearnedStrategy, naturalStrategySelection, adjustProjectStrategy, recordStrategyOutcome, getToolUsageHint, getProjectThresholds, type ExecutionMetrics } from './feedback-engine.js';
 import { auditWorldConsistency, generateFactSnapshot, scanWorkingDirOnce, type WorkingDirScan } from './world-snapshot.js';
@@ -139,7 +151,7 @@ import { flushBilling } from './billing-reporter.js';
 import { captureRunStartBaseline, writeRunStartBaseline } from './run-baseline.js';
 // zx_20261109_1 B3：内容充分性旁路 LLM 的 run 级熔断器（类型只在编译期，运行时不新增边）。
 import type { SufficiencyBreaker } from './output-validator.js';
-import { resolveMaxSteps, stepsCapReached, buildStepCapNote, budgetCapReached, recordStepCapHit, buildStepContinuationNote } from './step-budget.js';
+import { resolveMaxSteps, stepsCapReached, buildStepCapNote, stepCapRemainingFromCtx, budgetCapReached, recordStepCapHit, buildStepContinuationNote, recordMaxSteps, planProfileBaseMaxSteps, capPlanProfileMaxSteps } from './step-budget.js';
 import { resumeLedgerTotal } from './resume-ledger.js';
 import { computeDiff } from './file-diff.js';
 // zx_20261021_4 批一: 产出路径解析与拆解器同取一份（`output-paths.ts` 零依赖）。
@@ -150,6 +162,8 @@ import { generateTensionContext, generateContradictionContext, getTensions } fro
 // zx_20260923 M2-c: 主聊天路此前**内联** `createOpenAI`（于是 `tool_choice` 删除那半兼容它没有），
 // 现与旁路共用同一座工厂（`ai-provider.ts` 是 `@ai-sdk/openai` 在全仓 `src/main` 的唯一落点）。
 import { createSafeProvider } from './ai-provider.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS（主执行循环仍走 `agent-step` 逐笔记账，不双计）。
+import { reportAuxLlmResult } from './aux-llm-usage.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 // zx_20261127_4 B1「属」：归属两件小事（既有文件标记 / 覆盖确认闸）+ 补登记根围栏——判据在零依赖模块。
@@ -179,7 +193,6 @@ export {
 export type { WrittenFileFact } from './exec-prelude.js';
 
 export const logger = createLogger('agent-executor');
-
 // zx_20260910_2 M1: resolveTaskMilestoneAutoLink 已迁至 core/task-accounting.ts
 // （与 writeMilestoneDone / selfCompleteBan / buildChildContext / milestoneBoardOwner 同处一份真实现，
 //   使 finalize_task 与 update_task_status 共用、且受控回归可脱 electron 跑真 SQL）。
@@ -208,8 +221,6 @@ export const CONVERGE_CMD_HARD = 15;   // zx_20260929 M9：`exec-step.ts`（步�
  * 组合体 `makeAudioTranscriber` 住在 `audio-transcribe.ts`（原长在本文件，2026-09-21 就地订正搬走）：
  * 长在这里，受控回归只能照抄一份等价物来试——那证的是夹具自己。
  */
-
-
 
 // zx_20260911_1 M1（语言游戏 / 不要想而要看）：内容门禁的判型必须由**产物本身**决定。
 // 此前两条门禁各自"自选规则"——finalize 硬编码 'document'（:923），收口用任务原型（:3916）；
@@ -298,7 +309,6 @@ export function resolvePinnedArchetype(
     return null;
   } catch { return null; }
 }
-
 
 // zx_20260906_2 批2 (2026-09-06): 验收证据 payload 纯函数——逐条 {criterion,passed,reason} → ctxJson.acceptance_check
 // （通过项也保留 criterion 文本；拒收项带 reason），供 TaskDetail「验收标准核对」面板逐条复盘。
@@ -556,9 +566,11 @@ export async function flushTaskCommandWrites(
     await queue.flush({
       limit: SHELL_WRITTEN_REGISTER_LIMIT,
       scan,
+      // zx_20261203_6 S1「实」：mtime 变了不等于内容变了（`--apply --force` 重写 410 个未变文件）。
+      //   有 git 真源时只登记真实改动；非 git/失败 ⇒ null，回退纯 mtime（宁多记不漏记）。
+      repoChanged: (win: CommandWriteWindow) => collectRepoChangeFilter(win.workingDir),
       register: (absPath: string, via: string, win: CommandWriteWindow) => {
-        // zx_20261126_3「洁」：归因窗口不区分写者——引擎自写的 DB/WAL/reasoning-probe/快照/日志不是任务成果（真标本 12 条里 5 条）。
-        if (dataDir && isEngineDataArtifact(absPath, dataDir)) return;
+        if (isNonDeliverableNoisePath(absPath, dataDir)) return;
         // zx_20261127_4 B1-d：本条补登记路原本没有根围栏（真标本 `/tmp/*.mjs` 被建成成果并盖了验收章）。
         if (!withinDeliverableRoots(win.workingDir, dataDir, absPath)) return;
         ensureDocDeliverable(db, {
@@ -637,7 +649,6 @@ export function realOutputEvidence(db: Database.Database, taskId: string): boole
 
 // zx_20261124_3：`goalDeviationExempt` 已移至 `readonly-evidence.ts`（与写豁免判据同处；
 //   原注释随函数迁移，避免执行体行数门禁 R-75a 之后再破 4000）。
-
 
 /**
  * zx_20260915 P0-1（完成闸·无产出不冒充完成）：收口时若无任何真实产出证据，**不标 completed**。
@@ -873,6 +884,7 @@ export const SYSTEM_PROMPT_BASE = `你是工蚁（Worker Ant），一个AI任务
 - 核实发现的问题只报告不修复 = 光说不练 = 任务失败
 - 复杂问题（需多步改造、需用户决策的）可写入报告并给出修复建议，但一行可修的问题必须当场修复，不得留到报告里
 
+${ANSWER_BRIEF_BLOCK}
 ## 工具策略
 - 目录探索用 list_files，内容搜索用 search_content，不要用命令替代
 - 命令执行配额20次，浪费在cat/find/grep上会导致无法完成写入
@@ -1008,7 +1020,6 @@ export function buildTools(
       await syncSkillsFromAnsOnce(resolveAnsCreds(db));
     } catch (e) { logger.warn(`[技能] 同步 ANS 技能异常（将重试）：${(e as Error).message}`); }
   };
-
   // zx_20260920_1 M1（管子·度量衡）: 工具定义已按 ToolCategory 机械搬迁至 `core/tools/*.ts`，
   // 本函数退化为**装配点**。依赖面由 `ToolDeps` 显式声明（原先靠隐式闭包）。
   // 键序由"按类别分片"决定，与搬迁前不同——已查证全仓无一处按序消费 `tools`（仅本文件 Object.keys(tools).length）。
@@ -1018,8 +1029,10 @@ export function buildTools(
   const readFiles = new Set<string>();
   // zx_20261027_1 M4: "只读到部分"与"读过"分开记——前者是收口时必须如实交代的事实。
   const truncatedReads = new Set<string>();
+  // zx_20261204_9 S8「界」：任务级写作用域原值（只读一次；解析归 core/task-scope.ts 一处；读不到按 null ⇒ unrestricted）。
+  const permissionScope = (() => { try { return (db.prepare('SELECT permission_scope FROM wa_tasks WHERE id = ?').get(taskId) as { permission_scope?: string | null } | undefined)?.permission_scope ?? null; } catch { return null; } })();
   const deps: ToolDeps = {
-    ctx, db, taskId, projectId, workingDir, readFiles, truncatedReads,
+    ctx, db, taskId, projectId, workingDir, readFiles, truncatedReads, permissionScope,
     pauseForDecision, pauseTask, approvePathWrite, approveForeignOverwrite, ensureSkillsLoaded,
     requestBackgroundYield: extra?.requestBackgroundYield,
     ensureDocDeliverable, checkAcceptanceCriteria, mergePlanModeContext, syncQualityColumn,
@@ -1033,9 +1046,15 @@ export function buildTools(
     //   看图时调（对话档没有 `view_image`，多数任务一次也不会走到这里）。
     describeImage: makeImageDescriber({
       selectModel: async (req) => (await ctx.getAnsClient()).getOptimalModel(req),
+      // zx_20261204_1 S5「账」: 视觉旁路成功即记账（懒取 client，与 selectModel 同一条路）。
+      reportUsage: (modelRef, result) => {
+        void ctx.getAnsClient()
+          .then((c) => reportAuxLlmResult(c as unknown as { post(p: string, b: unknown): Promise<unknown> }, modelRef, result))
+          .catch(() => {});
+      },
     }),
   };
-  return {
+  return finalizeToolFace({
     ...readonlyTools(deps),
     ...mediaTools(deps),
     ...writeTools(deps),
@@ -1043,12 +1062,8 @@ export function buildTools(
     ...shellTools(deps),
     ...memoryTools(deps),
     ...resourceTools(deps),
-    // zx_20261004 M8：第 8 路——设备类（`list_devices`/`device_status`/`device_control`；
-    //   zx_20261018_1 批五另加 `device_intent`）。
-    //   缺省传动在 `tools/device.ts` 内（`httpDeviceControl`），故此处不注入 `controlDevice`；
-    //   受控回归直跑 `deviceTools({...deps, controlDevice: 假实现})` ⇒ 不触网。
     ...deviceTools(deps),
-  };
+  }, { db, taskId });
 }
 
 /** 从 Vercel AI SDK 错误中提取 HTTP 状态码（APICallError 携带 statusCode，兼容 cause 嵌套） */
@@ -1303,7 +1318,8 @@ export async function executeTask(
     //   与手动/节点指定同属"不该被历史校准推翻"的一类；否则 e32ed84f 又会被校准回 research。
     const capabilityPinned = decision.source === 'capability';
     const calibrated = capabilityPinned ? rawArchetype : calibrateArchetype(db, projectId, `${title} ${description}`, rawArchetype);
-    const archetype = pinnedDec?.archetype ?? (capabilityPinned ? rawArchetype : calibrated);
+    const resolved = resolvePlanningDocCorrection(title, description, pinnedDec?.archetype ?? (capabilityPinned ? rawArchetype : calibrated), decision);
+    const archetype = resolved.archetype; decision = resolved.decision; const planProfile = resolved.planProfile;
     if (!pinnedDec && !capabilityPinned && calibrated !== rawArchetype) {
       decision = { archetype: calibrated, source: 'calibrated', reason: '按历史成功率校准' };
     }
@@ -1485,19 +1501,17 @@ export async function executeTask(
           if (Array.isArray(arr)) for (const id of arr) priorInjectedIds.add(String(id));
         } catch { /* 忽略 */ }
         const built = buildMemoryContext(ctx.memory, projectId, taskId, principalContradiction ?? undefined, taskGoal, priorInjectedIds, memoryBudgetChars);
-        memoryContext = built.context;
-        memoryCtxMeta = built.meta;
-        memoryProfileText = built.profileText;
-        memoryProfileInjections = built.profileInjections;
-        memoryCardText = built.cardText;
-        memoryCardInjections = built.cardInjections;
-        memoryKnowledgeText = built.knowledgeText;
-        memoryKnowledgeInjections = built.knowledgeInjections;
-        memoryDomainPackText = built.domainPackText;
-        memoryDomainPackInjections = built.domainPackInjections;
+        memoryContext = built.context; memoryCtxMeta = built.meta;
+        memoryProfileText = built.profileText; memoryProfileInjections = built.profileInjections;
+        memoryCardText = built.cardText; memoryCardInjections = built.cardInjections;
+        memoryKnowledgeText = built.knowledgeText; memoryKnowledgeInjections = built.knowledgeInjections;
+        memoryDomainPackText = built.domainPackText; memoryDomainPackInjections = built.domainPackInjections;
         memoryExperienceText = built.experienceText; memoryExperienceInjections = built.experienceInjections;
         memoryAccessedIds = [...built.accessedIds];
         memoryCtxSegmentChars = built.segmentChars.filter(s => s.kept).map(s => `${s.name}:${s.chars}`).join('|');
+        // zx_20261202_1 S2「账」：本 run 的注入账单——挂 `context_json.injection_bill`（**不新建表**，只覆盖该键；
+        //   契约槽取任务验收标准原文永不截断；预算 = `min(模型窗口×0.35, 档位上限)`，两项皆既有真源）。best-effort：失败不阻断主流程。
+        try { persistInjectionBill(db, taskId, buildInjectionBillFromMemoryContext({ taskId, contractText: String(task.acceptance_criteria ?? ''), segments: built.segmentChars, modelCtx: ctxWindowForWater, taskClassCap: ARCHETYPE_BUDGETS[archetype]?.tokens ?? 0, at: new Date().toISOString() })); } catch { /* 下一 run 会重写 */ }
         // Phase A (2026-08-28 zx_1): 任务目标显性化——持久化目标/主要矛盾到 context_json + 透出到界面（立志可见，刷新仍可见）
         try {
           if (principalContradiction || taskGoal) {
@@ -1579,7 +1593,8 @@ export async function executeTask(
     const { summary: historySummary, recentConversations } = await compactTaskConversations(
       db, taskId, apiKey, baseUrl, modelName, (mr.context_window as number) || 0,
       // zx_20261110_2 B5：把本 run 的中止信号传进去——用户按暂停时压缩也应立刻停（此前只等 30s/段）。
-      { signal: controller.signal },
+      // zx_20261204_1 S5「账」: 压缩是旁路 LLM——把 client 传进去，逐段 token 记入 ANS。
+      { signal: controller.signal, client: (await ctx.getAnsClient().catch(() => undefined)) as unknown as { post(p: string, b: unknown): Promise<unknown> } },
     );
 
     // Token 预算：任务级覆盖 > 项目配置 > 任务原型默认预算(含快速模式缩减)
@@ -1596,6 +1611,7 @@ export async function executeTask(
       const taskCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}');
       taskCtx.archetype = archetype;
       taskCtx.archetype_label = adaptiveStrategy.label;
+      taskCtx.plan_profile = planProfile;
       // zx_20261030_2 M1（「名」）：来源与理由一并落账——GUI 要能回答「凭什么判成这个」，用户才能质疑与纠正。
       taskCtx.archetype_source = decision.source;
       taskCtx.archetype_reason = decision.reason;
@@ -1633,12 +1649,15 @@ export async function executeTask(
     //   ⚠ `summaryOnly` 也随结果回来——下游 `context_watermark` 要把它落库（水位分项之一）；
     //     计划表原写回传 `{ messages, projectCtx }`，实测**少一个就不够**，如实订正为三项。
     //     zx_20260930 M7-c 再添一项 `lessonsIds`（`<lessons-learned>` 真入文者，回执见下）——**如实订正为四项**。
-    const { messages, projectCtx, summaryOnly, lessonsIds, positionInjections, positionText, positionTools, sections, historyRange, stablePrefixEnd } = await buildTaskContext({
+    const { messages, projectCtx, summaryOnly, lessonsIds, positionInjections, positionText, projectSkillInjections, projectSkillText, positionTools, sections, historyRange, stablePrefixEnd, contextHandles } = await buildTaskContext({
       ctx, db, taskId, projectId, project, workingDir, title, description, archetype, adaptiveStrategy,
       complexityLevel, userPrefs, memoryContext, memoryKnowledgeText, memoryBudgetChars,
       successContext, subagentSystemPrompt, projCtxJson,
       maxTokens, maxCost, costSrc, costGateActive, historySummary, recentConversations,
     });
+
+    // zx_20261204_8 S7「账」：本 run 真落盘的原文副本句柄并入注入账单 `dropped` 侧（best-effort：无账单/无句柄/写失败 ⇒ 什么也不发生）。
+    persistInjectionContextHandles(db, taskId, contextHandles);
 
     // zx_20260930 M7-c（赫布·一起激发的神经元连在一起）: `<lessons-learned>` 真入文者的**回执**。
     //   zx_20261018_3 批一: 这是**注入**（写进系统提示被模型读到），只记 `injected_count`——
@@ -1791,7 +1810,6 @@ export async function executeTask(
     //   而它原本在下面几步之后才构造。本函数构造期无副作用（仅闭包定义 + return 字面量），故前移不改行为。
     const backgroundYield = makeBackgroundYieldController((err) => { try { controller.abort(err); } catch { /* 已中止 */ } });
     const tools = buildTools(ctx, taskId, projectId, workingDir, { commandWriteQueue, sufficiencyBreaker, requestBackgroundYield: backgroundYield.request }); stripBrowserToolsIfDisabled(tools as unknown as Record<string, unknown>, db); // zx_20261127_1 主开关关 ⇒ 浏览器工具整组移除
-
     // zx_20260920_1 M2（管子·度量衡）: 本档工具面（**纯计算**，真删在下面 `toolMap` 处）。
     //   放这里而非水位 try 块内，是因为它同时要被"水位计量"和"装配点删除"两处用。
     // zx_20261023_2 批一: 子代理的显式 allow-list 参与收窄——否则形态表先删掉 `execute_command`，
@@ -1915,9 +1933,8 @@ export async function executeTask(
           // zx_20261023_5 批二: 蒸馏卡同理——逐卡一行，整段被裁掉 ⇒ 零行。
           const cardRows = keptSectionInjections(memoryCardText, memoryCardInjections, memTextAfterTrim);
           // zx_20261113_1 B3「用」: 岗位同理——块真在 messages 里才记账；被裁 ⇒ 零行。
-          const positionStillIn = positionText !== ''
-            && messages.some((m) => typeof m.content === 'string' && m.content === positionText);
-          const positionRows = positionStillIn ? positionInjections : [];
+          const positionRows = keptBlockRows(positionText, positionInjections, messages);
+          const projectSkillRows = keptBlockRows(projectSkillText, projectSkillInjections, messages);
           // zx_20261121_1 M6: 经验段同理——整段被裁 ⇒ 零行。
           const experienceRows = keptSectionInjections(memoryExperienceText, memoryExperienceInjections, memTextAfterTrim);
           ctx.memory.recordContextInjections(taskId, {
@@ -1927,6 +1944,7 @@ export async function executeTask(
             profiles: profileRows,
             cards: cardRows,
             positions: positionRows.map((p) => ({ ref_id: p.refId, chars: p.chars })),
+            projectSkills: projectSkillRows,
             experiences: experienceRows,
             // zx_20261126_2 B2：偏好区固定进系统提示（不参与裁剪）⇒ 读完即记，不另做回读判定。
             preferences: userPrefInjections,
@@ -2167,7 +2185,7 @@ export async function executeTask(
       // zx_20261119_1 「循」——完成留迹 + 模板块循意 + 父子不重工 + 工具不撞墙。**只改这一处**。
       // zx_20261119_2 「核」——派生修复有名有据 + 开局改动跨仓有账 + 父收口机检 + 子仓路径可认 + 工具少空转 + 同仓构建有序。**只改这一处**。
       const prefixFp = fingerprintMessages(messages, stablePrefixEnd);
-      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261128_3',
+      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261204_12',
         archetype_source: decision.source,
         ctx_prefix_hash: prefixFp.hash, ctx_prefix_chars: prefixFp.chars, ctx_prefix_end: prefixFp.end };
       // zx_20260916_1 M5 (#6): 读**恢复账总数**（用户介入 + 系统自动），不再单读 `resume_count`——
@@ -2205,7 +2223,6 @@ export async function executeTask(
     if (toolFace.kept.includes('execute_command') || toolFace.kept.includes('bash')) {
       messages.push({ role: 'system', content: '[执行纪律] 若验收只需执行一条命令即可证明，直接执行并在拿到结果后 finalize；不要派生只做复跑的子任务。' });
     }
-
     // zx_20261023_3 批二（令下即止 / 越界即拒）：给变更类工具的 `execute` 包一层**调用时**状态闸。
     //   装配时只包壳、不读库；壳里每次调用当场读库 ⇒ 同一 run 内前一步被暂停，后一步即进不来。
     //   只包变更类（`WORLD_MUTATING_TOOLS`）；只读与表态类（ask_user/escalate/interrupt/decide）不碰。
@@ -2225,7 +2242,6 @@ export async function executeTask(
         return originalExecute(...a);
       };
     }
-
     // 配置任务Step1限制：configuration 原型首步强制 ask_user + 只读工具（从 toolRegistry.isReadOnly 派生，排除网络搜索/子代理列表）
     const READONLY_STEP1_TOOLS = new Set([
       ...toolRegistry.listReadOnlyNames().filter(n => !['search_web', 'read_web', 'list_agents'].includes(n)),
@@ -2246,9 +2262,8 @@ export async function executeTask(
       }
       logger.info({ taskId: taskId.slice(0, 8), savedCount: Object.keys(savedTools).length, keptCount: Object.keys(toolMap).length }, '配置任务Step1: 保留ask_user+只读工具');
     }
-
     // 4. 调用 AI SDK（步数/温度按任务原型自适应，options可覆盖；子Agent类型可覆盖 maxSteps）
-    const baseMaxSteps = options?.maxSteps || subagentMaxSteps || adaptiveStrategy.maxSteps;
+    const baseMaxSteps = options?.maxSteps || subagentMaxSteps || planProfileBaseMaxSteps(planProfile, adaptiveStrategy.maxSteps);
     // 项目规模自适应：大型项目(文件多)探索成本高，需更多步数；中小型项目保持原步数
     let projectFileCount = 0;
     let estSteps = 0;
@@ -2264,7 +2279,10 @@ export async function executeTask(
       stepBudgetBonus = Number((snapCtx as { step_budget_bonus?: unknown }).step_budget_bonus) || 0;
     } catch { projectFileCount = 0; estSteps = 0; stepBudgetBonus = 0; }
     const sizeMultiplier = projectFileCount >= 200 ? 1.5 : projectFileCount >= 50 ? 1.25 : 1.0;
-    const maxSteps = resolveMaxSteps(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus);
+    // zx_20261130_5 S6：任务描述覆盖多个里程碑时，步数按里程碑数有界补偿（S 号或 M 号都认；只做 +）。
+    const milestoneCount = milestoneRefsInPrefixes(['S', 'M'], title, description).size;
+    const maxSteps = capPlanProfileMaxSteps(planProfile, resolveMaxSteps(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus, milestoneCount));
+    recordMaxSteps(db, taskId, maxSteps);
     // zx_20261125_2 B1「时」：本地时限可配 + code 形态 ×3（全量构建/测试常超过 600s）。
     const runTimeoutMs = runTimeoutMsOf(db, archetype, maxSteps);
     const timeoutTimer = setTimeout(() => controller.abort(new Error('任务执行超时')), runTimeoutMs);
@@ -2374,7 +2392,6 @@ export async function executeTask(
         overBudget: ctxTokenTrim.overBudget,
       };
     };
-
     // zx_20261110_2 B1（知止不殆 / 事故 339ef167）：**无进展看门狗**——绝对 600s 超时量不出
     //   "还在动"与"已经死了"的区别：那次 abort 到点发出，`streamText` 不兑现，执行体永不返回，
     //   此后 73 分钟里没有任何一层知道"这轮已经没救了"。看门狗只看**多久没动静**：
@@ -2422,7 +2439,6 @@ export async function executeTask(
     }, wdCfg.pollMs);
     /** 任何"有动静"都推一次活动时刻（步完成 / 工具开始与结束 / 流式分片）。 */
     const touchWd = () => { try { touchActivity(wdLocal, Date.now()); } catch { /* 记账失败不影响执行 */ } };
-
     // D2: 步骤耗时统计（onStepFinish 计算本步骤耗时，供前端逐步展示）
     let lastStepTs = Date.now();
 
@@ -2465,6 +2481,7 @@ export async function executeTask(
         get db() { return db; },
         get projectId() { return projectId; },
         get archetype() { return archetype; },
+        get planProfile() { return planProfile; },
         get complexityLevel() { return complexityLevel; },
         get ansClient() { return ansClient; },
         get modelName() { return modelName; },
@@ -2647,6 +2664,7 @@ export async function executeTask(
               totalTokens: (ctx.sideTokens || 0) > 0 ? totalTokensUsed + (ctx.sideTokens || 0) : totalTokensUsed,
               hasDeliverable: realOutputEvidence(db, taskId),
               tokenBreakdown: ctxTokenBreakdown(),
+              toolFold: toolFoldStatsOf(tools),
             });
           } catch { /* 成本估算 best-effort */ }
           // zx_20260913 M3-6(名实相符 / 同一把尺): 标 completed 前先查未完成子任务。
@@ -2671,6 +2689,8 @@ export async function executeTask(
             return { content: '任务暂停：仍有未完成子任务', steps: stepCount };
           }
           db.prepare("UPDATE wa_tasks SET status = 'completed', updated_at = datetime('now') WHERE id = ?").run(taskId);
+          // zx_20261203_5 S5「净」：终态清掉残留的等待键（只清 awaiting_input/pending_approval，不动 pause_note）。
+          try { clearTerminalPauseKeysInDb(db, taskId); } catch { /* 清理失败不阻断收口 */ }
           // zx_20261110_2 B5「损」：记下"这一 run 完成了"——后置账（通知/记忆强化）凭它去重、凭它重放。
           //   与 `exec-finalize` 出口**同一处写入**（`postlude.markCompletedRun`），不在两处各拼一个键名。
           markCompletedRun(db, taskId, ctx.runId);
@@ -2705,7 +2725,10 @@ export async function executeTask(
           //   ⚠ metrics 形状与 run_close **同构**，值全在本作用域内（`stepCount`/`totalTokensUsed` 是执行体局部量，
           //   工具够不到 ⇒ 写入端必须在执行体）。
           try {
-            const clCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}') as { completion_quality?: { score?: number } };
+            const clCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}') as {
+              completion_quality?: { score?: number };
+            };
+            recordCompletionEfficiency(db, taskId, { stepsUsed: stepCount, estimateSteps: estSteps });
             const rawCostCl = (totalPromptTokens / 1000) * inputPricePer1k + (totalCompletionTokens / 1000) * outputPricePer1k;
             const clMetrics: ExecutionMetrics = {
               taskId, projectId, archetype,
@@ -2739,6 +2762,7 @@ export async function executeTask(
               totalTokens: (ctx.sideTokens || 0) > 0 ? totalTokensUsed + (ctx.sideTokens || 0) : totalTokensUsed,
               hasDeliverable: realOutputEvidence(db, taskId),
               tokenBreakdown: ctxTokenBreakdown(),
+              toolFold: toolFoldStatsOf(tools),
             });
           } catch { /* 指标补写 best-effort */ }
           db.prepare(
@@ -2960,7 +2984,9 @@ export async function executeTask(
       via: 'run_close',
       feedback: qualityScore.feedback,
       evidence: firstGoalEvidence,
+      closeReason: 'run_close',
     });
+    applyCompletionEfficiency(ctxJson, { stepsUsed: stepCount, estimateSteps: estSteps });
     // 成本估算（基于ANS模型真实定价 + 输入/输出token）——zx_20260904_7: 统一按人民币(CNY)展示，按模型 provider 币种换算
     const rawCost = (totalPromptTokens / 1000) * inputPricePer1k + (totalCompletionTokens / 1000) * outputPricePer1k; // provider 原币种价
     const inUsd = modelPriceInUsd(modelName);
@@ -2995,6 +3021,7 @@ export async function executeTask(
       // zx_20260906 批2: 有无产出以真实成果为据（doc 落盘/服务生命周期/代码 write|edit），不再用 score≥60 代理
       hasDeliverable: realOutputEvidence(db, taskId),
       tokenBreakdown: ctxTokenBreakdown(),
+      toolFold: toolFoldStatsOf(tools),
     });
     syncQualityColumn(db, taskId);
 
@@ -3017,7 +3044,7 @@ export async function executeTask(
       //   不在这里写回则续额只活在本次内存里——恢复后原样再撞（正是本轮要修的病）。
       writeExploreLedger(ctxJson, quotaLedger.snapshot());
       try { db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), taskId); } catch { /* 落库失败不阻断收口 */ }
-      finalContent = `${finalContent ? `${finalContent}\n\n` : ''}${buildStepCapNote(maxSteps, String((ctxJson.task_goal as { goal?: string } | undefined)?.goal || ''))}${continuation ? `\n\n${buildStepContinuationNote(continuation)}` : ''}`;
+      finalContent = `${finalContent ? `${finalContent}\n\n` : ''}${buildStepCapNote(maxSteps, stepCapRemainingFromCtx(ctxJson, finalContent))}${continuation ? `\n\n${buildStepContinuationNote(continuation)}` : ''}`;
     } else if (ctxJson.step_cap_hit) {
       delete ctxJson.step_cap_hit;
       try { db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), taskId); } catch { /* 清账失败不阻断收口 */ }
@@ -3176,12 +3203,15 @@ export async function executeTask(
     //   `return` 拿到 Promise 时**立即**开跑，不等待其 settle ⇒ 若在 `finally` 里无条件触发审计，
     //   它会与收口并行（读到的仍是收口前的树），"延后"就白做了。`.then/.catch` 保证只在收口
     //   settle 之后**同步**触发一次（`runWorldAudit` 自身幂等，异常路也只会跑一次）。
+    // zx_20261204_10 S3：收口段会整份回写 context_json（收口前内存对象）⇒ settle 后再合并一次；成功/异常两路都要。
+    const mergeCloseMetrics = (): void => { try { writeRunCloseMetrics(db, taskId, { archetype, stepsUsed: stepCount, totalTokens: (ctx.sideTokens || 0) > 0 ? totalTokensUsed + (ctx.sideTokens || 0) : totalTokensUsed, hasDeliverable: realOutputEvidence(db, taskId), tokenBreakdown: ctxTokenBreakdown(), toolFold: toolFoldStatsOf(tools) }); } catch { /* 指标合并 best-effort */ } };
     return closePromise.then(
-      (r) => { runWorldAudit?.(); return r; },
-      (e) => { runWorldAudit?.(); throw e; },
+      (r) => { mergeCloseMetrics(); runWorldAudit?.(); return r; },
+      (e) => { mergeCloseMetrics(); runWorldAudit?.(); throw e; },
     );
   } catch (err) {
-    if (classifyExecutionFailure(err, controller.signal) === 'run_timeout') return finishRunTimeout(db, taskId, null, 0, logger);
+    const failureKind = classifyExecutionFailure(err, controller.signal);
+    if (failureKind === 'run_timeout') return finishRunTimeout(db, taskId, null, 0, logger);
     // zx_20261028_1 M4：失败文案说人话（`fetch failed` ⇒ "先去启动 ANS"）；原文仍以子串在场。
     const errorMsg = describeExecutionError(err);
     // zx_20261116_1 M5「溯」：瞬时限流（ANS 429）不是任务内容失败——落 paused(ai_sdk_unavailable)，
@@ -3196,6 +3226,11 @@ export async function executeTask(
       // 外层 catch 在 `stepCount` 的块作用域之外（它在主 try 内声明）——此处按“未完成一次运行”记 0；
       // 任务已 paused，恢复后是新 run，不把这次被限流截断的步数冒充成一次完整执行。
       return { content: '', steps: 0, sdkFailed: true, sdkExhausted: true };
+    }
+    // zx_20261130_4 S4：transport 由 `exec-transport.ts` 处置（首次重试 / 二次暂停，不 markTaskFailed）。
+    if (failureKind === 'transport') {
+      const a = handleTransportFailure({ db, taskId, err, errorMsg, title });
+      if (a) return { content: '', steps: 0, sdkFailed: true, ...(a === 'pause' ? { sdkExhausted: true } : {}) };
     }
     console.error(`[Agent] 任务失败: ${title.slice(0, 50)}`, errorMsg);
     db.prepare(
@@ -3359,6 +3394,7 @@ export async function checkGoalDeviation(ansClient: unknown, goal: string, succe
       abortSignal: AbortSignal.timeout(15_000),
       prompt,
     });
+    reportAuxLlmResult(ansClient as { post(p: string, b: unknown): Promise<unknown> }, m.model_name, result);
     const text = result.text || '';
     // 省耗账实(1a): 目标偏离核对为旁路子 LLM——usage 记入执行期账本，收口并账
     // （无 usage 时的估算文本取**实发 prompt**：M4 加宽了输入，仍按旧的两段拼会在缺 usage 时少记）
@@ -3433,18 +3469,6 @@ export function detectPendingConfirmations(db: Database.Database, projectId: str
   } catch { return []; }
 }
 
-// E1 (2026-09-03_1): 记忆召回理由（记忆类型 + 存储时 encoding 关键词与任务文本命中）——维特根斯坦私人语言论证：召回可公共检验
-const MEMORY_TYPE_LABEL: Record<string, string> = { semantic: '项目知识·语义', procedural: '项目知识·程序', episodic: '近期经验·情景', panorama: '项目知识全景', retrospective: '任务复盘', negative: '反面教训', exemplar: '范例经验', prospective: '前瞻待办' };
-function deriveMemoryReason(m: { memory_type?: string; context_json?: string }, taskText: string): string {
-  const label = MEMORY_TYPE_LABEL[m.memory_type ?? ''] ?? (m.memory_type || '记忆');
-  let kw: string[] = [];
-  try {
-    const c = JSON.parse(m.context_json || '{}') as { encoding_context?: { keywords?: unknown } };
-    if (Array.isArray(c.encoding_context?.keywords)) kw = c.encoding_context.keywords as string[];
-  } catch { /* ignore */ }
-  const hits = kw.filter((k) => taskText.includes(String(k))).slice(0, 3);
-  return hits.length > 0 ? `${label} · 命中:${hits.join('/')}` : label;
-}
 
 /** 任务类型引导 */
 // zx_20260921 M8: 加 `export` 供 `core/exec-context.ts` 用（真源仍在此处）。
@@ -3452,10 +3476,10 @@ export function classifyTaskGuidance(text: string): string | null {
   const t = text.toLowerCase();
   // zx_20260904_3 D3 (2026-09-04): 规划/调研+产出方案文档 → research 引导（先于 code 分支，
   // 避免描述含"实现…功能/接口"的优化规划任务被 code 引导——实际要的是走查后写 .md 方案）
-  if (/(功能优化规划|优化方案|排期方案|升级方案|优化规划|实施规划|改进方案|方案设计|调研报告|完成情况核实|复核报告)/.test(t)
-    && /(写入|写到|产出|生成|落盘|写出|保存到|交付)/.test(t)
+  if (/(功能优化规划|优化方案|排期方案|升级方案|优化规划|实施规划|改进方案|方案设计|探索规划|新功能规划|产品规划|功能规划|方案规划|调研报告|完成情况核实|复核报告)/.test(t)
+    && /(写入|写到|产出|生成|落盘|写出|保存到|交付|形成)/.test(t)
     && /(\.md|文档|报告|方案文件)/.test(t)) {
-    return '[任务类型: 规划/调研报告] 本任务为规划/调研类：先 read_file/search_content 走查真实代码与数据、定位主要矛盾，再以 write_file 写入 .md 方案文档（含走查证据锚点/逐项详设含验收/排期），勿做代码实现；完成后 finalize_task。';
+    return '[任务类型: 规划/调研报告] 本任务为规划/调研类：先 read_file/search_content 走查真实代码与数据、定位主要矛盾，再以 write_file 写入 .md 方案文档（含走查证据锚点/逐项详设含验收/排期），勿做代码实现；若用非 M 编号，文首写 `> 里程碑编号：S1–S7`（按实际号段），完成后 finalize_task。';
   }
   if (/代码|code|编程|实现|修复|bug|fix|refactor|重构|写.*函数|写.*类|api|接口/.test(t)) {
     return '[任务类型: 编码实现] 请按需求编写/修改代码。先read_file读取目标文件定位插入点，再write_file重写。使用search_content搜索相关引用，确保改动完整。完成后finalize_task。';
@@ -3473,39 +3497,10 @@ export function classifyTaskGuidance(text: string): string | null {
 }
 
 /** 5维度完成质量评估 */
-/**
- * MCP 工具注册完整性检查：init_xxx_tools 是否既被 import 又被调用。
- * 防止"只 import 但忘记在 lifespan 中注册调用"导致工具实际不可用的隐性未完成。
- * 返回缺失调用的 init_xxx_tools 函数名列表。
- */
-export function checkMCPRegistrationIntegrity(workingDir: string): string[] {
-  const missing: string[] = [];
-  try {
-    const walk = (dir: string, depth: number): void => {
-      if (depth > 4) return;
-      let entries: fs.Dirent[] = [];
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of entries) {
-        if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === '__pycache__' || e.name === 'target' || e.name === 'dist' || e.name === '.git') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) walk(full, depth + 1);
-        else if (e.name.endsWith('.py')) {
-          try {
-            const content = fs.readFileSync(full, 'utf-8');
-            // 每个文件内 import 与调用必须成对；调用排除 def 定义（负向零宽断言）
-            const imports = new Set<string>();
-            const calls = new Set<string>();
-            for (const m of content.matchAll(/from tools\.\w+ import (init_\w+_tools)/g)) imports.add(m[1]!);
-            for (const m of content.matchAll(/(?<!def\s)(init_\w+_tools)\s*\(/g)) calls.add(m[1]!);
-            for (const imp of imports) if (!calls.has(imp)) missing.push(imp);
-          } catch { /* 单文件读取失败忽略 */ }
-        }
-      }
-    };
-    walk(workingDir, 0);
-  } catch { /* 忽略 */ }
-  return missing;
-}
+// zx_20261202_6 S1 收口注记：MCP 注册完整性检查从执行体抽出（R-75a <4000 行），行为逐字未变；
+//   同名 re-export 保留，`deps.ts` 与既有调用方无需改动。
+import { checkMCPRegistrationIntegrity } from './mcp-registration-check.js';
+export { checkMCPRegistrationIntegrity };
 
 function isFileDelivered(absPath: string): boolean {
   try {
@@ -3583,18 +3578,8 @@ export function isGateArtifact(filePath: string): boolean {
   return archetypeForFile(p) !== 'document';
 }
 
-/**
- * 内容门禁目标集 = 声明产出(已落盘) ∪ 已注册交付物中「**族可判型 且 非探针噪声**」者
- * （zx_20261003 M1 / K-6；只验证与任务相关的产出，杜绝全目录扫描噪音）。
- *
- * 两处**刻意不同**的取舍（不是笔误）：
- *   · **声明产出**（`declaredExistingOutputs`）**不问族**——它是"任务文本里点名的产出"，即便落成 `.txt`
- *     也应收（承既有行为，T3 只收窄了"已注册交付物"这一支，未动声明支）。
- *   · **已注册交付物**这一支按 K-6 加双闸：`isGateArtifact`（族可判型）+ `docNotProbe`（非探针噪声）。
- *     `docNotProbe` 与 `wa_deliverables` 取数面的其它读点**同一函数**（`deliverable-lifecycle.ts`），
- *     不在此手写一遍 LIKE。
- */
-export function docValidationTargets(db: Database.Database, taskId: string, workingDir: string): string[] {
+/** 内容门禁目标集 = 声明产出（不问族）∪ 已注册交付物（族可判型 + 非探针噪声）；详见 `isNonDeliverableNoisePath`。 */
+export function docValidationTargets(db: Database.Database, taskId: string, workingDir: string, dataDir?: string): string[] {
   const set: string[] = [];
   const push = (abs: string): void => { if (abs && isFileDelivered(abs) && !set.includes(abs)) set.push(abs); };
   for (const p of declaredExistingOutputs(db, taskId, workingDir)) push(p);
@@ -3603,8 +3588,10 @@ export function docValidationTargets(db: Database.Database, taskId: string, work
       `SELECT file_path FROM wa_deliverables WHERE task_id = ? AND file_path IS NOT NULL AND file_path != '' AND ${docNotProbe()}`,
     ).all(taskId) as Array<{ file_path: string }>;
     for (const r of rows) {
-      if (!isGateArtifact(r.file_path || '')) continue;
-      push(path.isAbsolute(r.file_path) ? r.file_path : path.join(workingDir, r.file_path));
+      const fp = r.file_path || '';
+      if (!isGateArtifact(fp)) continue;
+      if (isNonDeliverableNoisePath(fp, dataDir)) continue;
+      push(path.isAbsolute(fp) ? fp : path.join(workingDir, fp));
     }
   } catch { /* ignore */ }
   return set;
@@ -3634,6 +3621,7 @@ async function refineRequirementCard(
       maxTokens: 500,
       abortSignal: AbortSignal.timeout(25_000),
     });
+    reportAuxLlmResult(ansClient as unknown as { post(p: string, b: unknown): Promise<unknown> }, String(m.model_name ?? ''), res);
     const out = (res.text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
     return out ? `[需求卡(提炼)]\n${out}` : null;
   } catch { return null; }
@@ -3745,7 +3733,13 @@ export function completionCapFloors(
   //   做了什么。真库标本 `0efa0c0e`：2 步、本轮 0 交付，靠旧对话照拿 ≥60。判据只认本 run 计数，
   //   由收口段传入（`runStartedAtMs` 起算的新交付物 + 本 run 文件改写数）；不传则该出口维持原判。
   //   conversation 原型豁免：对话本身就是交付物（空回话由 M1 的 `hasRunOutput` 另判）。
-  if (runArtifacts && archetype !== 'conversation' && runArtifacts.mutations === 0 && runArtifacts.newDeliverables === 0 && !acceptanceBackedVerificationEvidence(db, taskId)) {
+  // zx_20261202_6 S1-A：**父任务**把活派给子任务，本轮自己不写不是空转——与 `blockNoOutputCompletion`
+  //   的 childCount 豁免同向。无子任务的反例仍照旧压 45；有子但全树无产出的反例由下一道
+  //   `realOutputEvidence` 封顶兜住，不放宽。
+  const hasChildren = (() => {
+    try { return db.prepare('SELECT 1 AS x FROM wa_tasks WHERE parent_task_id = ? LIMIT 1').get(taskId) !== undefined; } catch { return false; }
+  })();
+  if (runArtifacts && archetype !== 'conversation' && runArtifacts.mutations === 0 && runArtifacts.newDeliverables === 0 && !hasChildren && !acceptanceBackedVerificationEvidence(db, taskId)) {
     cap = Math.min(cap, 45);
     typeNote += ' [本轮无新增产出，评分压降<60]';
   }
@@ -3831,7 +3825,10 @@ export function assessCompletionQuality(
     let scoreFinal = Math.min(95, score);
     const caps = completionCapFloors(db, {
       taskId, workingDir, archetype,
-      hasDeliverables: (() => { const c = taskDeliverableCounts(db, taskId); return c.own + c.shared > 0 || delivs.c > 0; })(),
+      hasDeliverables: (() => {
+        const c = taskDeliverableCounts(db, taskId);
+        return c.own + c.shared > 0 || delivs.c > 0 || taskOwnTreeDeliverableCount(db, taskId) > 0;
+      })(),
       runArtifacts,
     });
     scoreFinal = Math.min(scoreFinal, caps.cap);

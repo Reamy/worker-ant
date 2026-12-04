@@ -9,7 +9,10 @@
  */
 
 // zx_20261118_2 M7「标」：分数来路的判据在零依赖的 main 模块一处（通知/列表/详情同引）。
-import { isSelfAssessedQualityVia } from '../../../src/main/core/quality-label.js';
+// zx_20261204_9 S3：`qualityLabel` 同源转出——成果页/交付单/完成摘要统一“自评 / 质量”文案，
+//   页面不另写 `via === 'finalize_task'`（renderer 仍不直接 import main 链的其它模块）。
+import { isSelfAssessedQualityVia, qualityLabel } from '../../../src/main/core/quality-label.js';
+export { qualityLabel };
 
 export interface TaskBadgeView {
   status: string;

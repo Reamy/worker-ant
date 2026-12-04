@@ -35,6 +35,14 @@ import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { hostname as osHostname, networkInterfaces, type NetworkInterfaceInfo } from 'node:os';
 import type { PairingPort } from './external-terminals.js';
+// zx_20261201_1 S2/S4/S5：三个**可选**端口——缺省即"门里没有这条路"（保持\"缺什么就如实说没有\"）。
+import type { SensePort } from './sense-ingest.js';
+import type { AsyncTaskPort } from './async-tasks.js';
+// zx_20261201_1 §19 F 批（S5）：手机端两个只读面（审批/看成果）。
+import type { MobileDataPort } from './mobile-data.js';
+import type { EndReceiptPort } from './end-receipts.js';
+import type { EndActionPort } from './end-dispatch.js';
+import { isPwaPath, resolvePwaAsset } from './pwa-shell.js';
 // 批四：能力**类目**自述的唯一组装处（门牌与 rr 同引，不在门里另拼一份）。
 import { offeredCapabilities } from './external-calls.js';
 import type { ExternalCapabilityPort } from './external-calls.js';
@@ -47,6 +55,9 @@ import {
   type DeviceCategorySummary,
 } from './capability-vocabulary.js';
 import type { KindClassDeviceLike } from './device-kind.js';
+// zx_20261201_1 S1（O1/F1）：门牌自述"本机能接纳哪些**形制**的端"——词表只取 `shared-types` 那一份。
+import { offeredEndKinds } from './terminal-kind.js';
+import type { TerminalKind } from './terminal-kind.js';
 
 /** 入站端口**单源**（避开 27183/5173/19950-19999/3100）。可用 `WA_INBOUND_PORT` 逃生口（照 ANS `ANS_SERVER_PORT` 先例）。 */
 export const INBOUND_DEFAULT_PORT = 27184;
@@ -70,6 +81,31 @@ export const INBOUND_INVOKE_PATH = '/api/v1/invoke';
 export const INBOUND_INTENT_RESOLVE_PATH = '/api/v1/intent/resolve';
 /** 第二跳——`POST {planId}` ⇒ 认领一次、按步执行、如实收口。 */
 export const INBOUND_INTENT_EXECUTE_PATH = '/api/v1/intent/execute';
+/** zx_20261201_3 C1：确认高风险计划——`POST {planId, code}`；任务计划批准即提交。 */
+export const INBOUND_INTENT_APPROVE_PATH = '/api/v1/intent/approve';
+/**
+ * zx_20261201_1 S2（F3 感官上行）：`POST {channel, seconds|frames, data, ...}`（需凭据 + `sense_uplink`）
+ * ⇒ 预算/预筛/落 `data/sense/`/审计。**默认关**：没这一项能力的端一律 403 `capability_not_granted`。
+ */
+export const INBOUND_SENSE_PATH = '/api/v1/sense';
+/**
+ * zx_20261201_1 S4（F8 异步任务面）：`POST {prompt, acceptance?, request_id?, thread_id?}` ⇒ 立刻回 `task_id`。
+ * 与旧同步面（`/invoke {capability:'task_request'}`）**并存**：老调用方一行不用改。
+ */
+export const INBOUND_TASKS_PATH = '/api/v1/tasks';
+/** 异步任务：查进度 `GET /api/v1/tasks/{id}`（只读自己交的）。 */
+export const INBOUND_TASK_ITEM_PREFIX = '/api/v1/tasks/';
+/** 异步任务：叫停 `POST /api/v1/tasks/cancel {task_id}`（不可逆动作的最后一道闸在计划/批准码那侧）。 */
+export const INBOUND_TASK_CANCEL_PATH = '/api/v1/tasks/cancel';
+/** zx_20261201_1 S5：手机端只读面（审批列表 / 成果列表）。 */
+export const INBOUND_APPROVALS_PATH = '/api/v1/approvals';
+export const INBOUND_DELIVERABLES_PATH = '/api/v1/deliverables';
+/** zx_20261201_3 C4-b：端拉取自己的完成回执（含三态 + 震动编码）。 */
+export const INBOUND_RECEIPTS_PATH = '/api/v1/receipts';
+export const INBOUND_RECEIPT_ACK_PREFIX = '/api/v1/receipts/';
+/** zx_20261201_3 C5：端接轻活——拉取待办 / 回报结果（只认本端）。 */
+export const INBOUND_END_ACTIONS_PATH = '/api/v1/end/actions';
+export const INBOUND_END_ACTION_RESULT_PREFIX = '/api/v1/end/actions/';
 /** mDNS 广播的 service type（`_workerant._tcp`）。 */
 export const INBOUND_MDNS_SERVICE = 'workerant';
 
@@ -149,6 +185,8 @@ export const AGENT_CARD_FIELDS = [
   'intents',
   // zx_20261029_2 M3：屋里有哪几类设备（**类目+数量**，无实例/无房间/无地址）。
   'device_categories',
+  // zx_20261201_1 S1（F1/O1）：本机能接纳哪些**形制**的端（类目级、只列取值，不列任何实例）。
+  'end_kinds',
   'pairing',
 ] as const;
 
@@ -179,6 +217,11 @@ export interface AgentCard {
   intents: PublicIntentDescriptor[];
   /** 设备**类目**清单（类目+数量；`unknown` 不列——列了等于承诺一个做不到的类目）。 */
   device_categories: DeviceCategorySummary[];
+  /**
+   * zx_20261201_1 S1（F1/O1）：本机能接纳的**形制**（`glasses` / `earbuds` / `ring` / `phone` / …）。
+   * ⚠ 只列**取值**，不列实例：门牌上不出现"已配对了几台端/哪几台"（承"类目公开、清单遮蔽"）。
+   */
+  end_kinds: TerminalKind[];
   pairing: { endpoint: string };
 }
 
@@ -227,6 +270,8 @@ export function buildAgentCard(
     offered_capabilities: offered,
     intents: publicIntents(),
     device_categories: deviceCategoryInventory(devices),
+    // zx_20261201_1 S1：形制自述（本轮七个都收；仍不列实例、不暴露已配对端）。
+    end_kinds: offeredEndKinds(),
     pairing: { endpoint: INBOUND_PAIR_ENDPOINT },
   };
 }
@@ -247,6 +292,13 @@ export interface InboundRequestLike {
 export interface InboundResult {
   status: number;
   body: unknown;
+  /**
+   * zx_20261201_1 S5：**静态件原样写出**（手机壳的 HTML/JS/CSS）。
+   * 给了 `text` 就不再 JSON 序列化 `body`——静态资源用 JSON 包一层，浏览器就打不开了。
+   */
+  text?: string;
+  /** 静态件的 Content-Type（`text === undefined` 时恒为 `application/json`）。 */
+  contentType?: string;
 }
 
 export interface InboundDeps {
@@ -272,6 +324,29 @@ export interface InboundDeps {
    * 缺省 ⇒ 空表（门牌如实说"没有设备类目"），不在门里自查库。
    */
   listDevices?: () => readonly KindClassDeviceLike[];
+  /**
+   * zx_20261201_1 S2（F3）：感官上行端口。**缺省 ⇒ `/api/v1/sense` 404**——
+   * 门里没装这条管，就如实说没有（不假装收下了）。
+   */
+  sense?: SensePort;
+  /**
+   * zx_20261201_1 S4（F8）：异步任务端口。**缺省 ⇒ `/api/v1/tasks*` 404**。
+   * 旧同步面（`/invoke`）不受影响——两条路并存，老调用方零改动。
+   */
+  tasks?: AsyncTaskPort;
+  /**
+   * zx_20261201_1 S5（F9）：手机带屏端静态壳。**默认开**（壳只读、免凭据）；
+   * 传 `false` 可整段关掉（例如只用纯门牌模式）。
+   */
+  pwa?: boolean;
+  /**
+   * zx_20261201_1 S5：手机端两个**只读**面（审批列表 / 成果列表）。**缺省 ⇒ 该两路 404**。
+   */
+  mobile?: MobileDataPort;
+  /** zx_20261201_3 C4-b：端回执拉取/ack（缺省 ⇒ 该两路 404）。 */
+  receipts?: EndReceiptPort;
+  /** zx_20261201_3 C5：端接轻活（缺省 ⇒ 该两路 404）。 */
+  endActions?: EndActionPort;
 }
 
 /** 从 `Authorization: Bearer <key>.<secret>` 拆出凭据（形状不符 ⇒ null）。 */
@@ -304,19 +379,31 @@ export function handleInboundRequest(req: InboundRequestLike, deps: InboundDeps)
       body: buildAgentCard(deps.nodeName(), deps.agentVersion, deps.cardUrl ?? null, deps.listDevices?.() ?? []),
     };
   }
+  // ②′ zx_20261201_1 S5（F9）：手机带屏端**静态壳**——免凭据（只读一段 HTML/JS/CSS），
+  //   白名单**精确匹配**（`resolvePwaAsset` 不规范化路径，拼出来的键根本不存在 ⇒ 穿越无从谈起）。
+  //   ⚠ 这只是"壳"；壳里的数据请求仍要凭据（下面 ④ 的认证闸），两件事是两条路。
+  if (deps.pwa !== false && (method === 'GET' || method === 'HEAD') && isPwaPath(path)) {
+    const hit = resolvePwaAsset(path);
+    if (hit.ok) return { status: 200, body: null, text: hit.asset.body, contentType: hit.asset.contentType };
+    return { status: 404, body: { error: 'not_found' } };
+  }
   const port = deps.pairing;
   if (!port) return { status: 404, body: { error: 'not_found' } };
 
   // ③ 配对申请：`POST {name}` ⇒ 建 pending 行（免凭据——此刻终端还没凭据）。
   if (method === 'POST' && path === INBOUND_PAIR_ENDPOINT) {
-    const name = typeof (req.body as { name?: unknown } | undefined)?.name === 'string'
-      ? ((req.body as { name: string }).name).trim()
-      : '';
+    const raw = (req.body ?? {}) as { name?: unknown; kind?: unknown; channels?: unknown };
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
     if (!name) return { status: 400, body: { error: 'name_required' } };
-    const r = port.requestPair(name, req.remoteAddress);
+    // zx_20261201_1 S1（F1）：端可自报形制与通道；归一在 `external-terminals` 一处（表外值 ⇒ other）。
+    //   ⚠ 形制**只影响默认值与文案**——落库的是"它说自己是什么"，放行仍看用户勾选。
+    const r = port.requestPair(name, req.remoteAddress, {
+      ...(raw.kind !== undefined ? { kind: raw.kind } : {}),
+      ...(raw.channels !== undefined ? { channels: raw.channels } : {}),
+    });
     // zx_20261018_3 批三：超上限**如实拒**（429）——不回一个假 pairing_id 让终端空轮询。
     if (!r.ok) return { status: 429, body: { error: r.reason } };
-    return { status: 200, body: { pairing_id: r.pairingId, pair_code: r.pairCode } };
+    return { status: 200, body: { pairing_id: r.pairingId, pair_code: r.pairCode, kind: r.kind } };
   }
 
   // ③′ 配对轮询：`GET ?pairing_id&pair_code` ⇒ 四态；approved 首次回凭据。
@@ -338,6 +425,60 @@ export function handleInboundRequest(req: InboundRequestLike, deps: InboundDeps)
       return { status: 403, body: { error: 'capability_not_granted' } };
     }
     // ⑤ 能力面（批三）：凭据已被认下**且**装配了能力端口——否则仍 404（认证过但门内无端点）。
+    // ⑤-a zx_20261201_1 S2（F3）：感官上行。**先于**能力端口的 `if (!cap) 404`——
+    //   它自成一路（不依赖设备控制能力面），但仍须过上面的认证闸与"零能力"闸。
+    if (deps.sense && method === 'POST' && path === INBOUND_SENSE_PATH) {
+      return deps.sense.ingest(v.terminal.terminalId, v.terminal.capabilities, req.body);
+    }
+    // ⑤-b zx_20261201_1 S4（F8）：异步任务面（提交即返回；查进度只读自己交的）。
+    if (deps.tasks) {
+      if (method === 'POST' && path === INBOUND_TASK_CANCEL_PATH) {
+        return deps.tasks.cancel(v.terminal.terminalId, v.terminal.capabilities, req.body);
+      }
+      if (method === 'POST' && path === INBOUND_TASKS_PATH) {
+        return deps.tasks.submit(v.terminal.terminalId, v.terminal.capabilities, req.body);
+      }
+      if (method === 'GET' && path.startsWith(INBOUND_TASK_ITEM_PREFIX) && path !== INBOUND_TASKS_PATH) {
+        // `/api/v1/tasks/{id}` ⇒ 取 id 段（**不做**路径规范化：多段/带斜杠一律当"查无此任务"）。
+        const id = path.slice(INBOUND_TASK_ITEM_PREFIX.length);
+        if (!id || id.includes('/')) return { status: 404, body: { error: 'not_found' } };
+        return deps.tasks.status(v.terminal.terminalId, v.terminal.capabilities, id);
+      }
+    }
+    // ⑤-c zx_20261201_1 S5：手机端两个**只读**面（审批列表 / 成果列表）。只读、按终端归属过滤。
+    if (deps.mobile) {
+      if (method === 'GET' && path === INBOUND_APPROVALS_PATH) {
+        return deps.mobile.approvals(v.terminal.terminalId, v.terminal.capabilities);
+      }
+      if (method === 'GET' && path === INBOUND_DELIVERABLES_PATH) {
+        return deps.mobile.deliverables(v.terminal.terminalId, v.terminal.capabilities);
+      }
+    }
+    // zx_20261201_3 C4-b：端拉取自己的完成回执（只读本端；ack 后不再返回）。
+    if (deps.receipts) {
+      if (method === 'GET' && path === INBOUND_RECEIPTS_PATH) {
+        return deps.receipts.list(v.terminal.terminalId);
+      }
+      if (method === 'POST' && path.startsWith(INBOUND_RECEIPT_ACK_PREFIX)) {
+        const raw = path.slice(INBOUND_RECEIPT_ACK_PREFIX.length);
+        // 方案契约：`POST /api/v1/receipts/{id}/ack`；同时兼容无 `/ack` 的短形式（旧/简易端）。
+        const id = raw.endsWith('/ack') ? raw.slice(0, -4) : raw;
+        if (!id || id.includes('/')) return { status: 404, body: { error: 'not_found' } };
+        return deps.receipts.ack(v.terminal.terminalId, id);
+      }
+    }
+    // zx_20261201_3 C5：端接轻活——拉取（claim）与回报（result）。
+    if (deps.endActions) {
+      if (method === 'GET' && path === INBOUND_END_ACTIONS_PATH) {
+        return deps.endActions.claim(v.terminal.terminalId, v.terminal.capabilities);
+      }
+      if (method === 'POST' && path.startsWith(INBOUND_END_ACTION_RESULT_PREFIX)) {
+        const raw = path.slice(INBOUND_END_ACTION_RESULT_PREFIX.length);
+        const m = /^([^/]+)\/result$/.exec(raw);
+        if (!m) return { status: 404, body: { error: 'not_found' } };
+        return deps.endActions.complete(v.terminal.terminalId, v.terminal.capabilities, m[1]!, req.body);
+      }
+    }
     const cap = deps.capability;
     if (!cap) return { status: 404, body: { error: 'not_found' } };
     if (method === 'GET' && path === INBOUND_CAPABILITIES_PATH) {
@@ -353,6 +494,9 @@ export function handleInboundRequest(req: InboundRequestLike, deps: InboundDeps)
     }
     if (method === 'POST' && path === INBOUND_INTENT_EXECUTE_PATH) {
       return cap.executeIntent(v.terminal.terminalId, v.terminal.capabilities, req.body, req.remoteAddress);
+    }
+    if (method === 'POST' && path === INBOUND_INTENT_APPROVE_PATH) {
+      return cap.approveIntent(v.terminal.terminalId, v.terminal.capabilities, req.body, req.remoteAddress);
     }
     return { status: 404, body: { error: 'not_found' } };
   }
@@ -436,6 +580,18 @@ export interface StartInboundOpts {
   cardUrl?: string | null;
   /** zx_20261029_2 M3：门牌设备**类目**的来源（只读品类；缺省 ⇒ 空表，不在门里自查库）。 */
   listDevices?: () => readonly KindClassDeviceLike[];
+  /** zx_20261201_1 S2：感官上行端口（缺省 ⇒ `/api/v1/sense` 404）。 */
+  sense?: SensePort;
+  /** zx_20261201_1 S4：异步任务端口（缺省 ⇒ `/api/v1/tasks*` 404；旧同步面不受影响）。 */
+  tasks?: AsyncTaskPort;
+  /** zx_20261201_1 S5：手机壳开关（缺省开；`false` ⇒ `/m/*` 一律 404）。 */
+  pwa?: boolean;
+  /** zx_20261201_1 S5：手机端只读面（审批/成果；缺省 ⇒ 该两路 404）。 */
+  mobile?: MobileDataPort;
+  /** zx_20261201_3 C4-b：端回执拉取/ack（缺省 ⇒ 该两路 404）。 */
+  receipts?: EndReceiptPort;
+  /** zx_20261201_3 C5：端接轻活（缺省 ⇒ 该两路 404）。 */
+  endActions?: EndActionPort;
   /** 注入 server 工厂（rr 传假 server ⇒ 不真开网卡）。缺省 `node:http`。 */
   serverFactory?: InboundServerFactory;
   /** mDNS 广播工厂；`null` = 不广播（rr）。缺省真广播。 */
@@ -478,6 +634,10 @@ export function startInboundGate(opts: StartInboundOpts): { started: boolean; po
     capability: opts.capability,
     cardUrl,
     listDevices: opts.listDevices,
+    // zx_20261201_1 S2/S4/S5：三条新路（缺省即"门里没有"；`pwa` 缺省开）。
+    ...(opts.sense ? { sense: opts.sense } : {}),
+    ...(opts.tasks ? { tasks: opts.tasks } : {}),
+    ...(opts.pwa !== undefined ? { pwa: opts.pwa } : {}),
   };
   const server = factory((req, res) => { void serveInbound(req, res, deps); });
   server.on('error', (e) => {
@@ -557,8 +717,10 @@ async function serveInbound(req: IncomingMessage, res: ServerResponse, deps: Inb
     result = { status: 500, body: { error: 'internal' } };
   }
   const body = result.body == null ? '' : JSON.stringify(result.body);
+  // zx_20261201_1 S5：静态件（`text` 给了就以它为准 + 用自带 Content-Type），其余仍 JSON。
+  const payload = result.text !== undefined ? result.text : body;
   res.statusCode = result.status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Content-Length', Buffer.byteLength(body));
-  res.end(body);
+  res.setHeader('Content-Type', result.contentType ?? 'application/json; charset=utf-8');
+  res.setHeader('Content-Length', Buffer.byteLength(payload));
+  res.end(payload);
 }

@@ -1,32 +1,59 @@
 import { PageHeader } from '../components/ui';
 // zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
 import { Section } from '../components/ui/Card';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { notifyDialog, confirmDialog } from '../lib/dialog';
 import { invoke } from '../lib/ipc';
 import { habitSuggestions as fetchHabitSuggestions, legacyPreferenceCount, claimLegacyPreferences, knowledge, type HabitSuggestion, type ScopeLedger } from '../lib/ipc';
 import { currentUserId } from '../lib/current-user';
-import { getThemeChoice, setTheme, type ThemeChoice } from '../lib/theme';
+// zx_20261204_4 目视：主题只保留「系统设置」一处，本页不再读写 `ui.theme`。
 import { Link } from 'react-router-dom';
 import { Settings, Save, Plus, Trash2, RefreshCw, Brain, Wand2, Edit, Sparkles, Scan, AlertCircle, UserX, NotebookText, Lightbulb } from 'lucide-react';
 import { formatDbTime, parseDbTime } from '../lib/deliverable-view';
 
-interface Preference { id: string; content: string; reasoning?: string; source: string; importance: number; created_at: string; updated_at?: string; }
+interface Preference {
+  id: string;
+  content: string;
+  reasoning?: string;
+  source: string;
+  /** zx_20261129_3 B3/B5：第三记忆中心的状态（accepted 已生效 / pending 待确认）。 */
+  status?: 'accepted' | 'pending' | 'retired';
+  importance: number;
+  created_at: string;
+  updated_at?: string;
+}
+
+/** 注入总字符预算——与 main 的 `USER_PREFERENCE_MAX_CHARS` 同值（本页只做提示，不参与裁剪）。 */
+const PREF_MAX_CHARS = 600;
 
 /**
  * zx_20261125_1 批5「知·我」：界面偏好**以 DB 为权威**（换 user-data-dir 不丢），
  * localStorage `wa_preferences` 只作首屏/离线快照。主题另与 `lib/theme` 的 `wa.theme` 快照同源。
  */
 const UI_PREF_SETTING_KEYS = {
-  theme: 'ui.theme',
   language: 'ui.language',
   pageSize: 'ui.page_size',
 } as const;
 
-const UI_PREF_KEYS = {
-  theme: { label: '主题', options: ['system', 'light', 'dark'], default: 'system' },
-  language: { label: '语言', options: ['zh-CN', 'en'], default: 'zh-CN' },
-  pageSize: { label: '列表每页条数', options: ['10', '20', '50'], default: '20' },
+/** 选项带中文标签——与系统设置同一套人话（此前直接回显 `light`/`zh-CN` 原值）。 */
+const UI_PREF_KEYS: Record<string, { label: string; options: Array<{ value: string; label: string }>; default: string }> = {
+  language: {
+    label: '语言',
+    options: [
+      { value: 'zh-CN', label: '简体中文' },
+      { value: 'en', label: 'English' },
+    ],
+    default: 'zh-CN',
+  },
+  pageSize: {
+    label: '列表每页条数',
+    options: [
+      { value: '10', label: '10 条' },
+      { value: '20', label: '20 条' },
+      { value: '50', label: '50 条' },
+    ],
+    default: '20',
+  },
 };
 
 /** localStorage 快照键（旧版偏好页就写这一个；保留键名以免旧值丢失）。 */
@@ -107,14 +134,27 @@ export default function PreferencesPage() {
   const [ignoredHabits, setIgnoredHabits] = useState<string[]>(() => readIgnoredHabits());
   const [userLedger, setUserLedger] = useState<ScopeLedger | null>(null);
 
+  // zx_20261129_3 B5：已生效 / 待确认两区（候选不注入，须点「采纳」）。
+  const accepted = useMemo(() => prefs.filter((p) => (p.status ?? 'accepted') === 'accepted'), [prefs]);
+  const pending = useMemo(() => prefs.filter((p) => p.status === 'pending'), [prefs]);
+  // 与 main 同尺：按列表顺序（重要度降序、更新时间降序）贪心整条取，超预算跳过——显示的是**真正会注入**的字数。
+  const injectedChars = useMemo(() => {
+    let used = 0;
+    for (const p of accepted) {
+      if (used + p.content.length > PREF_MAX_CHARS) continue;
+      used += p.content.length;
+    }
+    return used;
+  }, [accepted]);
+
+  // 不再要求 userId：main 侧按三轮次序解析（项目 owner → 本机默认 → 单用户）。
   const load = async (id: string | null = userId) => {
-    if (!id) { setPrefs([]); setLoading(false); return; }
     setLoading(true);
     try {
-      const data = await invoke<Preference[]>('preferences:list', { userId: id });
+      const data = await invoke<Preference[]>('preferences:list', { userId: id ?? undefined });
       const list = Array.isArray(data) ? data : [];
       setPrefs(list);
-      setStaleDays(getStaleDays(list));
+      setStaleDays(getStaleDays(list.filter((p) => (p.status ?? 'accepted') === 'accepted')));
     } catch (e) { console.error('[prefs] load failed:', e, 'userId:', id); }
     setLoading(false);
   };
@@ -126,9 +166,9 @@ export default function PreferencesPage() {
     } catch { /* 读不到就当作没有可展示的旧账（写口仍在，claim 会如实回 0） */ }
   };
 
-  const loadHabits = async (id: string) => {
+  const loadHabits = async (id: string | null) => {
     try {
-      const list = await fetchHabitSuggestions(id);
+      const list = await fetchHabitSuggestions(id ?? '');
       const ignored = readIgnoredHabits();
       setHabits((Array.isArray(list) ? list : []).filter(h => !ignored.includes(h.id)));
     } catch { setHabits([]); }
@@ -149,7 +189,6 @@ export default function PreferencesPage() {
       } catch { /* 读不到 DB：该键回落快照 */ }
     }
     const merged: Record<string, string> = {};
-    merged.theme = normalizeUiPrefs({ theme: stored.theme ?? snapshot.theme ?? getThemeChoice() }).theme ?? 'system';
     merged.language = normalizeUiPrefs({ ...snapshot, language: stored.language ?? snapshot.language }).language ?? 'zh-CN';
     merged.pageSize = normalizeUiPrefs({ ...snapshot, pageSize: stored.pageSize ?? snapshot.pageSize }).pageSize ?? '20';
     setUiPrefs(merged);
@@ -163,16 +202,13 @@ export default function PreferencesPage() {
       setUserId(id);
       setUserResolved(true);
       await loadUiPrefs();
-      if (id) {
-        await Promise.all([
-          load(id),
-          loadLegacy(),
-          loadHabits(id),
-          loadUserLedger(id),
-        ]);
-      } else {
-        setLoading(false);
-      }
+      // zx_20261129_3 B5：无登录 id 也能读（main 侧按三轮次序解析）；总账仍按用户 id 取。
+      await Promise.all([
+        load(id),
+        loadLegacy(),
+        loadHabits(id),
+        ...(id ? [loadUserLedger(id)] : []),
+      ]);
     })();
     return () => { alive = false; };
   }, []);
@@ -181,8 +217,6 @@ export default function PreferencesPage() {
   const saveUiPrefs = async () => {
     setUiSaving(true);
     try {
-      const theme = (uiPrefs.theme === 'light' || uiPrefs.theme === 'dark' ? uiPrefs.theme : 'system') as ThemeChoice;
-      await setTheme(theme);
       await invoke('settings:set', UI_PREF_SETTING_KEYS.language, uiPrefs.language || 'zh-CN');
       await invoke('settings:set', UI_PREF_SETTING_KEYS.pageSize, uiPrefs.pageSize || '20');
       try { localStorage.setItem(UI_PREF_SNAPSHOT_KEY, JSON.stringify(uiPrefs)); } catch { /* 快照不可用不影响 DB */ }
@@ -195,8 +229,11 @@ export default function PreferencesPage() {
   };
 
   async function handleAdd() {
-    if (!addContent || !userId) return;
-    try { await invoke('preferences:create', { userId, content: addContent, source: 'user_manual', reasoning: addReasoning }); setShowAdd(false); setAddContent(''); setAddReasoning(''); load(); } catch {}
+    if (!addContent) return;
+    try {
+      await invoke('preferences:create', { userId: userId ?? undefined, content: addContent, source: 'user_manual', reasoning: addReasoning });
+      setShowAdd(false); setAddContent(''); setAddReasoning(''); load();
+    } catch (e) { notifyDialog({ title: '保存失败', tone: 'error', body: (e as Error).message }); }
   }
   async function handleDelete(id: string) {
     if (!(await confirmDialog({ title: '删除这条偏好？' }))) return;
@@ -207,10 +244,23 @@ export default function PreferencesPage() {
     try { await invoke('preferences:update', { id: editing.id, content: editContent, reasoning: editReasoning }); setEditing(null); load(); } catch {}
   }
   async function handleAutoExtract() {
-    if (!userId) return;
     setExtracting(true);
-    try { await invoke('preferences:autoExtract', { userId }); load(); } catch { notifyDialog({ title: '自动提取失败', tone: 'error' }); }
+    try {
+      // zx_20261129_3 B3：只产候选（pending），不直接生效。
+      const res = await invoke<{ created?: number; skipped?: number }>('preferences:autoExtract', { userId: userId ?? undefined });
+      await load();
+      const created = Number(res?.created) || 0;
+      notifyDialog({ title: created > 0 ? `发现 ${created} 条待确认偏好` : '没有发现新的偏好候选', tone: 'info' });
+    } catch (e) { notifyDialog({ title: '自动提取失败', tone: 'error', body: (e as Error).message }); }
     setExtracting(false);
+  }
+
+  /** zx_20261129_3 B5：候选采纳 / 忽略（两跳显式；采纳后才进系统提示）。 */
+  async function handleAccept(p: Preference) {
+    try { await invoke('preferences:accept', p.id); await load(); } catch (e) { notifyDialog({ title: '采纳失败', tone: 'error', body: (e as Error).message }); }
+  }
+  async function handleRetire(p: Preference) {
+    try { await invoke('preferences:retire', p.id); await load(); } catch (e) { notifyDialog({ title: '忽略失败', tone: 'error', body: (e as Error).message }); }
   }
 
   async function handleClaimLegacy() {
@@ -225,11 +275,10 @@ export default function PreferencesPage() {
   }
 
   async function rememberHabit(h: HabitSuggestion) {
-    if (!userId) return;
     try {
-      await invoke('preferences:create', { userId, content: h.suggestedPreference, source: 'user_manual', reasoning: h.evidence });
+      await invoke('preferences:create', { userId: userId ?? undefined, content: h.suggestedPreference, source: 'user_manual', reasoning: h.evidence });
       setHabits(prev => prev.filter(x => x.id !== h.id));
-      await Promise.all([load(userId), loadUserLedger(userId)]);
+      await Promise.all([load(userId), ...(userId ? [loadUserLedger(userId)] : [])]);
     } catch (e) { notifyDialog({ title: '记住失败', tone: 'error', body: (e as Error).message }); }
   }
 
@@ -244,13 +293,13 @@ export default function PreferencesPage() {
     <div>
       <PageHeader eyebrow="运维" title="用户偏好" claim="只影响你这一台怎么用：界面、提醒、自动化偏好，改完即时生效。" />
 
-      {/* zx_20261125_1 批5：没有登录身份 ⇒ 读不了也写不了；界面如实说，不回落占位用户。 */}
+      {/* zx_20261129_3 B2/B5：无登录 id 时按本机默认用户解析（项目 owner → 默认 → 单用户），不再一刀切拒绝。 */}
       {userResolved && !userId && (
-        <div className="max-w-2xl flex items-start gap-3 bg-warn-soft border border-warn/30 rounded-control px-4 py-3 mb-4">
-          <UserX className="w-5 h-5 text-warn mt-0.5 flex-shrink-0" />
+        <div className="max-w-2xl flex items-start gap-3 bg-paper border border-line rounded-control px-4 py-3 mb-4">
+          <UserX className="w-5 h-5 text-ink-mute mt-0.5 flex-shrink-0" />
           <div>
-            <p className="text-sm font-medium text-warn">未登录，无法读取/保存偏好</p>
-            <p className="text-xs text-warn mt-0.5">偏好按当前登录账号归属；登录后回到本页即可看到已记住的偏好。</p>
+            <p className="text-sm font-medium text-ink-soft">未识别登录账号，偏好将归属「本机默认用户」</p>
+            <p className="text-xs text-ink-mute mt-0.5">首次保存偏好时自动确定；若本机有多个账号且未设默认，保存会如实提示先指定。</p>
           </div>
         </div>
       )}
@@ -259,11 +308,11 @@ export default function PreferencesPage() {
       <div className="max-w-lg space-y-3 mb-8">
         <h3 className="text-sm font-medium text-ink-mute flex items-center gap-1"><Settings className="w-4 h-4"/>界面设置</h3>
         <p className="text-xs text-ink-mute">保存在本机数据库（换数据目录不丢）；浏览器 localStorage 仅作首屏快照。</p>
-        {(Object.entries(UI_PREF_KEYS) as [string, { label: string; options: string[]; default: string }][]).map(([key, cfg]) => (
+        {(Object.entries(UI_PREF_KEYS) as [string, { label: string; options: Array<{ value: string; label: string }>; default: string }][]).map(([key, cfg]) => (
           <Section padded={false} className="p-3">
             <label className="block text-sm font-medium mb-1">{cfg.label}</label>
             <select value={uiPrefs[key] || cfg.default} onChange={e => setUiPrefs((p) => ({ ...p, [key]: e.target.value }))}
-              className="w-full px-3 py-2 border rounded-control text-sm">{cfg.options.map(o => <option key={o} value={o}>{o}</option>)}</select>
+              className="w-full px-3 py-2 border rounded-control text-sm">{cfg.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
           </Section>
         ))}
         <button onClick={saveUiPrefs} disabled={uiSaving} className={`flex items-center gap-2 px-4 py-2 rounded-control text-sm font-medium disabled:opacity-50 ${uiSaved ? 'bg-ok text-paper' : 'bg-accent text-paper hover:bg-accent/90'}`}>
@@ -284,7 +333,7 @@ export default function PreferencesPage() {
       )}
 
       {/* 过期提醒 */}
-      {!loading && prefs.length > 0 && staleDays > STALE_DAYS && (
+      {!loading && accepted.length > 0 && staleDays > STALE_DAYS && (
         <div className="max-w-2xl flex items-start gap-3 bg-warn-soft border border-warn/30 rounded-control px-4 py-3 mb-4">
           <AlertCircle className="w-5 h-5 text-warn mt-0.5 flex-shrink-0" />
           <div className="flex-1"><p className="text-sm font-medium text-warn">偏好已 {Math.floor(staleDays)} 天未更新</p><p className="text-xs text-warn mt-0.5">你的偏好可能已变化，建议重新设置以获得最佳体验</p></div>
@@ -330,37 +379,64 @@ export default function PreferencesPage() {
         </Section>
       )}
 
+      {/* zx_20261129_3 B3/B5：待确认候选（不注入；采纳后才生效）。 */}
+      {pending.length > 0 && (
+        <Section padded={false} className="max-w-2xl p-4 mb-6 border-warn/30">
+          <h3 className="text-sm font-medium text-ink-soft flex items-center gap-1 mb-1"><Scan className="w-4 h-4 text-warn"/>待确认偏好 ({pending.length})</h3>
+          <p className="text-xs text-ink-mute mb-3">自动学习只产候选，不会直接改变执行；点「采纳」后才进入系统提示。</p>
+          <div className="space-y-2">
+            {pending.map(p => (
+              <div key={p.id} className="flex items-start justify-between gap-3 border rounded-control px-3 py-2">
+                <div className="min-w-0">
+                  <p className="text-sm text-ink">{p.content}</p>
+                  <p className="text-xs text-ink-mute mt-0.5">
+                    {SOURCE_LABELS[p.source] || p.source}
+                    {p.reasoning ? ` · ${p.reasoning}` : ''}
+                  </p>
+                </div>
+                <div className="flex gap-1 shrink-0">
+                  <button onClick={() => handleAccept(p)} className="text-xs px-2 py-1 bg-accent-soft text-accent rounded hover:bg-accent/10">采纳</button>
+                  <button onClick={() => handleRetire(p)} className="text-xs px-2 py-1 border rounded text-ink-mute hover:bg-paper">忽略</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+
       {/* Agent 偏好 */}
       <div className="max-w-2xl">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h3 className="text-sm font-medium text-ink-mute flex items-center gap-1"><Brain className="w-4 h-4"/>已记住的偏好 ({prefs.length})</h3>
-            <p className="text-xs text-ink-mute mt-0.5">通过偏好设置向导、Agent 对话或自动提取积累</p>
+            <h3 className="text-sm font-medium text-ink-mute flex items-center gap-1"><Brain className="w-4 h-4"/>已生效的偏好 ({accepted.length})</h3>
+            <p className="text-xs text-ink-mute mt-0.5">
+              注入 {injectedChars} / {PREF_MAX_CHARS} 字（超出预算的整条跳过，不截半句）
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <button aria-label="刷新" onClick={() => load()} className="p-1.5 hover:bg-paper rounded"><RefreshCw className="w-3.5 h-3.5"/></button>
           </div>
         </div>
 
-        {loading ? <p className="text-sm text-ink-mute py-4">加载中...</p> : prefs.length === 0 ? (
+        {loading ? <p className="text-sm text-ink-mute py-4">加载中...</p> : accepted.length === 0 ? (
           <Section padded={false} className="p-8 text-center text-ink-mute">
             <Sparkles className="w-14 h-14 mx-auto mb-4 text-warn opacity-60" />
-            <p className="text-base font-medium mb-1">{userId ? '尚无用户偏好' : '登录后可查看偏好'}</p>
-            <p className="text-sm mb-6">{userId ? '通过引导向导快速设置，或让 Agent 在对话中逐渐了解你' : '偏好按登录账号归属，当前没有可展示的记录'}</p>
+            <p className="text-base font-medium mb-1">尚无用户偏好</p>
+            <p className="text-sm mb-6">通过引导向导快速设置，或让 Agent 在对话中逐渐了解你</p>
             <div className="flex gap-3 justify-center flex-wrap">
               <Link to="/preferences-wizard" className="inline-flex items-center gap-1 px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90"><Sparkles className="w-4 h-4"/>偏好设置向导</Link>
-              <button onClick={() => setShowAdd(true)} disabled={!userId} className="inline-flex items-center gap-1 px-4 py-2 border rounded-control text-sm hover:bg-paper disabled:opacity-50"><Plus className="w-4 h-4"/>添加偏好</button>
-              <button onClick={handleAutoExtract} disabled={extracting || !userId} className="inline-flex items-center gap-1 px-4 py-2 border rounded-control text-sm hover:bg-paper disabled:opacity-50"><Scan className="w-4 h-4"/>{extracting ? '提取中...' : '自动提取'}</button>
+              <button onClick={() => setShowAdd(true)} className="inline-flex items-center gap-1 px-4 py-2 border rounded-control text-sm hover:bg-paper"><Plus className="w-4 h-4"/>添加偏好</button>
+              <button onClick={handleAutoExtract} disabled={extracting} className="inline-flex items-center gap-1 px-4 py-2 border rounded-control text-sm hover:bg-paper disabled:opacity-50"><Scan className="w-4 h-4"/>{extracting ? '提取中...' : '自动提取'}</button>
             </div>
-            {userId && <p className="text-xs text-ink-mute mt-4">或者通过 IM 对 Agent 说"记住我偏好..."开始积累</p>}
+            <p className="text-xs text-ink-mute mt-4">或者通过 IM 对 Agent 说"记住我偏好..."开始积累</p>
           </Section>
         ) : (
           <div className="space-y-3">
             <div className="flex items-center gap-2 mb-2">
-              <button onClick={() => setShowAdd(true)} disabled={!userId} className="text-xs px-2 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50 flex items-center gap-1"><Plus className="w-3 h-3"/>添加偏好</button>
-              <button onClick={handleAutoExtract} disabled={extracting || !userId} className="text-xs px-2 py-1 bg-accent-soft text-accent rounded hover:bg-accent/90 disabled:opacity-50 flex items-center gap-1"><Wand2 className="w-3 h-3"/>{extracting ? '提取中...' : '自动提取'}</button>
+              <button onClick={() => setShowAdd(true)} className="text-xs px-2 py-1 bg-accent text-paper rounded hover:bg-accent/90 flex items-center gap-1"><Plus className="w-3 h-3"/>添加偏好</button>
+              <button onClick={handleAutoExtract} disabled={extracting} className="text-xs px-2 py-1 bg-accent-soft text-accent rounded hover:bg-accent/90 disabled:opacity-50 flex items-center gap-1"><Wand2 className="w-3 h-3"/>{extracting ? '提取中...' : '自动提取'}</button>
             </div>
-            {prefs.map(p => (
+            {accepted.map(p => (
               <Section padded={false} className="p-4 flex items-start justify-between gap-3 sm:gap-4 hover:bg-paper group">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-ink-soft">{p.content}</p>
@@ -389,7 +465,7 @@ export default function PreferencesPage() {
               <div><label className="text-sm font-medium">偏好内容 *</label><textarea value={addContent} onChange={e => setAddContent(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm mt-1" rows={3} placeholder="如：用户偏好使用TypeScript+Elysia+Zod做后端开发"/></div>
               <div><label className="text-sm font-medium">原因（可选）</label><input value={addReasoning} onChange={e => setAddReasoning(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm mt-1" placeholder="如：用户在第3次纠正Agent的框架选择后明确表达"/></div>
             </div>
-            <div className="flex justify-end gap-2 mt-4"><button onClick={() => setShowAdd(false)} className="px-4 py-2 border rounded-control text-sm">取消</button><button onClick={handleAdd} disabled={!addContent || !userId} className="px-4 py-2 bg-accent text-paper rounded-control text-sm disabled:opacity-50">保存</button></div>
+            <div className="flex justify-end gap-2 mt-4"><button onClick={() => setShowAdd(false)} className="px-4 py-2 border rounded-control text-sm">取消</button><button onClick={handleAdd} disabled={!addContent} className="px-4 py-2 bg-accent text-paper rounded-control text-sm disabled:opacity-50">保存</button></div>
           </div>
         </div>
       )}

@@ -28,6 +28,42 @@ export function patchSetting(key: string, value: string): void {
   emit();
 }
 
+/**
+ * zx_20261204_8 S2「左栏两态」——左侧导航展开/收起的**唯一真源键**（方案 §1.3）。
+ *
+ * 取值只有两种合法形态：`'1'` = 收起、`'0'` = 展开；**不**跟窗口宽度自适应。
+ * 裁定 Q8：key 缺失或非法 ⇒ **默认展开**；**不加** `Ctrl/Cmd+B`（本轮不做快捷键）。
+ * 写入口 = `invoke('settings:set', …)`（落 `wa_settings`），读取 = `useSettings()`（本 store 缓存，
+ * main 的 `settings:changed` 推送后其它窗口同步）——**不新建 store**，复用本文件的通道。
+ */
+export const SIDEBAR_COLLAPSED_KEY = 'ui.sidebar.collapsed';
+
+/**
+ * 判据（纯函数，可被受控回归直接引）：只有字面 `'1'` 算收起。
+ * key 缺失、`''`、`'true'`、`'2'` 等一律视为**展开**（裁定 Q8：缺失即默认展开）。
+ */
+export function isSidebarCollapsed(settings: Record<string, string>): boolean {
+  return settings[SIDEBAR_COLLAPSED_KEY] === '1';
+}
+
+/** 布尔 → 落库值（纯函数）：合法取值只在本函数一处生成，不向调用方散落 `'0'/'1'` 字面量。 */
+export function sidebarCollapsedValue(collapsed: boolean): '0' | '1' {
+  return collapsed ? '1' : '0';
+}
+
+/**
+ * 用户点「收起/展开」：先本地热更（`useSettings()` 消费方**即时**重渲染），再落 DB。
+ *
+ * 落库失败**如实抛出**（同 `theme.setTheme` 的取舍）：界面已按新态渲染，不因写库失败把用户的选择吞掉；
+ * 调用方负责决定是否提示。重建组件后是否恢复上次状态，取决于 `settings:set` 是否写成功——
+ * 这正是 S2 判据「重建组件后仍为上次状态」要守的那条路。
+ */
+export async function setSidebarCollapsed(collapsed: boolean): Promise<void> {
+  const value = sidebarCollapsedValue(collapsed);
+  patchSetting(SIDEBAR_COLLAPSED_KEY, value);
+  await invoke('settings:set', SIDEBAR_COLLAPSED_KEY, value);
+}
+
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => { listeners.delete(cb); };

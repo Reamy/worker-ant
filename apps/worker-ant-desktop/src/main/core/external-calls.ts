@@ -25,21 +25,36 @@ import { deviceCallName } from './device-name.js';
 import { teamFeatureRefusal } from './team-gate.js';
 import type { LicenseSettingDb } from './license.js';
 // zx_20261018_1 批二「意」：意图协议（词表/校验）+ 计划账（resolve 与 execute 之间的那本账）。
-import { INTENT_CAPABILITY, publicIntents, validateIntent } from './intent-protocol.js';
+import { HOME_ASK_INTENT, INTENT_CAPABILITY, publicIntents, validateIntent } from './intent-protocol.js';
+// zx_20261201_1 §19 D 批（S7 一句话编译）：`task.*` 意图走任务面；给全可逆性时才编译成草稿态。
+import { TASK_CANCEL_INTENT, TASK_STATUS_INTENT, isTaskIntent, validateTaskIntent } from './intent-protocol.js';
+import { compileDeliverable } from './deliverable-shape.js';
+import type { AsyncTaskPort } from './async-tasks.js';
 import { deviceKindClassOf, type DeviceKindClass } from './device-kind.js';
+// zx_20261202_1 S7：`device_list` 的**唯一脱敏投影**（4 键：name/room/kind/online；白名单挑字段）。
+import { toTerminalDeviceCard } from './device-list-view.js';
 // zx_20261121_2 M2「授·行」：门内执行点的三把尺（范围/频率/联动）。
 import { defaultGrant, rateLimitVerdict, scopeAllowsDevice, type TerminalGrant } from './external-grant.js';
 import {
+  approveIntentPlan,
   claimIntentPlan,
   createIntentPlan,
   executeClaimedIntentPlan,
+  findIntentPlanByRequestId,
+  finishIntentPlan,
+  generateApprovalCode,
   getIntentPlan,
   parsePlanJson,
+  reclaimExpiredApprovals,
+  INTENT_APPROVAL_TTL_SEC,
   INTENT_PLAN_TTL_SEC,
+  type IntentPlanRow,
   type IntentStep,
   type IntentSkip,
   type IntentPlanDb,
 } from './intent-plans.js';
+// zx_20261129_4 甲：高风险计划的"此刻问一声"——风险判据与分析都在一处（`intent-risk.ts`）。
+import { classifyIntentRisk, describeIntentRisk, type IntentRisk } from './intent-risk.js';
 
 /** 读/写留痕表的最小库接口（与 `DeviceDb`/`TerminalDb` 同形）——使本模块可脱 better-sqlite3。 */
 export interface ExternalCallDb {
@@ -60,7 +75,33 @@ export interface ExternalCallDb {
  * 比让终端直发原始动作更可控；原始动作与任务请求须用户在桌面闸里**显式勾选**（承 zx_20261018_1 D-2）。
  * 新增一项须**穷举两侧读点**：白名单（这里）∩ 用户批准（`capabilities_json`）——二者都过才放行。
  */
-export const EXTERNAL_CAPABILITIES = ['device_control', 'intent_control', 'task_request'] as const;
+export const EXTERNAL_CAPABILITIES = [
+  'device_control',
+  'intent_control',
+  'task_request',
+  /**
+   * zx_20261201_1 S2（F3 感官上行）：端把采集到的音频/画面**回传**给本机。
+   *
+   * 为什么它必须是**单独一项能力**而不是塞进 `task_request`：感知是**隐私最高危**的那类动作
+   *   （麦克风/摄像头），用户批准一台"只用来交任务"的耳机时，不该顺带把它的麦克风也打开。
+   *   **默认不授**（`DEFAULT_TERMINAL_CAPABILITIES` 不含它）——这与"默认关"的纪律一致。
+   */
+  'sense_uplink',
+  /**
+   * zx_20261201_3 C5（F12）：端接轻活（记录/查询/确认）。
+   *   **默认不授**；端动作只落 `wa_end_actions`，不建子任务、不进 ANS 台账。
+   */
+  'end_action',
+  /**
+   * zx_20261202_1 S7（方案 §4.4「AI 终端」段）：**只读设备目录**。
+   *
+   * 为什么单列一项：读目录与控设备是**两件事**——用户可能愿意"让它看看家里有什么"，
+   *   但不愿意"让它能按开关"。混进 `device_control` 就等于用一次显式授权换走了两次。
+   * **默认不授**（`DEFAULT_TERMINAL_CAPABILITIES` 不含它，既有不变量不动）；
+   * 载荷**已脱敏**（`device-list-view.ts` 的唯一投影：设备名/房间/类目/在线态，不含 id/地址/IP/凭据）。
+   */
+  'device_list',
+] as const;
 export type ExternalCapability = (typeof EXTERNAL_CAPABILITIES)[number];
 
 /** 人话能力名（面板/回执直接上屏用；键类型取 `ExternalCapability` ⇒ 漏一项是编译期错）。 */
@@ -68,13 +109,19 @@ export const EXTERNAL_CAPABILITY_LABEL: Record<ExternalCapability, string> = {
   device_control: '设备控制',
   intent_control: '意图控制',
   task_request: '任务请求',
+  sense_uplink: '感官回传',
+  end_action: '端接活',
+  device_list: '设备目录',
 };
 
 /** 人话风险说明（审批面板逐项上屏；**与 label 同源同表**，不另立一份词表）。 */
 export const EXTERNAL_CAPABILITY_NOTE: Record<ExternalCapability, string> = {
   device_control: '原始动作：终端自己决定对哪台设备下发什么动作。默认不给，须在此显式勾选。',
   intent_control: '自然语言意图：终端说一句要做什么，由本机解析成计划再执行。默认授予。',
-  task_request: '交一整件任务给本机排队执行（占用本机算力与任务队列）。默认不给，须在此显式勾选；同一终端同时只允许 1 件在途。',
+  task_request: '交一整件任务给本机排队执行（占用本机算力与任务队列）。默认不给，须在此显式勾选；在途配额按形制派生（手机 3 / 耳机 1 / 戒指 1）。',
+  sense_uplink: '感官回传：终端把麦克风/相机的采集件送回本机（默认关；开启后仍受每分钟帧数/音频秒数与每日字节预算约束，原始件只落 data/sense/ 并在 24 小时后清理）。',
+  end_action: '接轻活：把「记一下 / 查一下 / 确认一下」这类小动作派给最近的端（60 秒内不接即回落桌面；不建子任务、不进节点台账）。默认不给。',
+  device_list: '读设备目录：终端可读到**脱敏后**的设备名 / 房间 / 类目 / 在线态（不含设备 id、内部地址、IP 与任何凭据）。只读、不控。默认不给，须在此显式勾选。',
 };
 
 export function isExternalCapability(cap: string): cap is ExternalCapability {
@@ -107,8 +154,12 @@ export function offeredCapabilities(): OfferedCapability[] {
  * 否则"默认授予的意图能力"就成了绕过原始动作显式授权（`device_control` 须桌面勾选）的后门。
  * `task_request`（M5b）可直调：它本就是"交一整件任务"的入口，与意图协议不是同一条路。
  * 本项须与 `EXTERNAL_CAPABILITIES` 分开，不靠注释约定（维特根斯坦·意义即用法：词怎么被用，才是它的意思）。
+ *
+ * zx_20261202_1 S7：`device_list` 加进来——它是**只读**能力（不碰设备、不落副作用），
+ *   且载荷由 `device-list-view.ts` 唯一脱敏投影给出；直调它不构成"绕过原始动作授权"的后门
+ *   （与 `intent_control` 相反：后者会触发本机解析与执行）。它**仍然默认不授**，闸序不变。
  */
-export const INVOKE_CAPABILITIES = ['device_control', 'task_request'] as const;
+export const INVOKE_CAPABILITIES = ['device_control', 'task_request', 'device_list'] as const;
 export type InvokeCapability = (typeof INVOKE_CAPABILITIES)[number];
 
 export function isInvocableCapability(cap: string): cap is InvokeCapability {
@@ -139,8 +190,11 @@ export interface ExternalCallRow {
 }
 
 /** 写库时刻（DB 格式 UTC 串）——与库内 `datetime('now')` 同基准同格式（同 `device-registry.ts`）。 */
+function dbUtcAt(at: Date): string {
+  return at.toISOString().slice(0, 19).replace('T', ' ');
+}
 function dbNowUtc(): string {
-  return new Date().toISOString().slice(0, 19).replace('T', ' ');
+  return dbUtcAt(new Date());
 }
 
 function parseJson<T>(raw: unknown, fallback: T): T {
@@ -309,14 +363,29 @@ export interface ExternalCapabilityDeps {
    * 「建任务 → 入队 → 等终态 → 回摘要」）。未装配 ⇒ **503 `task_runner_unavailable`**（不假装跑过）。
    */
   runTask?(input: TaskRequestInput): Promise<TaskRequestOutcome>;
+  /**
+   * zx_20261201_1 §19 D 批（S7）：`task.*` 短意图走这里（与 `/api/v1/tasks` **同一端口**）。
+   * 未装配 ⇒ resolve 如实回 503 `task_surface_unavailable`（不假装受理）。
+   */
+  tasks?: AsyncTaskPort;
   /** 注入时刻（rr 用；生产不传 ⇒ 真实时刻）。 */
   now?(): Date;
+  /**
+   * zx_20261129_4 甲：高风险计划落 `awaiting_approval` 后的**旁挂通知**（生产＝推 IM + 发瞬态事件）。
+   * 本模块保持零 electron/零 IM 依赖；通知失败不影响已落库的计划（机器人可轮询/面板可批）。
+   */
+  onApprovalRequired?(entry: { terminalId: string; plan: IntentPlanRow; risk: IntentRisk }): void;
   /**
    * zx_20261018_2 批六：「一次调用落账」的**观察面**——本模块保持零 electron/零 eventBus，
    * 由装配层（`main/index.ts`）把它接到瞬态事件 `external.call_recorded`。
    * 观察者异常**不打断**调用（留痕已落库，广播只是让 GUI 不必再猜）。
    */
   onCallRecorded?(entry: { terminalId: string; capability: string; result: ExternalCallResult; reason?: string }): void;
+  /**
+   * zx_20261201_3 C3：任务提交成功后的旁挂（生产＝把被采用的 sense 件复制/登记到任务）。
+   * 只在**真的提交成功**时调用；幂等重放不调用（避免重复挂件）。异常不打断提交。
+   */
+  onTaskSubmitted?(entry: { terminalId: string; taskId: string; senseFile?: string }): void;
 }
 
 /**
@@ -329,6 +398,12 @@ export interface ExternalCapabilityPort {
   /** 意图两跳（zx_20261018_1 批二）：resolve 零副作用落计划；execute 取计划逐步执行（单次）。 */
   resolveIntent(terminalId: string, allowed: string[], body: unknown, remoteAddr?: string): ExternalCapabilityResult | Promise<ExternalCapabilityResult>;
   executeIntent(terminalId: string, allowed: string[], body: unknown, remoteAddr?: string): ExternalCapabilityResult | Promise<ExternalCapabilityResult>;
+  /**
+   * zx_20261201_3 C1：确认一条 `awaiting_approval` 计划（`{planId, code}`）。
+   *   · `capability='task_request'` 的计划 ⇒ **批准即提交任务**（不可逆任务不再“只回草稿、无人执行”）；
+   *   · 设备计划 ⇒ 只批准、不执行，端再走 `/intent/execute`（老语义不变）。
+   */
+  approveIntent(terminalId: string, allowed: string[], body: unknown, remoteAddr?: string): ExternalCapabilityResult | Promise<ExternalCapabilityResult>;
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -537,6 +612,19 @@ export function createExternalCapabilityPort(
         }
       }
 
+      // zx_20261202_1 S7：`device_list` 是**只读**能力——闸序①②③④与频率闸**全部沿用上面的既有代码**
+      //   （未获批 ⇒ 已经在④回了 403 `capability_not_granted` 并留痕，这里不另写一套拒绝逻辑）；
+      //   执行体只有一件：把台账设备过唯一脱敏投影（`toTerminalDeviceCard`）。不碰设备、不落副作用。
+      //   范围（`grant.scope`）照既有规矩收窄——"看不见的房间"也不该出现在目录里。
+      if (capability === 'device_list') {
+        const grant = grantOf(terminalId);
+        const devices = deps.listDevices()
+          .filter((d) => scopeAllowsDevice(grant.scope, d))
+          .map((d) => toTerminalDeviceCard(d));
+        record({ terminalId, capability, args: inner, result: 'ok', remoteAddr });
+        return { status: 200, body: { ok: true, capability, devices } };
+      }
+
       // M5b：任务请求是**另一条执行路**（交本机任务引擎跑），前四道闸与设备控制同族，之后各走各的。
       if (capability === 'task_request') {
         return runTaskRequest(terminalId, inner, remoteAddr);
@@ -579,6 +667,93 @@ export function createExternalCapabilityPort(
         record({ terminalId, capability, args: asRecord(body), result: 'denied', reason: 'team_required', remoteAddr });
         return { status: 403, body: { error: 'team_required', message: locked } };
       }
+      // zx_20261201_1 §19 D 批（S7）：`task.*` 是**任务面**短意图（交办/问进度/叫停），
+      //   与设备意图 `home.*` 是两条路（本文件头 §S3 已裁定）。它只要求 `task_request` 能力，
+      //   故**先于**下面的 `intent_control` 闸分流；设备计划/审批链与 `/invoke` 一行不动。
+      //   给全可逆性且不可逆 ⇒ 只回草稿态、不提交（用户裁定 A：不阻断简单交办）。
+      {
+        const tb = asRecord(body);
+        const rawIntent = typeof tb.intent === 'string' ? tb.intent.trim() : '';
+        if (isTaskIntent(rawIntent)) {
+          const taskCap = 'task_request';
+          if (!allowed.includes(taskCap)) {
+            record({ terminalId, capability: taskCap, args: { intent: rawIntent }, result: 'denied', reason: 'capability_not_granted', remoteAddr });
+            return { status: 403, body: { error: 'capability_not_granted', capability: taskCap } };
+          }
+          const tv = validateTaskIntent({ intent: tb.intent, params: tb.params });
+          if (!tv.ok) {
+            record({ terminalId, capability: taskCap, args: tb, result: 'denied', reason: tv.body.error, remoteAddr });
+            return { status: tv.status, body: tv.body };
+          }
+          const tasks = deps.tasks;
+          if (!tasks) {
+            record({ terminalId, capability: taskCap, args: { intent: tv.intent }, result: 'error', reason: 'task_surface_unavailable', remoteAddr });
+            return { status: 503, body: { error: 'task_surface_unavailable' } };
+          }
+          if (tv.intent === TASK_STATUS_INTENT) {
+            return tasks.status(terminalId, allowed, String(tv.params.task_id ?? ''));
+          }
+          if (tv.intent === TASK_CANCEL_INTENT) {
+            return tasks.cancel(terminalId, allowed, { task_id: tv.params.task_id });
+          }
+          const prompt = String(tv.params.prompt ?? '');
+          const acceptance = typeof tv.params.acceptance === 'string' ? tv.params.acceptance : '';
+          const rev = typeof tv.params.reversibility === 'string' ? tv.params.reversibility : '';
+          if (rev && rev !== 'reversible') {
+            const compiled = compileDeliverable({ utterance: prompt, acceptance, carrier: tv.params.carrier, reversibility: rev });
+            if (compiled.ok && compiled.draft_state) {
+              // zx_20261201_3 C1：不可逆任务**落计划**（带批准码），批准时才提交——不再“只回草稿、无人执行”。
+              const now = deps.now?.() ?? new Date();
+              const approvalCode = generateApprovalCode();
+              const created = createIntentPlan(db, {
+                terminalId,
+                capability: taskCap,
+                params: {
+                  intent: 'task.start', prompt, acceptance,
+                  ...(typeof tv.params.carrier === 'string' ? { carrier: tv.params.carrier } : {}),
+                  reversibility: rev,
+                  ...(typeof tv.params.request_id === 'string' ? { request_id: tv.params.request_id } : {}),
+                  ...(typeof tb.thread_id === 'string' ? { thread_id: tb.thread_id } : {}),
+                },
+                steps: [],
+                skipped: [],
+                status: 'awaiting_approval',
+                approvalCode,
+                approvalExpiresAt: dbUtcAt(new Date(now.getTime() + INTENT_APPROVAL_TTL_SEC * 1000)),
+                ...(typeof tv.params.request_id === 'string' ? { requestId: tv.params.request_id } : {}),
+                risk: { level: 'high', reasons: [] },
+                now,
+              });
+              record({ terminalId, capability: taskCap, args: { intent: tv.intent, planId: created.id }, result: 'ok', reason: 'draft_state', remoteAddr });
+              return {
+                status: 202,
+                body: {
+                  approvalRequired: true, draft_state: true, planId: created.id,
+                  approvalCode, expiresIn: created.expiresIn,
+                  draft: compiled.draft, message: compiled.summary,
+                },
+              };
+            }
+            if (!compiled.ok) {
+              // 缺验收/承载端等：**点名缺什么**，不替用户编，也不提交。
+              record({ terminalId, capability: taskCap, args: { intent: tv.intent }, result: 'denied', reason: 'need_acceptance', remoteAddr });
+              return {
+                status: 202,
+                body: {
+                  approvalRequired: true, reason: 'need_acceptance',
+                  missing: compiled.missing, message: compiled.message,
+                },
+              };
+            }
+          }
+          return tasks.submit(terminalId, allowed, {
+            prompt,
+            ...(acceptance ? { acceptance } : {}),
+            ...(typeof tv.params.request_id === 'string' ? { request_id: tv.params.request_id } : {}),
+            ...(typeof tb.thread_id === 'string' ? { thread_id: tb.thread_id } : {}),
+          });
+        }
+      }
       if (!allowed.includes(capability)) {
         record({ terminalId, capability, args: asRecord(body), result: 'denied', reason: 'capability_not_granted', remoteAddr });
         return { status: 403, body: { error: 'capability_not_granted', capability } };
@@ -592,6 +767,27 @@ export function createExternalCapabilityPort(
         });
         return { status: v.status, body: v.body };
       }
+      // zx_20261129_4 甲：幂等——同终端同 `request_id` 直接回既有计划（不重复解析、不重复问）。
+      const requestId = typeof v.params.request_id === 'string' ? v.params.request_id.trim() : '';
+      if (requestId) {
+        const existing = findIntentPlanByRequestId(db, terminalId, requestId);
+        if (existing) {
+          const planned = parsePlanJson(existing);
+          record({ terminalId, capability, args: { intent: v.intent, requestId, planId: existing.id }, result: 'ok', reason: 'idempotent_replay', remoteAddr });
+          return {
+            status: 200,
+            body: {
+              planId: existing.id, expiresIn: INTENT_PLAN_TTL_SEC,
+              steps: planned.steps, skipped: planned.skipped,
+              source: existing.source, idempotent: true,
+              approvalRequired: existing.status === 'awaiting_approval',
+              ...(existing.status === 'awaiting_approval' ? { approvalCode: existing.approval_code } : {}),
+              status: existing.status,
+            },
+          };
+        }
+      }
+
       const planner = deps.resolveIntentSteps;
       if (!planner) {
         record({ terminalId, capability, args: asRecord(body), result: 'error', reason: 'intent_resolver_unavailable', remoteAddr });
@@ -632,10 +828,49 @@ export function createExternalCapabilityPort(
         return { status: 403, body: { error: 'out_of_scope', devices: outside } };
       }
       const now = deps.now?.() ?? new Date();
+      // 惰性收口：过期未答的审批窗在本轮顺手结清（无定时器、可测）。
+      reclaimExpiredApprovals(db, now);
+      // zx_20261129_4 甲：风险分级**只作用于新的自由文本路径 `home.ask`**。
+      //   既有的 `home.comfort` / `home.away` 是确定性、有界的结构化意图，保持原行为（不打断旧终端）；
+      //   自由文本可能被模型排得更宽，才需要"此刻问一声"。这是刻意收窄作用面，不是漏做。
+      const risk = v.intent === HOME_ASK_INTENT
+        ? classifyIntentRisk(outcome.steps, deps.listDevices())
+        : ({ level: 'low', reasons: [] } as IntentRisk);
+      if (risk.level === 'high') {
+        const approvalCode = generateApprovalCode();
+        const approvalExpiresAt = new Date(now.getTime() + INTENT_APPROVAL_TTL_SEC * 1000).toISOString().slice(0, 19).replace('T', ' ');
+        const plan = createIntentPlan(db, {
+          terminalId, capability, params: v.params,
+          steps: outcome.steps, skipped: outcome.skipped,
+          source: outcome.source ?? 'rule', now,
+          status: 'awaiting_approval', approvalCode, approvalExpiresAt, requestId, risk,
+        });
+        record({
+          terminalId, capability,
+          args: {
+            intent: v.intent, params: v.params, planId: plan.id, approvalRequired: true,
+            risk: { level: risk.level, reasons: risk.reasons },
+            utterance: typeof b.utterance === 'string' ? b.utterance.slice(0, 500) : '',
+          },
+          result: 'ok', remoteAddr,
+        });
+        // 旁挂通知失败不影响已落库的计划（面板仍可批、终端仍可轮询）。
+        try { deps.onApprovalRequired?.({ terminalId, plan: getIntentPlan(db, plan.id)!, risk }); } catch { /* 旁挂不阻断 */ }
+        return {
+          status: 202,
+          body: {
+            planId: plan.id, approvalRequired: true, approvalCode,
+            expiresIn: INTENT_APPROVAL_TTL_SEC,
+            risk: { level: risk.level, reasons: risk.reasons, message: describeIntentRisk(risk) },
+            steps: outcome.steps, skipped: outcome.skipped,
+            source: outcome.source ?? 'rule',
+          },
+        };
+      }
       const plan = createIntentPlan(db, {
         terminalId, capability, params: v.params,
         steps: outcome.steps, skipped: outcome.skipped,
-        source: outcome.source ?? 'rule', now,
+        source: outcome.source ?? 'rule', now, requestId, risk,
       });
       record({
         terminalId, capability,
@@ -661,6 +896,8 @@ export function createExternalCapabilityPort(
       const b = asRecord(body);
       const planId = typeof b.planId === 'string' ? b.planId.trim() : '';
       if (!planId) return { status: 400, body: { error: 'plan_id_required' } };
+      // 过期未答的审批窗先结清（否则 claim 会一直停在 awaiting_approval）。
+      reclaimExpiredApprovals(db, deps.now?.() ?? new Date());
       const locked = refusal();
       if (locked) {
         record({ terminalId, capability, args: { planId }, result: 'denied', reason: 'team_required', remoteAddr });
@@ -725,6 +962,86 @@ export function createExternalCapabilityPort(
         result: allOk ? 'ok' : 'error', remoteAddr,
       });
       return { status: 200, body: { planId, status, steps: results } };
+    },
+
+    /**
+     * zx_20261201_3 C1：确认一条 `awaiting_approval` 计划。
+     *   · `task_request` 计划 ⇒ 批准即认领并**提交任务**（一次确认，之后不可重复执行）；
+     *   · 设备计划 ⇒ 只批准（`planned`），端随后走既有 `/intent/execute`。
+     * 归属/能力/码/过期全部先问再动；被拒也留痕。
+     */
+    async approveIntent(terminalId, allowed, body, remoteAddr) {
+      const b = asRecord(body);
+      const planId = typeof b.planId === 'string' ? b.planId.trim() : '';
+      const code = typeof b.code === 'string' ? b.code.trim() : '';
+      if (!planId) return { status: 400, body: { error: 'plan_id_required' } };
+      const locked = refusal();
+      if (locked) {
+        record({ terminalId, capability: 'task_request', args: { planId }, result: 'denied', reason: 'team_required', remoteAddr });
+        return { status: 403, body: { error: 'team_required', message: locked } };
+      }
+      reclaimExpiredApprovals(db, deps.now?.() ?? new Date());
+      const existing = getIntentPlan(db, planId);
+      if (!existing) {
+        record({ terminalId, capability: 'task_request', args: { planId }, result: 'denied', reason: 'plan_not_found', remoteAddr });
+        return { status: 409, body: { error: 'plan_not_found' } };
+      }
+      if (existing.terminal_id !== terminalId) {
+        record({ terminalId, capability: existing.capability, args: { planId }, result: 'denied', reason: 'plan_not_yours', remoteAddr });
+        return { status: 403, body: { error: 'plan_not_yours' } };
+      }
+      if (!allowed.includes(existing.capability)) {
+        record({ terminalId, capability: existing.capability, args: { planId }, result: 'denied', reason: 'capability_not_granted', remoteAddr });
+        return { status: 403, body: { error: 'capability_not_granted', capability: existing.capability } };
+      }
+      const now = deps.now?.() ?? new Date();
+      const approved = approveIntentPlan(db, planId, code, now);
+      if (!approved.ok) {
+        const status = approved.reason === 'bad_code' ? 403 : 409;
+        record({ terminalId, capability: existing.capability, args: { planId }, result: 'denied', reason: approved.reason, remoteAddr });
+        return { status, body: { error: approved.reason } };
+      }
+      if (approved.plan.capability !== 'task_request') {
+        record({ terminalId, capability: approved.plan.capability, args: { planId }, result: 'ok', reason: 'approved', remoteAddr });
+        return { status: 200, body: { planId, status: 'planned', executeRequired: true } };
+      }
+      const tasks = deps.tasks;
+      if (!tasks) {
+        record({ terminalId, capability: 'task_request', args: { planId }, result: 'error', reason: 'task_surface_unavailable', remoteAddr });
+        return { status: 503, body: { error: 'task_surface_unavailable' } };
+      }
+      const claim = claimIntentPlan(db, planId, now);
+      if (!claim.ok) {
+        record({ terminalId, capability: 'task_request', args: { planId }, result: 'denied', reason: claim.reason, remoteAddr });
+        return { status: 409, body: { error: claim.reason } };
+      }
+      let params: Record<string, unknown> = {};
+      try { params = JSON.parse(claim.plan.params_json) as Record<string, unknown>; } catch { params = {}; }
+      const prompt = String(params.prompt ?? '').trim();
+      const acceptance = typeof params.acceptance === 'string' ? params.acceptance : '';
+      const out = await tasks.submit(terminalId, allowed, {
+        prompt,
+        ...(acceptance ? { acceptance } : {}),
+        ...(typeof params.request_id === 'string' ? { request_id: params.request_id } : {}),
+        ...(typeof params.thread_id === 'string' ? { thread_id: params.thread_id } : {}),
+      });
+      const submitted = out.status < 400;
+      if (submitted) {
+        const taskId = String(asRecord(out.body).task_id ?? '');
+        if (taskId) {
+          try {
+            deps.onTaskSubmitted?.({
+              terminalId, taskId,
+              ...(typeof params.request_id === 'string' ? { senseFile: params.request_id } : {}),
+            });
+          } catch { /* 挂件失败不影响已提交的任务 */ }
+        }
+      }
+      const finished = finishIntentPlan(db, planId, [
+        { call_name: 'task.start', action: 'task.start', ok: submitted, result: JSON.stringify(out.body) },
+      ], now);
+      record({ terminalId, capability: 'task_request', args: { planId }, result: submitted ? 'ok' : 'error', reason: 'approved_task_plan', remoteAddr });
+      return { status: out.status, body: { ...asRecord(out.body), planId, planStatus: finished } };
     },
   };
 }

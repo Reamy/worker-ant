@@ -17,6 +17,8 @@
  */
 
 import { explainNoLesson, generatePositionLessonCandidateDetailed, type PositionDb } from './positions.js';
+// zx_20261129_4 乙：确定性"做法"记忆（零 LLM）——与经验候选同一收口时机，准入复用同一处判据。
+import { recordDeterministicProceduralMemory } from './procedural-memory.js';
 
 /** 后置账作业的类型名（`wa_jobs.type`）。 */
 export const POSTLUDE_JOB_TYPE = 'task-postlude';
@@ -88,6 +90,8 @@ export function markCompletedRun(db: PostludeDb, taskId: string, runId: string |
       }
     }
   } catch { /* 沉淀失败不阻断收口 */ }
+  // zx_20261129_4 乙：确定性"做法"记忆——与经验候选同一时机、同一准入判据；一任务一笔、同做法只累加成功次数。
+  try { recordDeterministicProceduralMemory(db as unknown as PositionDb, taskId); } catch { /* 沉淀失败不阻断收口 */ }
   const id = String(runId ?? '').trim();
   if (!id) return;
   writeTaskContextField(db, taskId, LAST_COMPLETED_RUN_KEY, id);

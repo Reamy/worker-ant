@@ -26,6 +26,8 @@ export const DEVICE_KIND_CLASSES = [
   'speaker',
   'display',
   'vacuum',
+  'fridge',
+  'water_purifier',
   'other',
   'unknown',
 ] as const;
@@ -45,6 +47,8 @@ export const DEVICE_KIND_CLASS_LABELS: Record<DeviceKindClass, string> = {
   speaker: '音箱',
   display: '屏幕',
   vacuum: '扫地机',
+  fridge: '冰箱',
+  water_purifier: '净水器',
   other: '其它设备',
   unknown: '品类未识别',
 };
@@ -138,6 +142,12 @@ const EXACT_KIND_CLASS: Record<string, DeviceKindClass> = {
   climate: 'aircon',
   cover: 'curtain',
   vacuum: 'vacuum',
+  // zx_20261129_4 甲：冰箱 / 净水器（HA 与通用自述里常见的同义词）。
+  refrigerator: 'fridge',
+  fridge: 'fridge',
+  freezer: 'fridge',
+  water_purifier: 'water_purifier',
+  purifier: 'water_purifier',
   media_player: 'speaker',
   camera: 'camera',
   lock: 'lock',
@@ -186,6 +196,8 @@ function keywordClassOf(text: string): DeviceKindClass {
   if (/(vacuum|robotclean|cleaner|sweeper)/.test(k)) return 'vacuum';
   if (/(light|\blamp\b|bulb|dimmer|ceiling)/.test(k)) return 'light';
   if (/(\bfan\b|ventilat)/.test(k)) return 'fan';
+  if (/(fridge|refrigerator|icebox|freezer)/.test(k)) return 'fridge';
+  if (/(water.?purifier|\bpurifier\b)/.test(k)) return 'water_purifier';
   if (/(switch|relay|socket|plug|outlet|powerstrip)/.test(k)) return 'switch';
   if (/(sensor|\btemp\b|humid|thermo|meter|probe|motion)/.test(k)) return 'sensor';
   if (/(speaker|audio|\bmedia\b|music|sound)/.test(k)) return 'speaker';
@@ -203,6 +215,8 @@ function miioModelClass(model: string): DeviceKindClass {
   if (/(plug|socket|outlet|powerstrip)/.test(m)) return 'switch';
   if (/(vacuum|cleaner|sweeper|robot)/.test(m)) return 'vacuum';
   if (/(\bfan\b|ventilat)/.test(m)) return 'fan';
+  if (/(fridge|refrigerator|icebox|freezer)/.test(m)) return 'fridge';
+  if (/(water.?purifier|\bpurifier\b)/.test(m)) return 'water_purifier';
   if (/humidifier/.test(m)) return 'other';
   return 'unknown';
 }

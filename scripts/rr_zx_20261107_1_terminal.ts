@@ -45,7 +45,7 @@ import {
   type ExternalCapabilityPort,
 } from '../apps/worker-ant-desktop/src/main/core/external-calls.js';
 import { createHomeIntentResolver } from '../apps/worker-ant-desktop/src/main/core/home-intent.js';
-import { HOME_AWAY_INTENT, HOME_COMFORT_INTENT } from '../apps/worker-ant-desktop/src/main/core/intent-protocol.js';
+import { HOME_ASK_INTENT, HOME_AWAY_INTENT, HOME_COMFORT_INTENT } from '../apps/worker-ant-desktop/src/main/core/intent-protocol.js';
 import { LICENSE_SETTING_KEYS } from '../apps/worker-ant-desktop/src/main/core/license.js';
 import type { AnsDevice, DeviceControlOutcome } from '../apps/worker-ant-desktop/src/main/core/device-registry.js';
 import { stripKeepingLines } from './lib/rr-pins.js';
@@ -113,7 +113,11 @@ function makeDoorDb(): DatabaseSync {
     expires_at TEXT NOT NULL,
     executed_at TEXT,
     result_json TEXT NOT NULL DEFAULT '{}',
-    source TEXT NOT NULL DEFAULT 'rule'
+    source TEXT NOT NULL DEFAULT 'rule',
+    approval_code TEXT NOT NULL DEFAULT '',
+    approval_expires_at TEXT,
+    request_id TEXT NOT NULL DEFAULT '',
+    risk_json TEXT NOT NULL DEFAULT '{}'
   )`);
   d.exec(`CREATE TABLE wa_device_actions (
     id TEXT PRIMARY KEY,
@@ -222,7 +226,7 @@ async function main(): Promise<void> {
     ok(!text.includes('"客厅"') && !text.includes('"卧室"'), 'A4 ★房间实例值不出门');
     ok(!text.includes('10.20.30.40'), 'A5 ★网络坐标（设备地址）不出门');
     ok(!text.includes('node_id'), 'A6 不暴露本机节点标识');
-    eq(card.intents.map((i) => i.id), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT], 'A7 意图目录恰两条');
+    eq(card.intents.map((i) => i.id), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT, HOME_ASK_INTENT], 'A7 意图目录逐项枚举三条');
     eq(card.offered_capabilities.map((c) => c.key), [...EXTERNAL_CAPABILITIES], 'A8 能力门类与白名单同源');
     ok(card.offered_capabilities.every((c) => c.requires_approval === true), 'A9 门类一律须审批后才可用');
 
@@ -307,7 +311,8 @@ async function main(): Promise<void> {
     ok(/DEFAULT_TERMINAL_CAPABILITIES/.test(imRouter), 'B9c IM 审批传默认词表（不手抄）');
     const mainSrc = CODE(`${A}/src/main/index.ts`);
     ok(/createPairingPort\s*\(/.test(mainSrc), 'B9d 装配层建配对端口');
-    ok(mainSrc.includes('buildPairNotice({ name, pairCode: r.pairCode })'), 'B9e ★配对通知推 IM（非阻塞旁挂）');
+    // zx_20261201_1 S1：通知对象多了形制（`kind`）——按新真源钉形状（仍要求同一跳、非阻塞旁挂），不放宽成"只要出现函数名"。
+    ok(/buildPairNotice\s*\(\s*\{[^}]*pairCode:\s*r\.pairCode[^}]*kind:\s*r\.kind[^}]*\}/.test(mainSrc), 'B9e ★配对通知推 IM（非阻塞旁挂，含形制）');
     ok(/pushImOwnerNotice\s*\(/.test(mainSrc), 'B9f 通知走主人 IM 推送口');
     db.close();
   }

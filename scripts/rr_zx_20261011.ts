@@ -306,13 +306,21 @@ async function main(): Promise<void> {
     //   而它正是 D7 缺陷本身（40×5s＝200s 到点即停，长任务收口那一下被漏掉 ⇒ 行永显"待回"）。
     //   改钉**真正的止轮条件**：轮询由 `pendingKey`（派生自 `status==='pending'`）驱动、空则提前 return、
     //   卸载清 interval——以"行离开 pending"为止，且反证旧窗长已除。比原判据更强（钉住"谁使它停"）。
+    // S6（zx_20261202_1 §4.3.4「每迁一处，删一处 setInterval，不并存」）：本页 5s 读回时钟已被
+    //   **`nodes` 键订阅**取代（真源 = main 的 `app:event` 通道），止轮语义**原样保留**：
+    //   行离开 `pending` ⇒ `pendingKey` 变空 ⇒ `pendingIds` 为空 ⇒ 早退、不再读回。
+    //   故重钉为：`pendingKey` 仍派生自 `status==='pending'` + 空即早退 + 订阅在册 + 旧 `setInterval` 已除。
+    //   ⚠ 用去注释后的原文判「旧时钟已除」，避免注释里追溯旧实现被误判为仍在跑。
+    const peersCodeNoComment = stripKeepingLines(PEERS).join('\n');
     ok(PEERS.includes('nodesApi.dispatchResult(')
       && /const pendingKey = records\.filter\(r => r\.status === 'pending'\)/.test(PEERS)
-      && /if \(!pendingKey\) return;/.test(PEERS)
-      && /\}, \[pendingKey\]\);/.test(PEERS)
-      && /setInterval\(/.test(PEERS) && /clearInterval/.test(PEERS)
+      && /const pendingIds = pendingKey \? pendingKey\.split\(','\) : \[\];/.test(PEERS)
+      && /useAppEvent\('nodes', \(\) => \{/.test(PEERS)
+      && /if \(pendingIds\.length === 0\) return;/.test(PEERS)
+      && !peersCodeNoComment.includes('setInterval(')
       && !/tries\s*>=\s*\d+/.test(PEERS),
-      'E-3 ★读回轮询**以"行离开 pending"为止**（`pendingKey` 派生自 `status===\'pending\'`、空则提前 return、卸载清 interval；反证 `tries>=N` 猜窗长已除——长任务收口不再被漏）');
+      'E-3 ★读回以"行离开 pending"为止（S6：`pendingKey` 派生自 `status===\'pending\'`、空则早退不读回；'
+      + '时钟已由本页 `setInterval` 换成 `nodes` 键订阅——「一条通道」下止轮语义不变；反证 `tries>=N` 猜窗长已除）');
     // zx_20261011_2 D8（维特根斯坦·两处对得上 / renderer 第二落点）：台账订阅的四类 `liveTypes` 须与**主进程
     //   转发的四类**一一对应——两处各写各的就会「台账列了四孔、墙上只两根线」（D8 实机病根即此）。
     //   ⚠ 本判据与 D-7 一上一下（main 转发端 ↔ renderer 订阅端）配对，缺任一端都拦得住。

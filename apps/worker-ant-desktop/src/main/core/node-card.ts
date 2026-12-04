@@ -43,12 +43,31 @@ export function deriveCardPositions(db: PositionDb): Array<{ id: string; name: s
 }
 
 /**
+ * zx_20261201_1 S1（O1）：「在场」类目的判据输入。
+ *
+ * 为什么不让 `node-card.ts` 自己去查库/问门：
+ *   `node.cpp` 的既有纪律是"只读本地工具注册表与设备台账"（零网络、可直跑）。`presence` 要两个
+ *   **运行期信号**——已批准的端数（库）与入站门是否开着（服务状态）——都由装配层（心跳）给，
+ *   本模块只按这两个事实判"能不能自称在场"，不自己伸手去问（否则 rr 里就得真假起一个 server）。
+ */
+export interface PresenceProbe {
+  /** 已批准（`status='approved'`）的端数。 */
+  approvedEnds: number;
+  /** 入站门是否正在监听（`isInboundRunning()`）。 */
+  gateOpen: boolean;
+}
+
+/**
  * 本机**做不做得了**某一类目——逐类目的**唯一判据**。
  *
  * `switch` **刻意不写 `default`**：`NodeCardCategory` 由 `NODE_CARD_CATEGORIES` 派生，词表加一格
  * ⇒ 此处缺一个 `case` ⇒ 函数可能不返回值 ⇒ **编译期**报错（不是运行期静默漏一类目）。
+ *
+ * `presence`（zx_20261201_1 S1）：**有已批准的端 ∧ 门开着**才算"在场"；两样缺一都不自称——
+ *   门关着时端根本进不来，有端没门是"过去有过"；门开着没端是"能收但没人来"。
+ *   探测输入缺省（旧调用方只传两个参数）⇒ 一律 `false`（"不知道就不说成在场"）。
  */
-export function nodeCanDo(category: NodeCardCategory, db: DeviceDb): boolean {
+export function nodeCanDo(category: NodeCardCategory, db: DeviceDb, presence?: PresenceProbe): boolean {
   switch (category) {
     case 'text':
     case 'project_task':
@@ -61,27 +80,36 @@ export function nodeCanDo(category: NodeCardCategory, db: DeviceDb): boolean {
       return Object.values(ARCHETYPE_TOOL_CATEGORIES).some((cats) => cats.includes('media'));
     case 'device':
       return listDevices(db).length > 0;
+    case 'presence':
+      return !!presence && presence.gateOpen && presence.approvedEnds > 0;
   }
 }
 
 /**
  * 派生本机能力类目。序＝`NODE_CARD_CATEGORIES` 序（**不另排一套**——两处各排一种序，比的就不是同一件事）。
  */
-export function deriveNodeCategories(db: DeviceDb): NodeCardCategory[] {
-  return NODE_CARD_CATEGORIES.filter((c) => nodeCanDo(c, db));
+export function deriveNodeCategories(db: DeviceDb, presence?: PresenceProbe): NodeCardCategory[] {
+  return NODE_CARD_CATEGORIES.filter((c) => nodeCanDo(c, db, presence));
 }
 
 /**
  * 组卡（M11）：能力卡随**既有心跳**上送。`platform` 由调用方给（心跳里的 `env.platform`），
  * 不在此另采一次——"卡上的平台"与"status 里的平台"必须是同一次采集的同值。
+ *
+ * zx_20261201_1 S1：`presence` 由装配层给（见 `PresenceProbe`）；缺省 ⇒ 不自称在场。
  */
-export function buildNodeCard(identity: NodeIdentity, db: DeviceDb, platform: string): NodeCard {
+export function buildNodeCard(
+  identity: NodeIdentity,
+  db: DeviceDb,
+  platform: string,
+  presence?: PresenceProbe,
+): NodeCard {
   const devices = listDevices(db);
   return {
     name: identity.name,
     node_id: identity.id,
     platform,
-    categories: deriveNodeCategories(db),
+    categories: deriveNodeCategories(db, presence),
     // zx_20261029_2 M3：远端调度据此知道"这台节点能接舒适意图、屋里有灯/窗帘/空调"，
     //   但仍看不到实例（房间/地址/授权态一律不上卡）。`unknown` 不列（不算一类能力）。
     ...peerCapabilitySummary(devices),

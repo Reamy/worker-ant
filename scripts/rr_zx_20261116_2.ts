@@ -309,7 +309,9 @@ async function groupC(): Promise<void> {
     // C4：无验收失败 ⇒ 不要求 reason（旧行为）
     const db = mkdb();
     addTask(db, 'c-p5', 'executing');
-    addTask(db, 'c-c5', 'paused', 'c-p5', { pause_reason: 'user_interrupt', archetype: 'document' });
+    // zx_20261130_5 S4：补 completion_summary——新判据把“无摘要/无验收/0 成果”视为人工收口；
+    //   本用例要证的仍是“无验收失败 ⇒ 不额外要求 override”，故让它有真收口摘要。
+    addTask(db, 'c-c5', 'paused', 'c-p5', { pause_reason: 'user_interrupt', archetype: 'document', completion_summary: '已修改' });
     addConv(db, 'c-c5', 'assistant', '已修改');
     const tools = buildTools({ db } as never, 'c-p5', 'p', tmpdir) as unknown as Record<string, { execute: (a: unknown) => Promise<string> }>;
     const r = JSON.parse(await tools.update_task_status!.execute({ targetTaskId: 'c-c5', status: 'completed' })) as { error?: string; status?: string };
@@ -383,7 +385,7 @@ async function groupE(): Promise<void> {
   {
     const db = mkdb();
     addTask(db, 'e-p', 'executing');
-    addTask(db, 'e-c', 'paused', 'e-p', { pause_reason: 'user_interrupt', archetype: 'document' });
+    addTask(db, 'e-c', 'paused', 'e-p', { pause_reason: 'user_interrupt', archetype: 'document', completion_summary: '已修改' });
     addConv(db, 'e-c', 'assistant', '已修改');
     const events: Array<Record<string, unknown>> = [];
     const h = (e: { data: Record<string, unknown> }) => { if (e.data.taskId === 'e-c') events.push(e.data); };

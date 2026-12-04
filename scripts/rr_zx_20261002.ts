@@ -957,9 +957,14 @@ async function groupJ(): Promise<void> {
 
   // ── ① 抽象闸谓词**从源码派生** + 两只标本（该命中 / 该不命中）─────────────────────────
   {
+    // zx_20261204_1 S2 重定向（改钉更强、非放宽）：候选谓词收进 `memory-consolidation-gate.ts` 一处真源；
+    //   就地取新真源，并钉 memory-manager **确实引用**该常量（只建常量不接 = 假绿）。
     const mmSrc = stripC(RD(`${A}/src/main/core/memory-manager.ts`));
-    const gate = /memory_type = 'episodic' AND success_count >= (\d+)/.exec(mmSrc);
-    ok(!!gate, 'J-2 前置：`abstractSemanticKnowledge` 的候选谓词**从源码就地取得出**', gate?.[0] ?? '(取不到)');
+    const gateSrc = stripC(RD(`${A}/src/main/core/memory-consolidation-gate.ts`));
+    const gate = /memory_type = 'episodic' AND success_count >= (\d+)/.exec(gateSrc);
+    ok(!!gate, 'J-2 前置：`abstractSemanticKnowledge` 的候选谓词**从新真源就地取得出**', gate?.[0] ?? '(取不到)');
+    ok(mmSrc.includes('ABSTRACT_CANDIDATE_WHERE'),
+      'J-2 前置·接线：memory-manager 引用 `ABSTRACT_CANDIDATE_WHERE`（一处真源，不各写一份）');
     const thr = Number(gate?.[1] ?? 0);
     ok(thr >= 1, 'J-2 前置·自证：门槛是个真正整数（不是 0/空串冒充）', String(thr));
     const pred = gate?.[0] ?? '';

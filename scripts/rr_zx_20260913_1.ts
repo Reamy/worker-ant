@@ -359,11 +359,16 @@ function m1_6(): void {
   //   tick 由单行 if 改为前置早退 + 多行体，`onVis` 收成同一个 `tick`（回来自愈一次即"立刻补一次"）。
   //   旧断言钉的是**实现的长相**（单行体、`onVis` 这个变量名）；本轮钉**不变量**：可见性闸 / 30s / 立刻补 / 清理，
   //   并**补上**新增的那一半（对话也在自愈面内）——否则"扩了面"这件事在判据里没有位置。
-  ok(/const tick = \(\) => \{[\s\S]{0,400}?if \(document\.visibilityState !== 'visible'\) return;/.test(p),
-    'tick 仅在页面可见时刷新（后台空转无意义）——形态改为前置早退，闸仍在');
-  ok(/setInterval\(tick, 30_000\)/.test(p), '自愈周期 30s（低频：补事件丢失，不当代替事件）');
-  ok(/document\.addEventListener\('visibilitychange', tick\)/.test(p), '转回可见时立刻补一次（复用同一个 tick，不另抄一份条件）');
-  ok(/clearInterval\(timer\); document\.removeEventListener\('visibilitychange', tick\)/.test(p), '卸载时清理定时器与监听（无泄漏）');
+  // S6（zx_20261202_1 §4.3.4「每迁一处，删一处 setInterval，不并存」）：本页 30s 自愈表已删，
+  //   自愈改成「`nodes` 键事件（快路径）+ 全局唯一 60s 兜底」。四条**不变量原样保留**，判据按新真源重钉：
+  //   ① 可见性闸 ② 兜底仍在（换了落点）③ 转回可见立刻补一次 ④ 卸载清理监听（定时器没了，监听仍须清）。
+  ok(/const selfHeal = useCallback\(\(\) => \{[\s\S]{0,200}?if \(document\.visibilityState !== 'visible'\) return;/.test(p),
+    '自愈仅在页面可见时跑（后台空转无意义）——前置早退，闸仍在');
+  ok(/useAppEvent\('nodes', selfHeal\)/.test(p) && /useAppEventRefresher\(selfHeal\)/.test(p),
+    '自愈兜底仍在：事件为主（`nodes` 键）+ 全局唯一 60s 兜底（本页不再自开 30s 表）');
+  ok(/document\.addEventListener\('visibilitychange', selfHeal\)/.test(p), '转回可见时立刻补一次（复用同一个 selfHeal，不另抄一份条件）');
+  ok(/document\.removeEventListener\('visibilitychange', selfHeal\)/.test(p) && !/setInterval\(/.test(p),
+    '卸载时清理监听（S6：定时器已删，监听仍要清——无泄漏）');
   ok(/const cid = convChannelRef\.current;[\s\S]{0,80}?if \(cid\) void prependNewConvs\(cid\)/.test(p),
     'zx_20260920 M3-a: 自愈**覆盖正在看的对话**——只刷渠道列表时，用户盯着的那一屏（"打开着等一条回复"）事件一丢就永远等不到');
 }

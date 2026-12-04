@@ -208,6 +208,8 @@ export interface CompletionAccount {
   goal_evidence: GoalEvidence;
   /** zx_20261104_1 M1：本次是**被迫收尾**（步数/预算触顶）——只在为真时出现 */
   premature?: true;
+  /** zx_20261204_10 S4：收口原因（finalize / step_cap / budget_cap / run_close）——只在调用方显式给时出现 */
+  close_reason?: string;
 }
 
 /**
@@ -224,6 +226,8 @@ export function buildCompletionAccount(a: {
   feedback?: string;
   evidence: GoalEvidence;
   premature?: boolean;
+  /** zx_20261204_10 S4：收口原因；调用方不传则不写该键（老账保持原形状）。 */
+  closeReason?: string;
 }): CompletionAccount {
   return {
     score: a.score,
@@ -234,6 +238,7 @@ export function buildCompletionAccount(a: {
     goal_evidence: a.evidence ?? 'score_only',
     ...(a.feedback ? { feedback: a.feedback } : {}),
     ...(a.premature ? { premature: true as const } : {}),
+    ...(a.closeReason ? { close_reason: a.closeReason } : {}),
   };
 }
 

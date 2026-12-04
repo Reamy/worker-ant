@@ -17,6 +17,7 @@
  *   真机在 `main/index.ts` 接到 `ansSignedRequest` 与任务引擎；受控回归喂假 ⇒ 不出网也能跑真逻辑。
  */
 import {
+  isDispatchCategory,
   isNodeCardCategory,
   type AnsNodeRequest,
   type NodeCardCategory,
@@ -36,13 +37,20 @@ import { availableToolNames, type TaskArchetype } from './task-archetype.js';
  *   - `device`      → `code`：`device` 类工具只在 `code`/`configuration` 两档放开，取 `code`；
  *   - `project_task`→ `code`：接"一整件事"，给最完整的一档（写 + shell + 控制 + 设备）。
  */
-export const CATEGORY_ARCHETYPE: Record<NodeCardCategory, TaskArchetype> = {
+export const CATEGORY_ARCHETYPE: Record<NodeCardCategory, TaskArchetype | null> = {
   text: 'conversation',
   code: 'code',
   research: 'research',
   media: 'document',
   device: 'code',
   project_task: 'code',
+  /**
+   * zx_20261201_1 S1（O1）：`presence`（在场）**没有**对应任务原型——没有人会"派一件在场给他做"。
+   * 这里给 `null` 而不是硬塞一档（塞 `conversation` 会让"派在场"看起来可行，实则是越权许诺）。
+   * 键仍保留：映射与词表**同域**（加一格词表而未在这里表态 ⇒ 编译期红），
+   * 但"能否派活"另有唯一判据 `isDispatchCategory`（`shared-types/nodes.ts`）。
+   */
+  presence: null,
 };
 
 /**
@@ -51,7 +59,12 @@ export const CATEGORY_ARCHETYPE: Record<NodeCardCategory, TaskArchetype> = {
  */
 export function categoryToolFace(category: string): { archetype: TaskArchetype | null; tools: string[] } {
   if (!isNodeCardCategory(category)) return { archetype: null, tools: [] };
+  // zx_20261201_1 S1：类目在表内**不等于**可派活（`presence` 在表内但不可派）——
+  //   "能派"的唯一判据是 `isDispatchCategory`；派不该派的类目 ⇒ 与未识别类目同处置（拒办）。
+  if (!isDispatchCategory(category)) return { archetype: null, tools: [] };
   const archetype = CATEGORY_ARCHETYPE[category];
+  // 映射里显式 `null`（`presence`）⇒ 同样拒办，不给"默认档"。
+  if (archetype === null) return { archetype: null, tools: [] };
   return { archetype, tools: availableToolNames(archetype) };
 }
 

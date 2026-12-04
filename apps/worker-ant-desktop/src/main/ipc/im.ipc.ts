@@ -91,6 +91,8 @@ let _dbForIm: Database.Database | null = null;
 let _dataDirForIm = '';
 /** zx_20260930 M5: `MemoryManager` 的惰性取用（本模块初始化时它还没构造，见 `main/index.ts`）。 */
 let _getMemoryForIm: (() => MemoryManager | undefined) | undefined;
+/** zx_20261201_3 C7：语音转写注入（生产＝ANS audio 模型 + ffmpeg；缺省 ⇒ IM 语音如实说不可用）。 */
+let _transcribeAudioForIm: ((filePath: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }>) | undefined;
 
 /** 获取在用渠道列表（供F3推送用）。
  *  口径＝「启用中」= 适配器状态非 `inactive`（见 core/im/im-channel-status.ts）：
@@ -111,11 +113,18 @@ function getEnabledChannels(): Array<{ id: string; channelType: string; sendRepl
   return channels;
 }
 
-export function initImIpc(db: Database.Database, dataDir: string, getMemory?: () => MemoryManager | undefined): void {
+export function initImIpc(
+  db: Database.Database,
+  dataDir: string,
+  getMemory?: () => MemoryManager | undefined,
+  opts?: { transcribeAudio?: (filePath: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }> },
+): void {
   _dbForIm = db;
   _dataDirForIm = dataDir;
   // zx_20260930 M5: 惰性取用（同 `initProjectIpc` 的既有形——本函数早于 `MemoryManager` 构造被调用）。
   _getMemoryForIm = getMemory;
+  // zx_20261201_3 C7：语音转写注入（缺省 ⇒ 语音件回“没有可用转写服务”，不假装听懂）。
+  _transcribeAudioForIm = opts?.transcribeAudio;
 
   // 初始化通知目录 + 启动F3推送
   const notifyDir = path.join(dataDir, 'notification_payloads');
@@ -143,6 +152,7 @@ export function initImIpc(db: Database.Database, dataDir: string, getMemory?: ()
         routeImMessage({
           db, channelId: ch.id as string, channelType,
           getMemory: _getMemoryForIm,
+          ...(_transcribeAudioForIm ? { transcribeAudio: _transcribeAudioForIm } : {}),
           sendReply: async (toUser, replyText) => {
             // 同 startChannel：人机回话失败不阻断路由（适配器已"失败即抛"）+ **落账**（zx_20260920 M2）。
             try {
@@ -235,6 +245,7 @@ export function initImIpc(db: Database.Database, dataDir: string, getMemory?: ()
         routeImMessage({
           db, channelId: id, channelType,
           getMemory: _getMemoryForIm,
+          ...(_transcribeAudioForIm ? { transcribeAudio: _transcribeAudioForIm } : {}),
           sendReply: async (toUser, replyText) => {
             // zx_20260911_2 M2: 适配器 sendReply 现已"失败即抛"（通知路径靠它落 outbox）。
             // 人机回话路径契约相反——尽力而为、失败不阻断路由，故在此单点兜住并告警。

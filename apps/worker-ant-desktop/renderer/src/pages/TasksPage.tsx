@@ -8,6 +8,8 @@ import { useSettings } from '../lib/settingsStore';
 import { Plus, Play, Pause, RotateCcw, RefreshCw, Filter, Edit, LayoutList, Columns, ChevronRight, ChevronDown, Check, Trash2, AlertTriangle } from 'lucide-react';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——渲染层不再自带第二份写法
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
+// zx_20261204_9 S8「界」：建单表单预填抽成共用 hook（词表仍只在 core/task-scope.ts 一处）。
+import { useScopePrefill } from '../hooks/useScopePrefill';
 // zx_20260913 M3-5: 前置阻塞态判据唯一真源（与详情页同尺——renderer 是词表第二落点，不另抄一份）
 import { depBlockInfo } from '../../../src/main/core/dep-graph.js';
 // 库内时间（UTC 且不带 Z）→ 本地展示 / Date：与产出物各页同一份换算
@@ -66,6 +68,9 @@ export default function TasksPage() {
   const [projList, setProjList] = useState<Project[]>([]);
   const [selectedPid, setSelectedPid] = useState(() => loadPageState().pid);
   const [allTasks, setAllTasks] = useState<Task[]>([]);
+  // zx_20261203_5 S8「闪」：后台刷新只在**首次无行**时显示骨架；已有行时静默刷新，
+  //   避免执行中的 step/status 事件把列表在“骨架 ↔ 行”之间反复闪。
+  const allTasksRef = useRef<Task[]>([]);
   // zx_20261018_3 批五「显」: 列表真分页——`tasksTotal` 是服务端全量口径，界面对照"已加载 K / 共 M"。
   const [tasksTotal, setTasksTotal] = useState(0);
   const PAGE_LIMIT = 100;
@@ -85,7 +90,9 @@ export default function TasksPage() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   // zx_20261013_1 批二(K7): attachmentPaths——建任务时一并挂的本地件（绝对路径，main 侧落盘+写 context_json）。
-  const [newTask, setNewTask] = useState({ title:'', description:'', priority:0, acceptance_criteria:'', parentTaskId:'', planTaskId:'', attachmentPaths:[] as string[], positionId:'' });
+  const [newTask, setNewTask] = useState({ title:'', description:'', priority:0, acceptance_criteria:'', parentTaskId:'', planTaskId:'', attachmentPaths:[] as string[], positionId:'', deadlineAt:'', permissionScope:'', deliverableFormat:'' });
+  // zx_20261204_9 S8「界」：与详情页共用同一份预填 hook。
+  useScopePrefill(showCreate, newTask, setNewTask);
   // zx_20261112_1 B2「任」: 建单弹窗岗位候选（只列本项目已启用岗位；建议只提示，不自动选）。
   const [positionOptions, setPositionOptions] = useState<Position[]>([]);
   // zx_20261115_3 M4「传」：项目默认岗位（恰好一个启用岗位时才有）——服务端同一派生，界面只预选。
@@ -203,9 +210,8 @@ export default function TasksPage() {
       if (event.projectId && event.projectId !== selectedPid) return;
       // 逐步执行事件：轻量更新该任务进度（第X步/token/工具），较长时间防抖整表同步避免卡顿
       if (event.type === 'task.step_finished' && event.taskId) {
+        // 轻量更新进度即可；step 事件不再整表重拉（真标本：执行中每 ~1s 一次，会反复闪）。
         setProgressMap(prev => ({ ...prev, [event.taskId as string]: { step: Number(event.step) || 0, tokens: Number(event.totalTokens) || 0, toolCalls: String(event.toolCalls || '') } }));
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => { loadTasks(); }, 1000);
         return;
       }
       // 记忆注入：低频事件，短防抖刷新（列表可显示注入状态）
@@ -246,7 +252,8 @@ export default function TasksPage() {
   // zx_20261018_3 批五「显」: 首屏只取第一页（main 侧缺省 100/硬上限 500）；`append` 为真时续取下一页。
   //   失败时**保留已有行**（不让一次读故障把界面清空），也不把 total 归零（宁可显示上次的"共 M"）。
   async function loadTasks(append = false) {
-    setLoading(true);
+    // 已有行时的刷新是“后台同步”，不再把整块列表换成骨架（真标本：执行中 step 事件每 ~1s 一次）。
+    if (allTasksRef.current.length === 0) setLoading(true);
     try {
       let offset = append ? allTasks.length : 0;
       let acc: Task[] = append ? allTasks : [];
@@ -269,6 +276,7 @@ export default function TasksPage() {
       }
       setTasksTotal(total);
       setAllTasks(acc);
+      allTasksRef.current = acc;
       setLoadErr(null);
     } catch (e) { setLoadErr((e as Error)?.message || '未知原因'); /* 保留上次读到的行（不因一次读故障清空） */ }
     setLoading(false);
@@ -315,6 +323,15 @@ export default function TasksPage() {
   // zx_20261027_2 M1/M2: 已归档任务同样可删（归档是"弃"，弃了就允许清走）；
   //   删除清的是整棵子树，确认文案须先说出来，不能删完才让用户发现子任务也没了。
   async function handleDelete(id: string) { if (!(await confirmDialog({ title: '确定删除此任务？其全部子任务、对话记录和产出物将被一并清除。' }))) return; await runAction(`${id}:delete`, () => tasksApi.delete(id), '任务已删除', '删除失败'); }
+  // zx_20261202_5 S4：任务 ID 可复制——列表/详情按短号指代的前提是用户能拿到完整 UUID。
+  async function copyTaskId(id: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(id);
+      showToast(`已复制任务 ID：${id}`, 'success');
+    } catch {
+      showToast('复制失败：当前环境不支持剪贴板', 'error');
+    }
+  }
   // zx_20260914 M0.6(老子·为之于未有 / 康德·范畴穷尽): 一次点击只该创建一个任务。
   // 此前双击 = 两次并发 IPC = 两行（真库实证 f07ad74a/8d9be3f8 相隔 286ms 各建一份，各自跑完判型/目标/记忆）。
   // 两层：①在途标志挡"已在创建中"（体验）；②本次表单会话的键随提交上送，main 侧查—插幂等（判据）。
@@ -345,8 +362,12 @@ export default function TasksPage() {
     setCreating(true);
     try {
       const reqId = createReqIdRef.current || (createReqIdRef.current = newClientRequestId());
-      const created = await tasksApi.create(selectedPid, newTask.title, newTask.description, newTask.priority, newTask.acceptance_criteria || undefined, newTask.parentTaskId || undefined, newTask.planTaskId || undefined, reqId, newTask.attachmentPaths.length > 0 ? newTask.attachmentPaths : undefined, newTask.positionId || undefined, positionTouchedRef.current) as unknown as { parentCompleted?: boolean; hint?: string } | undefined;
-      setShowCreate(false); positionTouchedRef.current = false; setNewTask({title:'',description:'',priority:0,acceptance_criteria:'',parentTaskId:'',planTaskId:'',attachmentPaths:[],positionId:''}); setCreatePlans([]); loadTasks();
+      const created = await tasksApi.create(selectedPid, newTask.title, newTask.description, newTask.priority, newTask.acceptance_criteria || undefined, newTask.parentTaskId || undefined, newTask.planTaskId || undefined, reqId, newTask.attachmentPaths.length > 0 ? newTask.attachmentPaths : undefined, newTask.positionId || undefined, positionTouchedRef.current, {
+        deadline_at: newTask.deadlineAt || undefined,
+        permission_scope: newTask.permissionScope || undefined,
+        deliverable_format: newTask.deliverableFormat || undefined,
+      }) as unknown as { parentCompleted?: boolean; hint?: string } | undefined;
+      setShowCreate(false); positionTouchedRef.current = false; setNewTask({title:'',description:'',priority:0,acceptance_criteria:'',parentTaskId:'',planTaskId:'',attachmentPaths:[],positionId:'',deadlineAt:'',permissionScope:'',deliverableFormat:''}); setCreatePlans([]); loadTasks();
       // zx_20261117_1 M5「接」：挂到已完成父任务下 ⇒ 如实提示"父结论不会重算"（不拦，只告知）。
       if (created?.parentCompleted && created.hint) showToast(created.hint, 'success');
     } catch{} finally { setCreating(false); }
@@ -583,6 +604,8 @@ export default function TasksPage() {
 </button>}
 <span className="font-medium text-sm truncate">{t.title}
 </span>
+{/* zx_20261202_5 S4：8 位短 ID（悬浮完整、点击复制）——不改行点击导航。 */}
+<button type="button" onClick={(e) => { e.stopPropagation(); void copyTaskId(t.id); }} title={`任务 ID：${t.id}（点击复制完整 ID）`} className="font-mono text-micro text-ink-mute hover:text-accent shrink-0">{t.id.slice(0, 8)}</button>
 {t.parent_task_id&&idTitleMap.get(t.parent_task_id)?<button onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${t.parent_task_id}`);}} className="text-micro px-1 py-0.5 rounded bg-warn-soft text-warn hover:bg-warn-soft shrink-0" title={`父任务: ${idTitleMap.get(t.parent_task_id)}`}>↑{String(idTitleMap.get(t.parent_task_id)).slice(0,10)}
 </button>:null}
 <span className={`text-xs px-1.5 py-0.5 rounded-full shrink-0 ${taskStatusPill(t.status)}`}>{statusText(TASK_STATUS_LABEL, t.status)}
@@ -654,6 +677,12 @@ export default function TasksPage() {
 </button><button type="button" onClick={()=>void dismissSuggestedPack(p.id)} className="shrink-0 px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">忽略</button></div>)}
 </div>}
 <div><label className="block text-sm font-medium mb-1">优先级</label><select value={newTask.priority} onChange={e=>setNewTask({...newTask,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div><div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选）"/>
+{/* zx_20261202_5 S6：契约六件之三（不填 = 未声明；enforceContract 缺省开时缺一不派，任务仍可留本机执行）。 */}
+<div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+  <div><label className="block text-xs text-ink-mute mb-1">截止时间（契约）</label><input value={newTask.deadlineAt} onChange={e=>setNewTask({...newTask,deadlineAt:e.target.value})} placeholder="如 2026-12-31 18:00" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
+  <div><label className="block text-xs text-ink-mute mb-1">权限边界（契约）</label><input value={newTask.permissionScope} onChange={e=>setNewTask({...newTask,permissionScope:e.target.value})} placeholder="如 仅读 / 可写 src" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
+  <div><label className="block text-xs text-ink-mute mb-1">产出格式（契约）</label><input value={newTask.deliverableFormat} onChange={e=>setNewTask({...newTask,deliverableFormat:e.target.value})} placeholder="如 Markdown 报告 / diff" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
+</div>
 {criteriaSuggestions.length>0&&<div className="mt-2 rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><div className="flex items-center justify-between gap-2"><span className="text-xs text-accent">判据候选（点击「采用」才写入；不采用则照常记为未设验收标准）</span><button type="button" onClick={()=>adoptCriteria(criteriaSuggestions)} className="shrink-0 text-xs px-2 py-0.5 rounded bg-accent text-paper hover:bg-accent">全部采用</button></div><ul className="mt-1.5 space-y-1">{criteriaSuggestions.map(c=><li key={c} className="flex items-center gap-2 text-xs text-accent"><span className="flex-1 break-all">{c}
 </span><button type="button" onClick={()=>adoptCriteria([c])} className="shrink-0 px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></li>)}
 </ul></div>}

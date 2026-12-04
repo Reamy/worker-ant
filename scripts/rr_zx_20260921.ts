@@ -2172,9 +2172,11 @@ CREATE TABLE wa_deliverables (
       //   （`task-decompose.ts` 一处，供引擎路与 IM 路共用；`project.ipc.ts` 一处）。所以数量判据从 4 降到 2 时
       //   **同时**补一条更强的：IM 路**必须经唯一实现**（引它 + 零直调）——"少了一处"本身要被断言，
       //   否则"IM 路还能自成一摊"就没人拦得住。
+      // zx_20261203_3：GUI 模板的落行从 `project.ipc.ts` 抽到 `core/template-apply.ts`
+      //   ⇒ 扫描面随之重定向到新载体（判据语义不变：两处调用都必须传 `selfId`）。
       const sites: Array<{ file: string; label: string }> = [
         { file: `${MAIN}/core/task-decompose.ts`, label: '引擎拆解（IM 拆解同走此路）' },
-        { file: `${MAIN}/ipc/project.ipc.ts`, label: 'GUI 模板' },
+        { file: `${MAIN}/core/template-apply.ts`, label: 'GUI 模板（本轮抽取）' },
       ];
       const perFile: string[] = [];
       const missing: string[] = [];

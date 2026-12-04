@@ -1,6 +1,6 @@
 # 工蚁系统架构文档
 
-> **现行形态（2026-11-28，v0.10.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
+> **现行形态（2026-12-04，v0.11.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
 > 2026-08-08 之前的「浏览器三服务（:9410 Web / :9411 Server / :3001 ANS）」已归档到 `apps/_archive/`，**勿改勿跑**，本文不再描述。
 > 以源码为准。
 
@@ -74,6 +74,19 @@
 | `core/model-advisor.ts` / `model-advisor-schema.ts`    | 模型配置顾问：每日只产建议、接受才落地；建议标「相关非因果」                    |
 | `core/node-match.ts` / `capability-dispatch.ts`        | 派发契约：能力/岗位/余力同一把尺；缺岗位只降分不否决                            |
 | `renderer/src/components/ui/` 与 `index.css`           | 卡片/区块统一原语、响应式断点、暗色兜底退役、任务详情时间轴                     |
+
+### v0.11.0 新增模块（按职责）
+
+| 模块                                                          | 职责                                                                                         |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `core/voice-intake.ts` / `core/audio-transcribe.ts`           | 语音入站：转写 → 任务主线；失败如实回退文本，不假装听懂                                      |
+| `core/mobile-data.ts`                                         | 手机端数据面：配对 / 看任务 / 审批 / 看成果 / 语音入；审批按终端归属、成果按终端任务归属     |
+| `core/team-bundle.ts` / `core/template-apply.ts`              | 团队包 v2：manifest + 岗位 + 工作流模板 + 角色位；导入≠启用；角色缺失回落「继承 / 自动」     |
+| `core/remote-artifact.ts` / `core/remote-artifact-landing.ts` | 跨机成果物：sha1 / 字节校验、路径围栏、同名同哈希幂等；缺件以 `artifact_status=partial` 说清 |
+| `core/context-compress-view.ts` / `context-compress-wire.ts`  | 上下文确定性压缩：shadow / kept / on 三态；字符账、原文可回取；缺省不改变模型输入            |
+| `core/task-scope.ts` / `core/precheck-limits.ts`              | 任务级写作用域（影子缺省）与首屏预检缺省口径；一处派生 `/api` 常量                           |
+| `core/self-healing-monitor.ts` / `self-evolve-*.ts`           | 自修与自省：证据去重、方案可开工读模型、提案带反例；仍只产 pending                           |
+| `core/sense-ingest.ts` / `services/sense-adopt.ts`            | 感知上行原始捕获与采用：只清 `data/sense/`，采用时复制进 `attachments/`                      |
 
 ## 技术栈
 

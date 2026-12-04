@@ -767,9 +767,12 @@ async function main(): Promise<void> {
       && /export function resolveProjectOwnerId\(/.test(CODE(`${A}/src/main/core/project-engine.ts`)),
       'K-12 ★一处真源：示例载入 / `project:create` / IM 三条 owner 取数同引 `resolveProjectOwnerId`');
     const writeSrc = CODE(`${A}/src/main/core/tools/write.ts`);
-    eq((writeSrc.match(/const uid = proj\?\.owner_id \|\| '';/g) ?? []).length, 2,
-      'K-13 ★偏好读写同一 uid 真源（`save_preference` 与 `forget_preference` 均取 `proj.owner_id`；'
-      + '原表达式因运算符优先级**恒取占位** ⇒ 记了等于没记)');
+    // zx_20261129_3：身份解析收敛到 `resolveOwnerUserId`（项目 owner → 本机默认 → 单用户）。
+    //   仍钉"读写同一真源、且恰两处"；旧表达式（会恒取占位的写法）必须绝迹。
+    eq((writeSrc.match(/resolveOwnerUserId\(db as never, projectId\)/g) ?? []).length, 2,
+      'K-13 ★偏好读写同一 uid 真源（`remember_preference` 与 `forget_preference` 均走 `resolveOwnerUserId`；'
+      + '不再依赖单个项目 owner，也不再有占位恒取）');
+    ok(!/proj\?\.owner_id \|\| '';/.test(writeSrc), 'K-13b ★反证：旧 `proj?.owner_id || \'\'` 表达式已绝迹');
   }
 
   // ═══ S｜哑雷自检 + build 钉（派生核对，不写轮次字面量）════════════════════════════

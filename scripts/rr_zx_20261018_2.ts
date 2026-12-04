@@ -1333,16 +1333,25 @@ async function main(): Promise<void> {
     eq(owners(/export const ACTIVE_POLL_MS\s*=/), ['lib/refresh.ts'], 'R-5d ★快一拍全仓恰一处');
 
     const dpage = CODE(`${A}/renderer/src/pages/DeliverablesPage.tsx`);
-    ok(/import \{ FALLBACK_POLL_MS \} from '\.\.\/lib\/refresh'/.test(dpage), 'R-5e 交付物页从单源取节拍');
+    // S6（zx_20261202_1 §4.3.4「断线兜底：60s 全量刷新（**只保留 1 处**）」）：本页原来自己 `setInterval(loadRuntime, FALLBACK_POLL_MS)`，
+    //   现在改为"事件为主 + 把刷新动作登记进**全局唯一** 60s 兜底"。判据按新真源重钉，语义不变：
+    //   ① 兜底节拍仍只有**一个来源**（`lib/appEvents.ts` 的 60_000，`lib/refresh.ts` 常量仍是单源定义）；
+    //   ② 本页不再自开时钟（旧 30s 表已除，R-5h 反证继续生效）。
+    const evStore = CODE(`${A}/renderer/src/lib/appEvents.ts`);
+    ok(/useAppEventRefresher\(/.test(dpage) && /60_000/.test(evStore) && !/setInterval\(/.test(dpage),
+      'R-5e ★交付物页的兜底节拍仍取单源（全局唯一 60s，`lib/appEvents.ts`）；本页不自开时钟（S6）');
     ok(dpage.includes("'deliverable.runtime_changed'"), 'R-5f ★交付物页订阅运行态事件');
-    ok(/setInterval\(loadRuntime, FALLBACK_POLL_MS\)/.test(dpage), 'R-5g 轮询只剩兜底（不再 10s 猜）');
+    ok(/useAppEventRefresher\(\(\) => \{ void loadRuntime\(\); \}\)/.test(dpage),
+      'R-5g 轮询只剩兜底（S6：兜底 = 全局唯一 60s，页内只登记一个刷新动作）');
     ok(!/setInterval\(loadRuntime, 10_000\)/.test(dpage), 'R-5h ★反证：旧的 10s 硬编码已不在');
 
     const peers = CODE(`${A}/renderer/src/pages/PeersPage.tsx`);
     ok(/liveTypes: \['external\.status_changed'\]/.test(peers), 'R-5i ★门态查询订阅事件');
     ok(/liveTypes: \['external\.call_recorded'\]/.test(peers), 'R-5j ★调用留痕查询订阅事件');
-    ok(/pending\.length > 0 \? ACTIVE_POLL_MS : FALLBACK_POLL_MS/.test(peers), 'R-5k 节拍按待批状态在单源常量间切换');
-    ok(/window\.setInterval\(reloadAll, pollMs\)/.test(peers), 'R-5l 轮询参数取自 `pollMs`（不再写死）');
+    ok(/const shouldPoll = status\?\.running === true \|\| pending\.length > 0/.test(peers)
+      && /useAppEvents\(\['nodes', 'devices'\], reloadAll, shouldPoll\)/.test(peers),
+      'R-5k 订阅按\"有没有东西会变\"（门态/待批/接入中）开关——门关且无待批不订阅、不空转（S6）');
+    ok(/useAppEventRefresher\(reloadAll\)/.test(peers), 'R-5l 兜底刷新直接登记（参数不再写死，时钟只有一处）');
     ok(!/setInterval\(reloadAll, 5_?000\)/.test(peers), 'R-5m ★反证：旧的无条件 5s 轮询已不在');
 
     const act = CODE(`${A}/renderer/src/lib/activity.tsx`);

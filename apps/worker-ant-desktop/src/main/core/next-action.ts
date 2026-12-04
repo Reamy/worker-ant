@@ -195,6 +195,12 @@ export interface TaskActionFacts {
    * 读不到给 `null`（不当作 0——「没读到」不等于「确实没有」）。
    */
   pendingLessonCount?: number | null;
+  /**
+   * zx_20261203_5 S1「显」：本任务**正在跑的子任务数**（页面按 familyChildren 的
+   * `executing/running` 数算好）。父任务 stalled 时若仍有子任务在推进，首行改说“等 N 个子任务”，
+   * 而不是把父任务自己的空闲说成卡死。缺省/非正 ⇒ 回既有 `task.stalled`。
+   */
+  runningChildren?: number | null;
 }
 
 export function nextActionForTask(f: TaskActionFacts | null | undefined): NextAction {
@@ -245,6 +251,16 @@ export function nextActionForTask(f: TaskActionFacts | null | undefined): NextAc
   if (f.execState === 'live' || f.execState === 'queued') {
     const age = f.progressAgeMs;
     if (age != null && Number.isFinite(age) && Number(age) >= STALL_AFTER_MS) {
+      // zx_20261203_5 S1：父任务自己暂无新步骤，但子任务仍在写事件 ⇒ 说“等子”，不误报卡死。
+      const runningChildren = n(f.runningChildren);
+      if (runningChildren > 0) {
+        return {
+          key: 'task.waiting_children',
+          tone: 'waiting',
+          headline: `执行中（等 ${runningChildren} 个子任务推进）`,
+          detail: '子任务仍在写事件，父任务本身暂无新步骤',
+        };
+      }
       return {
         key: 'task.stalled',
         tone: 'waiting',

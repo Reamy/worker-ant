@@ -93,7 +93,7 @@ export function aggregateDiscoveryErrors(errors: readonly string[]): DiscoveryEr
 
 // ==================== 连接诊断（结果形状一处真源） ====================
 
-export type DeviceTestTarget = 'mqtt' | 'ha' | 'tuya' | 'http';
+export type DeviceTestTarget = 'mqtt' | 'ha' | 'tuya' | 'http' | 'cloud';
 
 /**
  * 一次"测试连接"的如实结果。

@@ -32,6 +32,10 @@ import { MACHINE_CONCURRENCY_SETTING_KEY } from './settings-keys.js';
 export { MACHINE_CONCURRENCY_SETTING_KEY } from './settings-keys.js';
 // zx_20261118_2 M6「计」：完成账「未达目标」的判据只在零依赖模块一处（与 ai-task 简报同引）。
 import { isIncompleteCompletion } from './completion-truth.js';
+// zx_20261130_3 M1「读得到」：子树遍历只有一处实现（task-family，零依赖、防环 + 深度上限），回填下钻复用。
+import { collectDescendants } from './task-family.js';
+// zx_20261203_4 S2：题意判定先剥方案引用——引用里的「核实/方案规划」不得定义任务性质。
+import { stripPlanBoilerplate } from './plan-text.js';
 
 /** 仅需 prepare().run()/.get()/.all() 的最小库接口——使本模块可脱 electron，在受控回归里用内存库跑真逻辑 */
 export interface AccountingStmt {
@@ -655,6 +659,31 @@ export function isPlanOrImplTask(text: string | null | undefined): boolean {
 }
 
 /**
+ * zx_20261202_2 O1（维特根斯坦·意义即用法）：**题意解析（标题优先）——单一真源**。
+ *
+ * 病根（真标本 `9b2e78d0`「20261202新一轮方案规划」）：`isVerificationTask(title + description)`
+ * 把**描述里的场景词**（财务举例里的"复核岗/检查/审计"）当成任务性质，规划任务因此被判核验类、
+ * 方案里程碑不登记。用户意图由**标题**表达；描述可含举例/引用，不能反过来定义任务。
+ *
+ * 判据顺序：先看标题——命中核验词即核验；否则命中规划/实施词即规划；标题两样都不命中才回落到描述
+ * （保留存量兼容：标题模糊的老任务仍按整段判）。
+ */
+export function resolveTaskIntent(
+  title: string | null | undefined,
+  description: string | null | undefined,
+): { isPlanDoc: boolean; isVerification: boolean } {
+  // zx_20261203_4 S2：先剥「按方案任务「…」的 Sn 实施」这类引用。引用里的方案名可能含
+  // 「核实/方案规划」，那是被实施对象的名称，不是本任务的性质。
+  const t = stripPlanBoilerplate(String(title ?? '')).trim();
+  const d = stripPlanBoilerplate(String(description ?? ''));
+  if (t) {
+    if (isVerificationTask(t)) return { isPlanDoc: false, isVerification: true };
+    if (isPlanOrImplTask(t)) return { isPlanDoc: true, isVerification: false };
+  }
+  return { isPlanDoc: isPlanOrImplTask(d), isVerification: isVerificationTask(d) };
+}
+
+/**
  * zx_20260923 M4（G5/G7）：**里程碑号怎么从文本里取出来**——唯一一份。
  *
  * 两个消费者共用本一份抽取式判据（分写两处即分家，本仓 G2 病根）：
@@ -677,6 +706,17 @@ export function isPlanOrImplTask(text: string | null | undefined): boolean {
  */
 export const MILESTONE_NUM_SOURCE = String.raw`M\d{1,2}(?:\.\d)?`;
 export const MILESTONE_TOKEN_SOURCE = String.raw`\b${MILESTONE_NUM_SOURCE}\b`;
+
+/**
+ * zx_20261130_4 S1「号段」：把声明式前缀（S/T/B…）变成**同一族**的号形。
+ *
+ * 只做字母清洗，不接受调用方塞进正则元字符；空/非法一律回落 `M`（逐字回旧行为）。
+ * 前缀本身仍只由 `parseMilestoneScheme` 或方案板 `milestonePrefixOf` 决定——本函数不猜。
+ */
+export function milestoneNumSourceOf(prefix: string | null | undefined): string {
+  const p = String(prefix ?? '').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase();
+  return String.raw`${p || 'M'}\d{1,2}(?:\.\d)?`;
+}
 
 /**
  * zx_20261127_11 B1「准」— 两个收紧，都只杀假账、不丢真号：
@@ -746,11 +786,44 @@ export function collectMilestones(text: string | null | undefined): Set<string> 
   }
   return out;
 }
+/**
+ * zx_20261130_3 M1「读得到」：方案里程碑回填的**唯一取文档口**。
+ *
+ * 病根（真库标本 `cf15d38a`「20261130新一轮方案规划」）：规划父任务把 5 份方案文档全派给了子任务，
+ *   自身名下 0 个 doc 交付物；而 `plan:backfill` 只查 `WHERE task_id = 本任务` ⇒ 读到 0 份文档 ⇒
+ *   「重新扫描方案」恒报"未检出里程碑号"，用户无法从父任务把里程碑补登到板上。
+ *
+ * 语义（与用户裁定一致）：**本任务有自有文档就用自有**（不改既有任务行为）；本任务无自有文档时，
+ *   下钻全部后代子任务，取它们的 doc 交付物一并扫描。子树遍历复用 `task-family.collectDescendants`
+ *   （防环 + 深度上限），本函数不另写一份。
+ *
+ * 返回行形状与旧 SQL 一致（仅 `file_path`）；读文件 + 统一取号口 `collectMilestones` 仍由调用方做。
+ */
+export function resolvePlanDocRows(db: AccountingDb, planTaskId: string): Array<{ file_path: string | null }> {
+  const selfDocs = db.prepare(
+    "SELECT file_path FROM wa_deliverables WHERE task_id = ? AND type = 'doc'",
+  ).all(planTaskId) as Array<{ file_path: string | null }>;
+  if (selfDocs.length > 0) return selfDocs;
+  const descendants = collectDescendants<{ id: string }>(
+    (parentId) => db.prepare('SELECT id FROM wa_tasks WHERE parent_task_id = ?').all(parentId) as Array<{ id: string }>,
+    planTaskId,
+  );
+  if (descendants.length === 0) return [];
+  const ids = descendants.map((d) => d.id);
+  const placeholders = ids.map(() => '?').join(', ');
+  return db.prepare(
+    `SELECT file_path FROM wa_deliverables WHERE task_id IN (${placeholders}) AND type = 'doc'`,
+  ).all(...ids) as Array<{ file_path: string | null }>;
+}
 /** 前缀形态（标题/行首）：`M2. 设计` 里的点不算小数段（其后无数字），仍取 `M2`。 */
 export const MILESTONE_PREFIX_SOURCE = String.raw`^(${MILESTONE_NUM_SOURCE})(?!\d)`;
 /** 每处新建实例（`g` 的 `lastIndex` 不外泄）。 */
-export function milestoneTokenRegex(flags = 'g'): RegExp {
-  return new RegExp(MILESTONE_TOKEN_SOURCE, flags);
+export function milestoneTokenRegex(flags = 'g', prefixes?: readonly string[]): RegExp {
+  const ps = [...new Set((prefixes ?? []).map((p) => String(p ?? '').replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase()).filter(Boolean))];
+  // 无前缀参数 ⇒ 逐字回旧行为（只认 M），保既有夹具与调用点。
+  if (ps.length === 0) return new RegExp(MILESTONE_TOKEN_SOURCE, flags);
+  const alts = ps.map((p) => String.raw`${p}\d{1,2}(?:\.\d)?`).join('|');
+  return new RegExp(String.raw`\b(?:${alts})\b`, flags);
 }
 
 /** 一组里程碑号里出现过的**前缀**（`S0/S1` → `S`；`M0/M1` → `M`）。用于"按板/按期望集认标题"。 */
@@ -769,14 +842,62 @@ export function milestonePrefixOf(ids: Iterable<string | null | undefined>): Set
  * `allowed` 缺省仍是 `['M']`（逐字回旧行为）；只有调用方**已经从板上/期望集确定号段前缀**时才传
  * 别的前缀——**引擎永不猜**（"V2 升级"这种标题不会在自己没板的情况下被认成里程碑）。
  */
+/**
+ * zx_20261202_5 S3（A4）：剥去**派单前缀**再认里程碑号。
+ *
+ * 病根（真标本 2026-12-02）：`spawn_subagent` 写的标题是 `[Sub] S1 · …`，而
+ * `milestoneOwnLabel` 用 `^S1` 锚定开头 ⇒ 认不出；`unclaimedMilestones` 用任意位置搜索 ⇒ 认得出。
+ * 结果「承接认、写入不认」：方案看板 S1–S8 全 pending，即使任务已完成。
+ *
+ * 只剥已知派单前缀，不改号段、不猜标题含义：
+ *   `[Sub] ` / `[辩论-…] ` / `[蚁群-…] `（可连续多个）。
+ */
+export function stripMilestoneTitlePrefix(title: string | null | undefined): string {
+  let t = String(title ?? '').trim();
+  const prefix = /^\s*(?:\[Sub\]\s*|\[辩论-[^\]]*\]\s*|\[蚁群[^\]]*\]\s*)/i;
+  while (prefix.test(t)) t = t.replace(prefix, '').trim();
+  return t;
+}
+
 export function milestoneOwnLabel(title: string | null | undefined, allowed?: readonly string[]): string | null {
-  const t = String(title ?? '').trim();
+  const t = stripMilestoneTitlePrefix(title);
   const prefixes = allowed && allowed.length > 0 ? allowed : ['M'];
   for (const p of prefixes) {
     const m = new RegExp(String.raw`^(${p}\d{1,2}(?:\.\d)?)(?!\d)`).exec(t);
     if (m) return m[1]!;
   }
   return null;
+}
+
+/**
+ * zx_20261203_5 S2「拆」：任务本身是否是某个里程碑的实施任务——**自身里程碑判据的唯一真源**。
+ *
+ * 病根（2026-12-03 复盘，真标本 S4 `222771ab`）：`createImplTask` 生成的描述首行是
+ * 「按所属方案任务的 S4 实施」、次行是「方案文档：plans/…md（§5 S4）」。旧拆解只从 `plans/` 路径
+ * 读取**整份方案**的 S0–S5，再把「一里程碑一子任务」的硬规则压上去 ⇒ 用户只建了 S4，系统却把
+ * 已完成的 S0/S1（乃至 S2/S3）又建了一遍复核任务。
+ *
+ * 判据顺序（**标题优先**，描述只认两种固定句式）：
+ *   ① 标题以里程碑号开头（`S4 验收收口`）——`milestoneOwnLabel`，前缀由调用方从板/期望集给出；
+ *   ② 描述里的「按所属方案任务的 S4 实施」（`createImplTask` 固定句式）；
+ *   ③ 描述里的「§5 S4」（方案文档章节引用固定句式）。
+ * 正文里仅仅**提到**某个号（如「S4 由本任务负责」）**不算**——那是 plan 级任务在分配工作，
+ * 若把它认成自身里程碑，整案拆解会被误跳过。
+ *
+ * 纯函数：不读库、不做 IO。
+ */
+export function ownMilestoneOfTask(
+  title: string | null | undefined,
+  description: string | null | undefined,
+  allowed?: readonly string[],
+): string | null {
+  const own = milestoneOwnLabel(title, allowed);
+  if (own) return own;
+  const text = String(description ?? '');
+  const m1 = /按所属方案任务的\s*([SMBT]\d{1,2}(?:\.\d)?)\s*实施/.exec(text);
+  if (m1) return m1[1]!;
+  const m2 = /§5\s*([SMBT]\d{1,2}(?:\.\d)?)/.exec(text);
+  return m2 ? m2[1]! : null;
 }
 
 /** 按给定前缀集从多段文本里取里程碑号（缺省 `M`）。与 `collectMilestones` 同族，只差"由谁定前缀"。 */
@@ -821,18 +942,31 @@ export function milestoneRefsIn(...texts: Array<string | null | undefined>): Set
  */
 export function milestoneTitledRefsIn(text: string | null | undefined): Map<string, string> {
   const out = new Map<string, string>();
-  const put = (ref: string, title: string): void => {
-    const t = title.trim();
-    if (t && !out.has(ref)) out.set(ref, t);
+  const src = String(text ?? '');
+  // zx_20261130_4 S1：前缀仍只由**声明**决定（无声明回落 M），不在这里猜 S/T/B。
+  const num = milestoneNumSourceOf(parseMilestoneScheme(src)?.prefix ?? 'M');
+  const clean = (title: string): string =>
+    title.replace(/\*+/g, '').replace(/^[\s·:：\-—]+/, '').trim();
+  // 表行第二列可能不是名字而是状态（`| M1 | ✅ |`）——状态格不得冒充里程碑名。
+  const statusOnly = (t: string): boolean =>
+    /^[✅✓✔✗✘×❌—\-–…·\s]+$/u.test(t)
+    || /^(待实施|进行中|已完成|已落地|完成|未开始|pending|doing|done)$/i.test(t);
+  const put = (ref: string, title: string, fromTable = false): void => {
+    const t = clean(title);
+    if (!t || (fromTable && statusOnly(t)) || out.has(ref)) return;
+    out.set(ref, t);
   };
-  const lines = String(text ?? '').split('\n');
+  const lines = src.split('\n');
   for (const line of lines) {
-    const row = new RegExp(String.raw`^\s*\|\s*(${MILESTONE_NUM_SOURCE})\s+([^|]+?)\s*\|`).exec(line);
-    if (row) put(row[1] as string, (row[2] as string));
+    // 三种既有/常用形态：`| S1 名字 |`、`| **S1** | 名字 |`、`| **S1** 名字 |`。
+    const row = new RegExp(String.raw`^\s*\|\s*\*{0,2}\s*(${num})\s*\*{0,2}\s*\|\s*([^|]+?)\s*\|`).exec(line)
+      || new RegExp(String.raw`^\s*\|\s*\*{0,2}\s*(${num})\s+([^|]+?)\s*\|`).exec(line);
+    if (row) put(row[1] as string, row[2] as string, true);
   }
   for (const line of lines) {
-    const head = new RegExp(String.raw`^\s*#{1,6}\s+(${MILESTONE_NUM_SOURCE})\s+([^（(]+)`).exec(line);
-    if (head) put(head[1] as string, (head[2] as string));
+    // 标题行：`### S1 名字` / `### S1 · 名字` / `### S1: 名字`。
+    const head = new RegExp(String.raw`^\s*#{1,6}\s+(${num})\s*[·:：\-—]?\s*([^（(]+)`).exec(line);
+    if (head) put(head[1] as string, head[2] as string);
   }
   return out;
 }
@@ -841,9 +975,14 @@ export function milestoneTitledRefsIn(text: string | null | undefined): Map<stri
 export function declaredMilestones(
   title: string | null | undefined,
   description: string | null | undefined,
+  allowed?: readonly string[],
 ): string[] {
-  const own = milestoneOwnLabel(title);
-  return [...milestoneRefsIn(title, description)].filter((m) => m !== own).sort();
+  const own = milestoneOwnLabel(title, allowed);
+  // zx_20261130_4 S1：调用方已从板上确定号段（S/M…）时按该前缀集取号；缺省仍走 `milestoneRefsIn`（只认 M）。
+  const refs = allowed && allowed.length > 0
+    ? milestoneRefsInPrefixes(allowed, title, description)
+    : milestoneRefsIn(title, description);
+  return [...refs].filter((m) => m !== own).sort();
 }
 
 /**
@@ -877,18 +1016,49 @@ export function unclaimedMilestones(
 export function milestoneSubjectVerdict(
   text: string | null | undefined,
   archetype?: string | null,
+  opts?: { title?: string | null; description?: string | null },
 ): { ok: true } | { ok: false; reason: string } {
-  if (isVerificationTask(text)) {
-    return { ok: false, reason: '[INFO] 本任务为核验类，不登记方案里程碑（M0–M8 已由方案任务登记）' };
+  // zx_20261202_2 O1：给了 title 就按**标题优先**判（描述不再单方面定义任务性质）；
+  //   未给 title 的 2 参调用保持原语义（存量 rr_zx_20260915 依赖）。
+  const intent = opts && Object.prototype.hasOwnProperty.call(opts, 'title')
+    ? resolveTaskIntent(opts.title, opts.description ?? text)
+    : null;
+  const verification = intent ? intent.isVerification : isVerificationTask(text);
+  if (verification) {
+    return { ok: false, reason: '[INFO] 本任务为核验类，不登记方案里程碑' };
   }
   const arch = String(archetype ?? '').trim();
   if (arch && NON_SUBJECT_ARCHETYPES.includes(arch)) {
     return { ok: false, reason: `[INFO] 本任务类型(${arch})非里程碑主体，不登记方案里程碑` };
   }
-  if (!isPlanOrImplTask(text)) {
+  const planish = intent ? (intent.isPlanDoc || isPlanOrImplTask(text)) : isPlanOrImplTask(text);
+  if (!planish) {
     return { ok: false, reason: '[INFO] 本任务非规划/实施类，不登记方案里程碑（如需追踪请用 create_task 建里程碑子任务）' };
   }
   return { ok: true };
+}
+
+/**
+ * zx_20261202_2 O1：收口专用入口——把 title / description **分开传**，避免整段描述污染题意。
+ * 收口侧只调本函数，不再自己拼 `title + description` 后直接喂判据。
+ */
+export function milestoneSubjectVerdictForTask(
+  title: string | null | undefined,
+  description: string | null | undefined,
+  archetype?: string | null,
+): { ok: true } | { ok: false; reason: string } {
+  return milestoneSubjectVerdict(`${title ?? ''} ${description ?? ''}`, archetype, { title, description });
+}
+
+/**
+ * zx_20261202_2 O3：规划子档收口的**软警告**判据——方案是否出现"逐条回应交付要求"的痕迹。
+ * 只做提示、不阻断；空文档不判（无从说起）。
+ */
+const PLAN_COVERAGE_MARKERS: readonly string[] = ['交付要求', '覆盖', '本轮不做', '明确不做', '承接', '验收口径'];
+export function planDocCoverageMissing(docText: string | null | undefined): boolean {
+  const t = String(docText ?? '').trim();
+  if (!t) return false;
+  return !PLAN_COVERAGE_MARKERS.some((k) => t.includes(k));
 }
 
 /**
@@ -909,15 +1079,59 @@ export function milestoneSubjectVerdict(
  *
  * 返回空串 ⇒ 不该提示（非规划类、没有 doc 交付物、或确实抽到了里程碑）。
  */
-export function milestoneEmptyNotice(opts: { found: number; gateOk: boolean; hasDocDeliverable: boolean }): string {
+export function milestoneEmptyNotice(opts: { found: number; gateOk: boolean; hasDocDeliverable: boolean; docsText?: string }): string {
   if (opts.found !== 0 || !opts.gateOk || !opts.hasDocDeliverable) return '';
-  return '[INFO] 本方案未检出 M 号里程碑（M0/M1…），方案看板不会跟踪；若需看板跟踪，请在方案的阶段标题里使用 M0–Mn 编号（并把实施任务用「关联方案」挂到本方案上）。';
+  // zx_20261201_2 B3：方案用了非 M 号（如 S1–S7）但没写声明行时，提示必须点名"加哪一行"。
+  const t = String(opts.docsText ?? '');
+  const hasNonM = /\b(?:S|B|ST|UI|RSI|DSP)\d{1,2}(?:\.\d)?\b/i.test(t);
+  if (hasNonM) {
+    return '[INFO] 本方案出现非 M 号里程碑，但缺少声明行，方案看板不会跟踪；请在方案文首加一行 `> 里程碑编号：S1–S7`（按实际号段）后点「重新扫描方案」。';
+  }
+  return '[INFO] 本方案未检出 M 号里程碑（M0/M1…），方案看板不会跟踪；若需看板跟踪，请在方案的阶段标题里使用 M0–Mn 编号，或在文首加一行 `> 里程碑编号：S1–S7`（按实际号段）后点「重新扫描方案」。';
 }
 
 export function milestoneBoardOwner(ctxJson: Record<string, unknown>): string | null {
   const sr = ctxJson?.scheme_ref as { plan_task_id?: unknown } | undefined;
   const id = sr?.plan_task_id;
   return typeof id === 'string' && id.trim() ? id.trim() : null;
+}
+
+/**
+ * zx_20261130_5 S2：**板主**的唯一决策口——显式关联 → 祖先链唯一板主 → 无父的方案根任务自建；
+ * **有父但无显式/祖先板 ⇒ null**（实施子任务不得把自身当方案板）。
+ *
+ * 真标本：M1 无 `scheme_ref`，旧式 `milestoneBoardOwner(bctx) ?? taskId` 回落到 M1 自己，
+ * 把 `PeersPage.tsx` 里的 M1/M11… 登记成 M1 的板。本函数让“有父无板”如实返回 null。
+ */
+export function milestoneBoardOwnerForTask(o: {
+  explicitPlanTaskId?: unknown;
+  ancestorPlanTaskId?: unknown;
+  taskId: string;
+  hasParent: boolean;
+}): string | null {
+  const pick = (v: unknown): string => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  const explicit = pick(o.explicitPlanTaskId);
+  if (explicit) return explicit;
+  const ancestor = pick(o.ancestorPlanTaskId);
+  if (ancestor) return ancestor;
+  return o.hasParent ? null : (o.taskId || null);
+}
+
+/**
+ * zx_20261130_5 S4：人工置 completed 是否必须给 `overrideReason`。
+ *
+ * 真标本：端到端子任务被父任务 `update_task_status` 置完成，但 0 步、0 成果、无完成摘要/验收；
+ * 旧路径只对“验收有失败项”要求 override，于是空心完成无声通过。判据同时成立才要求：
+ *   无 completion_override ∧ 无 completion_summary ∧ 验收未 verified ∧ 成果数 ≤ 0。
+ * 有任一真账（摘要/已验收/成果）即放行——不把会话型/无文件任务一刀切。
+ */
+export function manualCompletionNeedsOverride(ctx: Record<string, unknown> | null | undefined, deliverableCount: number): boolean {
+  const c = ctx ?? {};
+  if (c.completion_override) return false;
+  if (typeof c.completion_summary === 'string' && c.completion_summary.trim()) return false;
+  const ac = c.acceptance_check as { verified?: unknown } | undefined;
+  if (ac?.verified === true) return false;
+  return Number(deliverableCount) <= 0;
 }
 
 /**
@@ -1000,7 +1214,14 @@ export function resolveTaskMilestoneLink(
     if (!tr) return null;
     const sr = ctxJson?.scheme_ref as { plan_task_id?: string; milestone?: string } | undefined;
     if (sr?.plan_task_id) {
-      const milestone = sr.milestone || milestoneFromTitle(tr.title);
+      // zx_20261130_4 S1：显式关联到某块板时，**标题前缀由该板自己的号段决定**——
+      //   板上有 S1 就认 S1 标题；板上没有 S 号时 `allowed` 为空，回落默认 M（逐字回旧行为）。
+      let allowed: string[] = [];
+      try {
+        const rows = db.prepare('SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ?').all(sr.plan_task_id) as Array<{ milestone: string }>;
+        allowed = [...milestonePrefixOf(rows.map((r) => r.milestone))];
+      } catch { /* 读板失败 ⇒ 回落默认 M */ }
+      const milestone = sr.milestone || milestoneFromTitle(tr.title, allowed);
       if (milestone) return { plan_task_id: sr.plan_task_id, milestone };
     }
     return resolveTaskMilestoneAutoLink(db, tr);
@@ -1149,22 +1370,28 @@ export function backfillBoardRemainderToSelf(
     }
     if (!planTaskId) return null;
 
-    // ② 父自述的 M 范围（标题 / 描述 / plan 文本）
+    // 板上未落地的行（同时供「号段前缀」与「④ 落归口」两处使用——只查一次）。
+    const rows = db.prepare("SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ? AND status != 'done'").all(planTaskId) as Array<{ milestone: string }>;
+    // zx_20261130_4 S1：前缀从**这块板**取（S1–S8 的板就认 S 号标题）；空板回落默认 M。
+    const allowed = [...milestonePrefixOf(rows.map((r) => String(r.milestone)))];
+    const tokenRe = milestoneTokenRegex('g', allowed);
+
+    // ② 父自述的号段（标题 / 描述 / plan 文本）
     const declared = new Set<string>();
     const planText = typeof ctxJson?.plan === 'string' ? (ctxJson.plan as string) : '';
-    for (const m of `${tr.title || ''}\n${tr.description || ''}\n${planText}`.matchAll(milestoneTokenRegex())) declared.add(m[0]);
+    for (const m of `${tr.title || ''}\n${tr.description || ''}\n${planText}`.matchAll(tokenRe)) declared.add(m[0]);
     if (declared.size === 0) return null;
 
-    // ③ 已有卡的 M（不代标——含失败/空壳卡）
+    // ③ 已有卡（不代标——含失败/空壳卡）
     const withCard = new Set<string>();
-    for (const c of children) { const mm = milestoneTokenRegex('').exec(String(c.title ?? '')); if (mm) withCard.add(mm[0]); }
+    const cardRe = milestoneTokenRegex('', allowed);
+    for (const c of children) { const mm = cardRe.exec(String(c.title ?? '')); if (mm) withCard.add(mm[0]); }
 
     // ④ 落归口：板上未落地 且 父自述 且 无卡
-    const rows = db.prepare("SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ? AND status != 'done'").all(planTaskId) as Array<{ milestone: string }>;
     const upd = db.prepare("UPDATE wa_plan_milestones SET status = 'done', implemented_by_task_id = ?, updated_at = datetime('now') WHERE plan_task_id = ? AND milestone = ? AND status != 'done'");
     const claimed: string[] = [];
     for (const row of rows) {
-      const ms = milestoneFromTitle(row.milestone);
+      const ms = milestoneFromTitle(row.milestone, allowed);
       if (!ms || !declared.has(ms) || withCard.has(ms)) continue;
       const up = upd.run(taskId, planTaskId, row.milestone);
       if ((up?.changes ?? 0) > 0) {

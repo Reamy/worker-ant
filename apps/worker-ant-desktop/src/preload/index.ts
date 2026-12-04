@@ -1,5 +1,38 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
+/**
+ * S6 · 实时事件通道（方案 `plans/improve/zx_20261202_1.md` §4.3.4）
+ *
+ * 方案原句：「preload 单一 onAppEvent」——整条链路只有**一条** IPC 通道、**一个**订阅入口。
+ *
+ * 信封形状由 main 侧 `core/app-event-channel.ts` 给出：
+ *   `{ type: 白名单类别, key: 订阅键, payload: 原始事件体, at: ISO 时刻 }`
+ */
+export interface AppEventEnvelopePayload {
+  /** 白名单类别（task.updated / node.presence / deliverable.created / approval.needed / device.state） */
+  type: string;
+  /** 订阅键（tasks / nodes / deliverables / approvals / devices） */
+  key: string;
+  /** 原始事件体（含原始 `type`/`taskId`/`taskTitle`…） */
+  payload: { type: string; taskId?: string; task_id?: string; projectId?: string; newStatus?: string; new_status?: string; [key: string]: unknown };
+  /** 事件时刻（ISO 字符串） */
+  at: string;
+}
+
+/** 通道名：与 main 侧 `APP_EVENT_CHANNEL` **同值**（两处都是字面量 `app:event`，改动须两边一起改）。 */
+const APP_EVENT_CHANNEL = 'app:event';
+
+/**
+ * **唯一的实时事件订阅入口**（方案 §4.3.4「preload 单一 onAppEvent」）。
+ *
+ * @returns 退订函数
+ */
+function onAppEvent(callback: (env: AppEventEnvelopePayload) => void): () => void {
+  const handler = (_event: unknown, data: unknown) => callback(data as AppEventEnvelopePayload);
+  ipcRenderer.on(APP_EVENT_CHANNEL, handler);
+  return () => { ipcRenderer.removeListener(APP_EVENT_CHANNEL, handler); };
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   isElectron: true,
@@ -7,6 +40,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 通用 IPC 调用（替代 HTTP fetch）
   invoke: (channel: string, ...args: unknown[]): Promise<unknown> =>
     ipcRenderer.invoke(channel, ...args),
+
+  /**
+   * zx_20261204_8 S6「简·留」：按句柄取回被压缩/被裁掉的**原文副本**（仅本机）。
+   * 入参可带 `ctx:` 前缀（账单卡里就长这样）；`ok:false` 时 `text` 为空 + `reason` 如实说明。
+   */
+  retrieveContextPayload: (handle: string): Promise<{
+    ok: boolean; handle: string; text: string; sha256: string; evicted: boolean; reason?: string;
+  }> => ipcRenderer.invoke('context:retrieve', handle),
+
+  /** zx_20261204_8 S6：原文留存的容量口径（上限 / 已用 / 条数），设置页只读展示。 */
+  getContextPayloadUsage: (): Promise<{
+    ok: boolean; error?: string;
+    rows: number; liveRows: number; evictedRows: number; usedBytes: number; usedChars: number; capBytes: number;
+  }> => ipcRenderer.invoke('context:payloadUsage'),
+
+  /** zx_20261204_11 D：清空本机已存原文**正文**（句柄行保留、置 evicted；不可撤销）。 */
+  clearContextPayloads: (): Promise<{ cleared: number }> => ipcRenderer.invoke('context:payloadClear'),
 
   // Auth token management (via safeStorage in main process)
   getToken: (): Promise<string | null> => ipcRenderer.invoke('auth:getToken'),
@@ -64,11 +114,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('system:resume', () => callback());
   },
 
-  // 任务事件实时推送（从main进程eventBus转发）
+  /**
+   * S6：**唯一**实时事件订阅口（方案 §4.3.4）。渲染层新代码一律用它 + `lib/appEvents.ts` 的 store。
+   */
+  onAppEvent,
+
+  /**
+   * 任务事件实时推送（历史入口，**保留**）。
+   *
+   * S6 改造（方案 §4.3.4「一条通道」）：**不再是第二套推送源**——实体改为 `onAppEvent` 的派生视图：
+   * 订阅同一条通道，把信封里的原始 `payload` 原样交给回调（payload 里带原始 `type`，
+   * 故既有 8 处消费点按 `event.type === 'task.completed'` 等判据的写法语义完全不变）。
+   */
   onTaskEvent: (callback: (event: { type: string; taskId?: string; task_id?: string; projectId?: string; newStatus?: string; new_status?: string; [key: string]: unknown }) => void): (() => void) => {
-    const handler = (_event: unknown, data: unknown) => callback(data as Parameters<typeof callback>[0]);
-    ipcRenderer.on('task:event', handler);
-    return () => { ipcRenderer.removeListener('task:event', handler); };
+    return onAppEvent((env) => callback(env.payload));
   },
 
   // A2 (2026-09-03): 原生通知点击 → 渲染进程聚焦/导航任务详情

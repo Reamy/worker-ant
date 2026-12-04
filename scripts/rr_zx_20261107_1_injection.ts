@@ -160,8 +160,9 @@ function sectionA(): void {
   //   zx_20261122_3 M2 加第八源 dispatch_knowledge（随单知识出站）。
   // 按**更强形状**重定向：新源在册，旧七源一个不删、不放宽。
   // zx_20261126_2 B2：加第九源 user_preference（用户偏好区此前不记账 ⇒ 用户账本恒 0）。
-  eq(INJECTION_SOURCES, ['memory', 'knowledge', 'knowledge_card', 'domain_pack', 'project_profile', 'position', 'project_experience', 'dispatch_knowledge', 'user_preference'],
-    'A1 ★来源词表九源（写口/读口/界面同引这一处）');
+  // zx_20261204_2 S4：加第十源 project_skill（已批准项目技能名进上下文）。
+  eq(INJECTION_SOURCES, ['memory', 'knowledge', 'knowledge_card', 'domain_pack', 'project_profile', 'position', 'project_experience', 'dispatch_knowledge', 'user_preference', 'project_skill'],
+    'A1 ★来源词表十源（写口/读口/界面同引这一处）');
   eq(Object.values(INJECTION_SOURCE).sort(), [...INJECTION_SOURCES].sort(), 'A2 常量映射与词表同集');
   eq(injectionSourceLabel('memory'), '记忆', 'A3 已知来源给人话名');
   eq(injectionSourceLabel('legacy_import'), 'legacy_import', 'A4 ★词表外历史来源原样上屏（不改写、不丢弃）');

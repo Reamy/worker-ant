@@ -134,6 +134,8 @@ const RAW = {
   decompose: RD(`${A}/src/main/core/task-decompose.ts`),
   im: RD(`${A}/src/main/services/im-router.ts`),
   ipc: RD(`${A}/src/main/ipc/project.ipc.ts`),
+  // zx_20261203_3：GUI 模板落行抽到 `template-apply.ts`（写点②随之搬家）。
+  apply: RD(`${A}/src/main/core/template-apply.ts`),
   ctrl: RD(`${A}/src/main/core/tools/control.ts`),
   sched: RD(`${A}/src/main/core/task-scheduler.ts`),
   acct: RD(`${A}/src/main/core/task-accounting.ts`),
@@ -141,6 +143,7 @@ const RAW = {
 const src = {
   decompose: stripComments(RAW.decompose),
   im: stripComments(RAW.im),
+  apply: stripComments(RAW.apply),
   ipc: stripComments(RAW.ipc),
   ctrl: stripComments(RAW.ctrl),
   sched: stripComments(RAW.sched),
@@ -456,7 +459,8 @@ async function main(): Promise<void> {
     //   （只把它从表里删掉，就等于把"少了一处"这件事本身判成了不可断言）。
     const writeSites: Array<[string, string, string]> = [
       ['写点① task-decompose（引擎路与 IM 路共用）', src.decompose, 'decomposePriority(planned, i)'],
-      ['写点② project.ipc', src.ipc, 'decomposePriority(tpl.subtasks.length, i)'],
+      // zx_20261203_3：写点②从 `project.ipc.ts` 抽到 `template-apply.ts`（判据语义不变）。
+      ['写点② template-apply（GUI 模板）', src.apply, 'decomposePriority(steps.length, i)'],
     ];
     for (const [name, text, expr] of writeSites) {
       ok(text.includes(expr), `C-4 ${name}：priority 槽位写 \`${expr}\`（同一换算，不各写一份算式）`);

@@ -26,6 +26,8 @@ import type { DeviceKindClass } from './device-kind.js';
 import type { IntentStep } from './intent-plans.js';
 import type { ComfortFeeling } from './intent-protocol.js';
 import { auxModelRequest } from './model-request.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult, type BillingPostClient } from './aux-llm-usage.js';
 
 /** 单次模型调用超时——兜底是"补一手"，不是让用户等到天荒地老。 */
 export const INTENT_MODEL_TIMEOUT_MS = 20_000;
@@ -201,6 +203,8 @@ export interface IntentGenerateInput {
 
 export interface IntentGenerateResult {
   text: string;
+  /** zx_20261204_1 S5「账」: 生产缺省回传 usage，供 ANS 记账；注入的假生成器可不给。 */
+  usage?: unknown;
 }
 
 export type IntentGenerateFn = (input: IntentGenerateInput) => Promise<IntentGenerateResult>;
@@ -219,7 +223,7 @@ const defaultGenerate: IntentGenerateFn = async (input) => {
     maxTokens: input.maxTokens,
     abortSignal: input.signal,
   });
-  return { text: r.text ?? '' };
+  return { text: r.text ?? '', usage: r.usage };
 };
 
 /** 只取本模块用得到的那个方法（窄面便于注入/夹具）。 */
@@ -236,13 +240,11 @@ export interface ComfortModelRunDeps {
  * 跑一次模型兜底。**永不抛出**：取不到模型 / 超时 / 回包不合规都返回 `{ok:false, reason}`，
  * 由 `resolveComfortIntent` 原样回规则的失败原因（不假装执行、不落半份计划）。
  */
-export async function runComfortModelPlan(
-  input: { room: string; feeling: ComfortFeeling; devices: AnsDevice[] },
+async function runModelPlanPrompt(
+  prompt: string,
+  usable: ModelPlanDevice[],
   deps: ComfortModelRunDeps,
 ): Promise<{ ok: true; steps: IntentStep[] } | { ok: false; reason: string }> {
-  const usable = modelPlanDevices(input.devices, input.room);
-  if (usable.length === 0) return { ok: false, reason: 'no_usable_device' };
-
   let client: IntentModelClient;
   try {
     client = await deps.getAnsClient();
@@ -263,13 +265,59 @@ export async function runComfortModelPlan(
       baseURL: m.url,
       apiKey: m.api_key,
       model: m.model_name,
-      prompt: buildModelPlanPrompt({ room: input.room, feeling: input.feeling, devices: usable }),
+      prompt,
       signal: AbortSignal.timeout(INTENT_MODEL_TIMEOUT_MS),
       maxTokens: INTENT_MODEL_MAX_OUTPUT_TOKENS,
     });
+    reportAuxLlmResult(client as unknown as BillingPostClient, m.model_name, r);
     text = String(r?.text ?? '');
   } catch (e) {
     return { ok: false, reason: `model_call_failed: ${(e as Error)?.message || String(e)}` };
   }
   return parseModelPlan(text, usable);
+}
+
+export async function runComfortModelPlan(
+  input: { room: string; feeling: ComfortFeeling; devices: AnsDevice[] },
+  deps: ComfortModelRunDeps,
+): Promise<{ ok: true; steps: IntentStep[] } | { ok: false; reason: string }> {
+  const usable = modelPlanDevices(input.devices, input.room);
+  if (usable.length === 0) return { ok: false, reason: 'no_usable_device' };
+  return runModelPlanPrompt(buildModelPlanPrompt({ room: input.room, feeling: input.feeling, devices: usable }), usable, deps);
+}
+
+/** zx_20261129_4 甲：自由文本意图的模型提示词（**只**含脱敏设备清单与用户原句）。 */
+export function buildAskModelPlanPrompt(input: {
+  room: string;
+  text: string;
+  devices: ModelPlanDevice[];
+}): string {
+  return [
+    '你是智能家居的意图规划器。请在给定设备清单中，把用户的一句人话排成可执行步骤。',
+    '',
+    `房间：${input.room}`,
+    `用户原话：${input.text}`,
+    '',
+    '可用设备（JSON）：',
+    JSON.stringify(input.devices, null, 2),
+    '',
+    '要求：',
+    '- 只输出一个 JSON 对象，形状：{"steps":[{"call_name":"...","action":"...","args":{...},"reason":"..."}]}',
+    '- 每步的 call_name 必须来自上面的设备清单（原样照抄，不得编造）。',
+    '- action 只能选该设备 actions 里列出的词，或该类目的常用动作（窗帘 open/close；空调 turn_on/turn_off/set_temperature；灯 turn_on/turn_off/set_brightness；风扇 turn_on/turn_off/set_speed）。',
+    '- 严禁 set_mode：冷/热只调温，不要替用户选模式。',
+    '- set_temperature 的唯一参数是 temperature，取值 16–30 的整数。',
+    '- 步骤数不得超过设备数量；用户没提到的设备不要动。',
+    '- 不要输出任何解释文字或 Markdown 代码围栏，只输出 JSON。',
+  ].join('\n');
+}
+
+/** zx_20261129_4 甲：自由文本的模型兜底（规则排不出时才走；回包整份校验，不落半份）。 */
+export async function runAskModelPlan(
+  input: { room: string; text: string; devices: AnsDevice[] },
+  deps: ComfortModelRunDeps,
+): Promise<{ ok: true; steps: IntentStep[] } | { ok: false; reason: string }> {
+  const usable = modelPlanDevices(input.devices, input.room);
+  if (usable.length === 0) return { ok: false, reason: 'no_usable_device' };
+  return runModelPlanPrompt(buildAskModelPlanPrompt({ room: input.room, text: input.text, devices: usable }), usable, deps);
 }

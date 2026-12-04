@@ -2125,17 +2125,24 @@ function groupEe(): void {
   const imIpc = RD(`${A}/src/main/ipc/im.ipc.ts`);
   eq((imIpc.match(/getMemory: _getMemoryForIm,/g) ?? []).length, 2,
     'E-e-14 ★两个 `routeImMessage` 调用点**都**把 `getMemory` 传下去（只补一处＝另一半入站永久不记）');
-  ok(/export function initImIpc\(db: Database\.Database, dataDir: string, getMemory\?: \(\) => MemoryManager \| undefined\)/.test(imIpc),
-    'E-e-15 `initImIpc` 收**惰性取用**而非实例（它在 `MemoryManager` 构造**之前**被调用）');
-  ok(/initImIpc\(db, dataDir, \(\) => memory\)/.test(RD(`${A}/src/main/index.ts`)),
+  // zx_20261201_3 C7：`initImIpc` 增可选第四参（语音转写注入）——惰性取用仍是第三参，语义不变；
+  //   断言按新签名重定向：仍要求 `getMemory?: () => MemoryManager | undefined`，并额外钉住第四参确实承载 transcribeAudio。
+  ok(/export function initImIpc\(\s*db: Database\.Database,\s*dataDir: string,\s*getMemory\?: \(\) => MemoryManager \| undefined,\s*opts\?: \{[\s\S]{0,200}transcribeAudio/.test(imIpc),
+    'E-e-15 `initImIpc` 收**惰性取用**而非实例（第四参只承接转写注入）');
+  ok(/initImIpc\(db, dataDir, \(\) => memory, \{[\s\S]{0,300}transcribeAudio/.test(RD(`${A}/src/main/index.ts`)),
     'E-e-16 启动处传惰性取用（与上一行 `initProjectIpc` 同形，不是新发明的花样）');
 
   // ⑥ GUI 编辑即纠正：改**内容**才动来源（不改语义就不改身份）
   const admin = RD(`${A}/src/main/ipc/admin.ipc.ts`);
-  ok(/if \(content\) db\.prepare\('UPDATE wa_memories SET content = \?, source = \?[\s\S]{0,80}?\.run\(content, MEM_SOURCE_USER_CORRECTION, id\)/.test(admin),
+  // zx_20261129_3：偏好写入改走第三记忆中心（`updateUserPreference`），语义不变——
+  //   "改内容 = 纠正 ⇒ 来源改 user_correction"仍须由语句形状证明；按新真源重定向，强度只增不减。
+  const prefStore = RD(`${A}/src/main/core/user-preferences-store.ts`);
+  ok(/\(content !== undefined \? \{ content, source: 'user_correction' \} : \{\}\)/.test(admin)
+    && /patch\.source !== undefined/.test(prefStore) && /sets\.push\('source = \?'\)/.test(prefStore),
     'E-e-17 ★改内容同时把来源改为 user_correction（只改重要度/理由不算纠正 ⇒ 不动来源）');
-  ok(/SET importance = \?, updated_at/.test(admin) && /SET reasoning = \?, updated_at/.test(admin),
-    'E-e-18 ★两侧在场：重要度、理由各自一条 UPDATE（这两条是"对同一条内容的重新评估"）');
+  ok(/\(importance !== undefined \? \{ importance \} : \{\}\)/.test(admin)
+    && /reasoning !== undefined/.test(admin) && /UPDATE wa_user_preferences SET evidence_json/.test(admin),
+    'E-e-18 ★两侧在场：重要度、理由各自一条写口（这两条是"对同一条内容的重新评估"）');
   ok(!/SET (importance|reasoning) = \?, source/.test(admin),
     'E-e-19 ★★反证：那两条支路**不碰** `source`——写了就成"改个重要度＝用户纠正了这条"，'
     + '白得 0.95 置信顶分与衰减豁免（**不改语义就不改身份**）');
@@ -3155,10 +3162,12 @@ function groupHg(): void {
   ok(/else \{ where\.push\(`m\.\$\{MEM_LIVE_SQL\}`\); \}/.test(memAdmin)
     && /if \(filter\.type\) \{ where\.push\('m\.memory_type = \?'\); params\.push\(filter\.type\); \}/.test(memAdmin),
     'H-g-17 两句收口：**不点名类型 ⇒ 常规列表（不含墓碑）**；点名 `type` ⇒ 精确匹配（点名 `deleted` 即审计面）');
-  ok(/const row = db\.prepare\("SELECT id FROM wa_memories WHERE id = \? AND memory_type = 'semantic'"\)\.get\(id\)/.test(admin),
-    'H-g-18 ★偏好页的守卫**保留**：只删得动 `semantic` 行（墓碑是 `deleted` ⇒ 二次删除恒 false，不会把缘由改写）');
-  ok(/SELECT \* FROM wa_memories WHERE user_id = \? AND memory_type = 'semantic'/.test(admin),
-    'H-g-19 偏好**列表**仍按 `semantic` 取值 ⇒ 墓碑天然不在其中（安全是构造出来的，不是靠新加的过滤）');
+  ok(/ipcMain\.handle\('preferences:delete'[\s\S]{0,800}?retireUserPreference\(db as never, id\)/.test(admin)
+    && /retired_at = CASE WHEN \? =/.test(RD(`${A}/src/main/core/user-preferences-store.ts`)),
+    'H-g-18 ★偏好删除只动第三中心（retire 墓碑），不再接触 semantic 记忆（旧守卫意图等价保留）');
+  ok(/ipcMain\.handle\('preferences:list'[\s\S]{0,300}?listUserPreferences\(db as never, uid\)/.test(admin)
+    && /status IN \(\$\{ph\}\)/.test(RD(`${A}/src/main/core/user-preferences-store.ts`)),
+    'H-g-19 偏好**列表**只取 accepted/pending（retired 被状态过滤天然排除；安全由构造给出）');
 
   // ⑦ 渲染层是词表的**第二个落点**：直引真源，不手抄
   ok(/import \{ MEM_GRADES[^}]*\} from '\.\.\/\.\.\/\.\.\/src\/main\/core\/memory-lifecycle\.js';/.test(page),
@@ -3314,7 +3323,9 @@ function groupIa(): void {
   //   是**服务端**定义的路由（外部 AI 终端**入**门），由「私网地址闸 + Bearer `key.secret` 终端凭据」把关，
   //   与"出站 ANS HMAC 签名路"是**两码事**（本断言的对象是"真的**发出** `/api/v1/` 请求的客户端文件"）。
   //   它不是 ANS 侧的路由（故不并入 `PUBLIC_EXEMPT`），而是本机**服务端**面，单列以示其性质之别。
-  const SERVER_SIDE_ROUTES = [`${A}/src/main/core/inbound-gate.ts`];
+  // zx_20261201_1 S5：`core/pwa-shell.ts` 的手机壳 JS **调本机门**（`/api/v1/tasks|approvals|deliverables|pair|intent`），
+  //   不是出站 ANS 签名路——请求打的是本机 inbound 门（凭据 + 私网闸），与该断言的"出站 ANS HMAC 路"两码事。
+  const SERVER_SIDE_ROUTES = [`${A}/src/main/core/inbound-gate.ts`, `${A}/src/main/core/pwa-shell.ts`];
   const NOT_ON_SIGNING_PATH = [...PUBLIC_EXEMPT, ...SERVER_SIDE_ROUTES];
   // ⚠ zx_20261011 订正（**扫面按病根形态定**，非放宽）：完备性扫面的对象是"**真的发出** `/api/v1/` 请求的文件"。
   //   注释里**提到**这个路径 ≠ 在签名路上（注释发不出请求）——`node-dispatcher.ts` 只在其 `DispatchIo` 接口
@@ -3340,6 +3351,7 @@ function groupIa(): void {
     + '健康探测不带签名——它要如实分开"服务没起"与"服务起了但不认我"；'
     + '`ops-overview.ts` 为 zx_20261122_1 新豁免：运维页 ANS 探活同样刻意不带签名；'
     + '`inbound-gate.ts` 为 zx_20261014_4 新豁免：本机**服务端**门路由（外部终端**入**门，凭据+私网闸，非出站签名路）；'
+    + '`pwa-shell.ts` 为 zx_20261201_1 S5 新豁免：手机壳 JS **调本机门**（/api/v1/* 打本地 inbound 门，非出站 ANS 签名路）；'
     + 'zx_20261011 起扫**去注释后**的代码：注释提及路径 ≠ 在签名路上）');
   ok(apiFiles.length >= 8, 'I-a-5b 扫面自证：`/api/v1/` 面确有 8 个文件（否则"全在册"是空转）', `${apiFiles.length} 个`);
 

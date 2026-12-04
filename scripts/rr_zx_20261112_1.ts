@@ -1200,8 +1200,8 @@ function sectionE(): void {
   eq(classLoadView({ class_running: null } as never).every((r) => r.running === null), true,
     'E-89 未上报 ⇒ 六类全 null，面板应说「未知」');
   const viewSrc = readSrc(`${A}/renderer/src/lib/node-view.ts`);
-  ok(viewSrc.includes('class_running: classRunningOf(s.class_running)') && viewSrc.includes('NODE_CARD_CATEGORIES'),
-    'E-90 渲染层解析同引六类词表（不手抄第二份）');
+  ok(viewSrc.includes('class_running: classRunningOf(s.class_running)') && viewSrc.includes('NODE_CARD_DISPATCH_CATEGORIES'),
+    'E-90 渲染层解析同引**可派活**六类词表（不手抄第二份；presence 不混进在跑分类）');
   const peersSrc = readSrc(`${A}/renderer/src/pages/PeersPage.tsx`);
   ok(peersSrc.includes('nodePositions(node)') && peersSrc.includes('未上报'),
     'E-91 节点卡渲染岗位，未上报如实说（不画成「没有岗位」）');

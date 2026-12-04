@@ -15,6 +15,14 @@ import { createLogger } from './logger.js';
 import { assessComplexity } from './task-archetype.js';
 import { eventBus } from './event-bus.js';
 import { MEM_IMPORTANCE_DEFAULT, PANORAMA_MIN_IMPORTANCE, PANORAMA_TOP_K } from './memory-constants.js';
+// zx_20261204_1 S1「度」: 全景输入指纹——输入未变不调 LLM（纯函数一处真源）。
+import { panoramaFingerprint, panoramaNeedsRebuild, readExistingPanorama, savePanoramaFingerprint } from './memory-panorama.js';
+// zx_20261204_1 S2「闸」: 候选谓词与巩固空转计数**同源**（不再各写一份 SQL 谓词）。
+import { ABSTRACT_CANDIDATE_WHERE, BELIEF_TASK_WHERE, PROCEDURAL_CANDIDATE_WHERE, buildApplicabilityContext, markBeliefTaskChecked } from './memory-consolidation-gate.js';
+// zx_20261204_1 S4「账」: 向量 token 从回包真取（旧实现写死 0）。
+import { embeddingTokensFromResponse, reportEmbeddingUsage } from './embedding-usage.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS（此前直连模型、账上为零）。
+import { reportAuxLlmResult } from './aux-llm-usage.js';
 // zx_20261003 M5: panorama 综合纳入**非记忆原料**（三元组 top 关系 + 交付物 byType + 调用账成败）。
 import { collectProjectKnowledgeMaterials, formatKnowledgeMaterials } from './project-knowledge-materials.js';
 // zx_20261014_4 批五: **项目域知识册**（零 LLM 派生册）——消费侧的唯一读口（薄委托，不另抄 SQL）。
@@ -204,6 +212,28 @@ export function hasReconsolidationEvidence(
     const ctx = JSON.parse(mem.context_json || '{}') as { evidence?: { verified?: boolean } };
     return !!ctx.evidence?.verified;
   } catch { return false; }
+}
+
+/**
+ * zx_20261130_2 S2（M3）「谁把我改了」：再巩固的**单一上限**——既管\"计数熔断\"，也管\"来源数组长度\"。
+ *
+ * 为什么合成一处：此前 `reconsolidateMemories` 里的 `>= 3` 与「来源数组要留几条」若各写一个字面量，
+ * 就是\"同一件事两套上限\"——一处改了一处没改，界面显示的\"重构 3 次\"与真实停写点就会错开。
+ * 现收敛为 `RECONSOLIDATION_MAX`：计数到它即停写，来源数组也只留最近它条（超出丢最早）。
+ * ⚠ 值保持 3，不改生产行为（红线 7：改值＝改生产行为，须单独立论）。
+ */
+export const RECONSOLIDATION_MAX = 3;
+
+/**
+ * zx_20261130_2 S2（M3）「谁把我改了」：把一条新证据 id 追加进「改写来源」数组，并按上限裁掉最早。
+ *
+ * **纯函数**（一处真源）：写侧 `reconsolidateMemories` 与受控回归 `rr_zx_20261201_2` 同引它，
+ * 保证「连写 N 次后长度 ≤ 上限、且保留最近上限条」这条不变量**只有一份实现**（不是两处各算）。
+ * 空串 / 重复尾项都按调用方语义处理——这里只做「追加 + 按 `RECONSOLIDATION_MAX` 截取尾部」。
+ */
+export function appendReconsolidationSource(existing: readonly string[], incomingId: string): string[] {
+  const next = [...existing, incomingId];
+  return next.slice(-RECONSOLIDATION_MAX);
 }
 
 // zx_20260930 M6: `dbTimeMs` 的**实现**已移入 `core/memory-decay.ts`（零依赖模块，`rr` 判据直引同一真源，
@@ -870,7 +900,7 @@ export class MemoryManager {
    * **唯一键 `(task_id, source, ref_id)` + `INSERT OR IGNORE`**：resume/多次装配重复注入只留一行（R-62）。
    * 返回**新写入**行数（0→1 的正面计数即由此可断言）。
    */
-  recordContextInjections(taskId: string, input: { knowledge?: Array<{ ref_id: string; chars: number }>; memoryIds?: string[]; domainPacks?: Array<{ ref_id: string; chars: number }>; profiles?: Array<{ ref_id: string; chars: number }>; cards?: Array<{ ref_id: string; chars: number }>; positions?: Array<{ ref_id: string; chars: number }>; experiences?: Array<{ ref_id: string; chars: number }>; preferences?: Array<{ ref_id: string; chars: number }> }): number {
+  recordContextInjections(taskId: string, input: { knowledge?: Array<{ ref_id: string; chars: number }>; memoryIds?: string[]; domainPacks?: Array<{ ref_id: string; chars: number }>; profiles?: Array<{ ref_id: string; chars: number }>; cards?: Array<{ ref_id: string; chars: number }>; positions?: Array<{ ref_id: string; chars: number }>; experiences?: Array<{ ref_id: string; chars: number }>; preferences?: Array<{ ref_id: string; chars: number }>; projectSkills?: Array<{ ref_id: string; chars: number }> }): number {
     const ins = this.db.prepare(
       `INSERT OR IGNORE INTO wa_context_injections (id, task_id, source, ref_id, chars, est_tokens, outcome)
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
@@ -911,6 +941,11 @@ export class MemoryManager {
     for (const k of input.preferences ?? []) {
       const chars = Math.max(0, Math.floor(k.chars));
       written += ins.run(randomUUID(), taskId, INJECTION_SOURCE.userPreference, k.ref_id, chars, estimateTokensFromChars(chars)).changes;
+    }
+    // zx_20261204_2 S4「账」：项目技能逐名一行（`ref_id` = `skill:<name>`，`chars` = 名字长度）。
+    for (const k of input.projectSkills ?? []) {
+      const chars = Math.max(0, Math.floor(k.chars));
+      written += ins.run(randomUUID(), taskId, INJECTION_SOURCE.projectSkill, k.ref_id, chars, estimateTokensFromChars(chars)).changes;
     }
     for (const id of input.memoryIds ?? []) {
       let chars = 0;
@@ -1373,22 +1408,12 @@ export class MemoryManager {
       const json = await resp.json() as { data?: Array<{ embedding: number[] }>; embeddings?: number[][] };
       // 兼容 OpenAI（data[0].embedding）与 Ollama（embeddings[0]）两种返回格式
       const vector = json.data?.[0]?.embedding || json.embeddings?.[0] || null;
-      // zx_20261112_2 B4：向量调用**只报次数**（token/成本恒 0）——否则 `nomic` 天天生成记忆向量
-      //   却在模型页恒显「暂无经 ANS 记账的调用」。异步、失败只记日志，不阻塞记忆写入；
-      //   失败调用 / 空文本不报（把"试了一次没成"计入"使用"是另一种不诚实）。
+      // zx_20261204_1 S4「账」: 向量 token 从回包**真取**——旧实现 `tokens_in/out/cost` 写死 0，
+      //   导致总览按模型统计里 embedding 行恒为 0。仍保留 B4 的两条纪律：失败调用 / 空文本不报
+      //   （"试了一次没成"不记成"使用"）；本地模型 cost 记 0 是事实，token 有值即真。
       if (vector && text.trim()) {
         const modelRef = String(embModel.model_id || embModel.model_name || '').trim();
-        if (modelRef) {
-          // 数值走局部量再简写：`cost: 0` 那种字面量形状会被「原型默认金额未进包」的产物扫描误判。
-          const tokensIn = 0;
-          const tokensOut = 0;
-          const cost = 0;
-          // 直接走 `AnsClient.post`（SDK 自带三头签名）——与 `getAnsClient()` 是同一条签名路，
-          //   完备性扫描按 `this.ansClient.post(` 认它（不再多一层 `ac` 别名，免得扫描面读不出）。
-          void this.ansClient.post('/api/v1/billing/records', {
-            endpoint_id: 'memory-embed', model_id: modelRef, tokens_in: tokensIn, tokens_out: tokensOut, cost, currency: 'CNY',
-          }).catch((e: unknown) => logger.warn('memory: embedding 用量上报失败 %s', (e as Error)?.message || String(e)));
-        }
+        reportEmbeddingUsage(this.ansClient, modelRef, embeddingTokensFromResponse(json));
       }
       return vector;
     } catch { return null; }
@@ -1604,7 +1629,7 @@ export class MemoryManager {
   async abstractSemanticKnowledge(projectId: string): Promise<number> {
     try {
       const candidates = this.db.prepare(
-        "SELECT * FROM wa_memories WHERE project_id = ? AND memory_type = 'episodic' AND success_count >= 3 AND (context_json NOT LIKE '%\"abstracted\":true%') ORDER BY updated_at DESC LIMIT 100",
+        `SELECT * FROM wa_memories WHERE project_id = ? AND ${ABSTRACT_CANDIDATE_WHERE} ORDER BY updated_at DESC LIMIT 100`,
       ).all(projectId) as MemoryEntry[];
       if (candidates.length < 2) return 0;
 
@@ -1659,6 +1684,7 @@ export class MemoryManager {
         model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统在一个项目中经过实践验证（成功≥3次）的具体经历。请从中提炼 1-3 条可复用的通用经验/规则（语义知识），每条一行，用中文，简洁明确，不要重复经历本身：\n\n${experiences}`,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result);
       return (result.text || '')
         .split('\n')
         .map(s => s.replace(/^\s*[-*\d.]+\s*/, '').trim())
@@ -1748,7 +1774,7 @@ export class MemoryManager {
   async extractProceduralSkills(projectId: string): Promise<number> {
     try {
       const candidates = this.db.prepare(
-        "SELECT * FROM wa_memories WHERE project_id = ? AND memory_type = 'procedural' AND success_count >= 3 AND (context_json NOT LIKE '%\"skill_compiled\":true%') ORDER BY updated_at DESC LIMIT 100",
+        `SELECT * FROM wa_memories WHERE project_id = ? AND ${PROCEDURAL_CANDIDATE_WHERE} ORDER BY updated_at DESC LIMIT 100`,
       ).all(projectId) as MemoryEntry[];
       if (candidates.length < 2) return 0;
 
@@ -1795,6 +1821,7 @@ export class MemoryManager {
         model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统在一个项目中经过实践验证（成功≥3次）的操作步骤经验。请将其提炼为一个可复用的操作技能，输出 JSON：{"name":"技能名(简洁英文snake_case)","description":"一句话说明用途","steps":["步骤1","步骤2",...]}\n\n经验：\n${experiences}`,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -1881,14 +1908,17 @@ export class MemoryManager {
             // 新证据判定：较新记忆须已使用（主动引用或至少被注入过）或有验证证据。
             // zx_20261018_3 批一: 判据收为具名纯函数 `hasReconsolidationEvidence`（一处真源、rr 直测）。
             if (!hasReconsolidationEvidence(newer)) continue;
-            // 防失控：旧记忆 reconsolidated_count >= 3 停止
-            if (this._reconsolidatedCount(older) >= 3) continue;
+            // 防失控：旧记忆 reconsolidated_count >= 上限即停写（上限与来源数组长度**同源**，见 RECONSOLIDATION_MAX）
+            if (this._reconsolidatedCount(older) >= RECONSOLIDATION_MAX) continue;
             const merged = await this._reconsolidateWithLLM(older, newer);
             if (!merged) continue;
             this.db.prepare(
               "UPDATE wa_memories SET content = ?, updated_at = datetime('now') WHERE id = ?",
             ).run(merged, older.id);
             const ctx = JSON.parse(older.context_json || '{}') as Record<string, unknown>;
+            // zx_20261130_2 S2：「谁把我改了」——除计数外记下**改写来源**（新证据 id 数组）。
+            //   只追加、上限 RECONSOLIDATION_MAX，超出丢最早（与计数熔断同一把尺，纯函数一处实现）。
+            ctx.reconsolidated_from = appendReconsolidationSource(this._reconsolidatedFrom(older), newer.id);
             ctx.reconsolidated_count = this._reconsolidatedCount(older) + 1;
             this.db.prepare('UPDATE wa_memories SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), older.id);
             consumed.add(newer.id);
@@ -1913,6 +1943,21 @@ export class MemoryManager {
     } catch { return 0; }
   }
 
+  /**
+   * zx_20261130_2 S2（M3）「谁把我改了」：读记忆被哪些**新证据**改写（`context_json.reconsolidated_from`）。
+   *
+   * 坏 JSON / 非数组 / 元素非串 ⇒ 空数组（不猜、不补造 id）。写入侧保证长度 ≤ `RECONSOLIDATION_MAX`。
+   * 这是**读口**，与写侧的 `reconsolidated_from` 字串同源（grep 两处即写+读）。
+   */
+  private _reconsolidatedFrom(mem: MemoryEntry): string[] {
+    try {
+      const ctx = JSON.parse(mem.context_json || '{}') as { reconsolidated_from?: unknown };
+      const arr = ctx.reconsolidated_from;
+      if (!Array.isArray(arr)) return [];
+      return arr.filter((v): v is string => typeof v === 'string' && v.length > 0);
+    } catch { return []; }
+  }
+
   /** Phase C: LLM 把新记忆增量信息融入旧记忆，返回修订后的旧记忆内容。 */
   private async _reconsolidateWithLLM(older: MemoryEntry, newer: MemoryEntry): Promise<string | null> {
     try {
@@ -1924,6 +1969,7 @@ export class MemoryManager {
         model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统的两条相关经验记忆。请把「新记忆」中的增量信息融入「旧记忆」，保留旧记忆的稳定部分，输出修订后的旧记忆（一段话，简洁，不要新增臆造内容）：\n\n旧记忆：${older.content.slice(0, 400)}\n\n新记忆：${newer.content.slice(0, 400)}\n\n修订后：`,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result);
       const text = (result.text || '').trim();
       if (text.length < 10 || text.length > 800) return null;
       return text;
@@ -1984,6 +2030,7 @@ export class MemoryManager {
         model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
         prompt: built.prompt,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -2010,7 +2057,7 @@ export class MemoryManager {
   /**
    * 记忆整合成体系（实践论第一次飞跃：感性→理性认识 + 大制不割）。
    * 把分散的高价值记忆综合为连贯「项目知识全景」，存为 memory_type='panorama'（同源覆盖只保留最新）。
-   * 返回全景记忆 id，候选记忆 < `PANORAMA_TOP_K` 或 LLM 失败返回 null。
+   * 返回全景记忆 id；候选记忆 < `PANORAMA_TOP_K`、输入指纹未变（S1）、或 LLM 失败返回 null。
    */
   async synthesizeProjectKnowledge(projectId: string): Promise<string | null> {
     try {
@@ -2049,6 +2096,7 @@ export class MemoryManager {
       if (!m?.url || !m?.api_key || !m?.model_name) return null;
       const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
       const model = provider(m.model_name);
+
       const memoriesText = memories.map(x => `[${x.memory_type}] ${x.content.slice(0, 200)}`).join('\n');
       // zx_20261003 M5: 综合的输入**不止记忆**——把项目**非记忆原料**（三元组 top 关系 + 交付物 byType +
       //   调用账成败）一并喂进去作**旁证**。空则不出段（`formatKnowledgeMaterials` 返空串）。
@@ -2058,10 +2106,17 @@ export class MemoryManager {
       const materialsBlock = materialsText
         ? `\n\n另附该项目的**非记忆原料**（交付物/关系/服务调用账）——**仅作旁证**，可据此校正你对项目现状的判断，但**不得**据此臆造未记载的内容：\n${materialsText}`
         : '';
+
+      // zx_20261204_1 S1「度」: 输入指纹——候选记忆（类型+正文）与旁证材料都没变 ⇒ 不调 LLM、不写库。
+      //   指纹读自现存 panorama 的 `context_json.synthesis_fingerprint`；坏 JSON/缺键按「无指纹」处理（宁可多算一次）。
+      const fingerprint = panoramaFingerprint(memories, materialsText);
+      if (!panoramaNeedsRebuild(readExistingPanorama(this.db, projectId), fingerprint)) return null;
+
       const result = await generateText({
         model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统一个项目中积累的高价值记忆（按类型标注）。请综合为一份连贯的「项目知识全景」，输出 JSON：{"overview":"项目概况","tech_stack":"技术栈/架构","approaches":"已验证打法","pitfalls":"坑/注意事项","blind_spots":"知识盲区"}。简洁中文，只综合不臆造。\n\n${memoriesText}${materialsBlock}`,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -2082,6 +2137,8 @@ export class MemoryManager {
       const id = this.storeText({ project_id: projectId, content, type: 'panorama', source: 'synthesis' });
       // 全景综合的是项目里**最有价值的那几条**（绝对支高价值在前、相对支补足），「理性认识」应不低于其组成部分，设 0.8 防过快衰减
       this.db.prepare('UPDATE wa_memories SET importance = 0.8 WHERE id = ?').run(id);
+      // zx_20261204_1 S1: 指纹写回——下一轮同输入即可跳过 LLM（best-effort，写不进只多算一次）。
+      savePanoramaFingerprint(this.db, id, fingerprint);
       return id;
     } catch { return null; }
   }
@@ -2113,18 +2170,21 @@ export class MemoryManager {
         model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统的一条高价值记忆。请判断这条记忆的「适用条件/前提」和「稳定性」。\n\n记忆：${mem.content.slice(0, 400)}\n\n输出 JSON：{"conditions": ["适用条件短语，如'仅适用于Windows环境'、'需要Node 22+'，没有则空数组"], "stability": "stable"|"volatile"}\n\nstability 判定：stable=恒常规律（技术栈选型/架构原则等不易变）；volatile=无常细节（具体版本号/临时环境配置/易变状态）。简洁中文。`,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return false;
       const parsed = JSON.parse(jsonMatch[0]) as { conditions?: unknown; stability?: unknown };
       const conditions = Array.isArray(parsed.conditions) ? (parsed.conditions as unknown[]).filter((c): c is string => typeof c === 'string' && c.length > 1).slice(0, 5) : [];
       const stability = parsed.stability === 'volatile' ? 'volatile' : 'stable';
-      if (conditions.length === 0 && stability !== 'volatile') return false; // 既无条件也无无常标记，跳过
+      // zx_20261204_1 S3「止」: 「既无条件也非 volatile」是模型的**合法结论**，仍要落 applicability 标记——
+      //   否则下一轮 `NOT LIKE '%"applicability"%'` 会再取到它，同一记忆每小时重问一次（旧缺口）。
+      const extracted = conditions.length > 0 || stability === 'volatile';
 
       const fresh = JSON.parse(mem.context_json || '{}') as Record<string, unknown>;
-      fresh.applicability = { conditions, stability, extracted_at: new Date().toISOString() };
+      fresh.applicability = buildApplicabilityContext(conditions, stability, new Date().toISOString());
       this.db.prepare('UPDATE wa_memories SET context_json = ? WHERE id = ?').run(JSON.stringify(fresh), memId);
-      return true;
+      return extracted;
     } catch { return false; }
   }
 
@@ -2151,6 +2211,7 @@ export class MemoryManager {
         model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统的一条记忆。请判断这条记忆的「加工深度」。\n\n记忆：${mem.content.slice(0, 400)}\n\n输出 JSON：{"depth": "deep"|"shallow", "reason": "一句话说明"}\n\ndeep=深层加工（提炼了规律/因果/可迁移的方法，而非仅记录事实）；shallow=浅层加工（机械记录某次事实/状态，未提炼规律）。`,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return false;
@@ -2209,6 +2270,7 @@ export class MemoryManager {
         model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统一个已完成任务的注入记忆与完成摘要。请判定每条记忆是否「真正被应用」（即其结论/打法在本次执行中被采纳并影响行动），而非仅被检索。\n\n注入记忆：\n${memsText}\n\n任务完成摘要：\n${summary.slice(0, 500)}\n\n输出 JSON：{"applied": [记忆编号...], "notApplied": [记忆编号...]}，编号从1开始，只输出编号数组。`,
       });
+      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -2270,7 +2332,7 @@ export class MemoryManager {
   async extractLimitingBeliefs(projectId: string): Promise<number> {
     try {
       const tasks = this.db.prepare(
-        "SELECT id, title, context_json FROM wa_tasks WHERE project_id = ? AND status = 'failed' AND (context_json NOT LIKE '%\"limiting_belief_extracted\":true%') ORDER BY updated_at DESC LIMIT 10",
+        `SELECT id, title, context_json FROM wa_tasks WHERE project_id = ? AND ${BELIEF_TASK_WHERE} ORDER BY updated_at DESC LIMIT 10`,
       ).all(projectId) as Array<{ id: string; title: string; context_json: string }>;
       if (tasks.length === 0) return 0;
 
@@ -2280,24 +2342,27 @@ export class MemoryManager {
       const model = provider(m.model_name);
 
       let extracted = 0;
+      // zx_20261204_1 S3「止」: 「模型成功回包但没找到信念」「没有对话可取」都是**结论**，落标记后才不会每小时重问。
+      //   异常 / JSON 解析失败**不标记**（留给下一轮重试，不吞掉真故障）。
       for (const task of tasks) {
         try {
           const convs = this.db.prepare(
             "SELECT role, content FROM wa_task_conversations WHERE task_id = ? ORDER BY rowid ASC LIMIT 50",
           ).all(task.id) as Array<{ role: string; content: string }>;
-          if (convs.length === 0) continue;
+          if (convs.length === 0) { markBeliefTaskChecked(this.db, task, false, 'no_conversation'); continue; }
           const convText = convs.map(c => `[${c.role}] ${(c.content || '').slice(0, 300)}`).join('\n');
 
           const result = await generateText({
             model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
             prompt: `以下是工蚁系统一个失败任务的对话。请判断其中是否存在「自我设限信念」（未尝试就放弃的内在假设，如"无法完成/需要人工/不可行/超出能力/只能放弃"），注意排除客观技术障碍和已实际尝试过的失败。\n\n任务：${task.title.slice(0, 100)}\n对话：\n${convText.slice(0, 2500)}\n\n输出 JSON：{"belief": "自我设限信念描述，不存在则为空字符串", "evidence": "支撑该判断的对话片段"}。简洁中文。`,
           });
+          reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
           const text = result.text || '';
           const jsonMatch = text.match(/\{[\s\S]*\}/);
           if (!jsonMatch) continue;
           const parsed = JSON.parse(jsonMatch[0]) as { belief?: string; evidence?: string };
           const belief = (parsed.belief || '').trim();
-          if (belief.length < 4) continue;
+          if (belief.length < 4) { markBeliefTaskChecked(this.db, task, false, 'no_belief'); continue; }
 
           const id = this.storeText({
             project_id: projectId, task_id: task.id,
@@ -2314,10 +2379,8 @@ export class MemoryManager {
             }
           } catch { /* ignore */ }
 
-          // 标记该任务已提取，避免重复
-          const tctx = JSON.parse(task.context_json || '{}') as Record<string, unknown>;
-          tctx.limiting_belief_extracted = true;
-          this.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(tctx), task.id);
+          // 标记该任务已提取（含 found=true），避免重复
+          markBeliefTaskChecked(this.db, task, true);
           extracted++;
         } catch { /* 单任务提取失败继续下一个 */ }
       }
@@ -2384,6 +2447,7 @@ export class MemoryManager {
       const project = preludeProjectContext(this.db, taskId, projectId);
       const prompt = buildPreludePrompt({ title, description, acceptance, needCard, req, skeleton, project });
       const result = await generateText({ model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096, prompt });
+      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
       const out = result.text || '';
       const outChars = out.length;
       const jsonMatch = out.match(/\{[\s\S]*\}/);

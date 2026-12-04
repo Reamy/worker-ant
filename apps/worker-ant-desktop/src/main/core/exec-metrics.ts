@@ -28,12 +28,29 @@ export interface TokenBreakdownRecord extends TokenLedger {
   overBudget: boolean;
 }
 
+/**
+ * zx_20261204_3 S3「省」：工具输出折叠的**同一把尺**——原始/折叠后字符、折叠次数、仓占用。
+ * `mode` 必须一起落账：`shadow` 的 `foldedChars` 是"若开启"的假定值，不写 mode 就会被读成实测。
+ */
+export interface ToolFoldMetrics {
+  mode: string;
+  calls: number;
+  foldedCalls: number;
+  rawChars: number;
+  foldedChars: number;
+  storeEntries?: number;
+  storeBytes?: number;
+  evicted?: number;
+}
+
 export interface ExecutionMetricsInput {
   archetype: string;
   stepsUsed: number;
   totalTokens: number;
   hasDeliverable: boolean;
   tokenBreakdown?: TokenBreakdownRecord;
+  /** 缺省不写（老调用点/人工收口不编造）。有值时合并进 `execution_metrics.tool_fold`。 */
+  toolFold?: ToolFoldMetrics;
 }
 
 function readContextJson(db: Database.Database, taskId: string): Record<string, unknown> {
@@ -61,8 +78,20 @@ export function writeExecutionMetrics(db: Database.Database, taskId: string, inp
     totalTokens: input.totalTokens,
     hasDeliverable: input.hasDeliverable,
     ...(input.tokenBreakdown ? { token_breakdown: input.tokenBreakdown } : {}),
+    ...(input.toolFold ? { tool_fold: input.toolFold } : {}),
   };
   writeContextJson(db, taskId, ctx);
+}
+
+/**
+ * zx_20261204_10 S3：`run_close` settle 后的**再合并**写口。
+ *
+ * 病根：`runCloseSection` 用收口前那份内存 `ctxJson` 整份回写，会把先前的 `execution_metrics` 抹掉
+ * （真标本 S4/S7/S8/S9 全无账）。收口 settle 后经本函数再合并一次——仍是 `writeExecutionMetrics`
+ * 这一个实现，幂等；单独命名是为了让“这条收口路真的写了账”可被 rr 按语句形状钉住。
+ */
+export function writeRunCloseMetrics(db: Database.Database, taskId: string, input: ExecutionMetricsInput): void {
+  writeExecutionMetrics(db, taskId, input);
 }
 
 export interface ReconcileResult {

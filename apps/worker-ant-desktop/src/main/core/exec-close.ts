@@ -101,7 +101,7 @@ export async function runCloseSection(o: {
 
   // zx_20260904_3 批4 (2026-09-04): 内容充分性门禁——目标集(声明产出∪注册文档交付物)已落盘但校验不充分 → 不得标 completed
   //（产出物"存在"不等于"充分"；status==='unknown'(LLM不可用)不判不充分，仅记录，避免误卡）
-  const gateTargets = docValidationTargets(db, taskId, workingDir);
+  const gateTargets = docValidationTargets(db, taskId, workingDir, ctx.dataDir);
   let contentUnfulfilled: string[] = [];
   const contentReasons: Array<{ file: string; reasons: string[] }> = [];
   if (gateTargets.length > 0) {
@@ -300,6 +300,8 @@ export async function runCloseSection(o: {
     const goalNow = goalAchievedOf(goalDefined, qCtx.goal_deviation_restarts, qualityScore.score, goalEvidenceNow, prematureEnd);
     qCtx.completion_quality = buildCompletionAccount({
       score: qualityScore.score,
+      // zx_20261204_10 S4：收口原因按撞顶类型如实分型（不改状态机；只让“已完成”与“已达成”分开可见）。
+      closeReason: prematureEnd ? (budgetCapReached(ctxJson) ? 'budget_cap' : 'step_cap') : 'run_close',
       goalAchieved: goalNow,
       via: 'run_close',
       feedback: qualityScore.feedback,

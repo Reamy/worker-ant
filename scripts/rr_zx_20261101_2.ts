@@ -367,7 +367,8 @@ async function main(): Promise<void> {
     eq(providerIdFor('homeassistant', 'acc-3'), 'homeassistant@acc-3', 'A12 HA 账号用复合 id');
     eq(baseProviderOf('tuya@acc-2'), 'tuya', 'A13 复合 id 反解基名');
     eq(baseProviderOf('tuya'), 'tuya', 'A14 裸 id 反解仍是自身');
-    eq([...CLOUD_ACCOUNT_PROVIDERS], ['tuya', 'homeassistant'], 'A15 已落地厂商词表（未落地的不冒充）');
+    // zx_20261204_3 S4：已落地厂商从描述符派生（美的/小米的 Provider 早已实现，本轮补账号入口）。
+    eq([...CLOUD_ACCOUNT_PROVIDERS], ['tuya', 'homeassistant', 'midea', 'miot'], 'A15 已落地厂商词表（未落地的不冒充）');
 
     eq(CAPACITY_LABEL.maxCloudAccounts, '设备云账号', 'A16 容量维度有中文标签（可上屏）');
   }
@@ -676,7 +677,8 @@ async function main(): Promise<void> {
     ok(allSync.includes('Promise.all') && allSync.includes('markCloudAccountSync'), 'H13 全部同步并发跑且逐账号记账');
     ok(allSync.indexOf('accounts.length === 0') > 0 && allSync.includes('resolveTuyaConfig'), 'H14 无账号行时保留旧单账号路径兼容');
 
-    const view = ipc.slice(ipc.indexOf('const accountView'), ipc.indexOf('// zx_20261101_2 M1: 旧涂鸦三键'));
+    // zx_20261204_3：锚点改为**代码行**（`CODE` 会剥注释；旧注释锚点恒 -1，切片会吞掉整个文件）。
+    const view = ipc.slice(ipc.indexOf('const accountView'), ipc.indexOf('const legacyMigration'));
     ok(view.length > 0 && view.includes('secretSet') && !view.includes('access_secret') && !view.includes('token:'),
       'H15 账号回包只说配没配（不含凭据）');
     ok(view.includes('configProblem') && view.includes('deviceCount'), 'H16 账号回包含配置缺口与设备数');
@@ -690,11 +692,13 @@ async function main(): Promise<void> {
     }
     ok(rIpc.includes("'devices:cloud_account_save'") && rIpc.includes('CloudAccountView'), 'H19 renderer 通道与类型对齐');
 
+    // zx_20261204_3 S5：云账号面板搬入 `CloudAccountsBlock.tsx`（描述符驱动）；钉新载体，别钉旧页。
     const page = CODE('apps/worker-ant-desktop/renderer/src/pages/DevicesPage.tsx');
-    ok(page.includes('devicesApi.cloudAccounts()'), 'H20 设备页真读账号列表');
-    ok(page.includes('devicesApi.cloudAccountSave(') && page.includes('devicesApi.cloudAccountSync('),
+    const cloudBlock = CODE('apps/worker-ant-desktop/renderer/src/components/devices/CloudAccountsBlock.tsx');
+    ok(cloudBlock.includes('devicesApi.cloudAccounts()'), 'H20 设备页真读账号列表');
+    ok(cloudBlock.includes('devicesApi.cloudAccountSave(') && cloudBlock.includes('devicesApi.cloudAccountSync('),
       'H21 设备页真调保存与同步');
-    ok(page.includes('devicesApi.cloudAccountTest(') && page.includes('devicesApi.cloudAccountDelete('),
+    ok(cloudBlock.includes('devicesApi.cloudAccountTest(') && cloudBlock.includes('devicesApi.cloudAccountDelete('),
       'H22 设备页真调测试与删除');
     ok(page.includes('baseProviderIdOf('), 'H23 设备来源标签按基名识别复合 id');
     ok(page.includes('homeassistant'), 'H24 界面词表含 HA（新增入口可达）');

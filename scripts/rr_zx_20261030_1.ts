@@ -534,8 +534,14 @@ function sectionV(): void {
     const drv = readCode(`${MAIN}/node-remote-driver.ts`);
     ok(drv.includes('verifyRemoteReceipt({') && drv.includes('hasTaskEvent(db, taskId, assign.requestId)'),
       'V-11 驱动按本机事件痕核对回执');
-    ok(drv.includes("if (receipt.verdict === 'failed')") && drv.includes('markTaskFailed'),
-      'V-12 ★回执不符 ⇒ 本机如实 failed');
+    // S4（zx_20261202_1）：收口判据从"只看回执自洽"扩到"回执自洽 **且** 验收/裁决关过"——
+    //   两个条件任一不满足都走 failed 收口（更严，不是放宽）。判据按新真源重钉。
+    // zx_20261204_2 S2：收口前先核「基础回执」（`baseReceipt/baseGate`），再 CAS/落件/重算回执。
+    //   判据仍是「verdict=failed 或验收/裁决不过 ⇒ 走 failed」；按新真源重钉（不放松）。
+    ok(/if \(baseReceipt\.verdict === 'failed' \|\| !baseGate\.ok\)/.test(drv)
+      && drv.includes('const baseReceipt = verifyRemoteReceipt(')
+      && drv.includes('markTaskFailed'),
+      'V-12 ★回执不符 ⇒ 本机如实 failed（基础回执关口；S4 起 verdict=failed 或 !baseGate.ok 都走 failed）');
     ok(drv.includes('只核回执自洽，未重跑其产出'), 'V-13 完成文案守住边界（不冒称本机验收）');
     ok(drv.includes('[协同·回执不符]'), 'V-14 不符时留痕可读');
   }

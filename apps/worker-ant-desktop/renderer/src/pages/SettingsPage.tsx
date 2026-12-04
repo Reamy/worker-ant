@@ -21,9 +21,13 @@ import type { PricingPayload } from '../../../src/main/core/pricing.js';
 import type { TierCatalogPayload } from '../../../src/main/core/tier-catalog.js';
 // zx_20261022_3 批九: 用量形状同引 main 侧真源（`core/tier-usage.ts`）；本页只上屏，不自行数库/猜上限。
 import type { TierUsagePayload } from '../../../src/main/core/tier-usage.js';
-import { Monitor, Cpu, HardDrive, RefreshCw, Lock, Check, Globe, Save, Bell, Package, GitBranch, Shield, ShieldCheck, ListTree, Terminal, BookOpen, Compass, Timer } from 'lucide-react';
+import { Monitor, Cpu, HardDrive, RefreshCw, Lock, Check, Globe, Save, Bell, Package, GitBranch, Shield, ShieldCheck, ListTree, Terminal, BookOpen, Compass, Timer, Scissors } from 'lucide-react';
 // zx_20261111_3「显」：第一行的唯一真源在 main 纯模块（设置页只说"还差什么"，不自己排优先级）。
 import NextActionBar from '../components/NextActionBar';
+// S4（方案 zx_20261204_8 §1.4 / A8）：信任卡的三条声明唯一真源在 `lib/trust-claims.ts`，组件只渲染不造词。
+import TrustClaimList from '../components/TrustClaimList';
+// S4：搜索行索引按声明句派生（`ROW_KEYWORDS.trust`），故连文案真源一并引——不在页面里抄第二份。
+import { TRUST_CLAIMS } from '../lib/trust-claims';
 import { nextActionForSettings, type NextActionId } from '../../../src/main/core/next-action.js';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——读写同一口径，防"写 '0' 而读只认 'false'"
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
@@ -34,7 +38,7 @@ import { BOOL_SETTING_KEYS } from '../../../src/main/core/settings-bool.js';
 // zx_20260924 M6-c: 成本上限的**键名**同样不手抄——读端（`readMaxCostPer1k`）在哪，键就在哪
 import { MAX_COST_PER_1K_KEY } from '../../../src/main/core/model-request.js';
 // zx_20261018_3 批四「度」: 机器并发上限设置键（零依赖真源；引擎读口 `task-accounting` 引同一份）。
-import { MACHINE_CONCURRENCY_SETTING_KEY } from '../../../src/main/core/settings-keys.js';
+import { MACHINE_CONCURRENCY_SETTING_KEY, RUN_TIMEOUT_DEFAULT_MS, RUN_TIMEOUT_SETTING_KEY } from '../../../src/main/core/settings-keys.js';
 // zx_20261012_2 批一（策略可配）: 五个 policy.* 数值键的**名单**与主进程共用同一份零依赖模块
 //   （`policy-config` 经 `policy-engine → logger(pino)` 带 node 依赖，渲染层不可引；故键名独立成 `policy-keys`）。
 import { POLICY_OVERRIDES } from '../../../src/main/core/policy-keys.js';
@@ -44,6 +48,8 @@ import LocalOwnerPasswordCard from '../components/LocalOwnerPasswordCard';
 import { PageHeader, Button, EmptyState, SkeletonText } from '../components/ui';
 // zx_20261108_1 B5：动作路径的**可见结果**——写失败不再静默吞掉（本地显示回滚 + 红条说明原因）。
 import { ActionFeedback, useActionFeedback } from '../lib/action-feedback';
+// zx_20261204_11 D「清」：清理原文副本是不可撤销动作，必须走确认框（与其它危险动作同口径）。
+import { confirmDialog } from '../lib/dialog';
 // zx_20261122_1 M5「夜·度」：界面主题（只影响本机显示；DB 真源 `ui.theme`）。
 import { applyTheme, getThemeChoice, setTheme, THEME_SETTING_KEY, type ThemeChoice } from '../lib/theme';
 // zx_20261108_1 B5：缺省关键的三写法解析（'true'/'1'/'on'）与 main 侧同一份，面板不再手抄。
@@ -56,6 +62,44 @@ import { parseTriState } from '../../../src/main/core/settings-bool.js';
  * zx_20261022_3 批九: 一条用量条。`limit === 0` = 不限（不画进度，避免"0 上限"的误读）。
  * 颜色只在**达到上限**时转红——不到上限就只是"用了多少"，不是告警。
  */
+/** zx_20261204_4 S4：折叠 A/B 的只读摘要（main 侧 `core/tool-fold-ab-summary.ts` 的形状）。 */
+type ToolFoldAbView = {
+  found: boolean;
+  reason?: string;
+  tasks?: number;
+  pairs?: number;
+  medianDeltaPct?: number;
+  qualityOk?: boolean;
+  acceptanceOk?: boolean;
+  decision?: 'can_flip' | 'keep_shadow';
+  note?: string;
+  at?: string;
+};
+
+/**
+ * zx_20261204_8 S7「留」：本机原文副本的容量口径（`context:payloadUsage`，S6 已在 preload 暴露）。
+ * 只读三项：上限 / 已用 / 句柄与已驱逐行数——**不显示"节省"**（省账在任务侧按真实裁剪算，不在这里凑数）。
+ */
+type PayloadUsageView = {
+  /** zx_20261204_10 S7：false ⇒ 界面必须说「读不到」，不得把降级全零显示成 0 条。 */
+  ok?: boolean;
+  error?: string;
+  rows: number;
+  liveRows: number;
+  evictedRows: number;
+  usedBytes: number;
+  usedChars: number;
+  capBytes: number;
+};
+
+/** zx_20261204_10 S7：字节 → 人能读的 MB（只用于容量展示，不参与任何判据）。 */
+function fmtBytes(n: number): string {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v < 0) return '—';
+  if (v < 1024 * 1024) return `${Math.round(v / 102.4) / 10} KB`;
+  return `${Math.round(v / (1024 * 1024) * 10) / 10} MB`;
+}
+
 function UsageBar({ label, used, limit }: { label: string; used: number; limit: number }) {
   const unlimited = limit === 0;
   const reached = !unlimited && used >= limit;
@@ -141,6 +185,10 @@ const ADVANCED_BOOL_KEYS: readonly string[] = BOOL_SETTING_KEYS.filter(
  */
 const ADVANCED_DEFAULT_OFF_KEYS = new Set([
   'context.roi_budget',
+  // zx_20261201_3 C4-b：桌面口播缺省关（不让“任务完成”突然开始出声）。
+  'presence.speak_desktop',
+  // zx_20261201_3 C5：端接活缺省关。
+  'end.dispatch',
   'engine.background_wait_on',
   // zx_20261127_1「代」：浏览器代发三闸缺省全关（readBoolSettingDefaultOff 语义）。
   'publish.browser_enabled',
@@ -149,6 +197,8 @@ const ADVANCED_DEFAULT_OFF_KEYS = new Set([
   // zx_20261128_2 B3：RSI 模型候选作业与回归门均缺省关（readBoolSettingDefaultOff 语义）。
   'engine.self_evolve_propose_on',
   'engine.self_evolve_verify_on',
+  // zx_20261204_9 S8：任务级写作用域强制缺省关（影子期先记录不拒绝）。
+  'engine.task_scope_enforce',
 ]);
 
 const ADVANCED_GROUPS: Array<{ label: string; prefix: string }> = [
@@ -159,6 +209,8 @@ const ADVANCED_GROUPS: Array<{ label: string; prefix: string }> = [
   { label: '岗位', prefix: 'position.' },
   { label: '项目经验', prefix: 'project.' },
   { label: '浏览器代发', prefix: 'publish.' },
+  { label: '在场与回执', prefix: 'presence.' },
+  { label: '端接活', prefix: 'end.' },
   { label: '界面与常驻', prefix: 'ui.' },
   { label: '其它', prefix: '' },
 ];
@@ -181,6 +233,10 @@ const ADVANCED_BOOL_LABELS: Record<string, string> = {
   'position.auto_apply_top': '直接把高置信的岗位建议写进任务（缺省关：只给建议、不改世界）',
   'project.experience_inject': '项目经验开工注入（≤120 token，缺省开）',
   'device.automation_on': '设备联动规则运行时（缺省开，团队版）',
+  // zx_20261201_3 C4-b：任务完成回执的在场投递（端回执缺省开；桌面口播缺省关）。
+  'presence.route': '任务完成回执走在场路由（端优先 → 桌面兜底；缺省开）',
+  'presence.speak_desktop': '任务完成时在桌面念一句（缺省关；开才出声）',
+  'end.dispatch': '把「记一下/查一下/确认一下」派给最近的端（缺省关；60s 不接即回落桌面）',
   'deliverable.acceptance_on_close': '收口时自动验收',
   'deliverable.probe_disposition': '探针文件处置',
   'deliverable.primary_prefer_created': '优先「已创建」置主',
@@ -195,6 +251,10 @@ const ADVANCED_BOOL_LABELS: Record<string, string> = {
   'engine.background_wait_on': '长命令后台等待（缺省关；开后可后台跑测试并让出本轮）',
   'engine.self_evolve_propose_on': '模型候选改进方案（缺省关；开后每 24h 只产待批提案，不自动应用）',
   'engine.self_evolve_verify_on': '提案应用后跑回归门（缺省关；只跑 scripts/rr_*.ts，失败即回滚）',
+  'engine.self_evolve_quarantine_on': '影响复盘判坏时自动隔离（缺省开；只停效、可解除，回滚仍由人点）',
+  // zx_20261204_9 S8/S2：写作用域强制（缺省关，先影子）+ 运行证据折叠展示（缺省开）。
+  'engine.task_scope_enforce': '任务级写作用域强制（缺省关：只记影子；开后仅读/仅方案任务的写形命令被拒）',
+  'engine.runtime_evidence_collapse': '运行证据去重折叠展示（缺省开；只影响展示，不删历史证据）',
   'memory.outcome_exemplar': '按结局取范式',
   'memory.receipt_dedup': '回执去重',
   'memory.exemplar_effect_rank': '范式按实效排序',
@@ -214,12 +274,17 @@ const ADVANCED_BOOL_LABELS: Record<string, string> = {
   'engine.repo_build_lock': '同仓构建互斥（只锁全仓 clean/build）',
   'engine.explore_quota_file_reads': '明确单文件只读不计探索配额（缺省开；目录枚举仍计）',
   'context.roi_budget': '上下文按效预算（仅负收益来源降上限；缺省影子）',
+  // zx_20261204_8 S6「简·留」：被压缩/被裁掉的**原文副本**是否落本机 SQLite（缺省即开）。
+  //   关 ⇒ 以后不再落盘；**表与既有副本保留不删**（停用是"以后不记"，不是"把账烧了"）。
+  'context.payload_store': '被压缩的原文副本落本机（缺省开；关＝以后不再记，已存副本保留不删）',
   'node.remote_readonly_code': '跨机只读代码分析（研究类 + 项目有 origin）',
 };
 
 // 搜索：分区关键词（卡片级过滤）——中文分词做不到，就按"用户会打的词"列在这里。
 const SECTION_KEYWORDS: Record<string, string> = {
   theme: '界面 主题 深色 暗色 浅色 暗夜 夜间 跟随系统 显示',
+  // S4（方案 zx_20261204_8 §1.4 / A8）：信任卡——三条声明各挂一条真实证据，文案唯一真源在 `lib/trust-claims.ts`。
+  trust: '信任 本机 数据不出本机 回滚 回滚点 源码 不自动改源码 安全 证据',
   'local-owner': '本机密码 所有者 账号',
   tour: '新手引导 导览 重看 第一次',
   password: '修改密码 账号 登录',
@@ -232,6 +297,10 @@ const SECTION_KEYWORDS: Record<string, string> = {
   'run-timeout': '执行时限 单轮超时 run_timeout AI 引擎 恢复 长任务',
   sched: '调度顺序 关键路径 优先级 启动',
   decompose: '任务拆解 计划 自动拆解 子任务 模板',
+  'tool-fold': '工具输出 折叠 token 省 上下文 回取 retrieve_tool_output',
+  // zx_20261204_10 S6/S7：上下文确定性压缩 + 原文副本容量。
+  'context-compress': '上下文 压缩 终端 diff 日志 折叠 shadow 开启 引擎 context_compress_wire',
+  'context-payload': '原文 副本 留存 容量 上限 已用 驱逐 evicted context_payload 句柄',
   knowledge: '项目业务知识 画像 领域包 自动成型 知识',
   shell: '命令执行 多段 后台进程 退出 sudo',
   policy: '策略引擎 熔断 失败数 预算 Token 阈值',
@@ -292,6 +361,44 @@ export default function SettingsPage() {
       } catch { /* 读不到就保持快照值 */ }
     })();
   }, []);
+  // zx_20261204_4 S4：折叠 A/B 结论（只读；读不到就保持 null，界面写「未读取」）。
+  useEffect(() => {
+    void (async () => {
+      try {
+        const r = await invoke<{ ab?: ToolFoldAbView }>('metrics:toolFold');
+        if (r?.ab) setToolFoldAb(r.ab);
+        setToolFoldAbErr('');
+      } catch (e) {
+        setToolFoldAbErr((e as Error).message || String(e));
+      }
+    })();
+  }, []);
+  // zx_20261204_10 S7：原文副本容量（只读；API 缺失/读失败都如实说，不显示 0）。
+  async function loadPayloadUsage(): Promise<void> {
+    const api = window.electronAPI;
+    if (!api?.getContextPayloadUsage) { setPayloadUsageErr('当前客户端未暴露容量口（preload 未加载）'); return; }
+    try { setPayloadUsage(await api.getContextPayloadUsage()); setPayloadUsageErr(''); }
+    catch (e) { setPayloadUsageErr((e as Error)?.message || String(e)); }
+  }
+  useEffect(() => { void loadPayloadUsage(); }, []);
+  // zx_20261204_11 D「清」：清空已存原文正文（句柄保留、置 evicted；不可撤销）。
+  async function clearPayloads(): Promise<void> {
+    const api = window.electronAPI;
+    if (!api?.clearContextPayloads) { setPayloadClearMsg('当前客户端未暴露清理口（preload 未加载）'); return; }
+    if (!(await confirmDialog({
+      title: '清空本机已保存的原文副本',
+      danger: true,
+      confirmText: '清空',
+      body: '只删正文、保留句柄；被清理的句柄将不可再取回，且不可撤销。任务详情里已「已取回」的副本不受影响。',
+    }))) return;
+    try {
+      const r = await api.clearContextPayloads();
+      setPayloadClearMsg(`已清理 ${Number(r?.cleared ?? 0)} 条正文`);
+      await loadPayloadUsage();
+    } catch (e) {
+      setPayloadClearMsg(`清理失败：${(e as Error)?.message || String(e)}`);
+    }
+  }
   const [checking, setChecking] = useState(false);
   const [updateMsg, setUpdateMsg] = useState('');
   const [updatePercent, setUpdatePercent] = useState<number | null>(null);
@@ -387,6 +494,18 @@ export default function SettingsPage() {
   // zx_20261029_3 M5：多段命令逐段校验（缺省即开）。关 ⇒ `execute_command` 回"分隔符一律拒"旧行为。
   const [shellMultiSegment, setShellMultiSegment] = useState(true);
   const [killBackgroundOnExit, setKillBackgroundOnExit] = useState(true);
+  // zx_20261204_3 S1「省」：工具输出折叠三态（缺省 shadow——只记账、不改模型输入；实测达标后再切 on）。
+  const [toolFoldMode, setToolFoldMode] = useState<'off' | 'shadow' | 'on'>('shadow');
+  // zx_20261204_4 S4「省」：最近一次 A/B 的结论（只读；没跑过就如实说没跑过）。
+  const [toolFoldAb, setToolFoldAb] = useState<ToolFoldAbView | null>(null);
+  const [toolFoldAbErr, setToolFoldAbErr] = useState('');
+  // zx_20261204_10 S6「接」：确定性压缩层三态（缺省 shadow——只记账、不改模型输入）。
+  const [contextCompressMode, setContextCompressMode] = useState<'off' | 'shadow' | 'on'>('shadow');
+  // zx_20261204_10 S7「见」：原文副本容量（只读；读不到如实说，不补 0）。
+  const [payloadUsage, setPayloadUsage] = useState<PayloadUsageView | null>(null);
+  const [payloadUsageErr, setPayloadUsageErr] = useState('');
+  // zx_20261204_11 D「清」：清理回执（成功/失败都如实上屏；不把失败吞成"没反应"）。
+  const [payloadClearMsg, setPayloadClearMsg] = useState('');
   // zx_20261113_4 B1「成」：项目画像首次自动成型（缺省即开；关 ⇒ 回「首次由用户点」旧行为）。
   const [profileAutoBootstrap, setProfileAutoBootstrap] = useState(true);
   // zx_20261107_1 B8: 高级区（白名单里没有专属开关的布尔键）+ 设置页搜索。
@@ -573,6 +692,16 @@ export default function SettingsPage() {
         setShellMultiSegment(boolSetting(all['engine.shell_multi_segment']));
         // zx_20261029_3 M3：退出带走后台进程组（同一把 `boolSetting` 尺；缺省即开）
         setKillBackgroundOnExit(boolSetting(all['engine.kill_background_on_exit']));
+        // zx_20261204_3 S1「省」：三态键**不是布尔**，不能走 `boolSetting`（'shadow' 会被读成真）。
+        {
+          const v = all['engine.tool_result_fold'];
+          setToolFoldMode(v === 'off' || v === 'on' || v === 'shadow' ? v : 'shadow');
+        }
+        // zx_20261204_10 S6：上下文确定性压缩三态（缺省/脏值 ⇒ shadow，与 main 读口同口径）。
+        {
+          const v = all['engine.context_compress_wire'];
+          setContextCompressMode(v === 'off' || v === 'on' || v === 'shadow' ? v : 'shadow');
+        }
         // zx_20261113_4 B1「成」：项目画像首次自动成型（同一把 `boolSetting` 尺；缺省即开）
         setProfileAutoBootstrap(boolSetting(all['profile_auto_bootstrap']));
         // zx_20261107_1 B8：高级区自动枚举——键全部由白名单派生，本页不手抄；读口仍是同一把 `boolSetting` 尺
@@ -586,10 +715,12 @@ export default function SettingsPage() {
         setPolicyNums(pn);
         setMaxCostPer1k(all[MAX_COST_PER_1K_KEY] ?? '');
         setMachineMaxConcurrency(all[MACHINE_CONCURRENCY_SETTING_KEY] ?? '');
-        // zx_20261125_2 B1「时」：库里是毫秒；空/非法显示缺省 10 分钟（引擎侧缺省 600000）
+        // zx_20261125_2 B1「时」：库里是毫秒；空/非法显示缺省 10 分钟（引擎侧同一缺省常量）
         {
-          const rt = Number(all['engine.run_timeout_ms']);
-          setRunTimeoutMin(Number.isFinite(rt) && rt > 0 ? String(Math.max(1, Math.round(rt / 60_000))) : '10');
+          const rt = Number(all[RUN_TIMEOUT_SETTING_KEY]);
+          setRunTimeoutMin(Number.isFinite(rt) && rt > 0
+            ? String(Math.max(1, Math.round(rt / 60_000)))
+            : String(RUN_TIMEOUT_DEFAULT_MS / 60_000));
         }
         // zx_20261011_4 M4: 编排模式（词表随读回传；取不到就留空态，不下发假模式）
         nodesApi.orchestrateMode().then((r) => { setOrchMode(r.mode); setOrchModes(Array.isArray(r.modes) ? r.modes : []); }).catch(() => { /* 浏览器态无此通道 */ });
@@ -689,6 +820,18 @@ export default function SettingsPage() {
     setKillBackgroundOnExit(on);
     await saveSetting('退出带走后台进程组', 'engine.kill_background_on_exit', on ? 'true' : 'false', () => setKillBackgroundOnExit(!on));
   };
+  // zx_20261204_3 S1「省」：三态写口——写的就是引擎读的同一串（'off'/'shadow'/'on'），不翻译成布尔。
+  const changeToolFoldMode = async (mode: 'off' | 'shadow' | 'on') => {
+    const prev = toolFoldMode;
+    setToolFoldMode(mode);
+    await saveSetting('工具输出折叠', 'engine.tool_result_fold', mode, () => setToolFoldMode(prev));
+  };
+  // zx_20261204_10 S6：上下文确定性压缩三态写口（同一串 'off'/'shadow'/'on'，不翻译成布尔）。
+  const changeContextCompressMode = async (mode: 'off' | 'shadow' | 'on') => {
+    const prev = contextCompressMode;
+    setContextCompressMode(mode);
+    await saveSetting('上下文确定性压缩', 'engine.context_compress_wire', mode, () => setContextCompressMode(prev));
+  };
   // zx_20261107_1 B8：高级区开关——全部由白名单枚举而来，写 'true'/'false' 与消费端 `boolSetting` 同口径。
   //   刻意**不含** `node.external_inbound`（缺省关 + 须真起真停，走协同页 `external:setInbound`）。
   const toggleAdvancedBool = async (key: string, on: boolean) => {
@@ -758,9 +901,11 @@ export default function SettingsPage() {
   const commitRunTimeoutMin = async (raw: string) => {
     const prev = runTimeoutMin;
     const n = Number(raw);
-    const v = Number.isFinite(n) && n > 0 ? String(Math.max(1, Math.min(60, Math.floor(n)))) : '10';
+    const v = Number.isFinite(n) && n > 0
+      ? String(Math.max(1, Math.min(60, Math.floor(n))))
+      : String(RUN_TIMEOUT_DEFAULT_MS / 60_000);
     setRunTimeoutMin(v);
-    await saveSetting('单轮执行时限', 'engine.run_timeout_ms', String(Number(v) * 60_000), () => setRunTimeoutMin(prev));
+    await saveSetting('单轮执行时限', RUN_TIMEOUT_SETTING_KEY, String(Number(v) * 60_000), () => setRunTimeoutMin(prev));
   };
   const Switch = ({ on, onToggle }: { on: boolean; onToggle: (v: boolean) => void }) => (
     <button type="button" role="switch" aria-checked={on} onClick={() => onToggle(!on)} className={`relative w-9 h-5 shrink-0 rounded-full transition-colors ${on ? 'bg-accent' : 'bg-line-strong'}`}>
@@ -870,6 +1015,9 @@ export default function SettingsPage() {
   const q = settingsQuery.trim().toLowerCase();
   const ROW_KEYWORDS: Record<string, string[]> = {
     theme: ['界面 主题 深色 暗色 浅色 夜间 跟随系统 ui.theme 显示'],
+    // S4：行级索引——按声明句/证据词也能搜到信任卡（否则「搜索说不存在」= 谎）。
+    //   声明句**由唯一真源派生**（不在此手抄第二份文案），与「高级键由白名单派生」同一条纪律。
+    trust: [TRUST_CLAIMS.map((c) => `${c.sentence} ${c.hint}`).join(' ')],
     deliverable: DELIV_OPTS.map((o) => `${o.label} ${o.desc} deliverable.${o.key}`),
     im: IM_OPTS.map((o) => `${o.label} ${o.desc} im.${o.key}`),
     policy: POLICY_OVERRIDES.map((o) => `${o.key} ${POLICY_NUM_LABELS[o.key]?.label ?? ''} ${POLICY_NUM_LABELS[o.key]?.desc ?? ''}`),
@@ -883,6 +1031,7 @@ export default function SettingsPage() {
     concurrency: ['机器并发上限'],
     sched: ['关键路径优先'],
     decompose: ['计划自动拆解'],
+    'tool-fold': ['工具输出 折叠 token 省 上下文 回取 retrieve_tool_output'],
     shell: ['多段命令逐段校验', '退出时带走后台进程'],
     capability: ['启用能力把关', '严格备用 缺硬需即拒'],
     orchestrate: ['外派策略', '建单即派'],
@@ -936,7 +1085,7 @@ export default function SettingsPage() {
       <ActionFeedback note={fb.note} onClose={() => fb.setNote(null)} />
       {/* zx_20261111_3「显」：第一行——此刻是什么 / 凭什么 / 下一步点哪个 */}
       <div className="mb-4"><NextActionBar action={settingsNextAction} onAction={handleSettingsNextAction} /></div>
-      <div className="space-y-6 max-w-2xl">
+      <div className="space-y-6 max-w-4xl">
         <input
           value={settingsQuery}
           onChange={(e) => setSettingsQuery(e.target.value)}
@@ -969,6 +1118,14 @@ export default function SettingsPage() {
               );
             })}
           </div>
+        </div>
+        {/* S4（方案 zx_20261204_8 §1.4 / A8）：信任卡——三条声明各挂**一条真实证据**（文件:行 / 台账字段），
+            每条一个「看证据」按钮（就地展开：本机路径走既有 `projects.projectsDir` + `showItemInFolder`，
+            台账真值走既有 `admin:diagnostics`，红线守卫当场实跑）。文案唯一真源：`lib/trust-claims.ts`。 */}
+        <div className={cardCls('trust')}>
+          <h3 className="font-semibold mb-2 flex items-center gap-2"><ShieldCheck className="w-4 h-4"/>信任 · 三件可核对的事</h3>
+          <p className="text-xs text-ink-mute mb-3">下面三句只写已成立的事实；每句旁边的「看证据」会当场取真值（本机路径 / 台账字段 / 红线守卫实跑结果）。</p>
+          <TrustClaimList at="settings-trust" />
         </div>
         <div className={wrapCls('local-owner')}>
           <LocalOwnerPasswordCard />
@@ -1179,6 +1336,119 @@ export default function SettingsPage() {
               </p>
             </div>
             <Switch on={planAutoDecompose} onToggle={togglePlanAutoDecompose} />
+          </div>
+        </div>
+
+        {/* zx_20261204_3 S1「省」：工具输出折叠——缺省只记账（shadow）；实测达标再由你切「开启」。 */}
+        <div className={cardCls('tool-fold')}>
+          <h3 className="font-semibold mb-1 flex items-center gap-2"><Scissors className="w-4 h-4"/>工具输出折叠</h3>
+          <p className="text-xs text-ink-mute mb-3">长日志/网页/JSON 在进模型前折成「头 + 关键行 + 尾」，原文留在本轮的临时仓里，需要时用 <code className="font-mono">retrieve_tool_output</code> 回取。主进程消费，下一个任务生效。</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="工具输出折叠">
+            {([
+              { value: 'off', label: '关闭', desc: '逐字回旧行为：所有工具结果原样进模型。' },
+              { value: 'shadow', label: '只记账（缺省）', desc: '只计算并记录能省多少，模型看到的与旧行为逐字相同。' },
+              { value: 'on', label: '开启', desc: '真的折叠；原文可回取。建议先看 shadow 账、确认质量不降再开。' },
+            ] as const).map((o) => {
+              const active = toolFoldMode === o.value;
+              return (
+                <button
+                  key={o.value}
+                  type="button"
+                  onClick={() => void changeToolFoldMode(o.value)}
+                  aria-pressed={active}
+                  title={o.desc}
+                  className={`px-3 py-1.5 rounded-control border text-sm transition-colors ${
+                    active
+                      ? 'border-accent bg-accent-soft text-accent font-medium'
+                      : 'border-line bg-surface text-ink-soft hover:bg-paper'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-xs text-ink-mute mt-2">关闭/只记账都不会改变模型输入；「开启」只折 shell/网页/列表类工具，<b>不折</b> read_file、错误码与验收结论。</p>
+          {/* zx_20261204_4 S4：A/B 的结论必须跟开关放在一起——否则"为什么还没开"只能靠人猜。 */}
+          <div className="mt-3 rounded-control border border-line bg-paper px-3 py-2 text-xs">
+            <span className="font-medium text-ink-soft">A/B 对照</span>
+            {toolFoldAbErr ? (
+              <span className="text-bad">读取失败：{toolFoldAbErr}</span>
+            ) : toolFoldAb == null ? (
+              <span className="text-ink-mute">未读取（main 未返回或本版无该 IPC）</span>
+            ) : !toolFoldAb.found ? (
+              <span className="text-ink-mute">未跑过——{toolFoldAb.reason ?? '无结果'}</span>
+            ) : (
+              <span className="text-ink-soft">
+                {' '}{toolFoldAb.tasks} 个任务 / {toolFoldAb.pairs} 对 · token 中位{' '}
+                <span className={(toolFoldAb.medianDeltaPct ?? 0) < 0 ? 'text-ok' : 'text-warn'}>
+                  {(toolFoldAb.medianDeltaPct ?? 0) > 0 ? '+' : ''}{toolFoldAb.medianDeltaPct ?? '—'}%
+                </span>
+                {' '}· 质量 {toolFoldAb.qualityOk ? '通过' : '未全过'} · 验收 {toolFoldAb.acceptanceOk ? '通过' : '未全过'}
+                {' '}
+                <span className={`ml-1 px-1.5 py-0.5 rounded-full ${toolFoldAb.decision === 'can_flip' ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
+                  {toolFoldAb.decision === 'can_flip' ? '可以切开启' : '保持只记账'}
+                </span>
+                {toolFoldAb.note ? <span className="block mt-1 text-ink-mute">{toolFoldAb.note}</span> : null}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* zx_20261204_10 S6「接」：S5 确定性压缩层接进历史尾部；缺省只记账，不改变模型输入。 */}
+        <div className={cardCls('context-compress')}>
+          <h3 className="font-semibold mb-1 flex items-center gap-2"><Scissors className="w-4 h-4"/>上下文确定性压缩</h3>
+          <p className="text-xs text-ink-mute mb-3">历史尾部里的大段终端 / diff / 日志，在进模型前按确定规则折成「头 + 尾 + 计数」。缺省只记账（shadow）；开启后原文先落本机、可回取。</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="上下文确定性压缩">
+            {([
+              { value: 'off', label: '关闭', desc: '完全不看历史尾部，逐字回旧行为。' },
+              { value: 'shadow', label: '只记账（缺省）', desc: '只计算并记录能折多少，模型看到的与旧行为逐字相同。' },
+              { value: 'on', label: '开启', desc: '真的折叠；原文先落本机，按句柄可回取。' },
+            ] as const).map((o) => {
+              const active = contextCompressMode === o.value;
+              return (
+                <button key={o.value} type="button" onClick={() => void changeContextCompressMode(o.value)}
+                  aria-pressed={active} title={o.desc}
+                  className={`px-3 py-1.5 rounded-control border text-sm transition-colors ${active ? 'border-accent bg-accent-soft text-accent font-medium' : 'border-line bg-surface text-ink-soft hover:bg-paper'}`}>
+                  {o.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-xs text-ink-mute mt-2">关闭/只记账都不改变模型输入；认不出类型、压完不更小、落盘失败时一律原文照旧（fail-open）。</p>
+        </div>
+
+        {/* zx_20261204_10 S7「见」：原文副本容量——上限 / 已用 / 已驱逐；读不到如实说，不补 0。 */}
+        <div className={cardCls('context-payload')}>
+          <h3 className="font-semibold mb-1 flex items-center gap-2"><HardDrive className="w-4 h-4"/>原文副本留存</h3>
+          <p className="text-xs text-ink-mute mb-2">被压缩/被裁掉的原文只存本机 SQLite（不上传）；句柄永驻、正文可驱逐。这里只报容量口径，不报「省了多少」。</p>
+          {payloadUsageErr ? (
+            <p className="text-xs text-bad">读不到：{payloadUsageErr}</p>
+          ) : !payloadUsage ? (
+            <p className="text-xs text-ink-mute">未读取</p>
+          ) : payloadUsage.ok === false ? (
+            <p className="text-xs text-bad">读不到：{payloadUsage.error || '存储不可用'}（不把降级全零当成 0 条）</p>
+          ) : (
+            <div className="text-xs text-ink-soft space-y-0.5">
+              <p>已用 <span className="font-mono">{fmtBytes(payloadUsage.usedBytes)}</span> / 上限 <span className="font-mono">{fmtBytes(payloadUsage.capBytes)}</span></p>
+              <p>句柄 <span className="font-mono">{payloadUsage.liveRows}</span> 条 · 已驱逐 <span className="font-mono">{payloadUsage.evictedRows}</span> 条（共 {payloadUsage.rows} 条）</p>
+            </div>
+          )}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => void loadPayloadUsage()} className="text-xs px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">刷新</button>
+            {/* zx_20261204_11 D「清」：计划 B6 的「清理」——只清正文，不删句柄。 */}
+            <button
+              type="button"
+              onClick={() => void clearPayloads()}
+              disabled={!payloadUsage || payloadUsage.ok === false || payloadUsage.liveRows === 0}
+              title={!payloadUsage || payloadUsage.ok === false
+                ? '容量读不到时不提供清理'
+                : payloadUsage.liveRows === 0 ? '没有可清理的正文' : '清空已存正文（句柄保留；不可撤销）'}
+              className="text-xs px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              清理原文副本
+            </button>
+            {payloadClearMsg && <span className="text-xs text-ink-mute">{payloadClearMsg}</span>}
           </div>
         </div>
 

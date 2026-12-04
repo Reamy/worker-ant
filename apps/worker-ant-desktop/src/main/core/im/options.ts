@@ -27,11 +27,83 @@ export const OPTION_BLOCK_RE = /\[选项[:：]\s*([^\]]*)\]/;
  * 只按**换行**拆：逗号/竖线/顿号是选项**分隔符**（`parseOptions` 负责那些），
  * 在这里顺手拆会把一条选项的正文切断。空行与纯空白丢弃；已分开的数组原样返回。
  */
+/**
+ * 分号/逗号后紧跟**大写选项标号**（`B.` / `C、` / `D：`）时拆条。
+ *
+ * zx_20261202_5 补（真标本 `25ba26a8`「收入与提现手续费核实」）：模型把四个候选写成
+ *   `A. …；B. …；C. …；D. …` **同一行**，旧实现只按换行拆 ⇒ 落成一个元素，
+ *   GUI 的 `<button>` 把四个候选连成一行。只认「分隔符 + 大写字母 + 标点」，
+ *   不拆中文括号内的普通分号（如「（a；b）」）。
+ */
+const INLINE_OPTION_SEP_RE = /[;；、,，]\s*(?=(?:[A-Z]|\d{1,2}|[一二三四五六七八九十]{1,3})\s*[.、:：)）])/g;
+
+function splitInlineOptions(line: string): string[] {
+  return line.split(INLINE_OPTION_SEP_RE).map((s) => s.trim()).filter(Boolean);
+}
+
 export function normalizeOptionItems(options: readonly string[]): string[] {
   return options
     .flatMap((o) => String(o ?? '').split(/\r?\n/))
+    .flatMap((line) => splitInlineOptions(line))
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/**
+ * zx_20261202_5 补（真标本 `25ba26a8` 第二次报障）：**裸标号选项与正文列表去重/合并**。
+ *
+ * 模型常把候选既写进 `question` 正文（`- B1：只记录…`），又作为 `options: ['B1','B2',…]`
+ * 单独下发。GUI 先按正文渲染一遍（带说明），再按 options 渲染第二组按钮（只有标号）——
+ * 用户看到“选项重复、第二组空白”。
+ *
+ * 本函数只在 **全部 options 都是裸标号**（`B1` / `A` / `2`）且正文里能找到同标号行时：
+ *   · 把正文里的这些行**移除**（避免第一组重复）；
+ *   · 把按钮文案**补成** `B1：只记录…`（第二组不再空白）。
+ * 任一条件不满足 ⇒ 原样返回（不改写正文、不猜标号含义）。
+ */
+export interface AwaitingOptionsView {
+  question: string;
+  options: string[];
+}
+
+const BARE_LABEL_RE = /^(?:[A-Za-z]{1,2}\d{0,3}|\d{1,3})$/;
+
+function bareLabelOf(s: string): string | null {
+  const t = String(s ?? '').trim().replace(/[.、:：)）]$/, '');
+  return BARE_LABEL_RE.test(t) ? t.toUpperCase() : null;
+}
+
+export function buildAwaitingOptionsView(
+  question: string | null | undefined,
+  options: readonly string[] | null | undefined,
+): AwaitingOptionsView {
+  const q = String(question ?? '');
+  const opts = normalizeOptionItems(options ?? []);
+  if (!q || opts.length === 0) return { question: q, options: opts };
+  const labels = opts.map(bareLabelOf);
+  if (labels.some((l) => l === null)) return { question: q, options: opts }; // 已有说明，不动
+
+  const lines = q.split('\n');
+  const used = new Set<number>();
+  const enriched = opts.map((o, i) => {
+    const label = labels[i]!;
+    const re = new RegExp(`^\\s*(?:[-*•]\\s*)?${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[:：.、)]\\s*(.+)$`, 'i');
+    for (let j = 0; j < lines.length; j += 1) {
+      if (used.has(j)) continue;
+      const m = re.exec(lines[j]!);
+      if (m) {
+        used.add(j);
+        return `${label}：${m[1]!.trim()}`;
+      }
+    }
+    return o;
+  });
+  if (used.size === 0) return { question: q, options: opts }; // 正文没写候选 ⇒ 保留原样
+
+  const kept = lines.filter((_, idx) => !used.has(idx));
+  // 去掉被删行留下的连续空行（最多保留一个空行），不重排其余内容。
+  const cleaned = kept.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  return { question: cleaned, options: enriched };
 }
 
 /** 渲染选项为唯一展示形态：`A / B`（展示、落库、发 IM 共用） */

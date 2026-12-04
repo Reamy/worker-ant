@@ -23,6 +23,13 @@ export interface ToolDeps {
   workingDir: string;
 
   /**
+   * zx_20261204_9 S8「界」：任务行 `wa_tasks.permission_scope` 的**原值**（读不到按 `null`）。
+   * 唯一解析入口是 `core/task-scope.ts` 的 `parseTaskScope`——写口/shell 都只认那一次归一。
+   * 可选：受控回归的既有夹具不传 ⇒ 按 `unrestricted`（既有任务行为逐字不变）。
+   */
+  permissionScope?: string | null;
+
+  /**
    * zx_20261002 M17-①（管子·度量衡）「先读后改」的**共享状态**：本任务内**模型已知内容**的文件集
    * （`read_file` 读过的、`write_file` 自建的/改写的）。键一律 `path.resolve` 归一——
    * 读侧与门禁侧**同一把尺**，否则 `/a/./b.txt` 与 `/a/b.txt` 会被当成两个文件。

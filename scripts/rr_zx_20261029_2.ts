@@ -215,7 +215,11 @@ function makeDb(opts: { trial?: boolean } = {}): DatabaseSync {
     created_at TEXT DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     executed_at TEXT,
-    result_json TEXT NOT NULL DEFAULT '{}'
+    result_json TEXT NOT NULL DEFAULT '{}',
+    approval_code TEXT NOT NULL DEFAULT '',
+    approval_expires_at TEXT,
+    request_id TEXT NOT NULL DEFAULT '',
+    risk_json TEXT NOT NULL DEFAULT '{}'
   )`);
   d.exec(`CREATE INDEX idx_wa_intent_plans_status ON wa_intent_plans(status, expires_at)`);
   d.exec(`CREATE TABLE wa_device_actions (
@@ -388,7 +392,9 @@ async function main(): Promise<void> {
   eq(kindClassLabel('not-a-class'), '品类未识别', 'A-19 表外人话按未识别');
   eq(kindClassLabel('curtain'), '窗帘', 'A-20 curtain 人话');
   ok(DEVICE_KIND_CLASSES.every((c) => DEVICE_KIND_CLASS_LABELS[c].length > 0), 'A-21 人话标签表逐项齐（漏项即编译期错）');
-  eq(DEVICE_KIND_CLASSES.length, 13, 'A-22 类目表恰 13 项');
+  // zx_20261129_4 甲：类目表增至 15 项（新增 fridge / water_purifier）——仍**逐项枚举**，不用长度近似。
+  eq([...DEVICE_KIND_CLASSES], ['curtain', 'aircon', 'light', 'fan', 'switch', 'sensor', 'lock', 'camera', 'speaker', 'display', 'vacuum', 'fridge', 'water_purifier', 'other', 'unknown'],
+    'A-22 类目表逐项枚举 15 项（新增冰箱/净水器）');
   ok(isDeviceKindClass('unknown') && !isDeviceKindClass('bogus'), 'A-23 类目校验器只认表内值');
 
   eq(kindClassSource('mqtt'), 'Home Assistant / MQTT 自述', 'A-24 来源：MQTT');

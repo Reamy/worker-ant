@@ -414,6 +414,21 @@ export function isProbePath(p: string): boolean {
  * `data/projects/**`、`data/attachments/**` 等业务文件**不在此列**——宁漏不误：漏登可人工补，
  * 误判会把真产出从成果页抹掉。
  */
+/**
+ * zx_20261130_4 S3「账洁」：`dataDir` 下**引擎自己的**目录/根缓存文件——不是任务成果。
+ *
+ * 真标本（M1 `89e0ccd5`）：41 条交付物里 32 条是 `.turbo/cache`、`data/task_outputs/*`、
+ * `data/rr-timings.json`、`data/cron_heartbeat.json`；它们被充分性门禁判「不充分」，
+ * 触发了一轮多余补跑。本表只列**引擎数据**；`data/reports` 等表外目录不排除（宁漏不误）。
+ */
+const ENGINE_DATA_DIRS = new Set([
+  'task_outputs',
+  'locks',
+  'remote-workspaces',
+  'notification_payloads',
+]);
+const ENGINE_DATA_ROOT_FILES = new Set(['rr-timings.json', 'cron_heartbeat.json']);
+
 export function isEngineDataArtifact(absPath: string, dataDir: string): boolean {
   const p = String(absPath ?? '').trim();
   const root = String(dataDir ?? '').trim();
@@ -429,10 +444,46 @@ export function isEngineDataArtifact(absPath: string, dataDir: string): boolean 
   const first = segs[0] ?? '';
   const base = segs[segs.length - 1] ?? '';
   if (/\.db(?:-wal|-shm)?$/i.test(base)) return true;
+  if (segs.length === 1 && ENGINE_DATA_ROOT_FILES.has(base)) return true;
+  // 这三类保持**按形态**收窄（既有标本：探针目录里的非 jsonl、projects 业务报告、入站附件都不是引擎件）。
   if (first === 'reasoning-probe' && /\.jsonl$/i.test(base)) return true;
   if (first === 'world-snapshot-diffs' && /\.json$/i.test(base)) return true;
   if (first === 'logs' && /\.log$/i.test(base)) return true;
-  return false;
+  return ENGINE_DATA_DIRS.has(first);
+}
+
+/**
+ * zx_20261130_4 S3「账洁」：构建/VCS 缓存目录不是任务成果。
+ *
+ * 刻意**不**排除 `dist`/`build`（有些项目把构建产物当交付）；只排工具自己的缓存目录。
+ */
+const BUILD_CACHE_DIRS = new Set(['.turbo', 'node_modules', '.git', '.pnpm-store', '.cache']);
+
+export function isBuildCachePath(absPath: string): boolean {
+  const p = String(absPath ?? '').trim();
+  if (!p) return false;
+  // zx_20261130_5 S5：`tsc -b` 的增量信息文件（renderer typecheck 副产物）同样不是成果。
+  if (/\.tsbuildinfo(?:\.|$)/i.test(p)) return true;
+  return p.split(/[\\/]+/).some((seg) => BUILD_CACHE_DIRS.has(seg));
+}
+
+/** 组合判据：构建缓存 ∨ 引擎数据——登记侧与充分性门禁侧**同一把尺**。 */
+export function isNonDeliverableNoisePath(absPath: string, dataDir?: string | null): boolean {
+  return isBuildCachePath(absPath) || (!!dataDir && isEngineDataArtifact(absPath, dataDir));
+}
+
+/**
+ * zx_20261130_5 S2：**方案文档**的唯一判据（里程碑登记只应扫这些，不扫源码/TSX）。
+ *
+ * 真标本：`PeersPage.tsx` 曾被判 `doc`，收口登记把它的 M1/M11… 当方案里程碑，
+ * 在 M1 名下长出一块 12 行假板。判据只看扩展名：`.md/.markdown/.txt`。
+ */
+const PLAN_DOC_EXTS = new Set(['.md', '.markdown', '.txt']);
+
+export function isPlanDocPath(filePath: string | null | undefined): boolean {
+  const p = String(filePath ?? '').replace(/\\/g, '/').toLowerCase();
+  const dot = p.lastIndexOf('.');
+  return dot > 0 && PLAN_DOC_EXTS.has(p.slice(dot));
 }
 
 /**
@@ -615,6 +666,17 @@ interface ParsedAcceptance {
  */
 export function readAcceptanceCheck(db: Database.Database, taskId: string): AcceptanceCheckLike | undefined {
   return parseAcceptance(db, [taskId]).raw.get(taskId);
+}
+
+/**
+ * zx_20261202_2 O4（名实）：draft 交付物告警的**噪声判据**。
+ *
+ * 病根：收口在交付物置 `completed` **之前**跑 draft 检查，于是本任务的主 doc 被报成 "draft"，
+ * 而它在同一次收口后即被生命周期置完成（真标本 `9b2e78d0`：02:47:28 告警，02:47:33 已 completed）。
+ * 判据：**主 doc**（`type='doc' && is_primary=1`）不报；其余 stray draft 仍报，不掩盖真遗留。
+ */
+export function shouldWarnDraft(d: { type?: string | null; is_primary?: number | null }): boolean {
+  return !(String(d.type ?? '') === 'doc' && Number(d.is_primary ?? 0) === 1);
 }
 
 /**

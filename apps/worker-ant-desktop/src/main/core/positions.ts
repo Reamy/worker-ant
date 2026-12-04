@@ -18,6 +18,8 @@ import { REMOTE_ASSIGN_NODE_KEY } from './remote-assign-key.js';
 import { MEM_LIVE_SQL } from './memory-lifecycle.js';
 // zx_20261127_10 DSP-1：`position.auto_apply_top` 的读口（**缺省关**）。
 import { readBoolSettingDefaultOff } from './settings-bool.js';
+// zx_20261202_5 S5：能力卡 v2 字段的**类型**（仅 type import，避免运行期反向依赖）。
+import type { PositionCardModelBinding, PositionCardDataScope, PositionCardApproval, PositionCardTemplate } from './position-card.js';
 // zx_20261127_10 ST-2：三档句读的唯一实现（写侧）。
 import { appendActionHint } from './lesson-text.js';
 
@@ -34,6 +36,12 @@ export const POSITIONS_DDL = `
     tools_json TEXT NOT NULL DEFAULT '[]',
     mcp_json TEXT NOT NULL DEFAULT '[]',
     sandbox_scope TEXT NOT NULL DEFAULT '',
+    -- zx_20261202_5 S5：能力卡 v2 字段（nullable；没声明就是没声明，不补默认值）。
+    duties_json TEXT NOT NULL DEFAULT '[]',
+    models_json TEXT NOT NULL DEFAULT '[]',
+    data_scope_json TEXT,
+    approval_chain_json TEXT NOT NULL DEFAULT '[]',
+    deliverable_templates_json TEXT NOT NULL DEFAULT '[]',
     -- 岗位是否参与跨机派单：0 ⇒ 该岗位的任务不出本机（拒因 position-local-only）。
     participate INTEGER NOT NULL DEFAULT 1,
     enabled INTEGER NOT NULL DEFAULT 1,
@@ -169,6 +177,14 @@ export const POSITION_CROSS_PROJECT_PROMOTE_MIN = 2;
 export const POSITION_SUGGEST_MIN_SCORE = 0.12;
 export const POSITION_SUGGEST_MIN_HITS = 2;
 export const POSITION_SUGGEST_LIMIT = 3;
+/**
+ * zx_20261203_4 S3：长描述的岗位建议分母上限。
+ *
+ * 病根（真标本 S0 `b427448e`）：1.4KB 描述有 303 个 token，最接近的 `pos_backend`
+ * 命中 10 个词，`10/303 = 0.033` < 0.12 ⇒ 建议恒为空。分母封顶 80 后同一份文本
+ * `10/80 = 0.125` 过线；短文本（token 数 ≤ 80）行为逐字不变。
+ */
+export const POSITION_SUGGEST_MAX_DENOM = 80;
 
 /**
  * zx_20261125_1 批1「岗·配」：**拆解子任务自动配岗**的门槛。
@@ -232,6 +248,12 @@ export interface Position {
   mcp: string[];
   /** 沙箱档（空串 = 继承项目；只能调严，见 `narrowSandboxScope`）。 */
   sandboxScope: PositionSandboxScope;
+  /** zx_20261202_5 S5：能力卡 v2 字段（空数组/null = 未声明，不补默认值）。 */
+  duties: string[];
+  models: PositionCardModelBinding[];
+  dataScope: PositionCardDataScope | null;
+  approvalChain: PositionCardApproval[];
+  deliverableTemplates: PositionCardTemplate[];
   /** 是否参与跨机派单（false ⇒ 该岗位任务不出本机）。 */
   participate: boolean;
   enabled: boolean;
@@ -793,6 +815,29 @@ function parseStringArray(raw: unknown): string[] {
   }
 }
 
+/** 解析 JSON 数组（坏串/非数组 ⇒ 空数组；不补默认值）。 */
+function parseObjectArray<T>(raw: unknown): T[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const v = JSON.parse(raw) as unknown;
+    if (!Array.isArray(v)) return [];
+    return v.filter((x): x is T => !!x && typeof x === 'object' && !Array.isArray(x));
+  } catch {
+    return [];
+  }
+}
+
+/** 解析 JSON 对象（坏串/非对象 ⇒ null；"没声明"如实保持 null）。 */
+function parseJsonObject<T>(raw: unknown): T | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 function rowToPosition(raw: Record<string, unknown>): Position {
   return {
     id: String(raw.id ?? ''),
@@ -805,6 +850,12 @@ function rowToPosition(raw: Record<string, unknown>): Position {
     tools: parseStringArray(raw.tools_json),
     mcp: parseStringArray(raw.mcp_json),
     sandboxScope: isPositionSandboxScope(raw.sandbox_scope) ? raw.sandbox_scope : '',
+    // zx_20261202_5 S5：能力卡 v2 字段（旧行/坏串 ⇒ 空/null，不猜默认值）。
+    duties: parseStringArray(raw.duties_json),
+    models: parseObjectArray<PositionCardModelBinding>(raw.models_json),
+    dataScope: parseJsonObject<PositionCardDataScope>(raw.data_scope_json),
+    approvalChain: parseObjectArray<PositionCardApproval>(raw.approval_chain_json),
+    deliverableTemplates: parseObjectArray<PositionCardTemplate>(raw.deliverable_templates_json),
     participate: Number(raw.participate ?? 1) !== 0,
     enabled: Number(raw.enabled ?? 1) !== 0,
     builtin: Number(raw.builtin ?? 0) !== 0,
@@ -1131,6 +1182,79 @@ export function updatePosition(db: PositionDb, id: string, input: PositionInput,
     if (isUniqueError(e)) return { ok: false, code: 'DUPLICATE_NAME', message: `已有同名岗位「${v.name}」` };
     throw e;
   }
+  const updated = getPosition(db, id);
+  if (!updated) return { ok: false, code: 'INTERNAL', message: '岗位已更新但读不回来' };
+  return { ok: true, position: updated };
+}
+
+/**
+ * zx_20261202_5 S5：岗位能力卡 v2 的**最小写口**（只动 duties / approval_chain 两列）。
+ *
+ * 为什么单独一个写口：完整的 `updatePosition` 是"四段 + 岗位设置"的表单写口，
+ *   把 v2 字段塞进去会让"这次没带"与"显式清空"分不开。本口只接受两件显式字段：
+ *   · duties：数组或每行一条的文本；
+ *   · approval_chain：对象数组（JSON）；坏 JSON/非数组**拒写**，绝不把原值抹成空。
+ * 其余 v2 字段（models/data_scope/deliverable_templates）本轮仍只读。
+ */
+export function updatePositionCard(
+  db: PositionDb,
+  id: string,
+  input: { duties?: unknown; approvalChain?: unknown },
+  nowIso = new Date().toISOString(),
+): PositionWriteResult {
+  const existing = getPosition(db, id);
+  if (!existing) return { ok: false, code: 'NOT_FOUND', message: '岗位不存在' };
+  const hasDuties = input.duties !== undefined;
+  const hasChain = input.approvalChain !== undefined;
+  if (!hasDuties && !hasChain) return { ok: false, code: 'INVALID_INPUT', message: '没有可更新的能力卡字段（duties / approvalChain）' };
+
+  let duties = existing.duties;
+  if (hasDuties) {
+    if (Array.isArray(input.duties)) {
+      duties = input.duties.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean);
+    } else if (typeof input.duties === 'string') {
+      const raw = input.duties.trim();
+      if (!raw) duties = [];
+      else if (raw.startsWith('[')) {
+        try {
+          const arr = JSON.parse(raw) as unknown;
+          if (!Array.isArray(arr)) return { ok: false, code: 'INVALID_INPUT', message: 'duties 必须是字符串数组或每行一条' };
+          duties = arr.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean);
+        } catch {
+          return { ok: false, code: 'INVALID_INPUT', message: 'duties 的 JSON 无法解析' };
+        }
+      } else {
+        duties = raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      }
+    } else {
+      return { ok: false, code: 'INVALID_INPUT', message: 'duties 必须是字符串数组或文本' };
+    }
+  }
+
+  let approvalChain = existing.approvalChain;
+  if (hasChain) {
+    if (Array.isArray(input.approvalChain)) {
+      approvalChain = input.approvalChain.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)) as unknown as typeof existing.approvalChain;
+    } else if (typeof input.approvalChain === 'string') {
+      const raw = input.approvalChain.trim();
+      if (!raw) approvalChain = [];
+      else {
+        try {
+          const arr = JSON.parse(raw) as unknown;
+          if (!Array.isArray(arr)) return { ok: false, code: 'INVALID_INPUT', message: 'approval_chain 必须是对象数组（JSON）' };
+          approvalChain = arr.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)) as unknown as typeof existing.approvalChain;
+        } catch {
+          return { ok: false, code: 'INVALID_INPUT', message: 'approval_chain 的 JSON 无法解析' };
+        }
+      }
+    } else {
+      return { ok: false, code: 'INVALID_INPUT', message: 'approval_chain 必须是对象数组或 JSON 文本' };
+    }
+  }
+
+  db.prepare(
+    `UPDATE wa_positions SET duties_json = ?, approval_chain_json = ?, version = version + 1, updated_at = ? WHERE id = ?`,
+  ).run(JSON.stringify(duties), JSON.stringify(approvalChain), nowIso, id);
   const updated = getPosition(db, id);
   if (!updated) return { ok: false, code: 'INTERNAL', message: '岗位已更新但读不回来' };
   return { ok: true, position: updated };
@@ -1541,7 +1665,9 @@ export function suggestPositionsForTask(
       hits++;
       if (matched.length < 5) matched.push(t);
     }
-    const base = hits / taskTokens.size;
+    // zx_20261203_4 S3：长描述按封顶分母算覆盖率——否则描述越长，同一个岗位越不可能过线。
+    // 分母封顶后 base 可能 >1（命中数超过 80）；保留它作排序分，不夹回 1（否则多岗打平、可靠性白算）。
+    const base = hits / Math.min(taskTokens.size, POSITION_SUGGEST_MAX_DENOM);
     // 准入闸用**基础分**判（三道闸不因可靠性高就放过低分岗位）；可靠性只参与排序。
     if (hits < POSITION_SUGGEST_MIN_HITS || base < POSITION_SUGGEST_MIN_SCORE) continue;
     const rel = positionReliability(db, p.id);
@@ -2442,7 +2568,7 @@ function stableHash(text: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-type BlockLesson = Pick<PositionLesson, 'content' | 'status'> & { id?: string; freshness?: LessonFreshness };
+type BlockLesson = Pick<PositionLesson, 'content' | 'status'> & { id?: string; freshness?: LessonFreshness; appliesTo?: string };
 
 /**
  * 岗位注入块的**条目级**版本（≤1200 字）。优先级：说明 > 规范 > 技能 > 知识 > 经验（各最多 3 条）。
@@ -2493,7 +2619,9 @@ export function positionBlockDetail(
       items: accepted.map((l) => {
         // zx_20261120_3 M3：旧了/未在本机验证的，注入时**明说**（不静默丢，也不冒充新鲜）。
         const prefix = l.freshness === 'stale' ? '[待复验] ' : l.freshness === 'unverified' ? '[未验证] ' : '';
-        const text = `${prefix}${String(l.content).trim()}`;
+        // zx_20261204_2 S5-C：适用条件**显形**（不硬过滤——真库 0 条标本，硬过滤会变成无据猜测）。
+        const applies = String(l.appliesTo ?? '').trim();
+        const text = `${prefix}${String(l.content).trim()}${applies ? `（适用：${applies}）` : ''}`;
         return { text, refId: `lesson:${l.id ?? stableHash(text)}` };
       }),
     },
@@ -2641,6 +2769,27 @@ export function resolveTaskPosition(db: PositionReadDb, projectId: string, posit
     .prepare('SELECT enabled FROM wa_project_positions WHERE project_id = ? AND position_id = ?')
     .get(proj, pid) as { enabled?: number } | undefined;
   return row && Number(row.enabled) === 1 ? position : null;
+}
+
+/**
+ * zx_20261203_3「队」：团队工作流每一步的岗位角色解析（**唯一实现**）。
+ *
+ * 模板里 `position` 存的是**岗位名**（跨机可搬运）；落子任务时按名解析，且要求该岗位
+ * 在目标项目里已启用（`resolveTaskPosition` 同尺）。解析不到/未启用 ⇒ 回落调用方给的
+ * `fallbackPositionId`（父/默认），并回 `missingRole` 让调用方如实落账——**不静默改绑**。
+ */
+export function resolveStepPosition(
+  db: PositionReadDb,
+  opts: { projectId: string; roleName?: string; fallbackPositionId: string },
+): { positionId: string; stepRole?: string; missingRole?: string } {
+  const role = String(opts.roleName ?? '').trim();
+  const fallback = String(opts.fallbackPositionId ?? '').trim();
+  if (!role) return { positionId: fallback };
+  const byName = getPositionByName(db, role);
+  if (!byName) return { positionId: fallback, missingRole: role };
+  const usable = resolveTaskPosition(db, opts.projectId, byName.id);
+  if (!usable) return { positionId: fallback, missingRole: role };
+  return { positionId: usable.id, stepRole: role };
 }
 
 export type TaskPositionChange =

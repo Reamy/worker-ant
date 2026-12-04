@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useState, useEffect, Suspense, lazy } from 'react';
 import AppLayout from './components/AppLayout';
 import LoginPage from './pages/LoginPage';
@@ -56,7 +56,7 @@ function PageLoader() {
   );
 }
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function ProtectedRoute() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   // zx_20261005 M14: 首启拦人改由**状态**定（`setup:state`）；`null` = 还没答上来，此时先别拦也别放行。
   const [setup, setSetup] = useState<boolean | null>(null);
@@ -147,7 +147,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   //   不再是那个"点过没点过按钮"的 localStorage 布尔标志（它拦不准真新用户）。
   // zx_20261011_5: 会话级软跳过（`dismissed`）——判据**不变**，只是给"先进去看看"的用户放行一次（刷新即复位）。
   if (setup && !dismissed && window.location.hash !== '#/onboarding') return <Navigate to="/onboarding" replace />;
-  return <AppLayout>{children}</AppLayout>;
+  return <AppLayout><Outlet /></AppLayout>;
 }
 
 export default function App() {
@@ -189,35 +189,38 @@ export default function App() {
       <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
-          <Route path="/ops" element={<ProtectedRoute><OpsPage /></ProtectedRoute>} />
-          <Route path="/activity" element={<ProtectedRoute><ActivityPage /></ProtectedRoute>} />
-          <Route path="/projects" element={<ProtectedRoute><ProjectsPage /></ProtectedRoute>} />
-          <Route path="/tasks" element={<ProtectedRoute><TasksPage /></ProtectedRoute>} />
-          <Route path="/positions" element={<ProtectedRoute><PositionsPage /></ProtectedRoute>} />
-          <Route path="/tasks/:id" element={<ProtectedRoute><TaskDetailPage /></ProtectedRoute>} />
-          <Route path="/projects/:id" element={<ProtectedRoute><ProjectDetailPage /></ProtectedRoute>} />
-          <Route path="/im" element={<ProtectedRoute><IMPage /></ProtectedRoute>} />
-          <Route path="/models" element={<ProtectedRoute><ModelsPage /></ProtectedRoute>} />
-          <Route path="/users" element={<ProtectedRoute><UsersPage /></ProtectedRoute>} />
-          <Route path="/deliverables" element={<ProtectedRoute><DeliverablesPage /></ProtectedRoute>} />
-          <Route path="/skills" element={<ProtectedRoute><SkillsPage /></ProtectedRoute>} />
-          <Route path="/templates" element={<ProtectedRoute><TemplatesPage /></ProtectedRoute>} />
-          <Route path="/mcp" element={<ProtectedRoute><McpPage /></ProtectedRoute>} />
-          <Route path="/a2a" element={<ProtectedRoute><A2aPage /></ProtectedRoute>} />
-          <Route path="/plugins" element={<ProtectedRoute><PluginsPage /></ProtectedRoute>} />
-          <Route path="/memories" element={<ProtectedRoute><MemoriesPage /></ProtectedRoute>} />
-          <Route path="/peers" element={<ProtectedRoute><PeersPage /></ProtectedRoute>} />
-          <Route path="/devices" element={<ProtectedRoute><DevicesPage /></ProtectedRoute>} />
-          <Route path="/audit" element={<ProtectedRoute><AuditPage /></ProtectedRoute>} />
-          <Route path="/team-library" element={<ProtectedRoute><TeamLibraryPage /></ProtectedRoute>} />
-          <Route path="/inbox" element={<ProtectedRoute><InboxPage /></ProtectedRoute>} />
-          <Route path="/api-keys" element={<ProtectedRoute><ApiKeysPage /></ProtectedRoute>} />
-          <Route path="/preferences" element={<ProtectedRoute><PreferencesPage /></ProtectedRoute>} />
           {/* zx_20261005 M14: `/onboarding` = **真·安装向导**（阻塞）；偏好问卷迁至 `/preferences-wizard`（可跳过）。 */}
           <Route path="/onboarding" element={<SetupPage />} />
           <Route path="/preferences-wizard" element={<PreferencesWizardPage />} />
-          <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+          {/* zx_20261202_5 S4/B4：单层守卫 + Outlet——路由切换不再逐页重挂守卫/闪全屏启动态。 */}
+          <Route element={<ProtectedRoute />}>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/ops" element={<OpsPage />} />
+          <Route path="/activity" element={<ActivityPage />} />
+          <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/tasks" element={<TasksPage />} />
+          <Route path="/positions" element={<PositionsPage />} />
+          <Route path="/tasks/:id" element={<TaskDetailPage />} />
+          <Route path="/projects/:id" element={<ProjectDetailPage />} />
+          <Route path="/im" element={<IMPage />} />
+          <Route path="/models" element={<ModelsPage />} />
+          <Route path="/users" element={<UsersPage />} />
+          <Route path="/deliverables" element={<DeliverablesPage />} />
+          <Route path="/skills" element={<SkillsPage />} />
+          <Route path="/templates" element={<TemplatesPage />} />
+          <Route path="/mcp" element={<McpPage />} />
+          <Route path="/a2a" element={<A2aPage />} />
+          <Route path="/plugins" element={<PluginsPage />} />
+          <Route path="/memories" element={<MemoriesPage />} />
+          <Route path="/peers" element={<PeersPage />} />
+          <Route path="/devices" element={<DevicesPage />} />
+          <Route path="/audit" element={<AuditPage />} />
+          <Route path="/team-library" element={<TeamLibraryPage />} />
+          <Route path="/inbox" element={<InboxPage />} />
+          <Route path="/api-keys" element={<ApiKeysPage />} />
+          <Route path="/preferences" element={<PreferencesPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          </Route>
         </Routes>
       </Suspense>
     </DeliverableDrawerProvider>

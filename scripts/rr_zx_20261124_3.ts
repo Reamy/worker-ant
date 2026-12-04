@@ -315,11 +315,18 @@ function sectionC(): void {
 
   const db = evidenceDb();
   db.prepare("INSERT INTO wa_tasks (id,title,status) VALUES (?,?,?)").run('t-readonly', '只读核验', 'completed');
-  for (const i of [1, 2, 3]) {
-    db.prepare("INSERT INTO wa_task_runtime_evidence (id,task_id,tool,command,ok) VALUES (?,?,?,?,?)")
-      .run(`e${i}`, 't-readonly', 'bash', 'git status', 1);
+  // zx_20261204_9 S2：计数改为按 `task_id|tool|command|created_at` 去重。C6 的意图是
+  //   “3 条不同证据计 3”（不是“3 条同键重复计 3”），故用 3 个不同 command + 同一时刻；
+  //   另加 C6b：同键重复行不计第二条（新判据的正面标本）。
+  const evAt = '2026-12-04T00:00:00.000Z';
+  for (const [i, cmd] of ['git status', 'git status --short', 'git diff'].entries()) {
+    db.prepare("INSERT INTO wa_task_runtime_evidence (id,task_id,tool,command,ok,created_at) VALUES (?,?,?,?,?,?)")
+      .run(`e${i + 1}`, 't-readonly', 'bash', cmd, 1, evAt);
   }
-  eq(countSuccessfulRuntimeEvidence(db as never, 't-readonly'), 3, 'C6 ok=1 证据计数 3');
+  eq(countSuccessfulRuntimeEvidence(db as never, 't-readonly'), 3, 'C6 3 条不同证据计 3');
+  db.prepare("INSERT INTO wa_task_runtime_evidence (id,task_id,tool,command,ok,created_at) VALUES (?,?,?,?,?,?)")
+    .run('e1-dup', 't-readonly', 'bash', 'git status', 1, evAt);
+  eq(countSuccessfulRuntimeEvidence(db as never, 't-readonly'), 3, 'C6b 同键重复行不计第二条（去重计数）');
   ok(!blockNoOutputCompletion(db as never, 't-readonly', { archetype: 'code', runMutations: 0, finalContentChars: 800 }), 'C7 只读任务不因无落盘被暂停');
   const checks = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id=?').get('t-readonly') as { context_json: string }).context_json).finalize_checks;
   ok(JSON.stringify(checks ?? '').includes('只读核验任务'), 'C8 留痕「只读核验任务」');
@@ -471,7 +478,9 @@ function sectionG(): void {
   eq(rejectedCharKind('\n'), '换行符', 'G7 字符类别：换行符');
   eq(rejectedCharKind('$'), '变量/命令替换', 'G8 字符类别：$');
   ok(shellRejectAdvice('|', 'execute_command', '/w').includes('bash'), 'G9 execute_command 管道拒绝指向 bash');
-  eq(resolveExplorationQuota(71, 'code'), { soft: 12, hard: 30 }, 'G10 71 步 code ⇒ 12/30');
+  // zx_20261203_6 S2-B：code 档探索硬线 30→40。71 步按 ratio=0.5 派生 hard=ceil(35.5)=36（<40），
+  //   故此处从 12/30 重定向为 12/36；这不是放宽——它仍逐值钉住派生结果。
+  eq(resolveExplorationQuota(71, 'code'), { soft: 12, hard: 36 }, 'G10 71 步 code ⇒ 12/36（code 硬线 40 起，比例派生 36）');
   eq(resolveExplorationQuota(71, 'document'), { soft: 12, hard: 20 }, 'G11 71 步 document ⇒ 12/20');
   eq(resolveExplorationQuota(40, 'code'), { soft: 12, hard: 20 }, 'G12 40 步 code ⇒ 12/20（不变）');
   eq(resolveExplorationQuota(34, 'code'), { soft: 10, hard: 17 }, 'G13 34 步 code ⇒ 10/17（不变）');

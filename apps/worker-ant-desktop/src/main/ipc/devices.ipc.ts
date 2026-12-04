@@ -79,7 +79,7 @@ import { defaultDeviceControl, executeDeviceIntentPlan, lanAddressRefusal, runDe
 // zx_20261029_2 M2：预览与门外/工具走**同一条**解析链（规则 → 模型兜底 → 再校验）。
 // zx_20261104_3 M4：解析链入口升为 `resolveHomeIntent`——`home.comfort` 可走模型，`home.away` 只走规则。
 import { resolveHomeIntent } from '../core/home-intent.js';
-import { runComfortModelPlan, type IntentModelClient } from '../core/intent-model-plan.js';
+import { runAskModelPlan, runComfortModelPlan, type IntentModelClient } from '../core/intent-model-plan.js';
 import { readBoolSetting } from '../core/settings-bool.js';
 import { createIntentPlan, intentPlanSourceLabel, getIntentPlan } from '../core/intent-plans.js';
 import {
@@ -103,8 +103,12 @@ import {
   baseProviderOf,
   cloudAccountCapacityVerdict,
   createCloudAccount,
+  credentialKeyFor,
   deleteCloudAccount,
+  ensureLegacyCredentialAccount,
   ensureLegacyTuyaAccount,
+  LEGACY_MIDEA_ACCOUNT_ID,
+  LEGACY_MIOT_ACCOUNT_ID,
   getCloudAccount,
   isCloudAccountProvider,
   listCloudAccounts,
@@ -113,8 +117,20 @@ import {
   secretKeyFor,
   updateCloudAccount,
   type CloudAccount,
+  type CloudAccountProvider,
 } from '../core/device-cloud-accounts.js';
+// zx_20261204_3 S4/S5「器」：厂商描述符是账号/凭据/表单的唯一真源。
+import {
+  PROVIDER_DESCRIPTORS,
+  credentialFieldsOf,
+  descriptorOf,
+  missingCredentialFields,
+  type ProviderDescriptor,
+} from '../core/providers/provider-descriptors.js';
 import { probeHaRest, registerHaAccountProvider, type HaRestConfig } from '../core/providers/homeassistant-rest.js';
+// zx_20261202_5 S6：首批云厂商（美的 / 小米 miot）生产装配——未配置账号时如实拒，不发请求。
+import { createMideaProvider, defaultMideaTransport } from '../core/providers/midea-cloud.js';
+import { createMiotProvider, defaultMiotTransport } from '../core/providers/xiaomi-miot.js';
 // zx_20261027_3 M1b: 设备状态直查（只对无实时订阅的 cloud/miIO 协议）——选路/写回补丁是纯函数。
 import { livePatchFromProviderState, selectStateRefreshTargets } from '../core/device-state-refresh.js';
 import {
@@ -263,12 +279,71 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
   };
   const mqttConfig = (): MqttConfig => resolveMqttConfig(settingsGet);
 
-  // ===== zx_20261101_2 M1「接」: 设备云账号的接线（凭据只在 main 内存，Provider 一账号一实例） =====
-  /** 账号凭据（经 `settingsGet` 解密；读不到/解不开 ⇒ null，**不猜**）。 */
+  // ===== zx_20261101_2 M1「接」/ zx_20261204_3 S5「器」: 设备云账号的接线（凭据只在 main 内存） =====
+  /** 读一个账号的凭据（多字段 JSON 优先；旧单值/旧全局键兜底）。**只回内存，绝不回渲染层**。 */
+  const readCredentialValues = (account: CloudAccount): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const raw = settingsGet(credentialKeyFor(account.id));
+    if (raw) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+          }
+        }
+      } catch { /* 脏 JSON 当没有；下面走旧键兜底 */ }
+    }
+    if (Object.keys(out).length === 0) {
+      const legacy = settingsGet(secretKeyFor(account.id, secretKindOf(account.provider)));
+      const primary = credentialFieldsOf(account.provider)[0]?.key;
+      if (legacy && legacy.trim() && primary) out[primary] = legacy.trim();
+    }
+    // 旧全局键兜底：美的/小米在账号模型之前只从 settings 读；不删旧键，也不把空串当已配。
+    if (account.provider === 'midea' && !out.access_token) {
+      const v = (settingsGet('device.midea.access_token') ?? '').trim();
+      if (v) out.access_token = v;
+    }
+    if (account.provider === 'miot') {
+      if (!out.service_token) { const v = (settingsGet('device.miot.service_token') ?? '').trim(); if (v) out.service_token = v; }
+      if (!out.ssecurity) { const v = (settingsGet('device.miot.ssecurity') ?? '').trim(); if (v) out.ssecurity = v; }
+    }
+    return out;
+  };
+
+  /** 只收描述符声明的凭据键；空串不覆盖旧值（与旧界面「留空不改」同义）。 */
+  const mergeCredentialValues = (account: CloudAccount, incoming: unknown): Record<string, string> => {
+    const merged = { ...readCredentialValues(account) };
+    const allowed = new Set(credentialFieldsOf(account.provider).map((f) => f.key));
+    if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+      for (const [k, v] of Object.entries(incoming as Record<string, unknown>)) {
+        if (!allowed.has(k)) continue;
+        const s = typeof v === 'string' ? v.trim() : '';
+        if (s) merged[k] = s;
+      }
+    }
+    return merged;
+  };
+
+  /** 写多字段凭据（加密仓；失败向上抛，由调用方回滚账号行）。 */
+  const writeCredentialValues = (accountId: string, values: Record<string, string>): void => {
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(values)) {
+      const s = String(v ?? '').trim();
+      if (s) clean[k] = s;
+    }
+    settingsSet(credentialKeyFor(accountId), JSON.stringify(clean));
+  };
+
+  /** 旧单值 API 的兼容读口：取描述符声明的第一个凭据字段。 */
   const accountSecret = (account: CloudAccount): string | null => {
-    const value = settingsGet(secretKeyFor(account.id, secretKindOf(account.provider)));
+    const primary = credentialFieldsOf(account.provider)[0]?.key;
+    if (!primary) return null;
+    const value = readCredentialValues(account)[primary];
     return value && value.trim() ? value.trim() : null;
   };
+  /** 旧单值 `secret` 参数映射到描述符的第一个凭据字段。 */
+  const primaryCredentialKey = (provider: CloudAccountProvider): string => credentialFieldsOf(provider)[0]?.key ?? 'secret';
 
   const tuyaConfigOf = (account: CloudAccount): TuyaConfig | null => {
     const accessId = String(account.config.access_id ?? '').trim();
@@ -292,12 +367,40 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
       unregisterDeviceProvider(account.providerId);
       return;
     }
-    if (account.provider === 'tuya') {
-      const label = `涂鸦云 · ${account.label}`;
-      registerDeviceProvider(createTuyaAccountProvider(account.providerId, label, () => tuyaConfigOf(account)));
-    } else {
-      const label = `Home Assistant · ${account.label}`;
-      registerHaAccountProvider(account.providerId, label, () => haConfigOf(account));
+    try {
+      if (account.provider === 'tuya') {
+        const label = `涂鸦云 · ${account.label}`;
+        registerDeviceProvider(createTuyaAccountProvider(account.providerId, label, () => tuyaConfigOf(account)));
+        return;
+      }
+      if (account.provider === 'homeassistant') {
+        const label = `Home Assistant · ${account.label}`;
+        registerHaAccountProvider(account.providerId, label, () => haConfigOf(account));
+        return;
+      }
+      if (account.provider === 'midea') {
+        const base = createMideaProvider({
+          transport: defaultMideaTransport,
+          tokenProvider: () => readCredentialValues(account).access_token ?? '',
+        });
+        registerDeviceProvider({ ...base, id: account.providerId, label: `美的 · ${account.label}` });
+        return;
+      }
+      if (account.provider === 'miot') {
+        const base = createMiotProvider({
+          transport: defaultMiotTransport,
+          tokenProvider: () => ({
+            serviceToken: readCredentialValues(account).service_token ?? '',
+            ssecurity: readCredentialValues(account).ssecurity ?? '',
+          }),
+        });
+        registerDeviceProvider({ ...base, id: account.providerId, label: `小米 miot · ${account.label}` });
+        return;
+      }
+      unregisterDeviceProvider(account.providerId);
+    } catch (e) {
+      // 注册失败不阻断账号保存；界面据 `registered=false` + 测试/同步的如实拒显示原因。
+      console.warn(`[devices] 账号 Provider 注册失败（${account.providerId}）：${(e as Error)?.message || String(e)}`);
     }
   };
 
@@ -313,21 +416,28 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
     }
   };
 
-  /** 回渲染层的账号形状：**永不含凭据**，只说配没配。 */
-  const accountView = (account: CloudAccount) => ({
-    id: account.id,
-    provider: account.provider,
-    providerId: account.providerId,
-    label: account.label,
-    config: account.config,
-    enabled: account.enabled,
-    lastSyncAt: account.lastSyncAt,
-    lastSyncError: account.lastSyncError,
-    secretSet: secretState(ddb, secretKeyFor(account.id, secretKindOf(account.provider))).hasValue,
-    deviceCount: deviceCountOfProvider(account.providerId),
-    registered: getDeviceProvider(account.providerId) != null,
-    configProblem: accountConfigProblem(account),
-  });
+  /** 回渲染层的账号形状：**永不含凭据**，只说配没配/哪些字段已配。 */
+  const accountView = (account: CloudAccount) => {
+    const values = readCredentialValues(account);
+    const missing = missingCredentialFields(account.provider, values);
+    return {
+      id: account.id,
+      provider: account.provider,
+      providerId: account.providerId,
+      label: account.label,
+      config: account.config,
+      enabled: account.enabled,
+      lastSyncAt: account.lastSyncAt,
+      lastSyncError: account.lastSyncError,
+      secretSet: missing.length === 0,
+      /** 已配的凭据**字段名**（不含值）——多字段厂商据此显示「还差哪个」。 */
+      credentialsSet: credentialFieldsOf(account.provider).filter((f) => values[f.key]).map((f) => f.key),
+      credentialsMissing: missing,
+      deviceCount: deviceCountOfProvider(account.providerId),
+      registered: getDeviceProvider(account.providerId) != null,
+      configProblem: accountConfigProblem(account),
+    };
+  };
 
   // zx_20261101_2 M1: 旧涂鸦三键**首次调用迁成一行**（幂等；旧键不删）。迁不动就走旧 Provider，不阻断启动。
   const legacyMigration = ensureLegacyTuyaAccount(ddb, settingsGet, (d, k, v) => writeSecret(d, k, v));
@@ -341,6 +451,50 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
   for (const account of listCloudAccounts(ddb)) {
     if (account.providerId === TUYA_PROVIDER_ID) continue; // 旧账号已在上面注册
     syncAccountProvider(account);
+  }
+  // zx_20261204_3 S6「器」：旧全局键**幂等迁成账号**（裸 provider id，存量地址兼容）。
+  //   迁成了就不再注册全局 Provider——同 id 双注册会互相覆盖，后注册者赢。
+  const legacyMidea = ensureLegacyCredentialAccount(ddb, {
+    id: LEGACY_MIDEA_ACCOUNT_ID,
+    provider: 'midea',
+    label: '美的云（旧配置迁移）',
+    credentials: { access_token: settingsGet('device.midea.access_token') ?? '' },
+  }, (d, k, v) => writeSecret(d, k, v));
+  if (legacyMidea.warning) console.warn(`[devices] ${legacyMidea.warning}`);
+  if (legacyMidea.account) syncAccountProvider(legacyMidea.account);
+
+  const legacyMiot = ensureLegacyCredentialAccount(ddb, {
+    id: LEGACY_MIOT_ACCOUNT_ID,
+    provider: 'miot',
+    label: '小米 miot（旧配置迁移）',
+    credentials: {
+      service_token: settingsGet('device.miot.service_token') ?? '',
+      ssecurity: settingsGet('device.miot.ssecurity') ?? '',
+    },
+  }, (d, k, v) => writeSecret(d, k, v));
+  if (legacyMiot.warning) console.warn(`[devices] ${legacyMiot.warning}`);
+  if (legacyMiot.account) syncAccountProvider(legacyMiot.account);
+
+  // zx_20261202_5 S6：未迁移时保留全局 Provider 兜底——从 settings/secret 现读凭据，
+  //   未配置即空串（Provider 的 listDevices 会如实拒"凭据未配置"，不超时、不猜）。
+  if (!legacyMidea.account) {
+    try {
+      registerDeviceProvider(createMideaProvider({
+        transport: defaultMideaTransport,
+        tokenProvider: () => settingsGet('device.midea.access_token') ?? '',
+      }));
+    } catch (e) { console.warn(`[devices] 美的云 Provider 注册失败（跳过）：${(e as Error).message}`); }
+  }
+  if (!legacyMiot.account) {
+    try {
+      registerDeviceProvider(createMiotProvider({
+        transport: defaultMiotTransport,
+        tokenProvider: () => ({
+          serviceToken: settingsGet('device.miot.service_token') ?? '',
+          ssecurity: settingsGet('device.miot.ssecurity') ?? '',
+        }),
+      }));
+    } catch (e) { console.warn(`[devices] 小米 miot Provider 注册失败（跳过）：${(e as Error).message}`); }
   }
 
   // zx_20261022_3 批三: MQTT 凭据的**取数口**交给适配层——控制路（`defaultMqttIo`）没有 settings 句柄，
@@ -617,6 +771,7 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
           deviceCount: listDevices(ddb).filter((d) => d.protocol === 'cloud').length,
           accounts,
           capacity: { used: countCloudAccounts(ddb), limit: capacityLimit(resolveLicenseTier(licDb), 'maxCloudAccounts') },
+          providers: PROVIDER_DESCRIPTORS as readonly ProviderDescriptor[],
         },
       };
     } catch (e) {
@@ -632,6 +787,8 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
           accounts: listCloudAccounts(ddb).map(accountView),
           capacity: { used: countCloudAccounts(ddb), limit: capacityLimit(resolveLicenseTier(licDb), 'maxCloudAccounts') },
           gate: resolveProGate(licDb),
+          /** 已适配厂商的公开描述（无凭据）——渲染层据此渲染按钮与表单，不再手抄两份词表。 */
+          providers: PROVIDER_DESCRIPTORS as readonly ProviderDescriptor[],
         },
       };
     } catch (e) {
@@ -642,21 +799,34 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
   // zx_20261101_2 M1: 新建 / 修改云账号。
   //   闸序：Pro `device_discovery` → 容量（仅新建）→ 写行 → 写密文（失败回滚新建行）→ 注册 Provider。
   ipcMain.handle('devices:cloud_account_save', async (_event, payload: {
-    id?: string; provider?: string; label?: string; config?: unknown; secret?: string; enabled?: boolean;
+    id?: string; provider?: string; label?: string; config?: unknown; secret?: string;
+    /** 多字段凭据（描述符声明哪些键）；空串=不修改。旧 `secret` 仍兼容。 */
+    credentials?: Record<string, string>; enabled?: boolean;
   } = {}) => {
     try {
       const refusal = proFeatureRefusal(licDb, 'device_discovery');
       if (refusal) return { error: { code: 'PRO_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'pro' }) } };
       const p = payload ?? {};
       const id = typeof p.id === 'string' ? p.id.trim() : '';
-      const secret = typeof p.secret === 'string' ? p.secret.trim() : '';
 
       if (id) {
+        const existing = getCloudAccount(ddb, id);
+        if (!existing) return { error: { code: 'NOT_FOUND', message: `设备云账号不存在：${id}` } };
+        // 旧单值 `secret` 映射到描述符第一个凭据字段；新 `credentials` 原样合并。
+        const legacy = typeof p.secret === 'string' && p.secret.trim()
+          ? { [primaryCredentialKey(existing.provider)]: p.secret.trim() }
+          : undefined;
+        const incoming = p.credentials !== undefined ? p.credentials : legacy;
+        const merged = mergeCredentialValues(existing, incoming);
+        if (incoming !== undefined) {
+          const missing = missingCredentialFields(existing.provider, merged);
+          if (missing.length > 0) return { error: { code: 'NOT_CONFIGURED', message: `缺少 ${missing.join('、')}` } };
+        }
         const saved = updateCloudAccount(ddb, id, { label: p.label, config: p.config, enabled: p.enabled });
         if (!saved.ok) return { error: { code: saved.code, message: saved.note } };
-        if (secret) {
-          const w = writeSecret(ddb, secretKeyFor(saved.account.id, secretKindOf(saved.account.provider)), secret);
-          if (!w.ok) return { error: { code: 'SECRET_WRITE_FAILED', message: w.error } };
+        if (incoming !== undefined) {
+          try { writeCredentialValues(saved.account.id, merged); }
+          catch (e) { return { error: { code: 'SECRET_WRITE_FAILED', message: (e as Error)?.message || String(e) } }; }
         }
         syncAccountProvider(saved.account);
         return { data: { account: accountView(saved.account) } };
@@ -665,17 +835,27 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
       if (!isCloudAccountProvider(p.provider)) {
         return { error: { code: 'INVALID_REQUEST', message: `未知的设备云厂商：${String(p.provider)}` } };
       }
+      const descriptor = descriptorOf(p.provider);
+      if (!descriptor) return { error: { code: 'INVALID_REQUEST', message: `厂商「${String(p.provider)}」未适配` } };
+      const legacy = typeof p.secret === 'string' && p.secret.trim()
+        ? { [primaryCredentialKey(p.provider)]: p.secret.trim() }
+        : {};
+      const incoming = p.credentials !== undefined ? p.credentials : legacy;
+      const missing = missingCredentialFields(p.provider, incoming as Record<string, unknown>);
+      if (missing.length > 0) {
+        // 不建半截账号：凭据不齐时连账号行都不落，界面按原因引导补哪一项。
+        return { error: { code: 'NOT_CONFIGURED', message: `缺少 ${missing.join('、')}` } };
+      }
       const verdict = cloudAccountCapacityVerdict(resolveLicenseTier(licDb), ddb);
       if (!verdict.ok) return { error: { code: 'CAPACITY_REACHED', message: verdict.note } };
       const created = createCloudAccount(ddb, { provider: p.provider, label: p.label, config: p.config, enabled: p.enabled });
       if (!created.ok) return { error: { code: created.code, message: created.note } };
-      if (secret) {
-        const w = writeSecret(ddb, secretKeyFor(created.account.id, secretKindOf(created.account.provider)), secret);
-        if (!w.ok) {
-          // 凭据写不进 ⇒ 账号行也不留（不留一个"看着有、其实用不了"的半截账号）。
-          deleteCloudAccount(ddb, created.account.id);
-          return { error: { code: 'SECRET_WRITE_FAILED', message: w.error } };
-        }
+      try {
+        writeCredentialValues(created.account.id, incoming as Record<string, string>);
+      } catch (e) {
+        // 凭据写不进 ⇒ 账号行也不留（不留一个"看着有、其实用不了"的半截账号）。
+        deleteCloudAccount(ddb, created.account.id);
+        return { error: { code: 'SECRET_WRITE_FAILED', message: (e as Error)?.message || String(e) } };
       }
       const fresh = getCloudAccount(ddb, created.account.id) ?? created.account;
       syncAccountProvider(fresh);
@@ -711,6 +891,7 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
       unregisterDeviceProvider(account.providerId);
       deleteCloudAccount(ddb, id);
       clearSecret(ddb, secretKeyFor(account.id, secretKindOf(account.provider)));
+      clearSecret(ddb, credentialKeyFor(account.id));
       if (id === LEGACY_TUYA_ACCOUNT_ID) {
         // 旧键不删，迁移会在下次启动复活该账号——显式删除即连旧键一起清。
         for (const key of [TUYA_SETTING_ACCESS_ID, TUYA_SETTING_ACCESS_SECRET, TUYA_SETTING_REGION]) {
@@ -731,14 +912,33 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
       const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
       const account = getCloudAccount(ddb, id);
       if (!account) return { error: { code: 'NOT_FOUND', message: `设备云账号不存在：${id}` } };
-      if (account.provider === 'tuya') {
-        const config = tuyaConfigOf(account);
-        if (!config) return { error: { code: 'NOT_CONFIGURED', message: '该账号缺少 Access ID 或 Secret' } };
-        return { data: await probeTuya(config) };
+      const descriptor = descriptorOf(account.provider);
+      if (!descriptor) return { error: { code: 'INVALID_REQUEST', message: `厂商「${account.provider}」未适配` } };
+      if (descriptor.testMode === 'probe') {
+        if (account.provider === 'tuya') {
+          const config = tuyaConfigOf(account);
+          if (!config) return { error: { code: 'NOT_CONFIGURED', message: '该账号缺少 Access ID 或 Secret' } };
+          return { data: await probeTuya(config) };
+        }
+        const config = haConfigOf(account);
+        if (!config) return { error: { code: 'NOT_CONFIGURED', message: '该账号缺少 Base URL 或访问令牌' } };
+        return { data: await probeHaRest(config) };
       }
-      const config = haConfigOf(account);
-      if (!config) return { error: { code: 'NOT_CONFIGURED', message: '该账号缺少 Base URL 或访问令牌' } };
-      return { data: await probeHaRest(config) };
+      // `list` 模式（美的/小米）：拉一次设备列表即证明凭据与端点可用；失败原样回 detail。
+      const provider = getDeviceProvider(account.providerId);
+      const startedAt = Date.now();
+      if (!provider) {
+        return { data: { target: 'cloud', ok: false, endpoint: account.providerId, protocol: 'cloud', latencyMs: 0, detail: 'Provider 未注册（启动接线缺失）' } };
+      }
+      try {
+        const devices = await Promise.race([
+          provider.listDevices(),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('测试连接超时（10s）')), 10_000)),
+        ]);
+        return { data: { target: 'cloud', ok: true, endpoint: account.providerId, protocol: 'cloud', latencyMs: Date.now() - startedAt, detail: `拉取到 ${devices.length} 台设备`, deviceCount: devices.length } };
+      } catch (e) {
+        return { data: { target: 'cloud', ok: false, endpoint: account.providerId, protocol: 'cloud', latencyMs: Date.now() - startedAt, detail: (e as Error)?.message || String(e) } };
+      }
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }
@@ -1123,7 +1323,11 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
         {
           listDevices: () => listDevices(ddb),
           ...(modelFallback
-            ? { modelPlan: (input) => runComfortModelPlan(input, { getAnsClient: getAnsClient! }) }
+            ? {
+                modelPlan: (input) => runComfortModelPlan(input, { getAnsClient: getAnsClient! }),
+                // zx_20261129_4 甲：自由文本的模型兜底与舒适同一开关、同一套整份校验。
+                askModelPlan: (input) => runAskModelPlan(input, { getAnsClient: getAnsClient! }),
+              }
             : {}),
         },
       );
@@ -1141,8 +1345,10 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
             : plan.reason === 'no_controllable_device' ? 'NO_CONTROLLABLE_DEVICE'
               : plan.reason === 'no_devices' ? 'NO_DEVICES'
                 : plan.reason === 'invalid_params' ? 'INVALID_REQUEST'
-                  : plan.reason === 'unknown_intent' ? 'UNKNOWN_INTENT'
-                    : 'INTENT_PLAN_FAILED';
+                  : plan.reason === 'room_required' ? 'ROOM_REQUIRED'
+                    : plan.reason === 'no_rule_match' ? 'NO_RULE_MATCH'
+                      : plan.reason === 'unknown_intent' ? 'UNKNOWN_INTENT'
+                        : 'INTENT_PLAN_FAILED';
         return { error: { code, message: detail ? `${next}${detail}` : next } };
       }
       const created = createIntentPlan(db, {

@@ -25,6 +25,12 @@ import { snapshotForVersion } from '../deliverable-types.js';
 // zx_20261125_4 批一「替」：精确替换的**唯一实现**——不得再用 `content.replace(old, new)` 的替换串语义
 //   （`$&`/`` $` ``/`$'`/`$$`/`$n` 会把 new_string 当指令展开，真标本整份文档被复制成 5 份）。
 import { applyExactReplace } from './edit-replace.js';
+// zx_20261129_3 B2「我」：偏好读写走第三记忆中心（身份三轮解析 + 独立表），不再直插 semantic 记忆。
+import { resolveOwnerUserId } from '../user-identity.js';
+import { createUserPreference, listUserPreferences, retireUserPreference } from '../user-preferences-store.js';
+// zx_20261204_9 S8「界」：任务级写作用域的唯一解析/裁决（缺省 unrestricted ⇒ 既有任务零变化）。
+import { parseTaskScope, checkWriteScope } from '../task-scope.js';
+import { recordRuntimeEvidence } from '../runtime-evidence.js';
 
 /**
  * zx_20261002 M17-①（管子·度量衡 / 维特根斯坦「意义即用法」）: 「先读后改」的**一处真源**。
@@ -128,6 +134,18 @@ export function writeTools(deps: ToolDeps) {
         if (args.filePath.includes('..')) return JSON.stringify({ error: '禁止路径遍历(..)' });
         if (/[;&|`$(){}]/.test(args.filePath)) return JSON.stringify({ error: '路径包含非法字符' });
         if (args.content.length > 500_000) return JSON.stringify({ error: '内容过大(>500KB)，请分段写入' });
+        // zx_20261204_9 S8「界」：**先判任务作用域，再弹路径审批**——不然只读任务会被先问一次
+        //   “是否允许写入工作目录外路径”，用户点了允许仍要被 scope 拒，白问一次。
+        //   归一取真实路径（防符号链接指向 plans/ 之外）；取不到时 checkWriteScope 按解析路径判，不抛。
+        const fp = path.isAbsolute(args.filePath) ? args.filePath : path.join(workingDir, args.filePath);
+        const taskScope = parseTaskScope(deps.permissionScope);
+        if (taskScope.mode !== 'unrestricted') {
+          const taskScopeVerdict = checkWriteScope(taskScope, realOrResolved(fp), realOrResolved(workingDir));
+          if (!taskScopeVerdict.ok) {
+            recordRuntimeEvidence(db, { taskId, tool: 'write_file', command: fp, ok: false, denyReason: taskScopeVerdict.reason, denyKind: 'scope' });
+            return JSON.stringify({ error: taskScopeVerdict.reason, deny_kind: 'scope' });
+          }
+        }
         // 沙箱路径围栏：软边界(工作目录外普通路径)可审批，硬边界(敏感/TOCTOU)拒绝
         // zx_20260929 M3（J-1）：import 失败 ⇒ **fail-closed 拒写**。原为空 `catch {}`——
         // "沙箱模块没加载上"与"路径没问题"在调用方看来长得一模一样，围栏**整个不上路**而无人察觉。
@@ -147,7 +165,6 @@ export function writeTools(deps: ToolDeps) {
             return JSON.stringify({ error: scope.reason || '路径被沙箱拦截' });
           }
         }
-        const fp = path.isAbsolute(args.filePath) ? args.filePath : path.join(workingDir, args.filePath);
         const dir = path.dirname(fp);
         // zx_20260916_2 M2: 本执行块内零同步 I/O（原 `existsSync`+`mkdirSync`/`readFileSync`/`writeFileSync`/`statSync`）。
         //   `mkdir({recursive})` 本就幂等（目录已在时不抛），无须先探存在；存在性判定仍与旧 `existsSync(fp)` 同尺。
@@ -285,6 +302,16 @@ export function writeTools(deps: ToolDeps) {
       }),
       execute: async (args: { filePath: string; old_string: string; new_string: string }) => {
         if (args.filePath.includes('..')) return JSON.stringify({ error: '禁止路径遍历(..)' });
+        // zx_20261204_9 S8「界」：与 write_file 同序——先判任务作用域，再弹路径审批。
+        const fp = path.isAbsolute(args.filePath) ? args.filePath : path.join(workingDir, args.filePath);
+        const taskScope = parseTaskScope(deps.permissionScope);
+        if (taskScope.mode !== 'unrestricted') {
+          const taskScopeVerdict = checkWriteScope(taskScope, realOrResolved(fp), realOrResolved(workingDir));
+          if (!taskScopeVerdict.ok) {
+            recordRuntimeEvidence(db, { taskId, tool: 'edit_file', command: fp, ok: false, denyReason: taskScopeVerdict.reason, denyKind: 'scope' });
+            return JSON.stringify({ error: taskScopeVerdict.reason, deny_kind: 'scope' });
+          }
+        }
         // 沙箱路径围栏：软边界可审批，硬边界拒绝（与 write_file 一致）
         // zx_20260929 M3（J-1）：同 write_file —— import 失败 ⇒ fail-closed 拒写（原为空 `catch {}`）。
         let scope;
@@ -303,7 +330,6 @@ export function writeTools(deps: ToolDeps) {
             return JSON.stringify({ error: scope.reason || '路径被沙箱拦截' });
           }
         }
-        const fp = path.isAbsolute(args.filePath) ? args.filePath : path.join(workingDir, args.filePath);
         // zx_20260916_2 M2: 同上——本块零同步 I/O。回话形状逐字保真：`ENOENT` 走旧 `existsSync` 那条回话，
         //   **其余读错误照旧向上抛**（旧实现 `readFileSync` 亦然，不能把权限错说成"文件不存在"）。
         let content: string;
@@ -418,15 +444,19 @@ export function writeTools(deps: ToolDeps) {
         required: ['content'],
       }),
       execute: async (args: { content: string; reasoning?: string }) => {
-        const id = crypto.randomUUID();
-        const proj = db.prepare('SELECT owner_id FROM wa_projects WHERE id = ?').get(projectId) as { owner_id: string } | undefined;
-        // zx_20261012_1 缺陷修: 原为 `proj?.owner_id || ctx.sendImAskUser ? 'default' : ''`——
-        //   `||` 与 `?:` 的优先级令其恒取 `'default'`（**从不**是 owner 本身），于是"记住偏好"写在一个
-        //   不存在的用户下，同族的 `forget_preference`（读 `proj.owner_id`）永远找不到 ⇒ 记了等于没记。
-        //   与 `forget_preference` 对齐（真源即 owner）。
-        const uid = proj?.owner_id || '';
-        db.prepare("INSERT INTO wa_memories (id, user_id, project_id, task_id, memory_type, content, source, importance, reasoning, valence, updated_at) VALUES (?, ?, NULL, NULL, 'semantic', ?, 'user_instruction', 0.7, ?, 0, datetime('now'))").run(id, uid, args.content, args.reasoning || '');
-        return JSON.stringify({ status: 'remembered', id });
+        // zx_20261129_3 B2：身份三轮解析（项目 owner → 本机默认 → 单用户），无 owner 项目也能记；
+        //   写进第三中心（独立表，accepted），不再直插 semantic 记忆。
+        const uid = resolveOwnerUserId(db as never, projectId);
+        if (!uid) return JSON.stringify({ error: '未找到用户身份：本机尚未确定默认用户（请先在偏好页设一次）' });
+        const res = createUserPreference(db as never, {
+          userId: uid,
+          content: args.content,
+          source: 'user_instruction',
+          importance: 0.7,
+          ...(args.reasoning ? { evidence: { reasoning: args.reasoning } } : {}),
+        });
+        if (!res.row) return JSON.stringify({ error: '偏好内容为空或保存失败' });
+        return JSON.stringify({ status: 'remembered', id: res.row.id });
       },
     },
     save_memory: {
@@ -490,13 +520,13 @@ export function writeTools(deps: ToolDeps) {
         required: ['index'],
       }),
       execute: async (args: { index: number }) => {
-        if (!ctx.memory) return JSON.stringify({ error: '记忆管理器不可用' });
-        const proj = db.prepare('SELECT owner_id FROM wa_projects WHERE id = ?').get(projectId) as { owner_id: string } | undefined;
-        const uid = proj?.owner_id || '';
+        // zx_20261129_3 B2：与 `list_my_preferences` / 注入**同一数据源**（第三中心），
+        //   否则"列出来的是新表、删的是旧表"——序号对不上，删了等于没删。
+        const uid = resolveOwnerUserId(db as never, projectId);
         if (!uid) return JSON.stringify({ error: '未找到用户身份' });
-        const prefs = ctx.memory.getUserPreferences(uid, 50);
+        const prefs = listUserPreferences(db as never, uid, ['accepted']);
         if (args.index < 1 || args.index > prefs.length) return JSON.stringify({ error: `序号${args.index}无效，共${prefs.length}条偏好` });
-        const deleted = ctx.memory.deleteUserPreference(prefs[args.index - 1]!.id, uid);
+        const deleted = retireUserPreference(db as never, prefs[args.index - 1]!.id);
         return JSON.stringify({ status: deleted ? 'forgotten' : 'failed', index: args.index });
       },
     },

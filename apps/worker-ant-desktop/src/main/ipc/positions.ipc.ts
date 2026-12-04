@@ -24,13 +24,27 @@ import {
 } from '../core/position-routines.js';
 import { runRoutine } from '../core/routine-runner.js';
 // zx_20261120_3 M4「积·技」：岗位可调用技能（草案/审批/列表）。
-import { approvedPositionSkillNames, createPositionSkillDraft, decidePositionSkill, listPositionSkills } from '../core/position-skills.js';
+import {
+  approvedPositionSkillNames,
+  createPositionSkillDraft,
+  decidePositionSkill,
+  ensurePositionSkillDraftFromLesson,
+  ensurePositionSkillDraftsFromLessons,
+  listPositionSkills,
+} from '../core/position-skills.js';
 // zx_20261120_3 M5「积·桥」：项目知识 → 岗位候选（只写 pending，人工采纳）。
 import { captureProjectKnowledgeCandidate } from '../core/position-capture.js';
 import { proFeatureRefusal } from '../core/pro-gate.js';
 // zx_20261120_3 M7「传·档」：自建岗位 / 岗位例行两维容量（只拦新增）。
 import { resolveLicenseTier } from '../core/license.js';
 import { capacityRefusal, countCustomPositions, countPositionRoutines, type CapacityDb } from '../core/tier-capacity.js';
+// zx_20261129_4 乙：岗位覆盖读模型（只读、不新增表；读不到 ≠ 0）。
+import { buildPositionCoverage } from '../core/position-coverage.js';
+// zx_20261202_1 S1：岗位能力卡 v2（把"岗位"从名字变成契约）——构造 + 校验都只在 core 里，
+//   本文件只做壳（取数、收窄参数、错误码）。卡里**不含** weight/participate（读节点设置同一份）。
+import { buildPositionCard, validatePositionCard, type PositionCardRefs } from '../core/position-card.js';
+// 在册工具名的唯一读口（卡里 tools 必须存在于注册表）。
+import { toolRegistry } from '../core/tool-registry.js';
 import {
   buildPositionPackage,
   importPositionPackage,
@@ -66,6 +80,7 @@ import {
   unretireLesson,
   unsupersedeLesson,
   updatePosition,
+  updatePositionCard,
   verifyLesson,
   updatePositionLessonContent,
   type PositionInput, adoptPositionSuggestion } from '../core/positions.js';
@@ -119,6 +134,15 @@ export function initPositionsIpc(db: Database.Database): void {
     }
   });
 
+  // zx_20261129_4 乙：岗位覆盖（带岗率 / 建议待采纳 / 技能草案 / 经验时效）——只读。
+  ipcMain.handle('positions:coverage', async () => {
+    try {
+      return { data: buildPositionCoverage(db) };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
   ipcMain.handle('positions:get', async (_event, input?: { id?: unknown }) => {
     try {
       const id = idOf(input);
@@ -126,6 +150,42 @@ export function initPositionsIpc(db: Database.Database): void {
       const detail = getPositionDetail(db, id);
       if (!detail) return { error: { code: 'NOT_FOUND', message: '岗位不存在（可能已删除）' } } satisfies IpcFailure;
       return { data: detail };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
+  /**
+   * zx_20261202_1 S1：岗位**能力卡 v2**（只读视图，不改库）。
+   *
+   * - 取数：`getPosition`（存量岗位记录）+ `approvedPositionSkillNames`（**已批**技能才是契约内的技能）；
+   * - 构造：`buildPositionCard`——库中尚无的 v2 字段（duties/models/data_scope/approval_chain/
+   *   deliverable_templates）如实进 `undeclared`，**不猜默认值**（尤其不给 `data_scope` 编最小权限）；
+   * - 校验：`validatePositionCard`——7 字段齐备 + 在册校验 + 高危动作必须有审批链。
+   *
+   * 注册表读数：工具读 `toolRegistry`（本进程在册）；模型目录在 ANS 侧、模板注册表尚未建模
+   *   ⇒ 传 `null`，校验记 `unverifiable` 而**不判错**（读不到不等于不存在）。
+   * 未找到岗位 ⇒ 沿用本文件既有「错误信封」风格返回（不抛异常）。
+   */
+  ipcMain.handle('positions:card', async (_event, input?: { id?: unknown }) => {
+    try {
+      const id = idOf(input);
+      if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少岗位 id' } } satisfies IpcFailure;
+      const position = getPosition(db, id);
+      if (!position) return { error: { code: 'NOT_FOUND', message: '岗位不存在（可能已删除）' } } satisfies IpcFailure;
+      const skills = approvedPositionSkillNames(db, id);
+      const card = buildPositionCard({ position, approvedSkillNames: skills });
+      const refs: PositionCardRefs = {
+        knownTools: toolRegistry.listNames(),
+        // 卡里的 skills 正是由这一份构造 ⇒ 恒在册（不会再出现"自己声明自己不在册"）
+        knownSkills: skills,
+        // null ＝ 本进程无同步读口（模型目录在 ANS 的 GET /api/v1/models）
+        knownModels: null,
+        // null ＝ 交付模板注册表尚未建模（S1 只提供校验口）
+        knownTemplateIds: null,
+      };
+      const validation = validatePositionCard(card, refs);
+      return { data: { card, validation } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
     }
@@ -151,6 +211,20 @@ export function initPositionsIpc(db: Database.Database): void {
       const r = updatePosition(db, id, inputOf(input));
       if (!r.ok) return { error: { code: r.code, message: r.message } } satisfies IpcFailure;
       writeAudit('position.update', id, { name: r.position.name, version: r.position.version });
+      return { data: { position: r.position } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
+  // zx_20261202_5 S5：能力卡 v2 最小写口（只动 duties / approval_chain；其余字段只读）。
+  ipcMain.handle('positions:updateCard', async (_event, input?: { id?: unknown; duties?: unknown; approvalChain?: unknown }) => {
+    try {
+      const id = idOf(input);
+      if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少岗位 id' } } satisfies IpcFailure;
+      const r = updatePositionCard(db, id, { duties: input?.duties, approvalChain: input?.approvalChain });
+      if (!r.ok) return { error: { code: r.code, message: r.message } } satisfies IpcFailure;
+      writeAudit('position.card_update', id, { duties: r.position.duties.length, approvalChain: r.position.approvalChain.length });
       return { data: { position: r.position } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
@@ -342,6 +416,8 @@ export function initPositionsIpc(db: Database.Database): void {
       const r = promotePositionLesson(db, id, input.target);
       if (!r.ok) return { error: { code: r.code, message: r.message } } satisfies IpcFailure;
       writeAudit('position.lesson_promote', r.position.id, { lessonId: id, target: input.target });
+      // zx_20261129_4 乙：晋升为「技能」⇒ 幂等生成岗位技能草案（人工批准前不注册）。
+      if (input.target === 'skills') ensurePositionSkillDraftFromLesson(db, id);
       return { data: { position: r.position, lesson: r.lesson } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
@@ -369,6 +445,8 @@ export function initPositionsIpc(db: Database.Database): void {
         if (!item.ok || !item.positionId) continue;
         writeAudit('position.lesson_promote', item.positionId, { lessonId: item.id, target, batch: true });
       }
+      // zx_20261129_4 乙：批量晋升为「技能」⇒ 幂等补齐岗位技能草案（人工批准前不注册）。
+      if (target === 'skills') ensurePositionSkillDraftsFromLessons(db);
       return { data: { results: r.results, promoted: r.promoted, skipped: r.skipped, position: r.position } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;

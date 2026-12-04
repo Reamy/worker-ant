@@ -291,7 +291,12 @@ function extract(data: Record<string, unknown>): TaskEventData {
  * 调用方只给 `kind`（句子框架），**不提供状态词**，故"事件说 failed、账上是 completed"时
  * 通知仍如实说账上的那个（承诺见 `task-notice.ts` 头注释）。
  */
-export function subscribeTaskNotifications(opts: { db: Database.Database; eventBus: EventBus }): void {
+export function subscribeTaskNotifications(opts: {
+  db: Database.Database;
+  eventBus: EventBus;
+  /** zx_20261201_1 S6（O3 投递分层）：任务完成时的一次旁挂回调（生产＝在场路由 + 口播回执）。 */
+  onCompleted?: (info: { taskId: string; title: string; status: string; summary?: string }) => void;
+}): void {
   const { db, eventBus } = opts;
   ensureNotificationsTable(db);
 
@@ -350,6 +355,11 @@ export function subscribeTaskNotifications(opts: { db: Database.Database; eventB
     const d = extract(e.data);
     const name = resolveName(d);
     const n = noticeOf('completed', d);
+    // zx_20261201_1 S6（O3）：完成即**旁挂**一次在场投递——失败不影响通知落账（本回调自兜）。
+    const tid = d.taskId ?? d.task_id;
+    if (tid) {
+      try { opts.onCompleted?.({ taskId: String(tid), title: n?.title ?? name, status: 'completed', summary: n?.body }); } catch { /* 投递失败不阻断通知 */ }
+    }
     handleTaskEvent('task.completed', e, { type: 'task.completed', title: n?.title ?? name, body: n?.body ?? name, onlyWhenAway: true });
   };
 

@@ -263,6 +263,12 @@ export function initDatabase(dbPath?: string): Database.Database {
       -- zx_20261030_1 M3：派活方叫停标志（1 = 已请求停止）。执行方在检查点读到即真停并回传 cancelled；
       --   pending 件由 ANS 直接置 cancelled（无需执行方参与）。
       cancel_requested INTEGER DEFAULT 0,
+      -- zx_20261129_3 A1「约」：派单优先级（0–9，高者先认领）与执行租约。
+      --   lease_expires_at：执行方每次心跳续租；过期由 ANS 惰性收口为 error(lease_expired)。
+      --   attempts：被回收次数（0 = 从未过期）。三列均可空/有缺省，旧行 ALTER 后自动补齐。
+      priority INTEGER DEFAULT 0,
+      lease_expires_at TEXT,
+      attempts INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now')),
       claimed_at TEXT,
       done_at TEXT
@@ -423,6 +429,21 @@ export function initDatabase(dbPath?: string): Database.Database {
     db.exec(`ALTER TABLE ans_plugins ADD COLUMN enabled INTEGER DEFAULT 1`);
   } catch {
     /* ok */
+  }
+
+  // zx_20261129_3 A1「约」：中转队列的优先级与执行租约（旧库补列；新库由 CREATE TABLE 带出）。
+  //   ⚠ 三列都有缺省 ⇒ 旧行读出为 0 / NULL / 0，不需要回填；`lease_expires_at IS NULL` 的
+  //   旧 assigned 行由 A2 的惰性回收按 `claimed_at` 判定（见 routes/nodes.ts）。
+  for (const [col, ddl] of [
+    ['priority', 'INTEGER DEFAULT 0'],
+    ['lease_expires_at', 'TEXT'],
+    ['attempts', 'INTEGER DEFAULT 0'],
+  ] as const) {
+    try {
+      db.exec(`ALTER TABLE ans_node_requests ADD COLUMN ${col} ${ddl}`);
+    } catch {
+      /* column already exists */
+    }
   }
 
   // zx_20260930 M15-③：市场刷新的**失败账**。此前失败是 `catch { /* skip */ }`——静默到读不出因果。

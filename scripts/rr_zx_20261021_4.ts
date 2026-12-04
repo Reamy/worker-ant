@@ -222,8 +222,9 @@ function groupD(): void {
   ok(exhausted.includes('用尽'), 'D-18 到顶时如实说"不再加额"，不假装还有许诺');
 
   const ae = CODE(`${A}/src/main/core/agent-executor.ts`);
-  ok(/resolveMaxSteps\(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus\)/.test(ae),
-    'D-19 接线：上限公式叠加上下文里的续额');
+  // zx_20261130_5 S6 重定向：第 5 参 `milestoneCount` 也参与上限（有界 +20/额外里程碑）。
+  ok(/resolveMaxSteps\(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus, milestoneCount\)/.test(ae),
+    'D-19 接线：上限公式叠加上下文里的续额与里程碑数');
   // zx_20261120_2 M4「度」：续额改按**基础上限**发放（不再按已含续额的 maxSteps 复利），
   //   落账口抽到 `step-budget.recordStepCapHit`；按新真源重钉：执行体调用点 + 纯函数内的基础值三件同钉。
   const sb = CODE(`${A}/src/main/core/step-budget.ts`);

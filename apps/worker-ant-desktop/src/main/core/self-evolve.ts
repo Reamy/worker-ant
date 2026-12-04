@@ -24,8 +24,16 @@ import type Database from 'better-sqlite3';
 export const SELF_EVOLVE_KINDS = ['skill', 'rule', 'threshold'] as const;
 export type SelfEvolveKind = (typeof SELF_EVOLVE_KINDS)[number];
 
-/** 提案状态（词表唯一真源）：`pending` 待人工 → `approved`/`rejected`；`applied` 已生效（可回滚）→ `rolled_back`。 */
-export const SELF_EVOLVE_STATUSES = ['pending', 'approved', 'rejected', 'applied', 'rolled_back'] as const;
+/**
+ * 提案状态（词表唯一真源）：
+ * `pending` 待人工 → `approved`/`rejected`；`applied` 已生效（可回滚）；
+ * `quarantined` 复盘判坏后**自动停效**（可人工解除，也可人工回滚）；`rolled_back` 账上终结。
+ *
+ * zx_20261204_4 S5：新增 `quarantined` 时**穷举了全部读点**——本数组、`PROPOSAL_DECISIONS`、
+ * `decideProposal` 状态迁移、`proposalImpact`/`impactSummary` 的 `status IN (...)`、待办读模型两处过滤、
+ * Dashboard 的状态观感表、以及 rr 对状态集的断言。新增第六态时请再扫一遍这条清单。
+ */
+export const SELF_EVOLVE_STATUSES = ['pending', 'approved', 'rejected', 'applied', 'quarantined', 'rolled_back'] as const;
 
 /**
  * zx_20261128_2 B3：自产提案的**默认回归门**（RSI-3）。
@@ -50,7 +58,17 @@ export const SELF_EVOLVE_DDL = `
     decided_at TEXT,
     decided_by TEXT,
     rollback_point TEXT,
-    apply_result TEXT
+    apply_result TEXT,
+    -- zx_20261204_4 S5：自动隔离的三件账。旧库由 ensureSelfEvolveTable 逐列 ALTER 补上。
+    quarantine_point TEXT,
+    quarantine_at TEXT,
+    quarantine_reason TEXT,
+    -- zx_20261204_8 S8「正—反—合」里的「反」：可观测的反例信号（出现即说明这条改进是错的）。
+    --   旧库由 ensureSelfEvolveTable 逐列 ALTER 补上，补列后为 NULL（历史行）。
+    counter_evidence TEXT,
+    counter_kind TEXT,
+    -- S8：新提案 = 1（approve 前必须有合格反例）；旧库补列默认 0 ⇒ 历史行，不追溯、不伪造（裁定 Q5）。
+    counter_required INTEGER NOT NULL DEFAULT 0
   );
 `;
 
@@ -59,6 +77,16 @@ export function ensureSelfEvolveTable(db: Database.Database): void {
   try {
     db.exec(SELF_EVOLVE_DDL);
   } catch { /* 建不出来不阻断启动；写入侧对缺表另有一层 try 兜底 */ }
+  // 旧库补列：SQLite 没有 `ADD COLUMN IF NOT EXISTS`，重复列的错误按「已经补过」忽略。
+  for (const col of ['quarantine_point', 'quarantine_at', 'quarantine_reason']) {
+    try { db.exec(`ALTER TABLE wa_self_evolve_proposals ADD COLUMN ${col} TEXT`); } catch { /* 已存在 */ }
+  }
+  // S8：反例三列。`counter_required` 补列带非空默认 0 —— 旧库已存在的每一行因此成为「历史行」，
+  //   闸门对它们不生效（裁定 Q5：不追溯、不伪造反例）；新提案由 `recordProposal` 显式写 1。
+  for (const col of ['counter_evidence', 'counter_kind']) {
+    try { db.exec(`ALTER TABLE wa_self_evolve_proposals ADD COLUMN ${col} TEXT`); } catch { /* 已存在 */ }
+  }
+  try { db.exec('ALTER TABLE wa_self_evolve_proposals ADD COLUMN counter_required INTEGER NOT NULL DEFAULT 0'); } catch { /* 已存在 */ }
 }
 
 /**
@@ -111,6 +139,166 @@ export interface SelfEvolveProposal {
   decided_by: string | null;
   rollback_point: string | null;
   apply_result: string | null;
+  /** zx_20261204_4 S5：隔离时「停效前那一刻」的有效值（解除隔离时据此恢复）。 */
+  quarantine_point?: string | null;
+  /** 最近一次自动/人工隔离的时刻（解除后仍保留，用作防抖冷却）。 */
+  quarantine_at?: string | null;
+  /** 为什么被隔离（给人看的一句话）。 */
+  quarantine_reason?: string | null;
+  /** zx_20261204_8 S8：反例信号原文（形如 `assert: …` / `err: …` / `log: …` / `grep: …`）。 */
+  counter_evidence?: string | null;
+  /** S8：反例信号种类（取自前缀，`assert` | `err` | `log` | `grep`）。 */
+  counter_kind?: string | null;
+  /** S8：1 = 须带合格反例才可 approve（新提案）；0/null = 历史行，闸门不追溯（裁定 Q5）。 */
+  counter_required?: number | null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S8 · 「正—反—合」的反例闸与闭环判定（纯函数，零 IO——rr 可直接 import 断言）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 反例信号的可观测前缀（唯一真源）。**自然语言空话（「注意观察效果」）没有前缀 ⇒ 拒收**——
+ * 方案 §3.2「防形式主义」：反例必须是**能被机器/日志判出来**的东西。
+ */
+export const COUNTER_EVIDENCE_KINDS = ['assert', 'err', 'log', 'grep'] as const;
+export type CounterEvidenceKind = (typeof COUNTER_EVIDENCE_KINDS)[number];
+
+/** 反例正文（去掉前缀与空白后）的最小长度——低于此视为空话（方案 §3.2 阈值 `[待确认 P2]`，取方案建议值 8）。 */
+export const COUNTER_EVIDENCE_MIN_CHARS = 8;
+
+/** 反例校验不合格的原因码（唯一词表；界面与 rr 都读它，不各写一份中文）。 */
+export type CounterEvidenceReject = 'empty' | 'missing_prefix' | 'too_short';
+
+export const COUNTER_EVIDENCE_REJECT_LABEL: Record<CounterEvidenceReject, string> = {
+  empty: '反例为空',
+  missing_prefix: `反例须以可观测信号开头（${COUNTER_EVIDENCE_KINDS.map((k) => `${k}:`).join(' / ')}）`,
+  too_short: `反例正文不足 ${COUNTER_EVIDENCE_MIN_CHARS} 字（写清「出现什么就说明这条改进是错的」）`,
+};
+
+/** 反例校验结果。`ok:true` 时 `kind` 为前缀推出的信号种类、`text` 为归一化后的原文。 */
+export type CounterEvidenceVerdict =
+  | { ok: true; kind: CounterEvidenceKind; text: string }
+  | { ok: false; reason: CounterEvidenceReject; text: string };
+
+/**
+ * 校验一条反例（**唯一判据**：写库、人工闸、闭环判定三处同引本函数，不各写一份正则）。
+ *
+ * 规则（方案 §3.2）：
+ *   ① 去空白后为空 ⇒ `empty`；
+ *   ② 必须以 `assert:` / `err:` / `log:` / `grep:` 开头（大小写不敏感）⇒ 否则 `missing_prefix`；
+ *   ③ 前缀后的正文去空白后 ≥ {@link COUNTER_EVIDENCE_MIN_CHARS} 字 ⇒ 否则 `too_short`。
+ */
+export function validateCounterEvidence(input: unknown): CounterEvidenceVerdict {
+  const raw = String(input ?? '').trim();
+  if (!raw) return { ok: false, reason: 'empty', text: '' };
+  const m = /^(assert|err|log|grep)\s*[:：]\s*([\s\S]*)$/i.exec(raw);
+  if (!m) return { ok: false, reason: 'missing_prefix', text: raw };
+  const kind = m[1]!.toLowerCase() as CounterEvidenceKind;
+  const body = m[2]!.trim();
+  if (body.length < COUNTER_EVIDENCE_MIN_CHARS) return { ok: false, reason: 'too_short', text: raw };
+  return { ok: true, kind, text: `${kind}: ${body}` };
+}
+
+/** 人工闸对反例的判定结果。 */
+export interface CounterGateVerdict {
+  ok: boolean;
+  /** 判定采用的反例原文（`ok:true` 且有值时，调用方应把它落库） */
+  text?: string;
+  kind?: CounterEvidenceKind;
+  /** 失败原因码（`counter_evidence_required` / `counter_evidence_<CounterEvidenceReject>`） */
+  reason?: string;
+  /** 给人看的一句话（界面直接用） */
+  detail?: string;
+}
+
+/**
+ * **反例必填闸**：这条提案现在能不能 approve？
+ *
+ * 只对 `counter_required = 1` 的提案（新提案）强制；历史行（旧库补列默认 0）**不追溯**（裁定 Q5）。
+ * `incoming` 允许在批准时补写（人工当场给出反例），补写的合规反例会随本次批准一并落库。
+ *
+ * ⚠ 本函数**不改状态机语义**：它只回答「能不能批」，批不动就留 `pending` 并如实回因由。
+ */
+export function counterGateOf(
+  row: Pick<SelfEvolveProposal, 'counter_required' | 'counter_evidence'>,
+  incoming?: unknown,
+): CounterGateVerdict {
+  const required = Number(row.counter_required ?? 0) === 1;
+  const incomingText = String(incoming ?? '').trim();
+  const current = incomingText || String(row.counter_evidence ?? '').trim();
+  if (!current) {
+    if (!required) return { ok: true };
+    return {
+      ok: false,
+      reason: 'counter_evidence_required',
+      detail: '缺反例：没写「出现什么就说明这条改进是错的」（以 assert:/err:/log:/grep: 开头）',
+    };
+  }
+  const v = validateCounterEvidence(current);
+  if (!v.ok) {
+    return {
+      ok: false,
+      reason: `counter_evidence_${v.reason}`,
+      detail: `反例不合格（${COUNTER_EVIDENCE_REJECT_LABEL[v.reason]}）；本条不得批准`,
+    };
+  }
+  return { ok: true, text: v.text, kind: v.kind };
+}
+
+/** 闭环缺件的原因码（唯一词表；界面与 rr 同读）。 */
+export type ClosureMissing = 'payload' | 'counter_evidence' | 'rollback_point' | 'verify_evidence';
+
+export const CLOSURE_MISSING_LABEL: Record<ClosureMissing, string> = {
+  payload: '缺提案载荷',
+  counter_evidence: '缺反例',
+  rollback_point: '缺回滚点（或「无需回滚」标记）',
+  verify_evidence: '缺回归门实跑证据',
+};
+
+/** 闭环判定结果：`closed` 才算「已改进」；`open` 必须带缺件清单（不只给一个「开环」）。 */
+export interface ClosureVerdict {
+  state: 'closed' | 'open';
+  missing: ClosureMissing[];
+  /** 人读一句话 */
+  text: string;
+}
+
+/**
+ * **闭环判定**（方案 §3.3「闭环定义（收紧）」）——`closed` 当且仅当四件齐：
+ *   ① 提案有载荷（`payload_json` 里有除 `verify_cmds` 外的实字段）；
+ *   ② 反例非空**且格式合格**；
+ *   ③ 回滚点非空，或载荷里显式标了 `no_rollback: true`（「无需回滚」的显式标记，不是默认放过）；
+ *   ④ `verify_cmds` 有**实跑证据**（`apply_result` 里出现 `回归门通过：…`——由
+ *      `verifyAppliedProposal` 在真跑成功后才写）。
+ *
+ * 缺任一 ⇒ `open`，界面只能显示「开环」，**不得计作「已改进」**。
+ */
+export function closureOf(row: SelfEvolveProposal): ClosureVerdict {
+  const missing: ClosureMissing[] = [];
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(row.payload_json ?? '{}')) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+  } catch { payload = {}; }
+  const hasPayload = Object.entries(payload).some(
+    ([k, v]) => k !== 'verify_cmds' && (typeof v === 'string' ? v.trim().length > 0 : v !== null && v !== undefined),
+  );
+  if (!hasPayload) missing.push('payload');
+  if (!validateCounterEvidence(row.counter_evidence).ok) missing.push('counter_evidence');
+  const noRollbackNeeded = payload.no_rollback === true;
+  if (!String(row.rollback_point ?? '').trim() && !noRollbackNeeded) missing.push('rollback_point');
+  const verifyCmds = sanitizeVerifyCmds(payload.verify_cmds);
+  const ranVerify = /回归门通过/.test(String(row.apply_result ?? ''));
+  if (verifyCmds.length === 0 || !ranVerify) missing.push('verify_evidence');
+  const state: ClosureVerdict['state'] = missing.length === 0 ? 'closed' : 'open';
+  return {
+    state,
+    missing,
+    text: state === 'closed'
+      ? '闭环：三段齐（提案 / 反例 / 回滚点）且有回归门实跑证据'
+      : `开环：${missing.map((m) => CLOSURE_MISSING_LABEL[m]).join('、')}`,
+  };
 }
 
 /**
@@ -142,7 +330,18 @@ export function sanitizeVerifyCmds(input: unknown): string[] {
 
 export function recordProposal(
   db: Database.Database,
-  o: { kind: SelfEvolveKind; target: string; payload?: unknown; source?: string; note?: string; verifyCmds?: unknown },
+  o: {
+    kind: SelfEvolveKind;
+    target: string;
+    payload?: unknown;
+    source?: string;
+    note?: string;
+    verifyCmds?: unknown;
+    /** S8：反例信号原文（合规形态见 `validateCounterEvidence`）。不合格也落库，但闸门会挡批准。 */
+    counterEvidence?: unknown;
+    /** S8：本提案是否**须带反例才可批准**（真实生产者一律 `true`；历史/测试夹具缺省 `false`） */
+    requireCounter?: boolean;
+  },
 ): { ok: true; id: string } | { ok: false; reason: string } {
   const g = assertProposalTargetAllowed(o.target);
   if (!g.ok) return g;
@@ -150,12 +349,19 @@ export function recordProposal(
   const cmds = sanitizeVerifyCmds(o.verifyCmds);
   const basePayload = (o.payload && typeof o.payload === 'object' && !Array.isArray(o.payload)) ? (o.payload as Record<string, unknown>) : {};
   const payload = cmds.length > 0 ? { ...basePayload, verify_cmds: cmds } : basePayload;
+  // S8：反例原文归一化（合格才归一；不合格**原样存**——台账要能看见人到底写了什么）。
+  const counterRaw = String(o.counterEvidence ?? '').trim();
+  const counterVerdict = counterRaw ? validateCounterEvidence(counterRaw) : null;
+  const counterText = counterVerdict && counterVerdict.ok ? counterVerdict.text : (counterRaw || null);
+  const counterKind = counterVerdict && counterVerdict.ok ? counterVerdict.kind : null;
+  const counterRequired = o.requireCounter === true ? 1 : 0;
   try {
     ensureSelfEvolveTable(db);
     const id = crypto.randomUUID();
     db.prepare(
-      "INSERT INTO wa_self_evolve_proposals (id, kind, target, payload_json, status, source, note) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
-    ).run(id, o.kind, o.target, JSON.stringify(payload), o.source ?? null, o.note ?? null);
+      "INSERT INTO wa_self_evolve_proposals (id, kind, target, payload_json, status, source, note, counter_evidence, counter_kind, counter_required) " +
+      "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+    ).run(id, o.kind, o.target, JSON.stringify(payload), o.source ?? null, o.note ?? null, counterText, counterKind, counterRequired);
     return { ok: true, id };
   } catch (err) {
     return { ok: false, reason: `write_failed: ${String(err)}` };
@@ -179,7 +385,7 @@ export function hasPendingProposalFor(db: Database.Database, target: string): bo
 }
 
 /** 人工闸的三个动作（词表唯一真源，IPC 与面板同引一份，不各写一份字符串）。 */
-export const PROPOSAL_DECISIONS = ['approve', 'reject', 'rollback'] as const;
+export const PROPOSAL_DECISIONS = ['approve', 'reject', 'rollback', 'release'] as const;
 export type ProposalDecision = (typeof PROPOSAL_DECISIONS)[number];
 
 export interface DecideResult {
@@ -373,14 +579,12 @@ function applyProposal(db: Database.Database, row: SelfEvolveProposal): DecideRe
  */
 export function decideProposal(
   db: Database.Database,
-  o: { id: string; decision: ProposalDecision; by?: string },
+  o: { id: string; decision: ProposalDecision; by?: string; counterEvidence?: string },
 ): DecideResult {
   const by = (o.by && String(o.by).trim()) || 'user';
   let row: SelfEvolveProposal | undefined;
   try {
-    row = db.prepare(
-      'SELECT id, kind, target, payload_json, status, source, note, created_at, decided_at, decided_by, rollback_point, apply_result FROM wa_self_evolve_proposals WHERE id = ?',
-    ).get(o.id) as SelfEvolveProposal | undefined;
+    row = db.prepare('SELECT * FROM wa_self_evolve_proposals WHERE id = ?').get(o.id) as SelfEvolveProposal | undefined;
   } catch (err) {
     return { ok: false, reason: `read_failed: ${String(err)}` };
   }
@@ -398,7 +602,7 @@ export function decideProposal(
     return { ok: true, status: setDecided('rejected', null, '人工拒绝，未生效'), detail: '已拒绝' };
   }
 
-  // ⚠ **红线守卫只拦"会改变世界"的两个动作**（`approve` / `rollback`）——`reject` 在上一支已返回。
+  // ⚠ **红线守卫只拦"会改变世界"的动作**（`approve` / `rollback` / `release`）——`reject` 在上一支已返回。
   //   拒绝只是一句"不"，不改任何东西；若连拒都拦，被绕过塞进来的坏行就**永远钉在 `pending` 队列里**
   //   清不掉（"待批"变成"待批到永远"）。故守卫放在 `reject` **之后**：拒得掉，动不了。
   const guard = assertProposalTargetAllowed(row.target);
@@ -406,12 +610,45 @@ export function decideProposal(
 
   if (o.decision === 'approve') {
     if (row.status !== 'pending') return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
+    // S8 · **反例必填闸**（方案 §3.2 / 兵法「投之亡地然后存」）：不给「证伪条件」不得批准。
+    //   ⚠ 只对 `counter_required = 1` 的新提案生效（历史行默认 0 ⇒ 不追溯，裁定 Q5）；
+    //   批准时允许当场补写反例（`counterEvidence`），合规就与本条一并落库。
+    //   批不动就**原样留 `pending`** 并如实回因由——不改状态机语义、不静默放过。
+    const gate = counterGateOf(row, o.counterEvidence);
+    if (!gate.ok) return { ok: false, status: row.status as SelfEvolveStatus, reason: gate.reason, detail: gate.detail };
+    if (gate.text && gate.text !== String(row.counter_evidence ?? '').trim()) {
+      try {
+        db.prepare('UPDATE wa_self_evolve_proposals SET counter_evidence = ?, counter_kind = ? WHERE id = ?')
+          .run(gate.text, gate.kind ?? null, o.id);
+      } catch { /* 补写失败不阻断批准，但下面的闭环判定仍按库里的真值算（不会假装写了） */ }
+    }
     const a = applyProposal(db, row);
     return { ok: a.ok, status: setDecided(a.status ?? 'approved', a.rollbackPoint ?? null, a.detail ?? ''), reason: a.reason, detail: a.detail };
   }
 
-  // rollback：只有**真生效过**的才谈得上回滚
-  if (row.status !== 'applied') return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
+  if (o.decision === 'release') {
+    if (row.status !== 'quarantined') return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
+    const r = releaseQuarantined(db, row);
+    if (!r.ok) return { ok: false, status: row.status as SelfEvolveStatus, reason: r.reason, detail: r.detail };
+    db.prepare(
+      "UPDATE wa_self_evolve_proposals SET status = 'applied', apply_result = ? WHERE id = ?",
+    ).run(r.detail ?? '已解除隔离：恢复停效前的值', o.id);
+    return { ok: true, status: 'applied', detail: r.detail };
+  }
+
+  // rollback：真生效过（或曾被隔离）的才谈得上回滚
+  if (row.status !== 'applied' && row.status !== 'quarantined') {
+    return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
+  }
+  const r = revertAppliedEffect(db, row);
+  if (!r.ok) return { ok: false, status: row.status as SelfEvolveStatus, reason: r.reason, detail: r.detail };
+  return { ok: true, status: setDecided('rolled_back', null, r.detail ?? ''), detail: r.detail };
+}
+
+interface EffectResult { ok: boolean; detail?: string; reason?: string }
+
+/** 回滚/隔离共用：把「生效时改的那点东西」恢复成 `rollback_point` 里的旧值。 */
+function revertAppliedEffect(db: Database.Database, row: SelfEvolveProposal): EffectResult {
   let rp: { setting_key?: unknown; previous?: unknown; skill_id?: unknown } = {};
   try { rp = JSON.parse(row.rollback_point || '{}') as typeof rp; } catch { /* 坏回滚点按缺处置 */ }
   // RSI-4：技能类提案的回滚 = 删掉当初落下的那一条 draft（按 id，不动同名既有技能）。
@@ -419,23 +656,129 @@ export function decideProposal(
   if (skillId) {
     try {
       db.prepare('DELETE FROM wa_skills WHERE id = ?').run(skillId);
-      const detail = `已回滚：删除技能 ${skillId.slice(0, 8)}（draft，未启用）`;
-      return { ok: true, status: setDecided('rolled_back', null, detail), detail };
+      return { ok: true, detail: `已停效：删除技能 ${skillId.slice(0, 8)}（draft，未启用）` };
     } catch (err) {
-      return { ok: false, status: row.status as SelfEvolveStatus, reason: `rollback_failed: ${String(err)}` };
+      return { ok: false, reason: `rollback_failed: ${String(err)}` };
     }
   }
   const key = String(rp.setting_key ?? '').trim();
-  if (!key) return { ok: false, status: row.status as SelfEvolveStatus, reason: 'no_rollback_point' };
+  if (!key) return { ok: false, reason: 'no_rollback_point' };
   try {
     const previous = typeof rp.previous === 'string' ? rp.previous : null;
     if (previous === null) db.prepare('DELETE FROM wa_settings WHERE key = ?').run(key);
     else db.prepare("INSERT OR REPLACE INTO wa_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))").run(key, previous);
-    const detail = `已回滚：${key} 恢复为 ${previous ?? '未设置'}`;
-    return { ok: true, status: setDecided('rolled_back', null, detail), detail };
+    return { ok: true, detail: `已停效：${key} 恢复为 ${previous ?? '未设置'}` };
   } catch (err) {
-    return { ok: false, status: row.status as SelfEvolveStatus, reason: `rollback_failed: ${String(err)}` };
+    return { ok: false, reason: `rollback_failed: ${String(err)}` };
   }
+}
+
+/**
+ * zx_20261204_4 S5「进」：**自动隔离**——把一条 `applied` 提案暂时停效，但账目不终结。
+ *
+ * 与 `rollback` 的区别（这是本功能最容易被误解的一处）：
+ *   · 隔离 = 恢复旧效果 + 状态 `quarantined` + 记下「停效前那一刻」的值（`quarantine_point`）；
+ *     人点 `release` 可**原样恢复**，所以它是可逆的。
+ *   · 回滚 = 恢复旧效果 + 状态 `rolled_back`，不可再解除。
+ *
+ * ⚠ 只做「停效」，不做「删除」；技能类本就 `draft` 未启用，只改状态与通知。
+ */
+export function quarantineProposal(
+  db: Database.Database,
+  o: { id: string; by?: string; reason: string },
+): DecideResult {
+  const by = (o.by && String(o.by).trim()) || 'system:auto';
+  let row: SelfEvolveProposal | undefined;
+  try {
+    row = db.prepare('SELECT * FROM wa_self_evolve_proposals WHERE id = ?').get(o.id) as SelfEvolveProposal | undefined;
+  } catch (err) {
+    return { ok: false, reason: `read_failed: ${String(err)}` };
+  }
+  if (!row) return { ok: false, reason: 'not_found' };
+  if (row.status !== 'applied') return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
+  const guard = assertProposalTargetAllowed(row.target);
+  if (!guard.ok) return { ok: false, status: row.status as SelfEvolveStatus, reason: guard.reason };
+
+  const point = quarantinePointOf(db, row);
+  if (!point.ok) return { ok: false, status: 'applied', reason: point.reason, detail: point.detail };
+  const revert = revertAppliedEffect(db, row);
+  if (!revert.ok) return { ok: false, status: 'applied', reason: revert.reason, detail: revert.detail };
+
+  const detail = `已自动隔离（${o.reason}）；${revert.detail ?? '效果已停用'}`;
+  try {
+    db.prepare(
+      "UPDATE wa_self_evolve_proposals SET status = 'quarantined', quarantine_point = ?, quarantine_at = datetime('now'), quarantine_reason = ?, apply_result = ? WHERE id = ?",
+    ).run(point.point ?? '{}', o.reason, detail, o.id);
+    return { ok: true, status: 'quarantined', detail };
+  } catch (err) {
+    return { ok: false, status: 'applied', reason: `quarantine_failed: ${String(err)}` };
+  }
+}
+
+/** 隔离前那一刻的有效值——解除隔离时据此恢复（rule 的正文 / threshold 的当前值 / skill 的 id）。 */
+function quarantinePointOf(db: Database.Database, row: SelfEvolveProposal): { ok: boolean; point?: string; reason?: string; detail?: string } {
+  let payload: Record<string, unknown> = {};
+  try { payload = JSON.parse(row.payload_json || '{}') as Record<string, unknown>; } catch { /* 坏载荷按缺字段 */ }
+  if (row.kind === 'rule') {
+    const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+    if (!text) return { ok: false, reason: 'no_payload_text', detail: 'rule 提案缺 text，无法记录隔离点' };
+    return { ok: true, point: JSON.stringify({ rule_text: text }) };
+  }
+  if (row.kind === 'threshold') {
+    const key = String(row.target ?? '').trim();
+    if (!key) return { ok: false, reason: 'no_target', detail: 'threshold 提案缺 target' };
+    return { ok: true, point: JSON.stringify({ setting_key: key, value: readSettingRaw(db, key) }) };
+  }
+  if (row.kind === 'skill') {
+    let rp: { skill_id?: unknown } = {};
+    try { rp = JSON.parse(row.rollback_point || '{}') as typeof rp; } catch { /* 缺 id 则只改状态 */ }
+    return { ok: true, point: JSON.stringify({ skill_id: String(rp.skill_id ?? '').trim() || null }) };
+  }
+  return { ok: false, reason: 'unknown_kind', detail: `未知提案类别 ${row.kind}` };
+}
+
+/** 解除隔离：把 `quarantine_point` 里的有效值重新落回（rule 追加 / threshold 写值 / skill 只改状态）。 */
+function releaseQuarantined(db: Database.Database, row: SelfEvolveProposal): EffectResult {
+  let point: { rule_text?: unknown; setting_key?: unknown; value?: unknown; skill_id?: unknown } = {};
+  try { point = JSON.parse(row.quarantine_point || '{}') as typeof point; } catch { return { ok: false, reason: 'no_quarantine_point' }; }
+
+  const ruleText = typeof point.rule_text === 'string' ? point.rule_text.trim() : '';
+  if (ruleText) {
+    const previous = readSettingRaw(db, SELF_EVOLVE_RULES_KEY);
+    let existing: string[] = [];
+    if (previous !== null) {
+      try {
+        const parsed = JSON.parse(previous) as unknown;
+        if (!Array.isArray(parsed) || parsed.some((x) => typeof x !== 'string')) throw new Error('not_string_array');
+        existing = (parsed as string[]).map((x) => x.trim()).filter(Boolean);
+      } catch {
+        return { ok: false, reason: 'rules_unreadable', detail: '现有规则不是字符串数组，拒绝覆盖' };
+      }
+    }
+    if (existing.includes(ruleText)) return { ok: true, detail: '已解除隔离：该规则本来就在生效清单中' };
+    if (existing.length >= SELF_EVOLVE_MAX_RULES) return { ok: false, reason: 'rule_limit', detail: `规则已达上限 ${SELF_EVOLVE_MAX_RULES} 条，无法解除隔离` };
+    try {
+      db.prepare("INSERT OR REPLACE INTO wa_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))").run(SELF_EVOLVE_RULES_KEY, JSON.stringify([...existing, ruleText]));
+      return { ok: true, detail: '已解除隔离：规则重新生效' };
+    } catch (err) {
+      return { ok: false, reason: `apply_failed: ${String(err)}` };
+    }
+  }
+
+  const key = String(point.setting_key ?? '').trim();
+  if (key) {
+    const value = typeof point.value === 'string' ? point.value : null;
+    try {
+      if (value === null) db.prepare('DELETE FROM wa_settings WHERE key = ?').run(key);
+      else db.prepare("INSERT OR REPLACE INTO wa_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))").run(key, value);
+      return { ok: true, detail: `已解除隔离：${key} 恢复为 ${value ?? '未设置'}` };
+    } catch (err) {
+      return { ok: false, reason: `apply_failed: ${String(err)}` };
+    }
+  }
+
+  // skill：draft 本就未启用，解除隔离只把状态改回 applied。
+  return { ok: true, detail: '已解除隔离：技能仍为 draft（未启用）' };
 }
 
 /**
@@ -489,7 +832,7 @@ export function listProposals(db: Database.Database, limit = 50): SelfEvolveProp
   const n = Math.max(1, Math.min(200, Math.floor(Number(limit)) || 50));
   try {
     return db.prepare(
-      'SELECT id, kind, target, payload_json, status, source, note, created_at, decided_at, decided_by, rollback_point, apply_result FROM wa_self_evolve_proposals ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      'SELECT * FROM wa_self_evolve_proposals ORDER BY created_at DESC, rowid DESC LIMIT ?',
     ).all(n) as SelfEvolveProposal[];
   } catch {
     return [];

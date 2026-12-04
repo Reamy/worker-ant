@@ -16,6 +16,9 @@ import { readPathGuard } from '../path-fence.js';
 //   `read_file` 与 `view_image`/`read_document`/附件装配层读同一张表、同一个函数。
 import { readCapBytes } from '../attachment-kinds.js';
 import { decodePlainText } from '../doc-text.js';
+// zx_20261129_3 B2「我」：列偏好与注入/删除同一数据源（第三记忆中心）。
+import { resolveOwnerUserId } from '../user-identity.js';
+import { listUserPreferences } from '../user-preferences-store.js';
 
 export function readonlyTools(deps: ToolDeps) {
   const { ctx, db, taskId, projectId, workingDir } = deps;
@@ -200,13 +203,21 @@ export function readonlyTools(deps: ToolDeps) {
       description: '列出当前用户已记住的所有偏好/习惯。',
       parameters: jsonSchema({ type: 'object' as const, properties: {}, required: [] }),
       execute: async () => {
-        if (!ctx.memory) return JSON.stringify({ error: '记忆管理器不可用' });
-        const proj = db.prepare('SELECT owner_id FROM wa_projects WHERE id = ?').get(projectId) as { owner_id: string } | undefined;
-        const uid = proj?.owner_id || '';
+        // zx_20261129_3 B2：读第三中心（与注入、forget 同一数据源；序号才能对得上）。
+        const uid = resolveOwnerUserId(db as never, projectId);
         if (!uid) return '未找到用户身份';
-        const prefs = ctx.memory.getUserPreferences(uid, 20);
+        const prefs = listUserPreferences(db as never, uid, ['accepted']);
         if (prefs.length === 0) return '暂无用户偏好记录';
-        return prefs.map((p, i) => `${i + 1}. [${p.source}] ${p.content}${p.reasoning ? ' (原因: ' + p.reasoning + ')' : ''}`).join('\n');
+        return prefs
+          .map((p, i) => {
+            let reasoning = '';
+            try {
+              const ev = JSON.parse(p.evidence_json) as { reasoning?: unknown };
+              reasoning = typeof ev.reasoning === 'string' ? ev.reasoning : '';
+            } catch { /* 坏证据 ⇒ 不展示原因 */ }
+            return `${i + 1}. [${p.source}] ${p.content}${reasoning ? ' (原因: ' + reasoning + ')' : ''}`;
+          })
+          .join('\n');
       },
     },
     search_content: {

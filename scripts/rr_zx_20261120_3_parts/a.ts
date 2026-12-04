@@ -94,10 +94,12 @@ export function runA(h: RrHarness): void {
     const ipc = read('apps/worker-ant-desktop/src/main/ipc/project.ipc.ts');
     h.ok(ipc.includes('resolveDispatchPosition(db, {') && ipc.includes('positionContextFields(derivedPosition)'),
       'A4 GUI 建单走 deriveTaskPosition + 来源字段');
-    h.ok(/INSERT INTO wa_tasks \(id, project_id, title, description, status, priority, context_json, parent_task_id, source, acceptance_criteria, depends_on, position_id\)/.test(ipc),
-      'A4 模板拆解 INSERT 含 position_id');
-    h.ok(ipc.includes('positionContextFields({ positionId: wantedPositionId, source: wantedPositionId ? \'parent\' : \'none\''),
-      'A4 模板拆解子任务来源=父/无');
+    // zx_20261203_3：GUI 模板的落行从 `project.ipc.ts` 抽到 `core/template-apply.ts` ⇒ 判据重定向到新载体。
+    const apply = read('apps/worker-ant-desktop/src/main/core/template-apply.ts');
+    h.ok(/INSERT INTO wa_tasks \(id, project_id, title, description, status, priority, context_json, parent_task_id, source, acceptance_criteria, depends_on, position_id\)/.test(apply),
+      'A4 模板拆解 INSERT 含 position_id（抽取到 template-apply）');
+    h.ok(/source: fallback \? \('parent' as const\) : \('none' as const\)/.test(apply) && /positionContextFields\(source\)/.test(apply),
+      'A4 模板拆解子任务来源=父/无（抽取到 template-apply）');
 
     const res = read('apps/worker-ant-desktop/src/main/core/tools/resource.ts');
     const debate = res.includes('position_id) VALUES (?, ?, ?, ?, ?, \'pending\', \'\', ?, \'agent\', ?)');

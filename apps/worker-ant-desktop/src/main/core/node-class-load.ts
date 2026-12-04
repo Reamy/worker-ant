@@ -13,18 +13,21 @@
  * ⚠ `classRunningOfRows` / `sanitizeClassRunning` 是**纯函数**（无 DB / 网络 / 时钟），rr 直跑真实现；
  *   只有 `deriveClassRunning` 读库（且失败如实回 `null`）。
  */
-import { NODE_CARD_CATEGORIES, type NodeCardCategory } from '@worker-ant/shared-types';
+// zx_20261201_1 S1（O1）：这里是「在跑任务按**可派活**类目分桶」，不是能力卡自述。
+//   `presence`（在场）是可自称、不可派活的卡片类目（没有人会派一件「在场」去做），
+//   故一律走 `NODE_CARD_DISPATCH_CATEGORIES`（6 格），不混进 `NODE_CARD_CATEGORIES`（7 格）。
+import { NODE_CARD_DISPATCH_CATEGORIES, isDispatchCategory, type NodeCardDispatchCategory } from '@worker-ant/shared-types';
 import { PROJECT_RUNNING_STATUSES } from './task-accounting.js';
 import { requirementsForTask } from './task-capability.js';
 import { routeCategoryForTask } from './task-routing.js';
 
 /** 六类目在跑数（键恒齐——没在跑就是 0，与"未知"由 `null` 区分）。 */
-export type ClassRunning = Record<NodeCardCategory, number>;
+export type ClassRunning = Record<NodeCardDispatchCategory, number>;
 
 /** 全零快照（"已知确实没在跑"）；未知请用 `null`，勿用本函数冒充。 */
 export function emptyClassRunning(): ClassRunning {
   const out = {} as ClassRunning;
-  for (const c of NODE_CARD_CATEGORIES) out[c] = 0;
+  for (const c of NODE_CARD_DISPATCH_CATEGORIES) out[c] = 0;
   return out;
 }
 
@@ -36,7 +39,7 @@ export function sanitizeClassRunning(raw: unknown): ClassRunning | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   const out = {} as ClassRunning;
-  for (const c of NODE_CARD_CATEGORIES) {
+  for (const c of NODE_CARD_DISPATCH_CATEGORIES) {
     const v = o[c];
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
     out[c] = v;
@@ -70,7 +73,8 @@ export function classRunningOfRows(rows: readonly ClassLoadRow[]): ClassRunning 
       if (fallback) cats = [fallback];
     }
     for (const c of cats) {
-      if (c in out) out[c] += 1;
+      // 只认**可派活**类目；`presence` 不可能是一类任务要求，混进来只会污染在跑账。
+      if (isDispatchCategory(c)) out[c] += 1;
     }
   }
   return out;

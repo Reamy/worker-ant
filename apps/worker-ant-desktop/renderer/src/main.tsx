@@ -8,12 +8,18 @@ import ErrorBoundary from './components/ErrorBoundary';
 // zx_20261127_10 UI-5：统一 Dialog 的宿主（与 Toast 并列，只挂一次）。
 import { DialogHost } from './lib/dialog';
 import { initTheme } from './lib/theme';
+// S6（方案 §4.3.4）：把 main → preload 的唯一事件通道接到 renderer 的 store，并起全局唯一 60s 兜底。
+//   只在这里装一次（模块级，早于任何页面组件挂载 ⇒ 页面首帧就能读到 getSnapshot）。
+import { installAppEventBridge } from './lib/appEvents';
 import './index.css';
 // zx_20261128_3 P3：暗色 token 独立引入（见该文件头注释）。
 import './dark.css';
 
 // zx_20261122_1 M5「夜·度」：渲染前先定主题（同步读 localStorage；DB 校正异步，不阻塞首屏）。
 initTheme();
+
+// S6：装事件桥（唯一通道订阅 + 唯一 60s 兜底）。非 Electron 环境（浏览器调试）里是空操作，不影响渲染。
+installAppEventBridge();
 
 // zx_20260904_7 白屏排查：全局未捕获错误/未处理 Promise → 上报 main(diag:renderError 落库)
 function reportRenderError(err: unknown, url?: string): void {

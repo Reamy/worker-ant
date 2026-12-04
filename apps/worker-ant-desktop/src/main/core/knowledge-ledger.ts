@@ -278,8 +278,8 @@ export function positionLedger(db: LedgerDb, positionId: string): ScopeLedger {
 /* ── 用户视角 ───────────────────────────────────────────────── */
 
 /**
- * `userLedger(db, userId)`：偏好（semantic 全局）、习惯建议（派生，不落库）、
- * 偏好注入账（`source='memory'` 且 `ref_id` 指向该用户偏好的行）。
+ * `userLedger(db, userId)`：偏好（第三中心 `wa_user_preferences`；旧库回落 semantic 全局）、
+ * 习惯建议（派生，不落库）、偏好注入账（`source='memory'` 且 `ref_id` 指向该用户偏好的行）。
  *
  * 注入账没有 user_id 列；按"被注入的是谁的偏好"归属——这是既有表能给出的唯一忠实归法。
  */
@@ -290,11 +290,17 @@ export function userLedger(db: LedgerDb, userId: string): ScopeLedger {
   }
 
   const preferenceSql = `WHERE user_id = ? AND memory_type = 'semantic' AND project_id IS NULL AND ${MEM_LIVE_SQL}`;
+  // zx_20261129_3 B1：第三记忆中心接管后，偏好不再写 `wa_memories`——账本须以新表为准；
+  //   旧构建/未迁移库回落到旧查询（同一标签，读数源随迁移状态切换，不双计）。
+  const centerReady = tableExists(db, 'wa_user_preferences');
   const items: LedgerItem[] = [];
   items.push(readCountItem(db, {
-    key: 'preferences', label: '已记住的偏好', tables: ['wa_memories'],
-    sql: `SELECT COUNT(*) AS c, COALESCE(MAX(COALESCE(updated_at, created_at)), '') AS latest
-            FROM wa_memories ${preferenceSql}`,
+    key: 'preferences', label: '已记住的偏好', tables: centerReady ? ['wa_user_preferences'] : ['wa_memories'],
+    sql: centerReady
+      ? `SELECT COUNT(*) AS c, COALESCE(MAX(COALESCE(updated_at, created_at)), '') AS latest
+           FROM wa_user_preferences WHERE user_id = ? AND status = 'accepted'`
+      : `SELECT COUNT(*) AS c, COALESCE(MAX(COALESCE(updated_at, created_at)), '') AS latest
+           FROM wa_memories ${preferenceSql}`,
     params: [id],
   }));
 
@@ -314,16 +320,23 @@ export function userLedger(db: LedgerDb, userId: string): ScopeLedger {
   }
 
   items.push(readCountItem(db, {
-    key: 'injections', label: '偏好注入账', tables: ['wa_context_injections', 'wa_memories'],
+    key: 'injections', label: '偏好注入账', tables: centerReady ? ['wa_context_injections', 'wa_user_preferences'] : ['wa_context_injections', 'wa_memories'],
     // zx_20261126_2 B2：新来源 `user_preference` 是偏好区的真账；`memory` 保留为历史行（偏好也可能被
     //   记忆检索顺带注入过）。两源都算，才算"这条偏好被用上过几次"的完整事实。
+    // zx_20261129_3：偏好 id 的来源随迁移状态切换（新表生效 / 旧表兜底），不双计。
     sql: `SELECT COUNT(*) AS c, COALESCE(MAX(ci.created_at), '') AS latest
             FROM wa_context_injections ci
            WHERE ci.source IN ('memory', 'user_preference')
              AND ci.ref_id IN (
-               SELECT id FROM wa_memories ${preferenceSql}
+               ${
+                 centerReady
+                   ? `SELECT id FROM wa_user_preferences WHERE user_id = ? AND status = 'accepted'
+                      UNION SELECT id FROM wa_memories ${preferenceSql}`
+                   : `SELECT id FROM wa_memories ${preferenceSql}`
+               }
              )`,
-    params: [id],
+    // 新表 + 旧表两段各一个 `?`（历史注入账指向旧记忆 id，不能被迁移"洗掉"）。
+    params: centerReady ? [id, id] : [id],
   }));
 
   return { scope: 'user', id, items };

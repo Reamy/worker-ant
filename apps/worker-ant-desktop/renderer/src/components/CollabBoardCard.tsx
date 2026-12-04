@@ -27,6 +27,8 @@ import {
 import type { NodeDispatchRecord } from '../../../src/main/core/node-dispatch-log.js';
 import { remoteProgressView } from '../lib/node-view';
 import { TASK_STATUS_LABEL, statusText } from '../lib/status-view';
+// S6（方案 §4.3.4 迁移顺序 2/7）：原 15s 轮询改由 `node.presence` / `task.updated` 两类事件驱动。
+import { useAppEvents } from '../lib/useAppEvents';
 
 interface AttemptRow {
   nodeId: string;
@@ -123,9 +125,14 @@ export default function CollabBoardCard({ projectId }: { projectId: string }) {
 
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => { void load(); }, 15_000);
-    return () => window.clearInterval(t);
   }, [load]);
+
+  /**
+   * S6（方案 §4.3.4「迁移顺序：… → CollabBoardCard（15s）→ …」，删轮询不并存）：
+   * 本卡的数据面跨两类——节点在场/档位/派单收口（`node.presence`）与本项目任务的外派摘要（`task.updated`），
+   * 故订阅两个 key：任一有变化就重取一次（100ms 合并由 store 负责，密集事件不会打成一串请求）。
+   */
+  useAppEvents(['nodes', 'tasks'], () => { void load(); });
 
   if (!projectId) return null;
 

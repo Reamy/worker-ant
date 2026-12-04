@@ -419,12 +419,18 @@ async function main(): Promise<void> {
     ok(/const injectedAnswer = peerDispatch && typeof req\.answer\?\.answer/.test(RUNNER_F),
       'F-12 ★接线：答案注入**同受此闸**（不写 id 的件也不注入答案——同一判据一处）');
 
-    // —— D7（收口复看·**实机照出**）：出站读回轮询**无固定次数上限** ——
+    // —— D7（收口复看·**实机照出**）：出站读回**无固定次数上限** ——
     //   旧 40×5s＝200s 到点即停；而真任务常跑数分钟（实测 349s）⇒ 收口那一下被漏掉、行永停"待回"。
+    // S6（zx_20261202_1 §4.3.4「每迁一处，删一处 setInterval，不并存」）：本页 5s 读回时钟已被
+    //   **`nodes` 键订阅**取代（真源 = main 的 `app:event` 单通道）；止轮语义**原样保留**：
+    //   行离开 `pending` ⇒ `pendingKey` 变空 ⇒ `pendingIds` 为空 ⇒ 早退、不再读回。
+    //   故重钉为：订阅在册 + pendingKey 派生同上 + 空即早退 + 旧时钟与旧窗长猜测都已除。
     const PEERS_F = CODE(`${A}/renderer/src/pages/PeersPage.tsx`);
-    ok(/setInterval\(/.test(PEERS_F) && /nodesApi\.dispatchResult\(id\)/.test(PEERS_F)
-      && !/tries\s*>=\s*\d+/.test(PEERS_F) && /clearInterval/.test(PEERS_F),
-      'F-13 ★★D7：出站读回轮询**无固定次数上限**（以"行离开 pending"为止，而非一个猜出来的窗长）');
+    ok(/useAppEvent\('nodes',/.test(PEERS_F) && /nodesApi\.dispatchResult\(id\)/.test(PEERS_F)
+      && /const pendingKey = records\.filter\(r => r\.status === 'pending'\)/.test(PEERS_F)
+      && /if \(pendingIds\.length === 0\) return;/.test(PEERS_F)
+      && !/tries\s*>=\s*\d+/.test(PEERS_F) && !/setInterval\(/.test(PEERS_F),
+      'F-13 ★★D7：出站读回**无固定次数上限**（以"行离开 pending"为止；S6 起由 `nodes` 键事件驱动，本页不再自留时钟）');
   }
 
   // ═══ G｜D8 问/答不即时上屏（**实机照出**：主进程漏转发两条）══════════════════════

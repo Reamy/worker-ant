@@ -4,6 +4,8 @@ import HeaderCountBadge from './HeaderCountBadge';
 import { Inbox, X, AlertCircle, MessageSquareText } from 'lucide-react';
 import { invoke, knowledge as knowledgeApi } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
+// S6（方案 §4.3.4 迁移顺序 3/7）：原 15s 兜底轮询改为事件订阅 + 全局 60s 兜底。
+import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 import { parseDbTime } from '../lib/deliverable-view';
 
 interface ActionItem {
@@ -75,11 +77,18 @@ export default function ActionNeeded() {
 
   useEffect(() => {
     fetchAll(true);
-    // zx_20260908 实机复核补: 徽标偶发"处理完未清"的陈旧兜底——15s 静默轮询(单轻量 IPC)保证最终一致归零(事件为快路径)
-    const t = window.setInterval(() => { void fetchAll(true); }, 15_000);
-    return () => window.clearInterval(t);
+    // zx_20260908 实机复核补: 徽标偶发"处理完未清"的陈旧问题
+    // S6（方案 §4.3.4「每迁一处，删一处 setInterval，不并存」）：原 15s 静默轮询已删——
+    //   快路径仍是下面的事件订阅；"漏事件"的最终一致由全局唯一 60s 兜底（`useAppEventRefresher`）负责。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** S6：`approvals` 键 = 要你管的一类（等待输入/知识待办/未读/前瞻到期），事件到达即静默重取一次。 */
+  useAppEvent('approvals', () => { void fetchAll(true); });
+  /** S6：任务侧变化（完成/失败/状态流转）同样会改变清单，订阅 `tasks` 键一并跟上。 */
+  useAppEvent('tasks', () => { void fetchAll(true); });
+  /** S6：断线/丢事件时最迟 60s 对齐（全局唯一兜底定时器在 `lib/appEvents.ts`）。 */
+  useAppEventRefresher(() => { void fetchAll(true); });
 
   useEffect(() => {
     const unsubscribe = subscribe((e) => {

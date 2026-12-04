@@ -46,9 +46,17 @@ import {
 } from './node-identity.js';
 import { isNodeRole, type NodeRegistrationRequest, type NodeCard } from '@worker-ant/shared-types';
 import { buildNodeCard } from './node-card.js';
+import type { PresenceProbe } from './node-card.js';
+// zx_20261201_1 S1（O1「在场」）：两个运行期信号——已批准端数（库）+ 入站门是否开着（服务状态）。
+//   判据在 `node-card.nodeCanDo` 一处，这里只**取事实**（不在心跳里再写一份判据）。
+import { countApprovedTerminals } from './tier-capacity.js';
+import { isInboundRunning } from './inbound-gate.js';
 import type { DeviceDb } from './device-registry.js';
 import { resolveTeamGate } from './team-gate.js';
-import type { ResolveLicenseOpts } from './license.js';
+// zx_20261130_2 S6（M1）：本机**档位**与派生它那件事同源——读许可的唯一入口 `resolveLicenseTier`，
+//   不在此另判一次许可证（否则同一件事两把尺）。`license.js` 已被上面 `team-gate.js` 运行期加载，无新增环。
+import { resolveLicenseTier, type LicenseSettingDb, type ResolveLicenseOpts } from './license.js';
+import type { LicenseTier } from './feature-limits.js';
 
 /** 余力的四个来源（`capacity_free_ratio` 取严的候选）；数组顺序即并列时的定序。 */
 export type CapacitySource = 'cpu' | 'mem' | 'slot' | 'disk';
@@ -104,6 +112,16 @@ export interface NodeEnvSnapshot {
   capacity_free_ratio: number | null;
   /** 四源余量与瓶颈（增量字段，供解释/上屏）；旧读取方不依赖它。 */
   capacity_basis: NodeCapacityBasis;
+  /**
+   * zx_20261130_2 S6（M1）「知彼知己」：**本机许可档位**（`community` / `pro` / `team`）。
+   *
+   * 为什么放进**环境快照**而不是能力卡：能力卡回答「这台机器**能干什么**」（工具面派生），
+   *   档位回答「这台机器**买到什么**」（许可派生）——两件事，不挤同一张卡。
+   * 为什么本机能报：档位是**本地已知**（`wa_settings` 里的许可证），无须任何网络往返；
+   *   他机档位因此只需随**既有心跳**上送即可，不必为此新开探测通道（网络留给 S7）。
+   * ⚠ 读不到许可（异常）⇒ `null`——**宁可说不知道，也不给缺失档位编一个默认档**。
+   */
+  tier: LicenseTier | null;
   collected_at: string;
 }
 
@@ -116,6 +134,11 @@ export interface CollectEnvOpts {
   cpuSampler?: CpuSampler;
   /** 注入 CPU 核数（受控回归用）；缺省 `os.cpus().length`，只影响机器并发上限的派生值。 */
   cpus?: number;
+  /**
+   * zx_20261130_2 S6：许可解析选项（受控回归注入指纹/公钥；真机缺省）。
+   * 与 `effectiveNodeParticipate` 的 `licenseOpts` **同一口径**——档位与"接不接活"读的是同一份许可。
+   */
+  licenseOpts?: ResolveLicenseOpts;
 }
 
 /** 真机用的 CPU 采样器单例——有状态，全进程共用一个（回归各造各的，见 `cpu-sampler.ts` 注释）。 */
@@ -228,6 +251,16 @@ export function collectNodeEnv(db: NodeSettingDb, opts: CollectEnvOpts = {}): No
     : null;
   const capacity = deriveCapacity({ cpu: cpuSpare, mem: memSpare, slot: slotSpare, disk: diskSpare });
 
+  // zx_20261130_2 S6：本机档位（本地已知，无网络依赖）。读失败 ⇒ `null`——不回落 `community`
+  //   之类的默认档（"没读到"与"社区版"是两件事，回落即把不知道写成事实）。
+  const tier: LicenseTier | null = (() => {
+    try {
+      return resolveLicenseTier(db as unknown as LicenseSettingDb, opts.licenseOpts);
+    } catch {
+      return null;
+    }
+  })();
+
   return {
     platform: os.platform(),
     arch: os.arch(),
@@ -253,6 +286,7 @@ export function collectNodeEnv(db: NodeSettingDb, opts: CollectEnvOpts = {}): No
     slot_fill_ratio: slotFill,
     capacity_free_ratio: capacity.freeRatio,
     capacity_basis: capacity.basis,
+    tier,
     collected_at: new Date(opts.now ?? Date.now()).toISOString(),
   };
 }
@@ -340,7 +374,13 @@ export function startNodeHeartbeat(db: NodeSettingDb, opts: StartHeartbeatOpts):
     // 恢复中的那一跳：把缺口起点捎进载荷（`stale_since` 在**下一跳**才消失——此处 state 尚未清）。
     const payload = state.staleSince ? { ...env, stale_since: state.staleSince } : env;
     // M11：能力卡随心跳上送。`platform` 取**同一份** env（不另采），免得卡与 status 各报各的平台。
-    const card = buildNodeCard(identity, db as unknown as DeviceDb, env.platform);
+    // zx_20261201_1 S1：「在场」类目的两个事实在此取（库里的已批准端数 + 门是否开着）；
+    //   取不到就**不传**（`undefined` ⇒ 不自称在场），不编一个"有端"的卡去骗 ANS。
+    let presence: PresenceProbe | undefined;
+    try {
+      presence = { approvedEnds: countApprovedTerminals(db as unknown as Parameters<typeof countApprovedTerminals>[0]), gateOpen: isInboundRunning() };
+    } catch { presence = undefined; }
+    const card = buildNodeCard(identity, db as unknown as DeviceDb, env.platform, presence);
     let result: HeartbeatSendResult;
     try {
       result = await opts.send(identity.id, payload, card);

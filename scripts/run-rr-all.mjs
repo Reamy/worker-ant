@@ -37,6 +37,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { abiPreflight } from './lib/rr-abi.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -47,6 +48,7 @@ const ROOT = path.join(HERE, '..');
 const filters = [];
 let keep = false;
 let failFast = false;
+let skipEnv = false;
 /**
  * zx_20261128_1 §34：默认并发**保守**（用户 2026-11-28 明确：并发太高会把整机拖卡）。
  *
@@ -63,6 +65,7 @@ let jobs = AUTO_JOBS;
     const a = argv[i];
     if (a === '--keep') keep = true;
     else if (a === '--fail-fast') failFast = true;
+    else if (a === '--skip-env') skipEnv = true;
     else if (a === '--jobs') {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 1) {
@@ -100,6 +103,17 @@ if (scripts.length === 0) {
   console.error(`无可跑脚本（扫描面 ${all.length} 个，过滤词 ${JSON.stringify(filters)}）`);
   process.exit(2);
 }
+
+/**
+ * zx_20261130_4 S6：**环境依赖套件**表——这些脚本要起真 ANS / 真两机，ABI 或 ANS 不在线时
+ * 失败与代码无关。只有显式 `--skip-env` 才跳过；默认逐字回旧行为（不静默掩盖真失败）。
+ */
+const ENV_DEPENDENT_SUITES = new Set([
+  'rr_zx_20261022_3_two_node',
+  'rr_zx_20261024_4',
+  'rr_zx_20261005_ans',
+]);
+const isEnvDependent = (name) => ENV_DEPENDENT_SUITES.has(String(name).replace(/\.ts$/, ''));
 
 // ── 按上轮耗时**错峰**调度（不是 LPT）──────────────────────────────────
 // 固定并发下"谁先谁后"确实影响收尾，但**重任务全排最前反而更糟**——实测（zx_20261128_1 §34）：
@@ -182,6 +196,12 @@ const logDir = fs.mkdtempSync(path.join(os.tmpdir(), `rr-all-${stamp}-`));
 const t0 = Date.now();
 
 function runOne(name) {
+  if (skipEnv && isEnvDependent(name)) {
+    return Promise.resolve({
+      base: name.replace(/\.ts$/, ''), ms: 0, code: 0, tally: { pass: 0, fail: 0 }, marks: 0,
+      failed: false, mismatch: false, logPath: '', skippedEnv: true,
+    });
+  }
   return new Promise((resolve) => {
     const base = name.replace(/\.ts$/, '');
     const logPath = path.join(logDir, `${base}.log`);
@@ -223,7 +243,16 @@ function runOne(name) {
   });
 }
 
-console.log(`rr 全量：${scripts.length}/${all.length} 个脚本，并发 ${jobs}，tsx=${path.relative(ROOT, TSX)}`);
+console.log(`rr 全量：${scripts.length}/${all.length} 个脚本，并发 ${jobs}${skipEnv ? '，--skip-env' : ''}，tsx=${path.relative(ROOT, TSX)}`);
+{
+  // zx_20261130_5 S5：只读 ABI 预检——不匹配只提示，不自动重编、不改任何文件。
+  const abi = abiPreflight(ROOT);
+  if (abi.mismatch === true) {
+    console.warn(`⚠ better-sqlite3 ABI=${abi.abi} ≠ 当前 node ABI=${abi.current}（${path.relative(ROOT, abi.file)}）——环境依赖套件（*_two_node / ANS 托管）可能失败；桌面运行中建议加 --skip-env，退出桌面后跑真全量。`);
+  } else if (abi.mismatch === null) {
+    console.warn('⚠ 未读得 better-sqlite3 ABI（文件不存在/无 NODE_MODULE_VERSION 标记）——不假装匹配。');
+  }
+}
 console.log(`日志目录：${logDir}\n`);
 
 const results = [];
@@ -237,6 +266,7 @@ await Promise.all(
       const name = scripts[cursor++];
       const r = await runOne(name);
       results.push(r);
+      if (r.skippedEnv) { console.log(`  ↷ ${r.base.padEnd(22)} skipped(env)`); continue; }
       const secs = (r.ms / 1000).toFixed(1).padStart(5);
       const account = r.tally ? `${r.tally.pass}/${r.tally.fail}` : `?/${r.marks || '?'}`;
       if (r.failed) console.log(`  ✗ ${r.base.padEnd(22)} ${secs}s  ${account}`);
@@ -252,11 +282,15 @@ const failed = results.filter((r) => r.failed);
 const totalPass = results.reduce((s, r) => s + (r.tally?.pass ?? 0), 0);
 const totalFail = results.reduce((s, r) => s + (r.tally?.fail ?? 0), 0);
 const noTally = results.filter((r) => !r.tally);
+const skippedEnvList = results.filter((r) => r.skippedEnv);
 
 console.log('\n' + '='.repeat(72));
 console.log(
   `总耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s   脚本 ${results.length}   断言 ${totalPass} 通过 / ${totalFail} 失败`,
 );
+if (skippedEnvList.length) {
+  console.log(`跳过(env) ${skippedEnvList.length} 个（--skip-env）：${skippedEnvList.map((r) => r.base).join('、')}`);
+}
 console.log('最慢 5 个：');
 for (const r of results.slice(0, 5)) console.log(`  ${(r.ms / 1000).toFixed(1).padStart(5)}s  ${r.base}`);
 

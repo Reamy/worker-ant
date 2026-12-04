@@ -480,11 +480,13 @@ async function main(): Promise<void> {
     // zx_20261119_2 M1：延迟项抽取增第二参（兄弟标题，用于判"交接"）——按符号重钉，仍走同一模块一处真源。
     ok(cfSrc.includes('extractVerificationIssues(reportContents)') && /extractDeferredItems\(planContents(?:,|\))/.test(cfSrc),
       'E-9 ★检查 7 的抽取走 `verification-issues.ts` 一处真源（字形 + 纯文本）');
-    // zx_20261116_1 M6：立项入口不变，但必须把“同父在途兄弟”一并当前置（更强的新真源）。
-    // zx_20261119_2 M1：同一入口另传来源标题（GUI 显示「修复自 X」）。
-    ok(/createVerificationFixTask\(\{[\s\S]*?extraDependsOn: inFlightSiblingIds\(db, taskId\)/.test(cfSrc)
-      && /createVerificationFixTask\(\{[\s\S]*?reportTitle: planTitle/.test(cfSrc),
-      'E-9b ★立项走同一模块的唯一入口，并串同父在途兄弟（另传来源标题）');
+    // zx_20261202_5 S2（A6）：**不再把在途兄弟写进修复任务前置**（真标本 f3a64904：兄弟随后归档 ⇒
+    //   根任务永久 pending）。按更强真源重钉：入口仍唯一、仍传来源标题，但 `extraDependsOn` 消失，
+    //   在途兄弟只作为提醒登记（inFlightSiblingIds 仍被调，但不进 depends_on）。
+    ok(/createVerificationFixTask\(\{[\s\S]*?reportTitle: planTitle/.test(cfSrc)
+      && !/createVerificationFixTask\(\{[\s\S]*?extraDependsOn:/.test(cfSrc)
+      && /const inFlightSibs = inFlightSiblingIds\(db, taskId\)/.test(cfSrc),
+      'E-9b ★立项走同一模块唯一入口 + 传来源标题；在途兄弟只提醒、不串成前置（防暂停/归档后死锁）');
     ok(!cfSrc.includes('enqueueJob'), 'E-9c ★检查 7 不再 enqueueJob（不立即开跑 ⇒ 不与父并发）');
 
     const viSrc = CODE(`${A}/src/main/core/verification-issues.ts`);

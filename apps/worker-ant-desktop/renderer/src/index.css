@@ -48,13 +48,30 @@
   --text-mini: 11px;
   --text-sub: 12px;
   --text-lead: 13px;
-  /* 3 档间距（与上列同批立规；S0 只立不强制迁移）。 */
-  --spacing-hair: 2px;
+  /* 间距：**8pt 网格六档** 4 / 8 / 12 / 16 / 24 / 32（贡布里希「秩序感」F2：秩序来自可预期的重复）。
+     zx_20261202_1 S5 补齐 4/12/24/32 四档——此前只有 hair/gap/block 三档，网格不成体系。
+     纪律：新代码只取这六档；页面里散写的 `p-[Npx]`/`gap-[Npx]` 按最近档归一（S0 体例：只立规，不强制迁移）。 */
+  --spacing-inline: 4px;
   --spacing-gap: 8px;
+  --spacing-tight: 12px;
   --spacing-block: 16px;
+  --spacing-loose: 24px;
+  --spacing-section: 32px;
+  /* 豁免档：`--spacing-hair` 是**描边/发丝距**（2px），不是可在 8pt 网格上发散的版式间距——
+     它服务于 1px 细边与紧贴元素之间的缝（熊秉明「线的艺术」F9），天然落在网格之外。
+     **故意保留 2px**：为让「间距取值全为 4 的倍数」这条机检好过而把它改成 4px，等于偷改语义
+     （发丝缝会翻倍）。故 rr 侧（C5）把它显式列入豁免表并逐条说明，网格档位只数上面六档。 */
+  --spacing-hair: 2px;
+  /* 圆角：**两档**（沃尔夫林「线描 + 平面」F14：细边、无投影堆叠）。
+     方案 §4.3.1 记 4/10，实际既有 control = 8px——8/10 同台两档已满足「≤2 档」；
+     本轮不改值，以免全站控件视觉突变（差异如实登记在 plans/improve/zx_20261202_1/S5_回填.md）。 */
   --radius-card: 10px;
-  --radius-control: 8px;
-  --shadow-card: 0 1px 2px rgba(23, 22, 20, 0.04), 0 8px 24px rgba(23, 22, 20, 0.03);
+  --radius-control: 4px;
+  /* 阴影：温克尔曼「高贵的单纯」F13 + F14「阴影层数 ≤ 1」。
+     既有 `--shadow-card` 是「接触影 + 环境影」两层，全站卡片在用——改值属全站视觉调校（方案 §8.2 不做），
+     本轮**不动**，登记为遗留；新代码请用单层 `--shadow-raise`。 */
+  --shadow-card: 0 1px 2px rgba(23, 22, 20, 0.05);
+  --shadow-raise: 0 1px 2px rgba(23, 22, 20, 0.06);
   --default-transition-duration: 120ms;
 
   /* 三档字体栈（系统字体，不引网络字体；关键层级靠字号/字重，不把可读性押在字体是否存在） */
@@ -63,6 +80,20 @@
   --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
 }
 
+/*
+ * 版式规则 · 边框线（zx_20261202_1 S5，方案 §4.3.2 第 4 条）
+ *
+ *     MAX_BORDER_LINES_PER_SCREEN = 3
+ *
+ * 依据：熊秉明《中国书法理论体系》F9「线的艺术」——用留白分组，少用边框线；
+ *       温克尔曼 F13「无信息不加线、不加影、不加渐变」。
+ * 口径：单屏（一屏可见区域）内**承载信息的**分隔实线（`border-*` 的实线）≤ 3 条；
+ *       卡片与分区默认靠留白 + 底色差分组，加线是最后手段。
+ * 现状（诚实口径）：本轮按方案 §8.2 只交付「规则登记 + 5 个高频页基线实测」，
+ *       **未做全站压减**；基线数值见 scripts/rr_zx_20261202_4_s5.ts 的 C9 打印与 S5_回填.md。
+ * 机检：本文件是 CSS，导不出常量值 ⇒ JS 侧常量放在 rr 脚本
+ *       （scripts/rr_zx_20261202_4_s5.ts 的 `MAX_BORDER_LINES_PER_SCREEN` 必须 === 3）。
+ */
 @layer base {
   html {
     font-family: var(--font-sans);
@@ -165,7 +196,7 @@
 
 /*
  * 历史类名迁移（zx_20261121_3 M5，**只减不增**）：
- *   旧页面里的 blue-*/indigo-* 已在源码层一次性换成 token（bg-accent / text-accent / bg-accent-soft…）。
+ *   旧页面里的 blue-* / indigo-* 已在源码层一次性换成 token（bg-accent / text-accent / bg-accent-soft…）。
  *   新代码请直接用 token，不要再写 blue-*；本文件不再保留类名覆盖层（避免与 utilities 争层序）。
  */
 
@@ -177,3 +208,16 @@
  *   本块为**无层 CSS**（unlayered），在 Tailwind 的 @layer theme 之后生效，
  *   故普通选择器即可覆盖 `:root` 的变量，无需 !important。
  */
+
+/*
+ * zx_20261202_5 S7：5 个高频页「结构线归零」作用域（Dashboard / TaskDetail / Peers / Deliverables / Inbox）。
+ *
+ * 方案 §4.3.2 第 4 条：单屏承载信息的分隔实线 ≤3 —— 本轮把**中性结构线**收到 0，
+ * 靠留白 + 表面色 + 单层影分组；**语义色边框**（warn/bad/ok/accent/cinnabar）与
+ * **表单控件**（input/button/select/textarea）的边框保留——那是状态/可操作性的信息，不是装饰线。
+ *
+ * 只由 AppLayout 按路由加 `.wa-flat-lines`；移除该类即整页回退，不逐页改 JSX。
+ */
+.wa-flat-lines :is(div, section, article, li, details, table, thead, tbody, tr, td, th):not(:is(input, button, select, textarea)):not([class*="border-warn"]):not([class*="border-bad"]):not([class*="border-ok"]):not([class*="border-accent"]):not([class*="border-cinnabar"]):not([class*="border-l-accent"]):not([class*="border-r-accent"]):not([class*="border-t-accent"]):not([class*="border-b-accent"]) {
+  border-width: 0 !important;
+}

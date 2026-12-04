@@ -27,10 +27,13 @@
 import { ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import {
+  approveCapabilitiesFor,
   approveTerminal,
   buildPairNotice,
   MAX_PENDING_PAIRS_PER_ADDR,
+  createBatchPairRequests,
   createPairRequestGuarded,
+  defaultCapabilitiesForTerminal,
   getTerminalBrief,
   listPendingTerminals,
   listTerminals,
@@ -38,16 +41,28 @@ import {
   rejectTerminal,
   reissueTerminalCredential,
   revokeTerminal,
+  terminalKindOf,
   terminalReasonToError as reasonToError,
   writeTerminalGrant,
   type PendingTerminalPublic,
   type TerminalDb,
   type TerminalPublic,
 } from '../core/external-terminals.js';
+// zx_20261201_1 S1（F1/F2/O5）：形制词表与"按形制派生默认能力"——渲染层**不手抄**词表（随载荷送）。
+import { defaultCapsForKind, describedKinds, type TerminalKind } from '../core/terminal-kind.js';
 // zx_20261121_2 M1/M3：授权边界的校验与设备选择器数据。
 import { defaultGrant, validateGrant, type TerminalGrant } from '../core/external-grant.js';
 import { listDevices } from '../core/device-registry.js';
 import { recordAudit } from '../core/audit-log.js';
+// zx_20261129_4 甲：高风险设备计划的桌面二次确认（与 IM 同一份计划账与状态机）。
+import {
+  approveIntentPlan,
+  listAwaitingApprovals,
+  reclaimExpiredApprovals,
+  rejectIntentPlan,
+} from '../core/intent-plans.js';
+import { intentPlanStepsText, intentPlanText } from '../core/im/intent-approval.js';
+import { describeIntentRisk, type IntentRisk } from '../core/intent-risk.js';
 import {
   LAN_SILENCE_MS,
   createTerminalBrowseLifecycle,
@@ -114,6 +129,8 @@ export interface ExternalListPayload {
   capabilities: ExternalCapabilityOption[];
   /** 审批面板勾选框的**初值集合**（与 IM 审批同一份 `DEFAULT_TERMINAL_CAPABILITIES`）。 */
   defaultCapabilities: ExternalCapability[];
+  /** zx_20261201_3 C2：形制词表（含每格默认能力/通道）——面板与批量签发同引，不手抄。 */
+  kinds: Array<{ id: string; label: string; channels: string[]; defaultCapabilities: string[] }>;
   /** zx_20261121_2 M3：设备选择器（只给 id/名/房间/品类/授权态，不给地址）。 */
   devices: Array<{ id: string; name: string; room: string; kind_class: string; authorized: boolean; controllable: boolean }>;
   /** zx_20261121_2 M3：新批准/新编辑的缺省边界（全部/不限/允许）。 */
@@ -215,6 +232,63 @@ export function initExternalIpc(
     }
   });
 
+  // zx_20261129_4 甲：待确认的设备计划（只读投影；读不到如实报错，不当 0）。
+  ipcMain.handle('external:intentPending', async () => {
+    try {
+      reclaimExpiredApprovals(db);
+      const plans = listAwaitingApprovals(db).map((p) => {
+        let risk: IntentRisk = { level: 'low', reasons: [] };
+        try {
+          const r = JSON.parse(p.risk_json || '{}') as { reasons?: unknown };
+          if (Array.isArray(r.reasons)) risk = { level: 'high', reasons: r.reasons as IntentRisk['reasons'] };
+        } catch { /* 坏 JSON 如实空风险 */ }
+        return {
+          id: p.id,
+          terminalId: p.terminal_id,
+          approvalCode: p.approval_code,
+          text: intentPlanText(p),
+          steps: intentPlanStepsText(p),
+          risk: { level: risk.level, reasons: risk.reasons, message: describeIntentRisk(risk) },
+          createdAt: p.created_at,
+          approvalExpiresAt: p.approval_expires_at,
+        };
+      });
+      return { data: { plans } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('external:intentApprove', async (_event, { planId, code }: { planId?: string; code?: string }) => {
+    try {
+      const r = approveIntentPlan(db, String(planId ?? ''), String(code ?? ''));
+      if (!r.ok) return { error: { code: 'INVALID_REQUEST', message: r.reason } };
+      recordAudit(db, {
+        actorKind: 'local', actorRef: 'desktop', action: 'intent_plan.approve',
+        targetType: 'intent_plan', targetId: r.plan.id,
+        detail: { via: 'desktop', approval_code: r.plan.approval_code },
+      });
+      return { data: { ok: true, planId: r.plan.id } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('external:intentReject', async (_event, { planId, code }: { planId?: string; code?: string }) => {
+    try {
+      const r = rejectIntentPlan(db, String(planId ?? ''), String(code ?? ''));
+      if (!r.ok) return { error: { code: 'INVALID_REQUEST', message: r.reason } };
+      recordAudit(db, {
+        actorKind: 'local', actorRef: 'desktop', action: 'intent_plan.reject',
+        targetType: 'intent_plan', targetId: r.plan.id,
+        detail: { via: 'desktop', approval_code: r.plan.approval_code },
+      });
+      return { data: { ok: true, planId: r.plan.id } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
   ipcMain.handle('external:list', async () => {
     try {
       const payload: ExternalListPayload = {
@@ -228,6 +302,7 @@ export function initExternalIpc(
           invocable: isInvocableCapability(id),
         })),
         defaultCapabilities: [...DEFAULT_TERMINAL_CAPABILITIES],
+        kinds: describedKinds(),
         devices: listDevices(db).map((d) => ({
           id: d.id, name: d.name, room: d.room, kind_class: d.kind_class,
           authorized: d.authorized, controllable: d.controllable,
@@ -249,8 +324,9 @@ export function initExternalIpc(
         const refusal = teamFeatureRefusal(licDb, feature);
         if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
       }
-      // 未传 `capabilities`（老渲染层/IM 语义）⇒ 取默认（意图控制）；**显式传 `[]`** 仍表示"只配对、不授予"。
-      const caps = Array.isArray(capabilities) ? capabilities : [...DEFAULT_TERMINAL_CAPABILITIES];
+      // 未传 `capabilities`（老渲染层/IM 语义）⇒ 按该端**形制**取默认（手机含 task_request、眼镜不含 device_control）；
+      // **显式传 `[]`** 仍表示"只配对、不授予"（不被默认覆盖）。判据在 `external-terminals.approveCapabilitiesFor` 一处。
+      const caps = approveCapabilitiesFor(tdb, String(pairingId ?? ''), Array.isArray(capabilities) ? capabilities : undefined);
       // zx_20261121_2 M3：批准时即可设边界；未传 ⇒ 缺省（全部/不限/允许）。
       const g = grant === undefined ? { ok: true as const, grant: defaultGrant() } : validateGrant(grant);
       if (!g.ok) return { error: { code: 'INVALID_REQUEST', message: g.message } } satisfies MutateResult;
@@ -258,6 +334,37 @@ export function initExternalIpc(
       if (!r.ok) return { error: reasonToError(r.reason) } satisfies MutateResult;
       emitExternalStatusChanged('external:approve', { pairingId: String(pairingId ?? '') });
       return { data: { ok: true } } satisfies MutateResult;
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  // zx_20261201_3 C2：批量签发——一次给同一 owner 下多个端各建**一条 pending**（各拿各的核对码/凭据）。
+  //   ⚠ 绝不共享一把 secret：批准时逐端各铸各的（见 `approveTerminal`）。
+  ipcMain.handle('external:batchRequest', async (_event, { ends }: { ends?: unknown }) => {
+    try {
+      const list = Array.isArray(ends) ? ends : [];
+      const normalized = list
+        .map((raw) => {
+          const e = (raw ?? {}) as { name?: unknown; kind?: unknown; channels?: unknown };
+          return {
+            name: String(e.name ?? '').trim(),
+            ...(typeof e.kind === 'string' ? { kind: e.kind } : {}),
+            ...(Array.isArray(e.channels) ? { channels: e.channels.filter((c): c is string => typeof c === 'string') } : {}),
+          };
+        })
+        .filter((e) => e.name.length > 0);
+      const r = createBatchPairRequests(tdb, normalized, { owner: 'local' });
+      if (!r.ok) {
+        const message = r.reason === 'no_ends'
+          ? '至少给一个端（名称,形制）'
+          : r.reason === 'too_many_ends'
+            ? '一次最多签发 12 个端'
+            : r.reason;
+        return { error: { code: 'INVALID_REQUEST', message } };
+      }
+      emitExternalStatusChanged('external:batchRequest', { count: r.ends.length });
+      return { data: { ends: r.ends } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }

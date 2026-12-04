@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useActivity, type ActivityEvent } from './activity';
+// S6（方案 §4.3.4「一条事件通道替代 9 处轮询」）：stale 的"保鲜节拍"不再是本模块自开的定时器，
+//   统一走 `lib/useNowTick` 的共用钟（全应用只此一处基准定时器）。
+import { useNowTick } from './useNowTick';
 
 /**
  * A1 (2026-09-04_2): 统一"读数据 + 保鲜"出口 —— 把页面数据拉取收敛为一条查询，
@@ -61,7 +64,8 @@ export function useLiveQuery<T>(
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  // S6：原 `setNowMs` + 10s `setInterval` 换成共用钟（同一个节拍，不再各开一个定时器）
+  const nowMs = useNowTick(10_000, enabled);
 
   // loader 经 ref 保存：取数时读取最新闭包（当前过滤条件），避免 loader 引用变化引发效应循环
   const loaderRef = useRef(loader);
@@ -118,12 +122,7 @@ export function useLiveQuery<T>(
 
   useEffect(() => () => { if (debounceRef.current !== undefined) window.clearTimeout(debounceRef.current); }, []);
 
-  // 保鲜节拍：每 10s 推进 nowMs，驱动 stale 重算
-  useEffect(() => {
-    if (!enabled) return;
-    const t = window.setInterval(() => setNowMs(Date.now()), 10_000);
-    return () => window.clearInterval(t);
-  }, [enabled]);
+  // 保鲜节拍：由 `useNowTick(10_000, enabled)` 提供（S6：不再在此处自开 setInterval）。
 
   const stale = updatedAt != null && nowMs - updatedAt > staleAfterMs;
   const isLive = liveTypes.length > 0 && enabled;
@@ -138,11 +137,7 @@ export function useLiveQuery<T>(
  * 提供轻量保鲜节拍：返回"距最近成功刷新超过 staleAfterMs"是否为 stale（无常标记）。
  */
 export function useStaleness(updatedAt: number | null, staleAfterMs = 90_000, enabled = true): boolean {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!enabled) return;
-    const t = window.setInterval(() => setNowMs(Date.now()), 10_000);
-    return () => window.clearInterval(t);
-  }, [enabled]);
+  // S6：原 10s `setInterval` → 共用钟（与 useLiveQuery 同一个基准定时器）
+  const nowMs = useNowTick(10_000, enabled);
   return updatedAt != null && nowMs - updatedAt > staleAfterMs;
 }

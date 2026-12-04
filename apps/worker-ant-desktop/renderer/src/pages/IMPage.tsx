@@ -1,7 +1,9 @@
 import { PageHeader } from '../components/ui';
 // zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
 import { Section } from '../components/ui/Card';
-import { useState, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useState, useEffect, useRef, useCallback, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+// S6（方案 §4.3.4 迁移顺序 7/7）：IM 页原 30s 自愈轮询与二维码 5s 轮询改为 `nodes` 键订阅 + 全局 60s 兜底。
+import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 import { useNavigate } from 'react-router-dom';
 import { confirmDialog } from '../lib/dialog';
 import { im, invoke } from '../lib/ipc';
@@ -43,7 +45,7 @@ const INTENT_TONE: Record<string, string> = {
 const ROUTE_LABEL: Record<string, string> = {
   help: '帮助', query: '查询', start: '启动', create: '建单', greeting: '问候', llm: '模型判定',
   ambiguous: '待澄清', group_gate: '群聊拒绝', group_silent: '群聊静默', preference: '偏好记忆',
-  selection: '编号选择', terminal_pair: '终端配对', approval: '审批', agent_reply: '代理回复', command: '项目指令',
+  selection: '编号选择', terminal_pair: '终端配对', intent_approval: '设备计划确认', approval: '审批', agent_reply: '代理回复', command: '项目指令',
   // zx_20261115_1 M7：确认分支此前缺词 → 屏上直接显示英文 raw key。
   confirmation: '待确认',
 };
@@ -426,7 +428,7 @@ export default function IMPage() {
   const qrChannelRef = useRef<{ id: string } | null>(null);
   useEffect(() => { qrChannelRef.current = qrChannel; }, [qrChannel]);
   // zx_20260911_5 M2-4: 二维码轮询/硬上限句柄——统一由 closeQr 清理(手动关闭也不漏)。
-  const qrTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // S6（方案 §4.3.4）：二维码的 5s 轮询已删 ⇒ 只剩**硬上限**这一个 `setTimeout`（它不是轮询）。
   const qrHardStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // zx_20260911_5 M1-5: 明细面板展开时, 出站/落账事件也刷新明细（此前失败落账完全不上报, 横幅只在手动点击后更新）
   const outboxOpenRef = useRef(false);
@@ -506,18 +508,31 @@ export default function IMPage() {
   // zx_20260920 M3-a(庄子·得鱼忘筌): 自愈须覆盖**正在看的那一屏**——此前只自愈渠道列表，
   //   而用户眼睛盯着的恰恰是对话；"打开着对话页等一条回复"时那条默认路（事件）一丢就永远等不到。
   //   走 `prependNewConvs`（只前插 + 同 id 就地翻正），不重置已翻出的旧页与滚动位。
-  useEffect(() => {
-    const tick = () => {
-      if (document.visibilityState !== 'visible') return;
-      void refreshChannels();
-      const cid = convChannelRef.current;
-      if (cid) void prependNewConvs(cid);
-    };
-    const timer = setInterval(tick, 30_000);
-    document.addEventListener('visibilitychange', tick);
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  /**
+   * S6（方案 §4.3.4「每迁一处，删一处 setInterval，不并存」）：
+   * IM 页原 30s「自愈轮询」（渠道列表 + 当前对话前插）改为**事件订阅**：
+   *   · `nodes` 键收 `channel.*` / `im.*` / `node.*`（渠道启停、运行期跃迁、消息进出都归这一类）；
+   *   · 事件驱动的快路径仍在上方 `onTaskEvent` 里逐条精处理（前插/短窗重取/红点），这里只做"补一次"；
+   *   · 断线/丢事件的最终一致 = 全局唯一 60s 兜底（`useAppEventRefresher`）。
+   * 可见性判据保留：页面不可见时不打 IPC（后台空转无意义），转回可见时立刻补一次。
+   */
+  const selfHeal = useCallback(() => {
+    if (document.visibilityState !== 'visible') return;
+    void refreshChannels();
+    const cid = convChannelRef.current;
+    if (cid) void prependNewConvs(cid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useAppEvent('nodes', selfHeal);
+  useAppEventRefresher(selfHeal);
+  useEffect(() => {
+    document.addEventListener('visibilitychange', selfHeal);
+    return () => document.removeEventListener('visibilitychange', selfHeal);
+  }, [selfHeal]);
+  /** S6：二维码弹窗开着时，`nodes` 键事件（渠道状态跃迁）到达即直查一次；弹窗关着是空操作。 */
+  useAppEvent('nodes', () => { const q = qrChannelRef.current; if (q) void checkQrOnce(q.id); });
+  /** S6：全局唯一 60s 兜底——弹窗开着时也查一次（防适配器根本不上报的情况）。 */
+  useAppEventRefresher(() => { const q = qrChannelRef.current; if (q) void checkQrOnce(q.id); });
   // zx_20260911_5 M2-2(如实): 关键操作失败不再静默——保存/启停/删除/二维码/对话/诊断统一写页面级 error,
   // 成功则清空。复用既有 error state 与样式(奥卡姆: 不新增 toast 框架)。
   async function handleSave() {
@@ -567,9 +582,31 @@ export default function IMPage() {
   //  · 过期或失败终态 → 如实收口(清轮询 + 关弹窗), 不留悬窗;
   //  · 8 分钟硬上限同样收口; 关闭按钮/遮罩点击也会清轮询(旧实现只在登录成功时清, 手动关闭会漏)。
   function closeQr() {
-    if (qrTimerRef.current) { clearInterval(qrTimerRef.current); qrTimerRef.current = null; }
+    // S6：二维码轮询已删（没有 qrTimer 要清），只剩硬上限定时器；
+    //   手动关闭/成功/失败/过期四条出口都会走到这里，故清理只此一处。
     if (qrHardStopRef.current) { clearTimeout(qrHardStopRef.current); qrHardStopRef.current = null; }
     setQrChannel(null);
+  }
+  /**
+   * S6（方案 §4.3.4）：二维码状态**直查一次**——供"事件到达"与"全局 60s 兜底"两条路复用。
+   *
+   * 判据与事件处理同一把尺：`statusMeta(cur.status).qrClose`（G8 词表），
+   * 不再像旧轮询那样另认一个 `'active'`（两处清单不一致曾是实机缺陷）。
+   */
+  async function checkQrOnce(channelId: string) {
+    try {
+      const list = await im.channels() as unknown as Channel[];
+      const cur = list.find(c => c.id === channelId);
+      if (cur && statusMeta(cur.status).qrClose === 'ok') { closeQr(); setChannels(list); return; }
+      const q = await invoke<{ status?: string }>('im:getQr', channelId) as unknown as { status?: string };
+      if (q?.status === 'expired' || q?.status === 'error') {
+        closeQr();
+        setError(q.status === 'expired' ? '二维码已过期，请重新获取。' : '二维码获取失败，请检查渠道配置后重试。');
+      }
+    } catch (e) {
+      closeQr();
+      setError(`二维码状态刷新失败：${(e as Error).message || e}`);
+    }
   }
   async function showQr(ch: Channel) {
     closeQr(); setQrMsg(null); setError('');
@@ -586,21 +623,10 @@ export default function IMPage() {
       }
       setQrChannel({id:ch.id,name:ch.name||ch.channel_type,img:r.qrcode_img});
       // zx_20260912 M2-1(海德格尔·在场): 扫码结果以 channel.status_changed 事件为主（见上方事件处理）。
-      // 本轮询降为**兜底**（5s）：事件丢失/适配器无上报时仍能收口，不再靠它当主通道。
-      const timer=setInterval(async()=>{
-        try {
-          const list=await im.channels() as unknown as Channel[];
-          const cur=list.find(c=>c.id===ch.id);
-          // G8: 兜底轮询与事件处理同尺（同一 qrClose）——此前这里多认一个 'active'，两处清单不一致。
-          if(cur&&statusMeta(cur.status).qrClose==='ok'){ closeQr(); setChannels(list); return; }
-          const q = await invoke<{status?:string}>('im:getQr',ch.id) as unknown as {status?:string};
-          if (q?.status==='expired' || q?.status==='error') {
-            closeQr();
-            setError(q.status==='expired' ? '二维码已过期，请重新获取。' : '二维码获取失败，请检查渠道配置后重试。');
-          }
-        } catch(e){ closeQr(); setError(`二维码状态刷新失败：${(e as Error).message || e}`); }
-      },5000);
-      qrTimerRef.current = timer;
+      // S6（方案 §4.3.4）：原先这里还有一条 5s 兜底轮询，已删——现在收口靠两条：
+      //   ① 事件（`channel.status_changed` → `nodes` 键 → 上面的订阅里 `checkQrOnce`）；
+      //   ② 全局唯一 60s 兜底（`useAppEventRefresher`），弹窗开着时也查一次。
+      //   只保留 8 分钟硬上限（`setTimeout`，不是轮询），防止弹窗永不收口。
       qrHardStopRef.current = setTimeout(()=>{ closeQr(); setError('二维码长时间未扫描，已自动关闭，请重新获取。'); }, 8*60*1000);
     } catch(e) { setError(`获取二维码失败：${(e as Error).message || e}`); }
   }

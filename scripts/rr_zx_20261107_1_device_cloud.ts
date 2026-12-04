@@ -123,7 +123,8 @@ console.log('\n【A】渠道目录：HA 两条路各列一条，云渠道凭据�
   ok(wizard.includes('channel.accountProvider != null') && wizard.includes('baseProviderOfAddress'),
     'A9 向导按账号基名归属云设备（两个云渠道不互抢）');
   ok(wizard.includes('设备云账号'), 'A10 向导指向账号表入口（说了点得到）');
-  const page = CODE('apps/worker-ant-desktop/renderer/src/pages/DevicesPage.tsx');
+  // zx_20261204_3 S5：账号面板搬入 `CloudAccountsBlock.tsx`（描述符驱动）——钉新载体，不放宽。
+  const page = CODE('apps/worker-ant-desktop/renderer/src/components/devices/CloudAccountsBlock.tsx');
   ok(page.includes('cloudAccounts()') && page.includes('未配置凭据'),
     'A11 设备页有账号入口与"未配置"如实标记');
 }

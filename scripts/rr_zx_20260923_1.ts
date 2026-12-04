@@ -359,9 +359,10 @@ async function main(): Promise<void> {
     // ⚠ zx_20260924 §2c UI-2 **就地订正**：时间线由 `<h4>事件时间线</h4>` 改为**可折叠标题钮**
     //   （用户 2026-09-24 点名"事件时间线增加折叠"），旧锚点（`事件时间线</h4>`）已随之下线。
     //   改锚在**折叠开关的函数身份**上（`setShowEvents` 接线）——它比文案稳：文案会改，接线不会。
-    const tlIdx = tdpSrc.indexOf('setShowEvents((v) => !v)');
+    const tlIdx = tdpSrc.indexOf('<TaskEventTimeline');
+    const timelineCard = RD(`${A}/renderer/src/components/task/TaskEventTimeline.tsx`);
     ok(useIdx > 0, '前置：产出物块经 `<TaskArtifacts` **挂载**于页面（移动的是位置，不是内容）');
-    ok(useIdx > 0 && tlIdx > 0 && useIdx < tlIdx && tdpSrc.includes('事件时间线 ('),
+    ok(useIdx > 0 && tlIdx > 0 && useIdx < tlIdx && timelineCard.includes('事件时间线 ('),
       '★ 移位成立：产出物块（`<TaskArtifacts`）渲染在「事件时间线」**之前**（用户 2026-09-23 点名；锚点=折叠开关接线 + 标题仍在场，防锚点空转）',
       `delivs@${useIdx} < timeline@${tlIdx}`);
     // 只搬「产出物」一块：整体次序为 **产出物验证 → 产出物 → 事件时间线**（前者一步未动）

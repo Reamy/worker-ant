@@ -9,9 +9,9 @@
  *   （"面板可派的对端"与"编排器愿意派的对端"必须同一把尺）；本模块转出以保取数口不变。
  */
 import {
-  NODE_CARD_CATEGORIES, NODE_CARD_CATEGORY_LABEL, NODE_OFFLINE_SEC, REMOTE_PROGRESS_STALE_SEC,
+  NODE_CARD_CATEGORY_LABEL, NODE_CARD_DISPATCH_CATEGORIES, NODE_OFFLINE_SEC, REMOTE_PROGRESS_STALE_SEC,
   canDispatch, isNodeCardCategory, isNodeRole,
-  type AnsNode, type NodeCardCategory, type NodeRequestProgress, type NodeRole,
+  type AnsNode, type NodeCardCategory, type NodeCardDispatchCategory, type NodeRequestProgress, type NodeRole,
 } from '../../../../../packages/shared-types/src/nodes.js';
 import { formatBytes, parseDbTime } from './deliverable-view';
 // zx_20261011_4 M3: 在线判据的实现已上移共享真源（main 侧编排预查与面板 D2 **同一把尺**）——
@@ -28,6 +28,9 @@ import { BOTTLENECK_LABEL, type AdviceBottleneck } from '../../../src/main/core/
 import { MIN_RELIABILITY_SAMPLES, type NodeReliability } from '../../../src/main/core/node-match.js';
 // 四源余量快照的形状取自 main 真源（`node-heartbeat.ts`）——仅类型引用，打包期擦除。
 import type { NodeCapacityBasis } from '../../../src/main/core/node-heartbeat.js';
+// zx_20261130_2 S6（M1）：档位词表与收窄谓词的唯一一份在 main 侧 `feature-limits.ts`——
+//   此处只引它们（收窄脏值），**不另抄** community/pro/team 三个字面量。
+import { isLicenseTier, type LicenseTier } from '../../../src/main/core/feature-limits.js';
 
 /** 一条调用记录的结局 → 人话标签（**一处映射**，行内与徽标共用；枚举取自 `NodeCallRecord['status']` 不手抄）。 */
 export const CALL_STATUS_LABEL: Record<NodeCallRecord['status'], string> = {
@@ -77,11 +80,12 @@ export function nodePositions(node: Pick<AnsNode, 'card'>): { reported: boolean;
 }
 
 /**
- * zx_20261112_1 B5：六类目在飞数——**按 `NODE_CARD_CATEGORIES` 顺序**逐类出（不按数值排序，
+ * zx_20261112_1 B5：六类目在飞数——**按 `NODE_CARD_DISPATCH_CATEGORIES` 顺序**逐类出（不按数值排序，
  * 免得面板次序随手跳动）。无快照/旧快照 ⇒ 每类 `running=null`，面板说「未知」。
+ * zx_20261201_1 S1：用**可派活**词表（6 格）——`presence` 是卡片自述类目，不该混进「在跑任务分类」。
  */
-export function classLoadView(env: NodeEnvView | null): Array<{ category: NodeCardCategory; label: string; running: number | null }> {
-  return NODE_CARD_CATEGORIES.map((category) => ({
+export function classLoadView(env: NodeEnvView | null): Array<{ category: NodeCardDispatchCategory; label: string; running: number | null }> {
+  return NODE_CARD_DISPATCH_CATEGORIES.map((category) => ({
     category,
     label: NODE_CARD_CATEGORY_LABEL[category],
     running: env?.class_running?.[category] ?? null,
@@ -121,6 +125,11 @@ export interface NodeEnvView {
   os_release: string | null;
   /** zx_20261108_1 B2：CPU 型号；旧快照/取不到 ⇒ null。 */
   cpu_model: string | null;
+  /**
+   * zx_20261130_2 S6（M1）：**该节点许可档位**（本机由本地许可给、他机由心跳 `status.tier` 带来）。
+   * 旧版心跳没有此键 / 取值越界 ⇒ `null`（不回落默认档——"没上报"不是"社区版"）。
+   */
+  tier: LicenseTier | null;
   /** zx_20261108_1 B2：磁盘余量（0–1，可用/总量）；未知 ⇒ null。 */
   disk_spare: number | null;
   collected_at: string | null;
@@ -134,11 +143,33 @@ export interface NodeEnvView {
    * zx_20261112_1 B5「衡」：按类目的在飞任务数（六类**齐全**才认；缺/坏 ⇒ `null`＝未上报，
    * 界面须说「未知」，不拿 0 冒充「都闲着」）。
    */
-  class_running: Record<NodeCardCategory, number> | null;
+  class_running: Record<NodeCardDispatchCategory, number> | null;
 }
 
 function num(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * zx_20261129_3 A5「见」：协同行的**积压投影**。
+ *   `assigned` 为 `null` = 旧 ANS 未上报（不画成 0）；`oldestSec` 同理。
+ *   只做收窄，不编默认值——"未上报"与"零积压"是两句话。
+ */
+export interface NodeBacklogView {
+  assigned: number | null;
+  oldestSec: number | null;
+}
+
+export function readNodeBacklog(node: Pick<AnsNode, 'assigned_count' | 'oldest_assigned_sec'>): NodeBacklogView {
+  const assigned =
+    typeof node.assigned_count === 'number' && Number.isFinite(node.assigned_count) && node.assigned_count >= 0
+      ? Math.floor(node.assigned_count)
+      : null;
+  const oldestSec =
+    typeof node.oldest_assigned_sec === 'number' && Number.isFinite(node.oldest_assigned_sec) && node.oldest_assigned_sec >= 0
+      ? Math.floor(node.oldest_assigned_sec)
+      : null;
+  return { assigned, oldestSec };
 }
 
 function str(v: unknown): string {
@@ -148,11 +179,11 @@ function str(v: unknown): string {
 const BOTTLENECKS: readonly AdviceBottleneck[] = ['cpu', 'mem', 'slot', 'disk'];
 
 /** zx_20261112_1 B5：`class_running` 坏值/旧快照 ⇒ `null`（六类缺一即不认，不拿半截当齐全）。 */
-function classRunningOf(v: unknown): Record<NodeCardCategory, number> | null {
+function classRunningOf(v: unknown): Record<NodeCardDispatchCategory, number> | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;
-  const out = {} as Record<NodeCardCategory, number>;
-  for (const c of NODE_CARD_CATEGORIES) {
+  const out = {} as Record<NodeCardDispatchCategory, number>;
+  for (const c of NODE_CARD_DISPATCH_CATEGORIES) {
     const n = num(o[c]);
     if (n == null || n < 0) return null;
     out[c] = n;
@@ -197,6 +228,8 @@ export function readNodeEnv(node: Pick<AnsNode, 'status'>): NodeEnvView | null {
     slot_fill_ratio: num(s.slot_fill_ratio),
     capacity_free_ratio: num(s.capacity_free_ratio),
     capacity_basis: capacityBasis(s.capacity_basis),
+    // S6：档位过同一把收窄谓词（脏值/旧快照 ⇒ null，不猜默认档）。
+    tier: isLicenseTier(s.tier) ? s.tier : null,
     collected_at: str(s.collected_at) || null,
     stale_since: str(s.stale_since) || null,
     class_running: classRunningOf(s.class_running),

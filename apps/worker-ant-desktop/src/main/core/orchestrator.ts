@@ -123,16 +123,18 @@ export interface OrchestrateDriveResult {
 /** 缺省取对端：本机可派台账（`fetchNodes` 失败时如实回空——不编一份假台账）。 */
 /**
  * 本机用户权重（B10a）：设置里的 `node.weight`（`nodes:update` 已把 ANS 收窄后的值镜像进来）。
- * 未设/坏值 ⇒ 5（中性）；**显式 0 保留**——它表示"不参与协同"，由 `matchNode` 硬否决。
+ * 未设/坏值 ⇒ **1.0**（zx_20261129_3 A4 同尺：与 ANS 列默认 `weight REAL DEFAULT 1.0` 一致；
+ *   旧实现回退 5，等于本机凭"没设置"就比已注册的默认权重高五倍——两把尺）。
+ * **显式 0 保留**——它表示"不参与协同"，由 `matchNode` 硬否决。
  */
-function readLocalWeight(db: Database.Database): number {
+export function readLocalWeight(db: Database.Database): number {
   try {
     const raw = readNodeSetting(db as unknown as NodeSettingDb, NODE_SETTING_KEYS.weight);
-    if (raw == null || raw.trim() === '') return 5;
+    if (raw == null || raw.trim() === '') return 1;
     const n = Number(raw);
-    return Number.isFinite(n) ? n : 5;
+    return Number.isFinite(n) ? n : 1;
   } catch {
-    return 5;
+    return 1;
   }
 }
 

@@ -117,8 +117,8 @@ console.log('\n【C】合法文件仍能登记 / flush 守卫已接线');
   db.close();
 
   const ae = readLines(path.join(DESKTOP_SRC, 'core/agent-executor.ts')).join('\n');
-  ok(ae.includes('isEngineDataArtifact'), 'C3 agent-executor 引用了引擎件判据');
-  ok(ae.includes('if (dataDir && isEngineDataArtifact(absPath, dataDir)) return;'), 'C4 flush 的 register 回调先过守卫');
+  ok(ae.includes('isNonDeliverableNoisePath'), 'C3 agent-executor 引用了统一噪声判据（引擎件 + 构建缓存）');
+  ok(ae.includes('if (isNonDeliverableNoisePath(absPath, dataDir)) return;'), 'C4 flush 的 register 回调先过统一守卫');
   const calls = ae.match(/flushTaskCommandWrites\(db, commandWriteQueue, taskId, [^)]*ctx\.dataDir\)/g) ?? [];
   eq(calls.length, 2, 'C5 两处 flush 调用都传了 ctx.dataDir');
 }

@@ -149,7 +149,7 @@ export const IMAGE_PREVIEW_MAX_BYTES = IMAGE_MAX_BYTES;
  * 只有明确列出的代码/配置后缀才换成 code。仅在**新建行**时使用，不回填历史行（历史由用户裁定）。
  */
 const CODE_EXTENSIONS = new Set([
-  '.java', '.py', '.sh', '.ts', '.js', '.sql', '.xml', '.yml', '.yaml', '.json',
+  '.java', '.py', '.sh', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.sql', '.xml', '.yml', '.yaml', '.json',
 ]);
 
 export function deliverableTypeForPath(filePath: unknown): 'doc' | 'code' {

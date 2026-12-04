@@ -82,6 +82,11 @@ export interface DispatchInput {
    *   收窄候选并在层内缩放权重；未给 = 不按项目分工收窄（承既有自动选）。
    */
   policy?: NodeDispatchPolicy;
+  /**
+   * zx_20261129_3 A1：派单优先级（0–9）。缺省时从载荷 `origin_task_id`/`taskId` 查任务行 `priority`
+   *   自动沿用；查不到按 0。只影响**同节点认领顺序**，不参与选人。
+   */
+  priority?: number;
 }
 
 /** 派发结局（**永不抛**的如实装填）。`note` 空串 = 成功。 */
@@ -99,6 +104,26 @@ export interface DispatchResult {
    */
   selection: Record<string, unknown> | null;
   note: string;
+}
+
+/**
+ * zx_20261129_3 A1：从派单载荷推优先级（0–9）。
+ * 载荷里的任务 id 有两种既有写法：`origin_task_id`（`buildDispatchPayload` 生产）与 `taskId`（手工派活可能自带）。
+ * 查不到/非法一律 0——不因一次读失败改变认领顺序。
+ */
+function priorityOfDispatchPayload(db: Database.Database, payload: Record<string, unknown> | undefined): number {
+  const p = payload ?? {};
+  const raw = p.origin_task_id ?? p.taskId ?? p.task_id;
+  if (typeof raw !== 'string' || raw.trim() === '') return 0;
+  try {
+    const row = db.prepare('SELECT priority FROM wa_tasks WHERE id = ?').get(raw.trim()) as
+      | { priority?: unknown }
+      | undefined;
+    const n = Number(row?.priority);
+    return Number.isFinite(n) ? Math.min(9, Math.max(0, Math.trunc(n))) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** 择机快照里的人话理由（审计只记这一句，不复制整份快照）。读不出 ⇒ `''`。 */
@@ -153,6 +178,27 @@ export async function dispatchNodeRequest(
     return { ok: false, requestId: '', targetNodeId: input.targetNodeId ?? null, status: '', selection: null, note: `role-cannot-dispatch: ${localRole} 只接不分` };
   }
 
+  // zx_20261129_3 A4「一闸」：**允许把活派出去**在这里收口。此前建单/后继派发/手工三条路各自检查，
+  //   心跳编排器的溢出/能力优先路径漏检 ⇒ 用户关了开关仍会被派活。放到唯一发送口后五路同闸。
+  //   ⚠ 只读本机设置（`node.participate_out === '0'`），**不**复用 `effectiveNodeParticipateOut`——
+  //     后者把 Team 档位锁也算成 false，会把"档位未开"误报成"用户关了派发"（档位闸由各调用方自己早退）。
+  let participateOut = true;
+  try {
+    participateOut = readNodeSetting(db as unknown as NodeSettingDb, NODE_SETTING_KEYS.participateOut) !== '0';
+  } catch {
+    /* 读不到设置 ⇒ 不拦（不因一次读失败把用户的活永久钉在本机） */
+  }
+  if (!participateOut) {
+    return {
+      ok: false,
+      requestId: '',
+      targetNodeId: input.targetNodeId ?? null,
+      status: '',
+      selection: null,
+      note: 'participate-out-off: 已关闭「允许把活派给他人」',
+    };
+  }
+
   const io = await resolveIo(db, opts.io);
   const emit = await resolveEmit(opts.emit);
 
@@ -168,6 +214,9 @@ export async function dispatchNodeRequest(
     knowledgeRefs = prepared.refs;
   } catch { /* 知识构造失败 ⇒ 这次不带，照常派 */ }
 
+  // zx_20261129_3 A1：优先级自动沿用任务行——五个派发路径不改入参即可生效。
+  const priority = input.priority ?? priorityOfDispatchPayload(db, preparedPayload);
+
   let created: AnsNodeRequest;
   try {
     created = await io.submit({
@@ -176,6 +225,8 @@ export async function dispatchNodeRequest(
       ...(input.targetNodeId !== undefined ? { target_node_id: input.targetNodeId } : {}),
       ...(input.requireTarget !== undefined ? { require_target: input.requireTarget } : {}),
       ...(input.policy !== undefined ? { dispatch_policy: input.policy } : {}),
+      // 0 不出现在提交体里：旧形状逐字节不变（缺省即 0），只有真优先级才多一个键。
+      ...(priority > 0 ? { priority } : {}),
     });
   } catch (e) {
     return { ok: false, requestId: '', targetNodeId: input.targetNodeId ?? null, status: '', selection: null, note: (e as Error)?.message || String(e) };

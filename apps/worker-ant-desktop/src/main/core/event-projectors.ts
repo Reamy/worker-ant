@@ -10,6 +10,8 @@
 import type Database from 'better-sqlite3';
 import type { EventBus, AppEvent } from './event-bus.js';
 import { markTaskFailed } from './task-terminal.js';
+// zx_20261202_2 O5：业务表时间统一写 SQLite 口径（事件溯源 occurred_at 仍保留 ISO）。
+import { toSqlTs } from './db-compat.js';
 
 /**
  * 投影器接口：每个投影器负责一种聚合类型的状态同步。
@@ -44,14 +46,14 @@ class TaskProjector implements Projector {
         if (newStatus) {
           this.db.prepare(
             'UPDATE wa_tasks SET status = ?, updated_at = ? WHERE id = ?'
-          ).run(newStatus, event.timestamp, taskId);
+          ).run(newStatus, toSqlTs(event.timestamp), taskId);
         }
         break;
       }
       case 'task.completed': {
         this.db.prepare(
           "UPDATE wa_tasks SET status = 'completed', updated_at = ? WHERE id = ?"
-        ).run(event.timestamp, taskId);
+        ).run(toSqlTs(event.timestamp), taskId);
         break;
       }
       case 'task.failed': {
@@ -66,7 +68,7 @@ class TaskProjector implements Projector {
       case 'task.awaiting_input': {
         this.db.prepare(
           "UPDATE wa_tasks SET status = 'paused', updated_at = ? WHERE id = ?"
-        ).run(event.timestamp, taskId);
+        ).run(toSqlTs(event.timestamp), taskId);
         break;
       }
     }
@@ -96,7 +98,7 @@ class ProjectProjector implements Projector {
         if (newStatus) {
           this.db.prepare(
             'UPDATE wa_projects SET status = ?, updated_at = ? WHERE id = ?'
-          ).run(newStatus, event.timestamp, projectId);
+          ).run(newStatus, toSqlTs(event.timestamp), projectId);
         }
         break;
       }

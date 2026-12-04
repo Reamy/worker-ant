@@ -45,6 +45,11 @@ export interface RuntimeEvidenceRow {
   output_path: string | null;
   output_tail: string | null;
   created_at: string;
+  /**
+   * SQLite 隐式行号（zx_20261204_9 S2）。本表列里没有它，`listRuntimeEvidence` 显式带出；
+   * 仅用于同键重复行里挑"真正的那一条"（都无 tail 时取最大），不参与任何判卷判据。
+   */
+  rowid?: number;
 }
 
 export interface RecordRuntimeEvidenceInput {
@@ -129,12 +134,50 @@ export function recordRuntimeEvidence(db: RuntimeEvidenceDb, input: RecordRuntim
 /** 本任务的运行证据，按时间倒序；读失败返回空集（不抛）。 */
 export function listRuntimeEvidence(db: Database.Database, taskId: string, limit = 20): RuntimeEvidenceRow[] {
   try {
+    // `rowid` 显式带出：本表列里没有它，但展示折叠需要它做同键同刻的稳定取舍。
     return db.prepare(
-      'SELECT * FROM wa_task_runtime_evidence WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      'SELECT rowid AS rowid, * FROM wa_task_runtime_evidence WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
     ).all(taskId, Math.max(1, limit)) as RuntimeEvidenceRow[];
   } catch {
     return [];
   }
+}
+
+/**
+ * zx_20261204_9 S2「折」：**展示层**只读折叠——同一命令被重复记账时，详情页不再并排摆两行。
+ *
+ * 键：`task_id|tool|command|created_at`（`command` 的 null 归一为空串）。同键保留
+ * `output_tail` 非空的那条；都空则保留 `rowid` 最大的一条（无 rowid 时按输入序第一条——
+ * `listRuntimeEvidence` 已按 `created_at DESC, rowid DESC` 排过，首条即最大）。
+ *
+ * 纪律（不可越界）：
+ *   · **纯函数**：不改输入数组/行、不删库、不碰 `wa_task_runtime_evidence` 的行；
+ *   · 只给**展示口**用（`task:get.runtimeEvidence`）。判卷索引（`exec-evidence.ts` /
+ *     `acceptance-check.ts`）仍走 `listRuntimeEvidence` 原件，`run:<id>` 一条不少；
+ *   · `enabled=false`（开关 `engine.runtime_evidence_collapse` 关）⇒ 逐字回原数组，一键回退。
+ */
+export function collapseRuntimeEvidenceForDisplay(
+  rows: readonly RuntimeEvidenceRow[] | null | undefined,
+  enabled = true,
+): RuntimeEvidenceRow[] {
+  const input = rows ?? [];
+  if (!enabled) return [...input];
+  const groups = new Map<string, RuntimeEvidenceRow[]>();
+  for (const r of input) {
+    const key = [r.task_id, r.tool, r.command ?? '', r.created_at].join('\u0000');
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(r);
+    else groups.set(key, [r]);
+  }
+  const out: RuntimeEvidenceRow[] = [];
+  for (const bucket of groups.values()) {
+    if (bucket.length === 1) { out.push(bucket[0]!); continue; }
+    const withTail = bucket.filter((r) => (r.output_tail ?? '').trim() !== '');
+    const pool = withTail.length > 0 ? withTail : bucket;
+    // 多条都有 tail 时取 rowid 最大；无 rowid 时 reduce 稳定返回首条（输入已按 rowid DESC）。
+    out.push(pool.reduce((best, r) => (Number(r.rowid ?? -Infinity) > Number(best.rowid ?? -Infinity) ? r : best)));
+  }
+  return out;
 }
 
 const oneLine = (s: string, max: number): string => s.replace(/\s+/g, ' ').trim().slice(0, max);

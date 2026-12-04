@@ -155,6 +155,20 @@ describe('zx_20261017_1 批六 团队共享库（ANS）', () => {
     ).toBe(500);
   });
 
+  it('R-33d bundle 载荷按 kind 放宽：>64KB 可写，>512KB 拒', async () => {
+    const count = () => (db.prepare('SELECT COUNT(*) AS c FROM ans_team_items').get() as { c: number }).c;
+    const before = count();
+    // 64KB 之上、512KB 之下：bundle 可写入（同尺寸的 template 会被拒，见 R-33b）。
+    const ok = await share(nodeB, { kind: 'bundle', title: '大团队包', body: { blob: 'x'.repeat(200 * 1024) } });
+    expect(ok.status).toBe(201);
+    expect(count()).toBe(before + 1);
+    // 512KB 之上：拒，且拒因带 bundle 的上限（524288）。
+    const big = await share(nodeB, { kind: 'bundle', title: '超大团队包', body: { blob: 'x'.repeat(512 * 1024) } });
+    expect(big.status).toBe(400);
+    expect(big.text).toContain('上限 524288');
+    expect(count()).toBe(before + 1);
+  });
+
   it('R-34 四类均可写入；未知类拒绝且拒因含全部类名（由 TEAM_ITEM_KINDS 派生）', async () => {
     for (const kind of TEAM_ITEM_KINDS) {
       const r = await share(nodeB, { kind, title: `共享-${kind}`, body: { marker: kind } });

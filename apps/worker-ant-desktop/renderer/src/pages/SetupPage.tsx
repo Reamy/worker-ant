@@ -28,6 +28,9 @@ import { probeModelsLine, type ModelsRead } from '../lib/probe-models';
 import { parseCapabilities } from '../lib/model-caps';
 // zx_20261023_4: 首启「本机所有者」设置密码卡片——判据在 main，不适用时组件自隐。
 import LocalOwnerPasswordCard from '../components/LocalOwnerPasswordCard';
+// S4（方案 zx_20261204_8 §1.4 / A8）：「三处信任声明」的两处在首启向导（ANS 屏 / 选项目屏）。
+//   文案与证据锚点唯一真源在 `lib/trust-claims.ts`，此处只挂载，不写第二份说法。
+import TrustClaimList from '../components/TrustClaimList';
 import { Plug, ShieldCheck, FolderPlus, Rocket, Check, ChevronRight, AlertTriangle, Loader2 } from 'lucide-react';
 
 interface ProjectRow { id: string; name: string; description?: string; status?: string }
@@ -293,6 +296,10 @@ export default function SetupPage() {
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-ink"><Plug className="w-4 h-4" /><h2 className="font-semibold">连接 AI 资源（ANS 网关）</h2></div>
               <p className="text-xs text-ink-mute">模型由 ANS 网关统一提供。若本机已装 ANS，直接回车即可（启动时会自动拉起）；否则填入你的 ANS 地址与凭据。</p>
+              {/* S4：首启第一屏挂「工蚁不自动改源码」——不必等装完才敢填凭据（方案 §1.4 展示位置）。 */}
+              <div className="rounded-control border border-line bg-paper/60 p-3">
+                <TrustClaimList at="setup-ans" compact />
+              </div>
               <div><label className="block text-sm font-medium mb-1">服务地址</label>
                 <input value={ansForm.url} onChange={(e) => setAnsForm({ ...ansForm, url: e.target.value })} placeholder={ansDefaultUrl || 'http://localhost:27183'} className={inputCls} /></div>
               <div><label className="block text-sm font-medium mb-1">API Key</label>
@@ -354,6 +361,10 @@ export default function SetupPage() {
           {step === 1 && (
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-ink"><FolderPlus className="w-4 h-4" /><h2 className="font-semibold">选择或新建项目</h2></div>
+              {/* S4：选项目这一屏挂「任务在本机跑完」——此刻用户正要交出项目，最该知道东西落在哪台机器上。 */}
+              <div className="rounded-control border border-line bg-paper/60 p-3">
+                <TrustClaimList at="setup-project" compact />
+              </div>
               {projects.length > 0 && (
                 <div className="space-y-1 max-h-48 overflow-y-auto">
                   {projects.map((p) => (

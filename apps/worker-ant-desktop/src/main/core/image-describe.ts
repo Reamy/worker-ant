@@ -113,7 +113,9 @@ export interface ImageDescribeDeps {
     endpoint: VisionEndpoint,
     image: DownscaledImage,
     prompt: string,
-  ): Promise<{ ok: true; text: string } | { ok: false; detail: string }>;
+  ): Promise<{ ok: true; text: string; usage?: unknown } | { ok: false; detail: string }>;
+  /** zx_20261204_1 S5「账」: 视觉旁路调用成功时回传 modelRef + 原始结果，供 ANS 记账。 */
+  reportUsage?(modelRef: string, result: unknown): void;
   maxOutputTokens?: number;
 }
 
@@ -132,7 +134,7 @@ async function defaultGenerate(
   image: DownscaledImage,
   prompt: string,
   maxTokens: number,
-): Promise<{ ok: true; text: string } | { ok: false; detail: string }> {
+): Promise<{ ok: true; text: string; usage?: unknown } | { ok: false; detail: string }> {
   const [{ generateText }, { createSafeProvider }] = await Promise.all([
     import('ai'),
     import('./ai-provider.js'),
@@ -153,7 +155,7 @@ async function defaultGenerate(
   });
   const text = (r.text ?? '').trim();
   if (!text) return { ok: false, detail: '视觉模型返回了空文本' };
-  return { ok: true, text };
+  return { ok: true, text, usage: r.usage };
 }
 
 /**
@@ -241,6 +243,7 @@ export function makeImageDescriber(
     try {
       const r = await generate(endpoint, image, VISION_PROMPT);
       if (!r.ok) return { ok: false, reason: 'generation_failed', detail: r.detail };
+      deps.reportUsage?.(endpoint.model_name, r);
       const text = r.text.trim();
       if (!text) return { ok: false, reason: 'empty', detail: '视觉模型返回了空文本' };
       return { ok: true, text, model: endpoint.model_name, bytes: image.data.length, mimeType: image.mimeType };

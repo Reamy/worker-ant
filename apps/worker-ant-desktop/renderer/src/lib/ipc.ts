@@ -14,6 +14,8 @@ import type { ServiceCallReport } from '../../../src/main/core/service-call-ledg
 import type { ProjectExperience } from '../../../src/main/core/project-experience.js';
 // zx_20261128_3 P1-c：建议卡形状取 main 真源（仅类型引用）。
 import type { ImprovementCard } from '../../../src/main/core/improvement-cards.js';
+// zx_20261130_5 S3：后台作业形状取 main 侧真源（仅类型引用）。
+import type { BackgroundJobView } from '../../../src/main/core/background-jobs.js';
 export type { ProjectExperience };
 // zx_20261016_3 批四（M34）：自产提案的形状与**决策词表**同取自 main 侧真源（`core/self-evolve.ts`，
 //   该模块刻意做成零运行期 import 正是为了 renderer 能引它的值——见其头注释）。手抄一份会漂的镜像不行。
@@ -34,6 +36,8 @@ import type { MqttStatusPayload } from '../../../src/main/core/device-mqtt.js';
 import type { ChannelAuthorize, DeviceChannel } from '../../../src/main/core/device-channel.js';
 // zx_20261022_3 批三: 测试连接的**结果形状**取 main 侧零依赖真源 `device-diagnostics.ts`（仅类型，打包期擦除）。
 import type { DeviceTestResult, DeviceTestTarget } from '../../../src/main/core/device-diagnostics.js';
+// zx_20261204_3 S4「器」：厂商词表/凭据字段取 main 侧描述符（仅类型，打包期擦除），不在渲染层手抄。
+import type { ProviderDescriptor, ProviderId } from '../../../src/main/core/providers/provider-descriptors.js';
 // zx_20261004 M13: 调用记录的返回形状取 main 侧真源（`node-call-log.ts`），不手抄镜像。仅类型引用。
 import type { NodeCallRecord } from '../../../src/main/core/node-call-log.js';
 // zx_20261011 M4 出站台账/派发结局的形状取自 main 侧真源（`node-dispatch-log.ts` / `node-dispatcher.ts`），不手抄镜像。
@@ -53,6 +57,8 @@ import type { TeamGate } from '../../../src/main/core/team-gate.js';
 import type { InjectionRoiView } from '../../../src/main/core/memory-injection-stats.js';
 // zx_20261125_1 批5「知·我」：知识总账/习惯建议的形状取自 main 侧零依赖真源（仅类型，打包期擦除）。
 import type { LedgerItem, ScopeLedger, LedgerScope } from '../../../src/main/core/knowledge-ledger.js';
+// zx_20261130_2 S3（M3）：三中心迁移候选的返回形状取 main 侧真源（仅类型引用，打包期擦除）。
+import type { MigrationResult } from '../../../src/main/core/knowledge-migration.js';
 import type { HabitSuggestion } from '../../../src/main/core/user-habits.js';
 export type { LedgerItem, ScopeLedger, LedgerScope, HabitSuggestion };
 // zx_20261108_1 B4「忆」: 记忆列表/详情/容量/写口的形状同取 main 侧零依赖真源 `core/memory-admin.ts`
@@ -108,6 +114,8 @@ import type { PendingTerminalPublic, TerminalPublic } from '../../../src/main/co
 import type { ExternalCallRow } from '../../../src/main/core/external-calls.js';
 // zx_20261106_3 B7：A2A 地址发现的待接入项形状取 main 侧真源（`agent-discovery.ts`），仅类型引用。
 import type { DiscoveredAgent } from '../../../src/main/core/agent-discovery.js';
+// zx_20261130_2 S7（M3）：按需拉卡的返回形状取 main 侧真源（仅类型引用，打包期擦除）。
+import type { NodeProbeResult } from '../../../src/main/core/node-probe.js';
 import type { DiscoveryPairResult, DiscoveryPendingPayload, ExternalListPayload, InboundStatusPayload, LanPendingPayload, TerminalBrowseStatusPayload } from '../../../src/main/ipc/external.ipc.js';
 // zx_20261121_2 M3：授权边界形状取 main 纯模块真源（仅类型引用）。
 import type { TerminalGrant } from '../../../src/main/core/external-grant.js';
@@ -402,6 +410,9 @@ export const knowledge = {
   // zx_20261125_1 批5「知·我」：项目/岗位/用户三视角只读总账（读不到 available=false，不补 0）。
   ledger: (scope: LedgerScope, id: string) =>
     ipcCall<ScopeLedger>('knowledge:ledger', { scope, id }),
+  // zx_20261130_2 S3（M3）「迁」：三中心迁移候选（只读；可用性/原因原样回，不补 0）。
+  migrations: (opts?: { userId?: string }) =>
+    ipcCall<MigrationResult>('knowledge:migrations', opts ?? {}),
 };
 
 // ===== 用户习惯 / 旧版偏好归属（zx_20261125_1 批5）=====
@@ -495,6 +506,11 @@ export const ops = {
   overview: () => ipcCall<OpsOverview>('ops:overview'),
 };
 
+// zx_20261204_11 A「放」：首屏三行预检的**本机生效口径**（只读）。
+//   形状取 main 侧真源（仅类型引用，打包期擦除）；两键未落库时主进程用引擎缺省补足并标 source。
+export type { PrecheckLimits } from '../../../src/main/core/precheck-limits.js';
+import type { PrecheckLimits } from '../../../src/main/core/precheck-limits.js';
+
 // zx_20261120_1 M3：岗位例行——形状取 main 侧真源（仅类型，打包期擦除）。
 export type { RoutineListRow, RoutineSuggestion, RoutineBoard } from '../../../src/main/core/position-routines.js';
 import type { RoutineListRow, RoutineSuggestion, RoutineBoard } from '../../../src/main/core/position-routines.js';
@@ -526,12 +542,28 @@ export const positionRoutines = {
     ipcCall<RoutineBoard>('positionRoutine:board', { positionId, projectId, days }),
 };
 
+/** zx_20261129_4 乙：岗位覆盖读模型（读不到 ≠ 0：该格为 null，界面写「未采集」）。 */
+export interface PositionCoverageView {
+  tasks: { total: number | null; withPosition: number | null; completedWithPosition: number | null };
+  bySource: Record<string, number> | null;
+  suggestions: { pendingAdopt: number | null };
+  lessons: { accepted: number | null; pending: number | null; freshness: Record<string, number> | null };
+  skills: { draft: number | null; approved: number | null };
+  positions: { total: number | null; enabled: number | null };
+}
+
 export const positions = {
   list: () => ipcCall<{ positions: PositionListRow[] }>('positions:list'),
+  coverage: () => ipcCall<PositionCoverageView>('positions:coverage'),
   get: (id: string) => ipcCall<PositionDetail>('positions:get', { id }),
+  // zx_20261202_5 S5：岗位能力卡 v2（只读）。
+  card: (id: string) => ipcCall<{ card: unknown; validation: { ok: boolean; missing: string[]; errors: string[]; unverifiable: string[] } }>('positions:card', { id }),
   create: (body: PositionWriteBody) => ipcCall<{ position: Position }>('positions:create', body),
   update: (id: string, body: PositionWriteBody) =>
     ipcCall<{ position: Position }>('positions:update', { ...body, id }),
+  // zx_20261202_5 S5：能力卡 v2 最小写口（duties / approvalChain；其余字段只读）。
+  updateCard: (id: string, body: { duties?: string[] | string; approvalChain?: unknown[] | string }) =>
+    ipcCall<{ position: Position }>('positions:updateCard', { id, ...body }),
   toggle: (id: string, enabled: boolean) =>
     ipcCall<{ position: Position }>('positions:toggle', { id, enabled }),
   remove: (id: string) =>
@@ -594,6 +626,21 @@ export const positions = {
 };
 
 // ===== Task =====
+/** zx_20261203_4 S4：统一任务选择器读口（落地任务 / 关联方案共用）。 */
+export interface TaskPickerRow {
+  id: string;
+  title: string;
+  status: string;
+  parent_task_id: string | null;
+  updated_at: string;
+  source: string;
+  milestone_count: number;
+}
+export const taskPicker = {
+  list: (projectId: string, mode: 'landing' | 'plan', q?: string) =>
+    ipcCall<{ rows: TaskPickerRow[]; total: number; truncated: boolean }>('plan:taskPicker', { projectId, mode, q }),
+};
+
 export const tasks = {
   // zx_20261018_3 批五「显」: 真分页——返回 `{ rows, total, limit, offset }`（缺省页大小由 main 侧
   //   `resolvePage` 夹取：100/硬上限 500）。`total` 是全量口径，界面据此写"已加载 K / 共 M"。
@@ -666,8 +713,8 @@ export const tasks = {
   // zx_20260914 M0.6: clientRequestId 可选——**一次表单提交 = 一个键**，main 侧据此幂等去重（双击不再建两份）。
   // zx_20261013_1 批二(K7): attachmentPaths 可选——建任务时就把本地件挂上（main 侧落盘并写 `context_json.attachments`）。
   // zx_20261112_1 B2「任」: positionId 可选——建单即指派岗位（main 侧先验「岗位启用 ∧ 项目绑定启用」）。
-  create: (projectId: string, title: string, description?: string, priority?: number, acceptance_criteria?: string, parentTaskId?: string, planTaskId?: string, clientRequestId?: string, attachmentPaths?: string[], positionId?: string, positionExplicit?: boolean) =>
-    ipcCall<Record<string, unknown>>('task:create', { projectId, title, description, priority, acceptance_criteria, parent_task_id: parentTaskId, plan_task_id: planTaskId, client_request_id: clientRequestId, attachment_paths: attachmentPaths, positionId, position_explicit: positionExplicit }),
+  create: (projectId: string, title: string, description?: string, priority?: number, acceptance_criteria?: string, parentTaskId?: string, planTaskId?: string, clientRequestId?: string, attachmentPaths?: string[], positionId?: string, positionExplicit?: boolean, contract?: { deadline_at?: string; permission_scope?: string; deliverable_format?: string }) =>
+    ipcCall<Record<string, unknown>>('task:create', { projectId, title, description, priority, acceptance_criteria, parent_task_id: parentTaskId, plan_task_id: planTaskId, client_request_id: clientRequestId, attachment_paths: attachmentPaths, positionId, position_explicit: positionExplicit, ...(contract ?? {}) }),
 
   // zx_20261105_1 M7: 判据候选（只读）——建单弹窗实时预览，人点「采用」后才经 `update` 入列。
   suggestCriteria: (title: string, description?: string) =>
@@ -850,8 +897,10 @@ export const admin = {
 
   // zx_20261016_3 批四（M34）：自产提案的**人工闸**（approve / reject / rollback）。
   //   ⚠ 只此一途——引擎侧**没有**任何定时/自动应用路径（红线：绝不自动改源码）。
-  selfEvolveDecide: (id: string, decision: ProposalDecision, by?: string) =>
-    ipcCall<{ id: string; status: string; detail: string }>('selfEvolve:decide', { id, decision, by }),
+  // S8（方案 §3.2）：approve 可带 `counterEvidence`（当场补写反例）；不带且该提案须带反例时，
+  //   主进程会**拒批并回「缺反例：…」**——界面如实显示这条原因，不假装已办。
+  selfEvolveDecide: (id: string, decision: ProposalDecision, by?: string, counterEvidence?: string) =>
+    ipcCall<{ id: string; status: string; detail: string }>('selfEvolve:decide', { id, decision, by, counterEvidence }),
 
   // 决策动作词表**取自 main 侧真源**（不在此手抄一份会漂的镜像；`self-evolve.ts` 为零运行期 import 模块）。
   selfEvolveDecisions: PROPOSAL_DECISIONS,
@@ -898,7 +947,13 @@ export const skills = {
 };
 
 // ===== Task Template (B1: 任务模板管理) =====
-export interface TemplateSubtask { title: string; description: string; acceptance_criteria: string }
+export interface TemplateSubtask {
+  title: string;
+  description: string;
+  acceptance_criteria: string;
+  /** zx_20261203_3：团队工作流角色位（岗位名）；空/缺省 = 继承或自动。 */
+  position?: string;
+}
 
 /** M10 (zx_20261002): 自动模板质量门台账（主进程 `describeAutoTemplateGates` 的只读投影）。 */
 export interface AutoTemplateGateReport {
@@ -1026,6 +1081,20 @@ export interface NodesListPayload { nodes: AnsNode[]; localNodeId: string; gate:
 export type { ClusterNode, ClusterTotals, ClusterView } from '../../../src/main/core/node-cluster.js';
 import type { ClusterView } from '../../../src/main/core/node-cluster.js';
 export interface NodesClusterPayload extends ClusterView { gate: TeamGate; }
+/**
+ * zx_20261204_3 S7–S9「队」：项目级组队计划（形状取 main 纯函数真源，不手抄镜像）。
+ * `nodes` 是展示用的轻量行（名字/角色/在线/本机），计划本身只引用 nodeId。
+ */
+export type { TeamPlan, TeamAssignment, TeamRoleChange, TeamWeightChange } from '../../../src/main/core/team-plan.js';
+import type { TeamPlan } from '../../../src/main/core/team-plan.js';
+export type { TeamPlanImpact, TeamPlanImpactBucket } from '../../../src/main/core/team-plan-impact.js';
+import type { TeamPlanImpact } from '../../../src/main/core/team-plan-impact.js';
+export interface TeamPlanNode { id: string; name: string; role: string; online: boolean; local: boolean; }
+export interface TeamPlanPayload { plan: TeamPlan; nodes: TeamPlanNode[]; error?: string; }
+export interface TeamPlanApplyResult {
+  applied: Array<{ nodeId: string; patch: NodePatch }>;
+  failed: Array<{ nodeId: string; code: string; message: string }>;
+}
 /** `nodes:card`：本机台账行（M6「自知者明」）。`node=null` 且无 `error` = 本机尚未注册。 */
 export interface NodeCardPayload { localNodeId: string; node: AnsNode | null; gate: TeamGate; error?: string; }
 /** `nodes:requests`：AI 终端调用记录（M13）。纯本地读（`wa_event_log` 聚合），不触网。 */
@@ -1087,6 +1156,39 @@ export interface TeamItemsPayload {
   error?: string;
 }
 export interface TeamImportResult { id: string; kind: TeamItemKind; target: string; }
+// zx_20261202_8：团队包（声明式资产包）——只引用 main 的形状，运行期不引入 main 模块。
+import type {
+  InstallBundleResult,
+  InstalledBundleRow,
+  UninstallBundleResult,
+} from '../../../src/main/core/team-bundle.js';
+export type { InstallBundleResult, InstalledBundleRow, UninstallBundleResult };
+
+/** 新建团队包的入参（岗位/模板都取本机 id；依赖默认由 `bundleDefaults` 预填）。 */
+export interface ShareBundleInput {
+  name: string;
+  version?: string;
+  description?: string;
+  minAppVersion?: string;
+  requiresMcpServers?: string[];
+  positionIds: string[];
+  templateIds: string[];
+  /** zx_20261203_3：模板 id → 每步角色名（岗位名）；`null` = 显式继承/自动；省略 = 不改。 */
+  templateRoles?: Record<string, Array<string | null | undefined>>;
+}
+
+/** 模板步骤投影（新建弹层逐步骤选角色用）。 */
+export interface BundleTemplateStep {
+  title: string;
+  position?: string;
+  dependsOn?: unknown;
+}
+export interface BundleTemplateSteps {
+  id: string;
+  name: string;
+  steps: BundleTemplateStep[];
+}
+
 /** 四个出口均过 Team `team_library` 闸；分享/导入/删除是**显式动作**（列表加载不写）。 */
 export const team = {
   items: (filter?: { kind?: TeamItemKind; offset?: number }) =>
@@ -1100,6 +1202,18 @@ export const team = {
   importItem: (item: TeamItem, projectId?: string | null) =>
     ipcCall<TeamImportResult>('team:import', { item, ...(projectId ? { projectId } : {}) }),
   remove: (id: string) => ipcCall<{ id: string; deleted: boolean }>('team:delete', { id }),
+  // zx_20261202_8：团队包——新建 / 安装 / 卸载 / 已装登记 / 依赖默认。
+  installedBundles: () => ipcCall<InstalledBundleRow[]>('team:installedBundles'),
+  bundleDefaults: (positionIds: string[]) =>
+    ipcCall<{ mcpServers: string[] }>('team:bundleDefaults', { positionIds }),
+  bundleTemplateSteps: (templateIds: string[]) =>
+    ipcCall<{ templates: BundleTemplateSteps[] }>('team:bundleTemplateSteps', { templateIds }),
+  shareBundle: (input: ShareBundleInput) => ipcCall<TeamItem>('team:shareBundle', input),
+  // 失败分支由 main 转成 `{ error }` ⇒ `ipcCall` 抛出；成功时只会是 `ok:true` 这一支。
+  installBundle: (item: TeamItem) =>
+    ipcCall<Extract<InstallBundleResult, { ok: true }>>('team:installBundle', { item }),
+  uninstallBundle: (installedId: string) =>
+    ipcCall<Extract<UninstallBundleResult, { ok: true }>>('team:uninstallBundle', { installedId }),
 };
 
 /** zx_20261023_5 批一：协同面板三分组 + 任务详情派单理由（形状取 main 真源，不手抄镜像）。 */
@@ -1110,6 +1224,12 @@ export const nodes = {
   list: () => ipcCall<NodesListPayload>('nodes:list'),
   /** zx_20261030_1 M4: 集群一屏（在线/运行中/排队/满载 + 逐节点详情）。 */
   cluster: () => ipcCall<NodesClusterPayload>('nodes:cluster'),
+  /** zx_20261204_3 S8：项目级组队计划（只读；`projectId`/`taskIds` 二选一）。 */
+  teamPlan: (input: { projectId?: string; taskIds?: string[] } = {}) => ipcCall<TeamPlanPayload>('nodes:teamPlan', input),
+  /** zx_20261204_3 S8：确认后采纳——只改角色/权重，不自动派发。 */
+  teamApply: (input: { roleChanges?: unknown[]; weightChanges?: unknown[] }) => ipcCall<TeamPlanApplyResult>('nodes:teamApply', input),
+  /** zx_20261204_3 S9：组队实绩（只读聚合）。 */
+  teamImpact: () => ipcCall<TeamPlanImpact>('nodes:teamImpact'),
   /** 协同面板三分组：可派 / 等待依赖 / 上游已死（与真派同一把尺）。 */
   dispatchBoard: () => ipcCall<DispatchBoardPayload>('nodes:dispatch-board'),
   update: (nodeId: string, patch: NodePatch) => ipcCall<AnsNode>('nodes:update', { nodeId, patch }),
@@ -1119,6 +1239,9 @@ export const nodes = {
   // zx_20261011_3: 删除离线节点（写口，过 Team 软闸；ANS 侧硬删 + 吊销该节点 key）。
   remove: (nodeId: string) => ipcCall<{ node_id: string; removed: boolean }>('nodes:delete', { nodeId }),
   card: () => ipcCall<NodeCardPayload>('nodes:card'),
+  // zx_20261130_2 S7（M3）「问」：按需拉卡——单次点击单次请求（main 侧 5 分钟缓存），只读、不当成授权。
+  probeCapability: (address: string, nodeId?: string) =>
+    ipcCall<NodeProbeResult & { nodeId: string | null }>('nodes:probeCapability', { address, nodeId }),
   requests: () => ipcCall<NodeRequestsPayload>('nodes:requests'),
   // zx_20261010_1 M2/M4: 「加入协同网络」三出口——就地注册 / 一键申请令牌 / 读入网态。
   // zx_20261011 M8（追加批）: 注册可带 `name`（首注册即取的名；不带则用本地已存名）。
@@ -1151,6 +1274,25 @@ export const nodes = {
 // ===== External（「门」·外部 AI 终端接入，zx_20261014_4 批二/批三）=====
 // 形状取 main 侧真源（`core/external-terminals.ts` / `core/external-calls.ts` / `ipc/external.ipc.ts`），
 // 仅类型引用（打包期擦除）。**凭据不经用户手**：`approve` 只回成功与否，明文只从门端点直发终端。
+/** zx_20261129_4 甲：待确认的设备计划（main 侧 `external:intentPending` 的投影）。 */
+export interface IntentPendingPlan {
+  id: string;
+  terminalId: string;
+  approvalCode: string;
+  text: string;
+  steps: string;
+  risk: { level: string; reasons: string[]; message: string };
+  createdAt: string;
+  approvalExpiresAt: string | null;
+}
+
+// zx_20261130_5 S3：后台作业读口/停止口（任务详情「后台作业」卡与活动页共用）。
+export const background = {
+  list: (opts?: { limit?: number; projectId?: string; taskId?: string }) =>
+    ipcCall<{ items: BackgroundJobView[]; orphans: unknown[] }>('background:list', opts ?? {}),
+  stop: (id: string) => ipcCall<{ ok: boolean; status: string; message: string; signal?: string }>('background:stop', id),
+};
+
 export const external = {
   /** 待审批申请——**带短码**（给人核对"来的真是这个东西"）。 */
   listPending: () => ipcCall<{ pending: PendingTerminalPublic[] }>('external:listPending'),
@@ -1162,6 +1304,9 @@ export const external = {
   list: () => ipcCall<ExternalListPayload>('external:list'),
   /** 点同意：铸发凭据（库只存 hash）+ 记被允许的能力。**不回**明文（罗尔斯·无知之幕）。 */
   approve: (pairingId: string, capabilities?: string[], grant?: TerminalGrant) => ipcCall<{ ok: true }>('external:approve', { pairingId, capabilities, grant }),
+  /** zx_20261201_3 C2：批量签发——一次给多端各建 pending（各拿各的核对码/凭据，不共享 secret）。 */
+  batchRequest: (ends: Array<{ name: string; kind?: string; channels?: string[] }>) =>
+    ipcCall<{ ends: Array<{ name: string; pairingId: string; pairCode: string; kind: string }> }>('external:batchRequest', { ends }),
   reject: (pairingId: string) => ipcCall<{ ok: true }>('external:reject', { pairingId }),
   /** zx_20261121_2 M3：改已授权终端的设备范围/频率/联动许可。 */
   grantUpdate: (terminalId: string, grant: TerminalGrant) => ipcCall<{ ok: true }>('external:grantUpdate', { terminalId, grant }),
@@ -1201,6 +1346,10 @@ export const external = {
   agentRequest: (discoveryId: string) => ipcCall<DiscoveryPairResult>('external:agentRequest', { discoveryId }),
   /** 「忽略」：24 小时静默（不落终端台账）。 */
   agentIgnore: (discoveryId: string) => ipcCall<{ ok: true; silencedForMs: number }>('external:agentIgnore', { discoveryId }),
+  // ── zx_20261129_4 甲：高风险设备计划的二次确认（与 IM「同意执行 <码>」同一份账）──────────
+  intentPending: () => ipcCall<{ plans: IntentPendingPlan[] }>('external:intentPending'),
+  intentApprove: (planId: string, code: string) => ipcCall<{ ok: true; planId: string }>('external:intentApprove', { planId, code }),
+  intentReject: (planId: string, code: string) => ipcCall<{ ok: true; planId: string }>('external:intentReject', { planId, code }),
 };
 
 // ===== Approval Inbox（授权台一屏，zx_20261104_3 M3）=====
@@ -1259,8 +1408,8 @@ export interface CloudStatusPayload {
   capacity?: { used: number; limit: number };
 }
 
-/** zx_20261101_2 M1：设备云账号（**凭据不回渲染层**，只回"配没配"）。 */
-export type CloudAccountProviderId = 'tuya' | 'homeassistant';
+/** zx_20261101_2 M1 / zx_20261204_3 S4：设备云账号（**凭据不回渲染层**，只回"配没配"）。 */
+export type CloudAccountProviderId = ProviderId;
 
 export interface CloudAccountView {
   id: string;
@@ -1274,6 +1423,10 @@ export interface CloudAccountView {
   lastSyncAt: string | null;
   lastSyncError: string;
   secretSet: boolean;
+  /** 已配的凭据**字段名**（不含值）；多字段厂商据此显示「还差哪个」。 */
+  credentialsSet?: string[];
+  /** 缺少的必填凭据字段人话名；`[]` = 齐了。 */
+  credentialsMissing?: string[];
   /** 该账号名下已入台账的设备数（按地址前缀计数）。 */
   deviceCount: number;
   /** Provider 是否已注册（停用账号为 false）。 */
@@ -1286,6 +1439,8 @@ export interface CloudAccountsPayload {
   accounts: CloudAccountView[];
   capacity: { used: number; limit: number };
   gate: ProGate;
+  /** 已适配厂商的公开描述（无凭据）——按钮/表单由它派生。 */
+  providers?: ProviderDescriptor[];
 }
 
 export interface CloudAccountSaveInput {
@@ -1293,7 +1448,9 @@ export interface CloudAccountSaveInput {
   provider?: string;
   label?: string;
   config?: Record<string, unknown>;
-  /** 明文密钥；空串/缺省 = 保持原值。 */
+  /** 多字段明文凭据（键由描述符声明）；空串/缺省 = 保持原值。 */
+  credentials?: Record<string, string>;
+  /** 旧单值密钥（兼容）；新界面用 `credentials`。 */
   secret?: string;
   enabled?: boolean;
 }
@@ -1461,6 +1618,8 @@ export interface EngineBuildInfo {
 
 export const engine = {
   buildInfo: () => ipcCall<EngineBuildInfo>('engine:buildInfo'),
+  /** zx_20261204_11 A：首屏成本行的本机生效口径（显式设置或引擎缺省，带 source）。 */
+  precheckLimits: () => ipcCall<PrecheckLimits>('engine:precheckLimits'),
 };
 
 export const ans = {

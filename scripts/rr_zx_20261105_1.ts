@@ -227,7 +227,10 @@ function sectionA(): void {
   ok(shell.includes('recordRuntimeEvidence(db, { taskId, tool, command, ok: false, denyReason: text, denyKind: kind })'),
     'A40 逐调用拒绝把 deny_kind 落证据');
   const ipc = readCode(`${A}/src/main/ipc/project.ipc.ts`);
-  ok(ipc.includes('runtimeEvidence: listRuntimeEvidence(db, id, 50)'), 'A41 任务详情回传运行证据');
+  // zx_20261204_9 S2：详情口由“原件直出”改为**展示折叠**（同命令重复行不并排）；
+  //   钉更强的新真源：原件读口仍在，且确实经过折叠函数。
+  ok(ipc.includes('listRuntimeEvidence(db, id, 50)') && ipc.includes('collapseRuntimeEvidenceForDisplay('),
+    'A41 任务详情回传运行证据（原件读口 + 展示折叠）');
   const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`) + readCode(`${A}/renderer/src/components/task/TaskReviewCards.tsx`);
   ok(page.includes('setRuntimeEvidence(taskData.runtimeEvidence || [])') && page.includes('setRuntimeEvidence(data.runtimeEvidence || [])'),
     'A42 两条加载路都接收运行证据');
@@ -959,7 +962,7 @@ function sectionJ(): void {
   const ipc = readCode(`${A}/src/main/ipc/project.ipc.ts`);
   ok(ipc.includes('archivedSnapshot: archivedSnap,') && ipc.includes('archiveReason: archivedReasonOf(ctxJson) || null,')
     && ipc.includes('archivedAt: archivedSnap?.archived_at ?? null,') && ipc.includes('suggestedCriteria,')
-    && ipc.includes('proposedAcceptance,') && ipc.includes('runtimeEvidence: listRuntimeEvidence(db, id, 50),'),
+    && ipc.includes('proposedAcceptance,') && ipc.includes('runtimeEvidence: collapseRuntimeEvidenceForDisplay('),
     'J-4 详情 IPC 六个新字段按名落座（非仅出现字串）');
   const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
   ok(['tasks.archiveDraft(', 'tasks.suggestCriteria(', 'setRuntimeEvidence(', 'setSuggestedCriteria(', 'setArchiveReason(']

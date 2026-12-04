@@ -367,8 +367,14 @@ async function sectionF(): Promise<void> {
     'F-3 任务列表真用徽标投影 ∧ 真订阅改派事件（不是"加载了函数没挂上"）');
 
   const DETAIL = CODE(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
-  ok(/remoteProgressView\(/.test(DETAIL) && /nodes\.dispatchResult\(/.test(DETAIL),
-    'F-4 任务详情真按 requestId 读回进度并用同一投影上屏');
+  // zx_20261202_1 S6：读回这块从页面搬进 `lib/useSelfRemoteProgress`（页面行数棘轮所迫），
+  // 语义不变——页面引 hook（真按 requestId 读回）+ 同一投影 `remoteProgressView` 上屏。
+  // 判据改为「两处之一持有真读回」且「页面真用投影」，不因搬家而误报、也不放宽到"加载了没挂上"。
+  const SELF_PROGRESS_HOOK = CODE(`${A}/renderer/src/lib/useSelfRemoteProgress.ts`);
+  ok(/remoteProgressView\(/.test(DETAIL)
+    && (/nodes\.dispatchResult\(/.test(DETAIL)
+      || (/useSelfRemoteProgress\(/.test(DETAIL) && /nodes\.dispatchResult\(requestId\)/.test(SELF_PROGRESS_HOOK))),
+    'F-4 任务详情真按 requestId 读回进度并用同一投影上屏（S6 起读回在 useSelfRemoteProgress）');
 
   const VIEW = CODE(`${A}/renderer/src/lib/node-view.ts`);
   ok(/REMOTE_PROGRESS_STALE_SEC/.test(VIEW) && !/120\s*\*\s*1000/.test(VIEW),

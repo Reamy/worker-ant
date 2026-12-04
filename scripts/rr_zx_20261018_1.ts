@@ -64,6 +64,7 @@ import {
 // zx_20261018_1 批二：意图协议（词表/校验）与计划账（resolve 与 execute 之间的那本账）。
 import {
   COMFORT_FEELINGS,
+  HOME_ASK_INTENT,
   HOME_AWAY_INTENT,
   HOME_COMFORT_INTENT,
   INTENT_CAPABILITY,
@@ -285,7 +286,11 @@ function makeDoorDb(trial = true): DatabaseSync {
     expires_at TEXT NOT NULL,
     executed_at TEXT,
     result_json TEXT NOT NULL DEFAULT '{}',
-    source TEXT NOT NULL DEFAULT 'rule'
+    source TEXT NOT NULL DEFAULT 'rule',
+    approval_code TEXT NOT NULL DEFAULT '',
+    approval_expires_at TEXT,
+    request_id TEXT NOT NULL DEFAULT '',
+    risk_json TEXT NOT NULL DEFAULT '{}'
   )`);
   d.exec(`CREATE INDEX idx_wa_intent_plans_status ON wa_intent_plans(status, expires_at)`);
   d.exec(`CREATE INDEX idx_wa_intent_plans_terminal ON wa_intent_plans(terminal_id, created_at DESC)`);
@@ -670,7 +675,11 @@ function makeComfortDb(opts: { trial?: boolean } = {}): DatabaseSync {
     expires_at TEXT NOT NULL,
     executed_at TEXT,
     result_json TEXT NOT NULL DEFAULT '{}',
-    source TEXT NOT NULL DEFAULT 'rule'
+    source TEXT NOT NULL DEFAULT 'rule',
+    approval_code TEXT NOT NULL DEFAULT '',
+    approval_expires_at TEXT,
+    request_id TEXT NOT NULL DEFAULT '',
+    risk_json TEXT NOT NULL DEFAULT '{}'
   )`);
   d.exec(`CREATE INDEX idx_wa_intent_plans_status ON wa_intent_plans(status, expires_at)`);
   d.exec(`CREATE TABLE wa_device_actions (
@@ -973,9 +982,15 @@ async function main(): Promise<void> {
   }
   {
     // 接线：IPC 只在**未传** capabilities 时取默认；显式（含 `[]`）原样落库。
+    // zx_20261201_3 C2 改真源：默认值按**形制**派生（`approveCapabilitiesFor`），不再直接用全局缺省；
+    //   断言按更强形状重定向——IPC 只把“传了/没传”如实转交，判据收在 `external-terminals` 一处。
     const src = CODE(`${A}/src/main/ipc/external.ipc.ts`);
-    ok(/Array\.isArray\(capabilities\)\s*\?\s*capabilities\s*:\s*\[\.\.\.DEFAULT_TERMINAL_CAPABILITIES\]/.test(src),
-      'R-5f ★审批 IPC：显式数组原样落库，未传才取默认（显式 `[]` 仍表示"只配对"）');
+    ok(/approveCapabilitiesFor\(tdb, String\(pairingId \?\? ''\), Array\.isArray\(capabilities\) \? capabilities : undefined\)/.test(src),
+      'R-5f ★审批 IPC：显式数组原样（含 `[]`）、未传才按形制取默认');
+    const termSrc = CODE(`${A}/src/main/core/external-terminals.ts`);
+    ok(/if \(Array\.isArray\(explicit\)\) return explicit\.filter\(isExternalCapability\)/.test(termSrc)
+      && /defaultCapabilitiesForTerminal\(db, terminalId\)/.test(termSrc),
+      'R-5f2 ★默认判据只一处：显式数组原样，未传才按形制');
     ok(/defaultCapabilities\s*:\s*\[\.\.\.DEFAULT_TERMINAL_CAPABILITIES\]/.test(src),
       'R-5g `external:list` 回 `defaultCapabilities`（renderer 初值同源）');
     const page = CODE(`${A}/renderer/src/pages/PeersPage.tsx`);
@@ -1219,8 +1234,8 @@ async function main(): Promise<void> {
   // ═══ R-13｜词表与参数校验：门外报什么，先问认不认识（维特根斯坦·意义即用法）════════
   console.log('\n【R-13】未知意图 / 未知参数 ⇒ 400 + 允许的意图名');
   {
-    // zx_20261104_3 M4：词表增至两条——仍**逐项枚举**（不放宽成 >=）。
-    eq(intentNames(), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT], 'R-13a 本轮意图词表**恰两条**：`home.comfort` / `home.away`');
+    // zx_20261129_4 甲：词表增至三条——仍**逐项枚举**（不放宽成 >=）。
+    eq(intentNames(), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT, HOME_ASK_INTENT], 'R-13a 本轮意图词表**恰三条**：`home.comfort` / `home.away` / `home.ask`');
     eq(validateIntent({ intent: HOME_COMFORT_INTENT, params: { room: '客厅', feeling: 'hot' } }),
       { ok: true, intent: HOME_COMFORT_INTENT, params: { room: '客厅', feeling: 'hot' } },
       'R-13b 正标本：合法意图+参数 ⇒ 原样通过');
@@ -1961,11 +1976,11 @@ async function main(): Promise<void> {
       'R-36j ★IPC 把 attributes 消息交 `setDeviceLiveAttributes`（解析落库一处）');
   }
 
-  // ═══ R-37｜意图词表：`home.comfort` / `home.away`（逐项枚举，未知意图如实拒）════════════════
-  console.log('\n【R-37】意图词表恰两条：`home.comfort` / `home.away`');
+  // ═══ R-37｜意图词表：`home.comfort` / `home.away` / `home.ask`（逐项枚举，未知意图如实拒）════════════════
+  console.log('\n【R-37】意图词表恰三条：`home.comfort` / `home.away` / `home.ask`');
   {
-    eq(intentNames(), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT], 'R-37a ★意图词表恰两条（逐项枚举，不用 >= 放宽）');
-    eq(publicIntents().map((i) => i.id), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT], 'R-37b 门外可见的意图清单读同一份词表');
+    eq(intentNames(), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT, HOME_ASK_INTENT], 'R-37a ★意图词表恰三条（逐项枚举，不用 >= 放宽）');
+    eq(publicIntents().map((i) => i.id), [HOME_COMFORT_INTENT, HOME_AWAY_INTENT, HOME_ASK_INTENT], 'R-37b 门外可见的意图清单读同一份词表');
     const feelings: ComfortFeeling[] = [...COMFORT_FEELINGS];
     eq(feelings, ['hot', 'cold', 'dark', 'bright'], 'R-37c 四种感受逐项枚举');
     const good = validateIntent({ intent: HOME_COMFORT_INTENT, params: { room: '客厅', feeling: 'hot' } });
@@ -1974,7 +1989,7 @@ async function main(): Promise<void> {
     for (const bad of ['home.light', 'home.comfort.v2', 'homeComfort', '']) {
       const r = validateIntent({ intent: bad, params: { room: '客厅', feeling: 'hot' } });
       const b = r.ok ? null : r.body;
-      ok(b !== null && b.error === 'unknown_intent' && JSON.stringify(b.allowed) === JSON.stringify([HOME_COMFORT_INTENT, HOME_AWAY_INTENT]),
+      ok(b !== null && b.error === 'unknown_intent' && JSON.stringify(b.allowed) === JSON.stringify([HOME_COMFORT_INTENT, HOME_AWAY_INTENT, HOME_ASK_INTENT]),
         `R-37e ★未知意图「${bad || '(空)'}」⇒ unknown_intent + 允许清单`, b ? JSON.stringify(b) : 'ok');
     }
     const resolve = createHomeIntentResolver(() => []);
@@ -2560,8 +2575,12 @@ async function main(): Promise<void> {
     const execCode = CODE(`${A}/src/main/core/agent-executor.ts`);
     eq(countOcc(execCode, 'writeExecutionMetrics(db, taskId'), 3,
       'R-58j ★★三个收口出口都走唯一写口（finalize_completed / finalize_paused / run_close 逐项在册）');
-    eq(countOcc(execCode, 'tokenBreakdown: ctxTokenBreakdown()'), 3,
-      'R-58k ★三个出口都带八源账（七源 + output 收口补齐）');
+    // zx_20261204_10 S3：run_close 段会整份回写 context_json，收口 settle 后必须再合并一次；
+    //   这一跳单独命名（`writeRunCloseMetrics`），故 3 个直接出口之外恰多 1 处——不是漏/多写。
+    eq(countOcc(execCode, 'writeRunCloseMetrics(db, taskId'), 1,
+      'R-58j2 ★run_close settle 后再合并一次（S4/S7/S8/S9 那类截断收口的账不被整份回写抹掉）');
+    eq(countOcc(execCode, 'tokenBreakdown: ctxTokenBreakdown()'), 4,
+      'R-58k ★三个出口 + run_close 再合并都带八源账（七源 + output 收口补齐）');
     eq(countOcc(execCode, 'recordContextInjections(taskId'), 1,
       'R-58l 注入账在装配后记一次（不重复记账）');
     eq(countOcc(CODE(`${A}/src/main/core/exec-close.ts`), 'reconcileExecutionTokens(db, taskId'), 1,

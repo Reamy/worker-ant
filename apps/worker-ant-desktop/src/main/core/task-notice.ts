@@ -245,6 +245,17 @@ export function completionTruthOf(ctxJson: string | null | undefined): Completio
   };
 }
 
+/** zx_20261130_4 S4：账上的失败真因（自愈/执行体写入 `context_json.failure_reason`）；坏 JSON ⇒ 空串。 */
+function failureReasonOf(ctxJson: string | null | undefined): string {
+  if (!ctxJson) return '';
+  try {
+    const ctx = JSON.parse(ctxJson) as { failure_reason?: unknown };
+    return typeof ctx.failure_reason === 'string' ? ctx.failure_reason : '';
+  } catch {
+    return '';
+  }
+}
+
 /** 状态词：未知状态**原文回显**（不吞、不编；`status` 读不出时退回 `kind` 自述） */
 function statusWordOf(status: string | null, kind: TaskNoticeKind, singleSource: boolean): string {
   if (!singleSource) return KIND_WORD[kind];
@@ -397,7 +408,9 @@ export function buildTaskNotice(
       //   "账上 completed + 谎报 failed"时正文不得出现「失败」（S6 反证）。
       const isFailure = status === 'failed' || (!singleSource && kind === 'failed');
       if (isFailure) {
-        const reason = plainTextSnippet(detail, 200);
+        // zx_20261130_4 S4：detail（事件/调用方）优先；没有时回退账上的 `failure_reason`
+        //   （自愈把真因写在这一格）——不再把明明记着的真因说成「未提供失败原因」。
+        const reason = plainTextSnippet(detail, 200) || plainTextSnippet(failureReasonOf(ctxJson), 200);
         body = [
           `任务「${name}」${word}。`,
           `失败原因：${reason || '未提供失败原因'}`,

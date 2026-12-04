@@ -23,6 +23,8 @@ import { decodePlainText } from './doc-text.js';
 // zx_20261003 M1: `.pdf` 是**二进制**不是文本——抽正文复用附件层**同一份** `extractPdfText`，不另写一套。
 import { extractPdfText } from './pdf-text.js';
 import { checkLargeDocument } from './large-doc-check.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult } from './aux-llm-usage.js';
 
 const logger = createLogger('output-validator');
 
@@ -597,6 +599,7 @@ async function llmSufficiencyCheck(
       maxTokens: 2000,
       abortSignal: AbortSignal.timeout(waitMs),
     });
+    reportAuxLlmResult(ansClient, modelResult.model_name, result);
 
     const text = result.text.trim().replace(/^```json\s*/, '').replace(/```\s*$/, '');
     const parsed = JSON.parse(text) as { sufficient: boolean; reason: string; suggestion: string; missingAspects: string[] };

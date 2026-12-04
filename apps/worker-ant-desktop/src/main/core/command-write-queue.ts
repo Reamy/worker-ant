@@ -14,9 +14,11 @@
  * 边界如实（承 §6.1-3 红线）：合并把归因窗口从"该条命令"放宽到"本 run 最早那条命令"，
  * 期间**其他来源**的改动会被算进本任务——这是合并的已知代价，只在"单条 >150ms"时启用（实测 188–217ms）。
  */
+import path from 'node:path';
 import { createLogger } from './logger.js';
 import { listFilesWrittenSince, type WorkingDirScan } from './world-snapshot.js';
 import { isRuntimeArtifactPath } from './deliverable-types.js';
+import type { RepoChangeFilter } from './working-tree.js';
 
 const logger = createLogger('command-write-queue');
 
@@ -46,6 +48,33 @@ export interface CommandWriteFlushOptions {
   register: (absPath: string, via: string, win: CommandWriteWindow) => void;
   /** 本 run 已拿到的全量扫描（含 `mtimeMs`）；有且未被大仓上限截断时优先复用。 */
   scan?: WorkingDirScan | null;
+  /**
+   * zx_20261203_6 S1：可选的"真实改动面"过滤器。回调拿到本 run 的工作目录，返回 git 改动集；
+   * 非 git/失败返回 `null` ⇒ 回退纯 mtime（宁多记不漏记）。调用方注入，队列不直接碰 git。
+   */
+  repoChanged?: (win: CommandWriteWindow) => RepoChangeFilter | null;
+}
+
+/**
+ * zx_20261203_6 S1「实」：一个 mtime 命中的候选，是否值得登记为成果。
+ *
+ * - `filter == null` ⇒ 没有 git 真源，退回 mtime 语义 ⇒ 登记。
+ * - 候选落在某个**已查询且未截断**的仓根下 ⇒ 只认该仓真实改动集；内容未变者不登记。
+ * - 查询失败 / 截断仓 ⇒ 不敢过滤，登记（不拿半份清单定生死）。
+ * - 不在任何已知仓内 ⇒ 无法判断，登记（回退 mtime）。
+ *
+ * 纯函数、零 IO，rr 可直跑真实现。
+ */
+export function shouldRegisterCommandWrite(absPath: string, filter: RepoChangeFilter | null): boolean {
+  if (!filter) return true;
+  const abs = path.resolve(absPath);
+  for (const r of filter.repos) {
+    if (abs === r.root || abs.startsWith(r.root + path.sep)) {
+      if (!r.queried || r.truncated) return true;
+      return r.paths.has(abs);
+    }
+  }
+  return true;
 }
 
 /**
@@ -95,31 +124,35 @@ export class CommandWriteQueue {
     }
     // zx_20261113_2 M13：运行期产物不登记为交付物；同路径只登记一次。
     const uniqueFiles = [...new Set(files)].filter((f) => !isRuntimeArtifactPath(f));
-    if (uniqueFiles.length === 0) return { found: 0, registered: 0 };
+    // zx_20261203_6 S1「实」：mtime 命中 ≠ 内容真的变了。有 git 真源时只登记真实改动；
+    //   非 git/截断回退 mtime（见 shouldRegisterCommandWrite）。
+    const repoFilter = o.repoChanged ? o.repoChanged(win) : null;
+    const targets = repoFilter ? uniqueFiles.filter((f) => shouldRegisterCommandWrite(f, repoFilter)) : uniqueFiles;
+    if (targets.length === 0) return { found: 0, registered: 0 };
     // zx_20261116_3 M6「轻」：按 200 一批登记，单窗口硬上限 1000；不再只登记前 20 条。
     const perBatch = Math.max(1, o.limit);
-    const cap = Math.min(uniqueFiles.length, 1000);
+    const cap = Math.min(targets.length, 1000);
     // 来源如实：一条命令 ⇒ 旧形（`execute_command`）；合并了多条 ⇒ 全部列出（`execute_command+run_privileged`）。
     const via = win.vias.join('+');
     let registered = 0;
     for (let i = 0; i < cap; i += perBatch) {
-      for (const absPath of uniqueFiles.slice(i, Math.min(i + perBatch, cap))) {
+      for (const absPath of targets.slice(i, Math.min(i + perBatch, cap))) {
         // 单条失败只跳该条：一条坏登记不该让整轮盘点作废（与旧实现同一纪律）
         try { o.register(absPath, via, win); registered++; } catch { /* 单条登记失败跳过 */ }
       }
     }
-    if (uniqueFiles.length > cap) {
+    if (targets.length > cap) {
       // 如实记：截断了就说截断了（不冒充"就这些"）
       logger.warn(
-        { taskId: win.taskId.slice(0, 8), vias: win.vias, found: uniqueFiles.length, registered, omitted: uniqueFiles.length - cap },
+        { taskId: win.taskId.slice(0, 8), vias: win.vias, found: targets.length, registered, omitted: targets.length - cap },
         '子进程落盘补登记达到单窗口 1000 上限，余量未逐条登记',
       );
-    } else if (registered < uniqueFiles.length) {
+    } else if (registered < targets.length) {
       logger.warn(
-        { taskId: win.taskId.slice(0, 8), vias: win.vias, found: uniqueFiles.length, registered },
+        { taskId: win.taskId.slice(0, 8), vias: win.vias, found: targets.length, registered },
         '子进程落盘补登记有失败项',
       );
     }
-    return { found: uniqueFiles.length, registered };
+    return { found: targets.length, registered };
   }
 }

@@ -157,6 +157,22 @@ export function availableToolNames(archetype: TaskArchetype): string[] {
 }
 
 /**
+ * zx_20261202_2 O2（管子·度量衡）：提交门禁的**形态判据**——与 `ARCHETYPE_TOOL_CATEGORIES` 同一份真源。
+ *
+ * 病根（真标本 `9b2e78d0`）：`control-finalize` 从 `ctx.archetype` 取形态，而 `AgentContext` 根本没有该字段
+ * ⇒ `hasShell` 恒 false ⇒ `gitGateVerdict` 永远走 `warn`，`block` 分支在生产里进不去（方案文件因此一直未提交）。
+ * 本函数只回答"这个**持久化**形态有没有完整 shell"；调用方负责从 `context_json.archetype` 取形态。
+ *
+ * 注意：`document`/`research` 只有只读 `shellReadonly`（bash），**不算**可提交 shell——它们本就提交不了。
+ */
+export function resolveCommitGateHasShell(archetype: string | null | undefined): boolean {
+  const a = String(archetype ?? '').trim();
+  if (!a) return false;
+  const cats = ARCHETYPE_TOOL_CATEGORIES[a as keyof typeof ARCHETYPE_TOOL_CATEGORIES];
+  return Array.isArray(cats) && cats.includes('shell');
+}
+
+/**
  * 收窄工具面：返回该保留/该移除的工具名（**纯函数**，不 mutate 入参——供受控回归直跑真实现）。
  * 仅对入参里**实际存在**的键作出判断；档内但不在入参里的名字不算"保留"。
  */
@@ -336,7 +352,8 @@ const ARCHETYPE_KEYWORD_RULES: Array<{ pattern: RegExp; archetype: TaskArchetype
   // 研究/审查类
   { pattern: /(分析|审计|审查|扫描|检查).*(代码|安全|漏洞|依赖|代码库|仓库|项目.*架构|系统.*架构|技术栈)/, archetype: 'research', reason: '分析/审计代码' },
   { pattern: /(查一下|找一下|搜索一下|帮我查|帮我找|帮我搜|获取.*新闻|获取.*热点|获取.*信息|获取.*数据)/, archetype: 'research', reason: '信息获取/搜索意图' },
-  { pattern: /(研究|调查|调研|review|评估|对比|查看|了解|探索|audit|盘点)/, archetype: 'research', reason: '包含调查研究关键词' },
+  // zx_20261203_4 S2：英文词加词边界——`auditRemark`/`reviewer` 是字段名/名词，不是「审计/审查」意图。
+  { pattern: /(研究|调查|调研|\breview\b|评估|对比|查看|了解|探索|\baudit\b|盘点)/, archetype: 'research', reason: '包含调查研究关键词' },
   // 配置类
   { pattern: /(安装|部署|搭建|配置|初始化|启动).*(环境|Docker|Nginx|Redis|数据库|服务|CI|CD|k8s|kubernetes|proxy|MCP|Server|注册)/i, archetype: 'configuration', reason: '基础设施配置部署' },
   { pattern: /(setup|install|config|start).*(server|service|docker|nginx|mcp|环境)/i, archetype: 'configuration', reason: '英文配置关键词' },
@@ -426,6 +443,21 @@ export interface CapabilityNeeds {
 }
 
 const SHELL_SIGNAL_RE = /mvn|gradle|npm|pnpm|yarn|\bmake\b|cmake|javac|\bjava\b|python|\bnode\b|docker|\bgit\b|curl|mysql|psql|sql|执行|运行|启动|重启|编译|构建|打包|部署|迁移|建表|脚本|端口|进程|测试/i;
+
+/**
+ * zx_20261201_2 B1（维特根斯坦·意义即用法）: **显式命令**信号与"散文里的执行/编译"分开。
+ *
+ * 病根：`SHELL_SIGNAL_RE` 把「把我想法编译成现实」这类**比喻**也当 shell 需求，于是
+ * `maybeCapabilityUpgrade` 把一份纯规划文档升成 `code`（真标本 `9af46f3f`）。
+ * 能力升级只该认**真能跑的命令**：可执行名、`./script`、shell 代码围栏。
+ * 中文"执行/编译/构建"仍可用于长度兜底等旧路径（`capabilityNeedsOf` 不动），但**不再**触发升 code。
+ */
+const SHELL_COMMAND_RE = /(?:^|[\s`"'(（])(?:pnpm|npm|npx|yarn|tsx|node|python3?|pip3?|git|docker|make|cmake|cargo|go|javac|\bjava\b|mvn|gradle|ruby|php|bash|zsh|sh|curl|wget)\b|(?:^|\s)\.\/[^\s]+|```(?:bash|sh|zsh)\b/i;
+
+/** 显式命令信号（B1）：只认真命令，不认散文动词。 */
+export function hasExplicitShellSignal(text: string): boolean {
+  return SHELL_COMMAND_RE.test(String(text ?? ''));
+}
 const WRITE_SIGNAL_RE = /修改|实现|修复|新增|删除|重构|提交|写入|落库|保存|生成文件|产出/;
 const NETWORK_SIGNAL_RE = /http|https|接口|请求|抓取|下载|上传|同步/i;
 
@@ -441,6 +473,72 @@ export function capabilityNeedsOf(text: string): CapabilityNeeds {
     write: WRITE_SIGNAL_RE.test(t),
     network: NETWORK_SIGNAL_RE.test(t),
   };
+}
+
+/**
+ * zx_20261201_2 B1：**规划子档**（`plan_profile`）的纯判据。
+ *
+ * 判据 = 规划/方案意图 ∧ 文档产出意图（`.md`/文档/报告/方案文件）。
+ * 只用于给 `document`/`research` 形态补**有界**步数（base 40、封顶 60）与探索配额；
+ * 不把 `code` 强行改成 document（`maybeCapabilityUpgrade` 仍按显式命令升 code）。
+ */
+const PLAN_INTENT_RE = /(?:撰写|编写|写|形成|生成|制定|拟定|设计|产出|输出|提炼).{0,12}(?:方案|规划|计划|报告)|(?:方案|规划|计划|报告).{0,8}(?:撰写|编写|形成|生成|制定|拟定|设计|定稿)/;
+const PLAN_DOC_MARKER_RE = /(?:\.md\b|\.MD\b|文档|报告|方案文件)/;
+export function isPlanProfileTask(text: string, archetype?: string): boolean {
+  const t = String(text ?? '');
+  if (!PLAN_INTENT_RE.test(t) || !PLAN_DOC_MARKER_RE.test(t)) return false;
+  // 只有文档/研究形态才走规划子档；code/analysis 等保持自己的步数策略。
+  return archetype === undefined ? true : (archetype === 'document' || archetype === 'research');
+}
+
+/**
+ * zx_20261202_2 O3（维特根斯坦·意义即用法）：**标题是否为规划/文档意图**。
+ *
+ * 只用于给「实施/落地方案=编码执行」这条**误吞规则**加标题护栏（真标本 `9b2e78d0`：
+ * 标题「20261202新一轮方案规划」，描述里「项目实施方案计划存放于…」把它判成 code ⇒
+ * 吃 code 的探索配额 30、拿不到规划子档 36，探索撞顶后方案仓促收笔）。
+ *
+ * 判据：标题含方案/规划/计划/报告，且**不含执行动词**（实施/落地/执行/开发/修复/重构/实现/编码/写代码）。
+ * 负标本「按计划分步实施方案」含「实施」⇒ false，仍按 code 执行。
+ */
+const TITLE_PLAN_DOC_RE = /(?:方案|规划|计划|报告)/;
+const TITLE_EXECUTION_RE = /(?:实施|落地|执行|开发|修复|重构|实现|编码|写代码)/;
+export function isPlanningDocTitle(title: string | null | undefined): boolean {
+  const t = String(title ?? '');
+  return TITLE_PLAN_DOC_RE.test(t) && !TITLE_EXECUTION_RE.test(t);
+}
+
+/**
+ * zx_20261202_2 O3：**只回退「实施/落地方案=编码执行」这一条误吞**（纯函数，rr 直跑）。
+ * 其它 code 判据、能力升级、语义/校准结果一律不动。
+ */
+export function correctPlanningDocMisclassification(
+  title: string | null | undefined,
+  decision: ArchetypeDecision,
+): ArchetypeDecision {
+  if (decision.archetype === 'code' && decision.reason.includes('实施/落地方案') && isPlanningDocTitle(title)) {
+    return { archetype: 'document', source: 'keyword', reason: '标题为规划/文档意图（描述里的"实施方案计划"不是执行意图）' };
+  }
+  return decision;
+}
+
+/**
+ * zx_20261202_2 O3：把「形态修正 + planProfile」收成**一处**（执行体只调这一句，避免 agent-executor 行数膨胀撞 R-75a）。
+ * 仅当最终 archetype 为 code、且分类理由正是「实施/落地方案=编码执行」时，按标题护栏修正为 document。
+ */
+export function resolvePlanningDocCorrection(
+  title: string | null | undefined,
+  description: string | null | undefined,
+  archetype: TaskArchetype,
+  decision: ArchetypeDecision,
+): { archetype: TaskArchetype; decision: ArchetypeDecision; planProfile: boolean } {
+  let a = archetype;
+  let d = decision;
+  if (a === 'code') {
+    const corrected = correctPlanningDocMisclassification(title, decision);
+    if (corrected !== decision) { a = 'document'; d = corrected; }
+  }
+  return { archetype: a, decision: d, planProfile: isPlanProfileTask(`${title ?? ''} ${description ?? ''}`, a) };
 }
 
 /** 兜底：基于消息长度和特征推断。返回判定与**具体分支**（供溯源，不靠猜）。 */
@@ -500,7 +598,7 @@ export function classifyArchetypeKeywordDetailed(text: string): { archetype: Tas
   const hasCodeAction = /(写代码|实现|新增|添加|开发|改造|接入|修复|重构|补全|编写).{0,24}(端点|接口|API|控制器|页面|路由|组件|模块|服务|函数|脚本|引擎|代码)/.test(t);
   // zx_20261126_3「名」：文档意图补「名词在前」形态——「产品推广营运规划方案编写」这类题面的动词在名词之后，
   //   旧式只看「动词…名词」⇒ 漏判，随后被下方「推进…方案」误吞成 code（真标本 bf08d6f0）。
-  const docIntent = /(?:(?:撰写|编写|写|生成|制定|拟定|设计|产出|输出).{0,8}(?:方案|计划|报告|文档|总结|README)|(?:方案|计划|报告|文档|总结|README).{0,4}(?:撰写|编写|拟写|写作|定稿))/;
+  const docIntent = /(?:(?:撰写|编写|写|形成|提炼|生成|制定|拟定|设计|产出|输出).{0,8}(?:方案|计划|报告|文档|总结|README)|(?:方案|计划|报告|文档|总结|README).{0,4}(?:撰写|编写|拟写|写作|定稿))/;
   if (!hasCodeAction && docIntent.test(t)) {
     return { archetype: 'document', reason: '明确文档生成意图' };
   }
@@ -509,12 +607,14 @@ export function classifyArchetypeKeywordDetailed(text: string): { archetype: Tas
   // zx_20261126_3「名」：**去掉「推进」**——「继续推进商业化方案」是推进一份文档，不是写代码；
   //   真标本 bf08d6f0 的完整题面里有「请继续推进商业化方案」，被本规则吞成 code。
   //   正标本「按计划分步实施方案」仍由「实施…方案」命中，不受影响。
-  if (/(实施|落地|执行).{0,12}(方案|计划|排期)/.test(raw)) {
+  // zx_20261201_2 B1：把 `.{0,12}` 收窄为**同一句内**——否则"放大的是意图与执行……形成方案"
+  //   这类跨句散文会被误判成"实施方案=编码"。真标本「按计划分步实施方案」仍在同句内命中。
+  if (/(实施|落地|执行)[^。；;!?！？\n]{0,12}(方案|计划|排期)/.test(raw)) {
     return { archetype: 'code', reason: '实施/落地方案=编码执行' };
   }
   // zx_20260904_3 D3 (2026-09-04): 规划/调研 + 产出文档意图 → research（在 code 规则前判定，
   // 避免"优化规划"等含"实现…功能"的描述被 code 误吞——先走查再落方案文档而非写代码）
-  if (/(功能优化规划|优化方案|排期方案|升级方案|优化规划|实施规划|改进方案|方案设计|调研方案|调研报告|完成情况核实|复核报告)/.test(t)
+  if (/(功能优化规划|优化方案|排期方案|升级方案|优化规划|实施规划|改进方案|方案设计|探索规划|新功能规划|产品规划|功能规划|方案规划|调研方案|调研报告|完成情况核实|复核报告)/.test(t)
     && /(写入|写到|产出|生成|落盘|写出|保存到|交付|提交)/.test(t)
     && /(\.md|\.MD|文档|报告|方案文件)/.test(t)) {
     return { archetype: 'research', reason: '规划/调研+产出文档' };
@@ -548,9 +648,9 @@ export function classifyByFamilyResemblance(text: string): Array<{ archetype: Ta
  */
 function maybeCapabilityUpgrade(d: ArchetypeDecision, text: string): ArchetypeDecision {
   if (d.source === 'manual' || d.source === 'node' || d.source === 'capability') return d;
-  const needs = capabilityNeedsOf(text);
-  if (needs.shell && !ARCHETYPE_TOOL_CATEGORIES[d.archetype].includes('shell')) {
-    return { archetype: 'code', source: 'capability', reason: `题面需要运行/编译能力，由 ${d.archetype} 升级为 code` };
+  // zx_20261201_2 B1：只认**显式命令**。散文里的"执行/编译/构建"不再把规划文档升成 code。
+  if (hasExplicitShellSignal(text) && !ARCHETYPE_TOOL_CATEGORIES[d.archetype].includes('shell')) {
+    return { archetype: 'code', source: 'capability', reason: `题面含显式命令，由 ${d.archetype} 升级为 code` };
   }
   return d;
 }

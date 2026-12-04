@@ -70,6 +70,36 @@ export function taskDeliverableCounts(db: AttributionDb, taskId: string): { own:
   }
 }
 
+/**
+ * 本任务**自身 ∪ 全部后代子树**名下的登记产出物件数（`wa_deliverables`）。
+ *
+ * zx_20261202_6 S1-A：父任务收口时，“本任务自己的产出”与“子任务交出的产出”是**同一件事的两面**——
+ *   父任务把活派给子任务、子任务交出了东西，这棵树就交出过东西。旧口径只算 `taskDeliverableCounts`
+ *   的 own + shared（本任务名下登记 / 本任务写过），父任务只读不写 ⇒ 恒 0，于是 document 类封顶
+ *   把一份已由四个子任务交付、验收 2/2 的方案压到 45 分（真标本 `c5a7a591`）。
+ *
+ * ⚠ 与 `agent-executor.ts` 的 `realDeliverables(..., 'own')` 同向（自身 ∪ 后代，不含祖先）；
+ *   ≠ `blockNoOutputCompletion` 的 childCount 豁免——那条只看“有没有子任务”，本函数要求“后代确有登记产出物”。
+ * ⚠ 读不到 `wa_tasks` / 递归失败 ⇒ 0（不抛）；调用方必须保留原有 own+shared 兜底，不得把本函数当唯一判据。
+ */
+export function taskOwnTreeDeliverableCount(db: AttributionDb, taskId: string): number {
+  try {
+    const row = db.prepare(
+      `WITH RECURSIVE tree(id) AS (
+         SELECT ?
+         UNION
+         SELECT t.id FROM wa_tasks t JOIN tree ON t.parent_task_id = tree.id
+       )
+       SELECT COUNT(DISTINCT d.id) AS c
+         FROM wa_deliverables d
+         JOIN tree ON d.task_id = tree.id`,
+    ).get(taskId) as { c?: unknown } | undefined;
+    return Number(row?.c) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** 本任务的贡献说明（`context_json.contribution`）形状。 */
 export interface TaskContribution {
   files: string[];

@@ -190,6 +190,7 @@ const PEERS_PAGE = `${A}/renderer/src/pages/PeersPage.tsx`;
 const ELECTRON_D_TS = `${A}/renderer/src/types/electron.d.ts`;
 const MAIN_INDEX = `${A}/src/main/index.ts`;
 const DEVICES_PAGE = `${A}/renderer/src/pages/DevicesPage.tsx`;
+const CLOUD_BLOCK = `${A}/renderer/src/components/devices/CloudAccountsBlock.tsx`;
 const DEVICES_IPC = `${A}/src/main/ipc/devices.ipc.ts`;
 const RENDERER_IPC = `${A}/renderer/src/lib/ipc.ts`;
 const DEVICE_TOOL = `${A}/src/main/core/tools/device.ts`;
@@ -675,8 +676,10 @@ async function groupC(): Promise<void> {
       'C-23b 发现告警聚合上屏且明细可展开');
     // zx_20261101_2 M1：涂鸦"测试连接"从单例 `test('tuya')` 改为**按账号** `cloudAccountTest(id)`
     //   ——钉更强形状（各账号各测各的，不再由全局单例代答）。
+    // zx_20261204_3 S5：云账号测试搬入 `CloudAccountsBlock.tsx`（描述符驱动）——钉新载体，不放宽。
+    const cloudBlock = strip(CLOUD_BLOCK);
     ok(/devicesApi\.test\('mqtt'\)/.test(page) && /devicesApi\.test\('ha'\)/.test(page)
-      && /devicesApi\.cloudAccountTest\(account\.id\)/.test(page) && /devicesApi\.test\('http', dev\.id\)/.test(page),
+      && /devicesApi\.cloudAccountTest\(account\.id\)/.test(cloudBlock) && /devicesApi\.test\('http', dev\.id\)/.test(page),
       'C-23c 四个"测试连接"入口都真调 IPC（涂鸦改按账号，不是只画按钮）');
     ok(/device\.mqtt\.username/.test(page) && /device\.mqtt\.tls/.test(page)
       && /device\.mqtt\.reject_unauthorized/.test(page) && /password !== ''/.test(page),

@@ -305,7 +305,9 @@ export interface DeferredItemExtraction {
 }
 
 const DEFERRED_RE = /留到|留待|推迟到|延后到|后续批|下一批/;
-const OUT_OF_SCOPE_RE = /明确不做|不在本轮|不纳入本轮|out of scope|非本轮|不做清单/i;
+// zx_20261202_5 S2（A7）：补「本轮不…」「留待专门一轮/另立一轮」——方案明确 out-of-scope 的条目
+//   不再被当成缺陷自动立项（真标本：S5 五项视觉遗留被立成 f3a64904），只登记为 advisory。
+const OUT_OF_SCOPE_RE = /明确不做|不在本轮|不纳入本轮|out of scope|非本轮|不做清单|本轮不|专门一轮|另立一轮|留待专门/i;
 const DONE_RE = /已完成|已落地|已解决|已实现|已补齐|已作废/;
 
 /**
@@ -374,7 +376,18 @@ export function extractDeferredItems(texts: string[], opts: DeferredExtractOptio
       if (trimmed.startsWith('```')) { inFence = !inFence; continue; }
       if (inFence || !trimmed) continue;
       if (!DEFERRED_RE.test(trimmed)) continue;
-      if (OUT_OF_SCOPE_RE.test(trimmed) || DONE_RE.test(trimmed)) continue;
+      if (OUT_OF_SCOPE_RE.test(trimmed)) {
+        // 方案明确 out-of-scope：登记为 advisory（只读账），**不**进 items、不派修复任务。
+        const cleaned = normalizeCell(trimmed).slice(0, 240);
+        if (cleaned.length < 6) continue;
+        const key = dedupKey(cleaned);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        if (advisories.length < MAX_MANUAL_ITEMS) advisories.push(`[本轮不做] ${cleaned}`);
+        else overflow++;
+        continue;
+      }
+      if (DONE_RE.test(trimmed)) continue;
       const cleaned = normalizeCell(trimmed).slice(0, 240);
       if (cleaned.length < 6) continue;
       const key = dedupKey(cleaned);

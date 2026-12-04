@@ -852,8 +852,12 @@ function s4Static(): void {
 
   console.log('\n[S4.4 推送口在既有 `task:event` 通道上（不新开通道、不加一本账）]');
   const idx = stripComments(app('src/main/index.ts'));
-  ok(/setImUnreadSink\(\(n\) => \{[\s\S]{0,400}?mainWindow\.webContents\.send\('task:event', \{ type: 'im\.unread', unread: n \}\)/.test(idx),
-    'sink 内同时喂托盘与 renderer（**同一份 n**，方案 §批 M1-B.1 的②）');
+  // S6（zx_20261202_1 §4.3.4「main: event-bus → 白名单事件 → preload 单一 onAppEvent」）：main → renderer 的出口
+  //   已从各写一处 `webContents.send('task:event', …)` 收口到**统一转发器** `appEventForwarder.forward(...)`
+  //   （`im.*` 归 `node.presence` 在场类，preload 侧 `onTaskEvent` 降级为其派生视图）。判据按**新真源**重钉，
+  //   语义不变：同一个 sink、同一份 `n`，同时喂托盘与 renderer。
+  ok(/setImUnreadSink\(\(n\) => \{[\s\S]{0,400}?updateTrayImUnread\(n, onOpenIm\);[\s\S]{0,500}?appEventForwarder\.forward\('im\.unread', \{ type: 'im\.unread', unread: n \}\)/.test(idx),
+    'sink 内同时喂托盘与 renderer（**同一份 n**，方案 §批 M1-B.1 的②；S6 起出口统一走 `appEventForwarder.forward`）');
   ok(!/updateTrayImUnread\(computeImUnread|computeImUnread[\s\S]{0,80}?updateTrayImUnread/.test(idx),
     '反证：托盘侧不另算一遍（托盘与导航不可能对不上）');
 }
@@ -1296,10 +1300,21 @@ function s9SameYardstick(): void {
   //   `deliverable:*` 那三条（list / preview / digest）+ task:get 里**不再有** acceptance_check 的 JSON 解析。
   //   注：`task:list` 用 `json_extract(t.context_json,'$.acceptance_check.…')` 取任务行的 p/t 计数，
   //   那是**任务级展示**（不是成果是否带 ✓），属另一处读点，本轮未收——如实写在方案 §批 M2 实施结果·挂账。
-  const jsonExtract = (ipcNoCmt2.match(/json_extract\([^)]*acceptance_check/g) || []).length;
+  // zx_20261204_10 S2：`project:milestones` 新增 1 处（落地任务验收/收口态），故读点从 2 变 3。
+  //   按**读点归属**逐个核（更强真源）：task:list 仍 2 处、project:milestones 恰 1 处、全文件无第四处。
+  const countAcc = (s: string): number => (s.match(/json_extract\([^)]*acceptance_check/g) || []).length;
+  const sliceHandler = (startMark: string, endMark: string): string => {
+    const a = ipcNoCmt2.indexOf(startMark);
+    const b = a >= 0 ? ipcNoCmt2.indexOf(endMark, a) : -1;
+    return a >= 0 && b > a ? ipcNoCmt2.slice(a, b) : '';
+  };
+  const tlBody = sliceHandler("ipcMain.handle('task:list'", "ipcMain.handle('task:get'");
+  const pmBody = sliceHandler("ipcMain.handle('project:milestones'", "ipcMain.handle('project:qualityStats'");
+  const jsonExtract = countAcc(ipcNoCmt2);
   const jsonParseAcc = (ipcNoCmt2.match(/JSON\.parse\([^)]*\)[\s\S]{0,40}?acceptance_check/g) || []).length;
-  eq([jsonExtract, jsonParseAcc], [2, 0],
-    'project.ipc 内 acceptance_check 读点：`json_extract` 2 处（**俱在 task:list**）、JSON 解析 0 处');
+  eq([countAcc(tlBody), countAcc(pmBody), jsonParseAcc], [2, 1, 0],
+    'acceptance_check 读点按归属：task:list 2 + project:milestones 1、JSON 解析 0');
+  eq(jsonExtract, 3, 'project.ipc 内 acceptance_check 的 json_extract 总数 = 3（无第四处）');
   const lc = stripComments(app('src/main/core/deliverable-lifecycle.ts'));
   // 判据锚在**解析结果**上，而非"出现过 JSON.parse 且含 context_json"——后者会把
   // `promoteTaskFileDeliverables`（读的是 `deliverable_unfulfilled`，另一件事）也算进来。

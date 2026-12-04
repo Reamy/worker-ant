@@ -12,6 +12,8 @@ export interface TaskDepsCardProps {
   depCandidates: any;
   depIds: any;
   depInfo: any;
+  /** zx_20261202_5 S2：failed/archived 前置的 id（不可恢复）——给“一键移除”用。 */
+  deadDepIds: string[];
   depPickId: any;
   depPickerOpen: any;
   depSaving: any;
@@ -23,6 +25,8 @@ export interface TaskDepsCardProps {
   posOptions: any;
   posSaving: any;
   positionSource: any;
+  /** zx_20261203_3：团队工作流角色位（命中/回落）；无键 = 旧任务。 */
+  positionStep?: { role: string; missing?: boolean } | null;
   positionView: any;
   saveDeps: any;
   savePosition: any;
@@ -45,7 +49,7 @@ export interface TaskDepsCardProps {
 }
 
 export function TaskDepsCard(props: TaskDepsCardProps): ReactNode {
-  const { TASK_POSITION_SOURCE_LABEL, depCandidates, depIds, depInfo, depPickId, depPickerOpen, depSaving, dispatchKnowledge, dispatchKnowledgeFrom, handleResume, navigate, pausedDep, posOptions, posSaving, positionSource, positionView, saveDeps, savePosition, setDepPickId, setDepPickerOpen, task, taskNameOf, positionSuggestionView, onAdoptSuggestion, adoptingSuggestion, matchSourceLabel } = props;
+  const { TASK_POSITION_SOURCE_LABEL, depCandidates, depIds, depInfo, deadDepIds, depPickId, depPickerOpen, depSaving, dispatchKnowledge, dispatchKnowledgeFrom, handleResume, navigate, pausedDep, posOptions, posSaving, positionSource, positionStep, positionView, saveDeps, savePosition, setDepPickId, setDepPickerOpen, task, taskNameOf, positionSuggestionView, onAdoptSuggestion, adoptingSuggestion, matchSourceLabel } = props;
   return (
                   <details className={FOLD_DETAILS_CLASS}>
                     <summary className={FOLD_SUMMARY_CLASS}>
@@ -62,6 +66,18 @@ export function TaskDepsCard(props: TaskDepsCardProps): ReactNode {
                           ))}
                           {pausedDep && (
                             <button type="button" onClick={() => void handleResume(pausedDep)} title="恢复暂停的前置任务，使其继续推进" className="text-micro px-1.5 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">恢复前置</button>
+                          )}
+                          {/* zx_20261202_5 S2：failed/archived 前置永不可恢复——给一键移除（复用 task:update，不新造写口）。 */}
+                          {deadDepIds.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={depSaving}
+                              onClick={() => void saveDeps(depIds.filter((id: any) => !deadDepIds.includes(id)))}
+                              title="移除已失败/已归档的前置——它们永远不会完成，留着会把本任务永久锁在 pending"
+                              className="text-micro px-1.5 py-0.5 rounded border border-bad/30 text-bad hover:bg-bad-soft disabled:opacity-50"
+                            >
+                              移除不可满足的前置（{deadDepIds.length}）
+                            </button>
                           )}
                           <button type="button" disabled={depSaving} onClick={() => saveDeps(depIds.filter((x: any) => x !== depIds[0]))} title="移除第一个前置（逐条移除）" className="text-micro text-ink-mute hover:text-bad disabled:opacity-50">移除首个</button>
                           <span className="text-xs text-ink-soft basis-full">{depInfo.text}</span>
@@ -120,6 +136,12 @@ export function TaskDepsCard(props: TaskDepsCardProps): ReactNode {
                             来源：{TASK_POSITION_SOURCE_LABEL[positionSource.source as keyof typeof TASK_POSITION_SOURCE_LABEL] ?? positionSource.source}
                             {positionSource.source === 'parent' && positionSource.parentTaskId ? `（${positionSource.parentTaskId.slice(0, 8)}）` : ''}
                             {matchSourceLabel ? ` · 匹配：${matchSourceLabel}` : ''}
+                          </span>
+                        )}
+                        {positionStep && (
+                          <span className="text-mini text-ink-mute" title="团队工作流给这一步声明的岗位角色">
+                            工作流角色：{positionStep.role}
+                            {positionStep.missing ? '（未在本项目启用，已回落）' : ''}
                           </span>
                         )}
                         {/* zx_20261128_2 B2：建议面**上屏**——此前 `position_suggested` / `position_match.suggested`

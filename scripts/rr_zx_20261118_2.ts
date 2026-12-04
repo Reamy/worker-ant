@@ -27,7 +27,7 @@ import { execFileSync } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import { checkBuildPins, buildNotOlderThan, stripKeepingLines } from './lib/rr-pins.js';
 import { initDatabase } from '../apps/worker-ant-desktop/src/main/database.js';
-import { normalizeOptionItems } from '../apps/worker-ant-desktop/src/main/core/im/options.js';
+import { normalizeOptionItems, buildAwaitingOptionsView } from '../apps/worker-ant-desktop/src/main/core/im/options.js';
 import { buildChildBriefs, checkParentTaskAfterChildDone } from '../apps/worker-ant-desktop/src/main/core/jobs/ai-task.js';
 import { classifyChildCompletion, childCompletionCheckLabel } from '../apps/worker-ant-desktop/src/main/core/task-accounting.js';
 import { qualityLabel, isSelfAssessedQualityVia } from '../apps/worker-ant-desktop/src/main/core/quality-label.js';
@@ -76,6 +76,24 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
   eq(normalizeOptionItems(['A. x', 'B. y']), ['A. x', 'B. y'], 'A1 已分开的数组原样');
   eq(normalizeOptionItems(['', '  \n ', 'A. 唯一']), ['A. 唯一'], 'A1 空行/纯空白丢弃');
   eq(normalizeOptionItems(['A, B / C; D']), ['A, B / C; D'], 'A1 不按逗号/竖线/分号拆（那是选项分隔符）');
+  // zx_20261202_5 补（真标本 25ba26a8）：一行内用「; B. / ; C.」写多个候选 ⇒ 必须拆成多条。
+  eq(normalizeOptionItems(['A. 甲；B. 乙；C. 丙；D. 丁']), ['A. 甲', 'B. 乙', 'C. 丙', 'D. 丁'],
+    'A1b 分号+大写选项标号 ⇒ 拆条（GUI 不再把四个候选连成一行）');
+  eq(normalizeOptionItems(['A. 甲, B. 乙']), ['A. 甲', 'B. 乙'], 'A1b 逗号+大写选项标号 ⇒ 拆条');
+  eq(normalizeOptionItems(['1. 甲;2. 乙;3. 丙']), ['1. 甲', '2. 乙', '3. 丙'], 'A1b 数字标号+分号 ⇒ 拆条（真标本 25ba26a8 第二轮）');
+  eq(normalizeOptionItems(['A. 说明（a；b）']), ['A. 说明（a；b）'], 'A1b 反证：括号内普通分号不拆');
+  // zx_20261202_5 补（真标本 25ba26a8 第二次）：裸标号选项 + 正文 bullet 列表 ⇒ 合并去重。
+  {
+    const q = '请裁定记录口径：\n- B1：只记录承担方\n- B2：记录实际费额\n- B3：仅机构端+平台端展示\n- B4：暂不记录费额\n- B5：其他';
+    const v = buildAwaitingOptionsView(q, ['B1', 'B2', 'B3', 'B4', 'B5']);
+    eq(v.options, ['B1：只记录承担方', 'B2：记录实际费额', 'B3：仅机构端+平台端展示', 'B4：暂不记录费额', 'B5：其他'],
+      'A1c 裸标号 + 正文 bullet ⇒ 按钮补全说明');
+    ok(!v.question.includes('- B1') && !v.question.includes('- B5'), 'A1c 正文里的选项行被移除（不重复第一组）');
+    const v2 = buildAwaitingOptionsView(q, ['B1. 自带说明', 'B2. 自带说明']);
+    eq(v2.question, q, 'A1c 反证：选项已带说明 ⇒ 不改正文');
+    const v3 = buildAwaitingOptionsView('正文没有列表', ['B1', 'B2']);
+    eq(v3.options, ['B1', 'B2'], 'A1c 反证：正文找不到标号行 ⇒ 原样');
+  }
 }
 
 // A2 接线（main）：置停落库前规范化，四处共用同一份
@@ -95,7 +113,9 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
 
   const page = stripKeepingLines((fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskAcceptance.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskMilestones.tsx'), 'utf-8'))).join('\n');
   ok(/const awaitOpt = normalizeOptionItems\(/.test(page), 'A3 待答块渲染前走 normalizeOptionItems');
-  ok(/awaitOpt\.map\(\(o, i\) => \(<li key=\{i\}><button/.test(page), 'A3 候选答案逐项独占一行（li+button）');
+  // zx_20261202_5 补：渲染前先经 `buildAwaitingOptionsView` 合并裸标号与正文列表，再逐项 li+button。
+  ok(/buildAwaitingOptionsView\(/.test(page) && /awaitDisplayOpts\.map\(\(o, i\) => \(<li key=\{i\}><button/.test(page),
+    'A3 候选答案逐项独占一行（li+button），且经裸标号/正文列表合并');
   ok(/text-sm leading-relaxed text-warn whitespace-pre-wrap break-words/.test(page), 'A3 问题全文按原样换行、不截断');
 }
 

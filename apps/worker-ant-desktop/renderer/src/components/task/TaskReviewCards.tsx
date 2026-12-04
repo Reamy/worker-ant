@@ -37,7 +37,7 @@ export function TaskReviewCards(props: TaskReviewCardsProps): ReactNode {
   const { retrospective } = props.retro;
   const { taskStatus } = props.flags;
   return (
-    <>
+    <div className="space-y-3">
               {/* zx_20261105_1 M6: 运行证据——被守卫拒绝/失败的命令逐条可查（工具、deny_kind、时间、命令）。
                   与判卷引用的是同一本账（`wa_task_runtime_evidence`），此页只读不回写。 */}
               {runtimeEvidence.length > 0 && (
@@ -124,6 +124,6 @@ export function TaskReviewCards(props: TaskReviewCardsProps): ReactNode {
                   </div>
                 </details>
               )}
-    </>
+    </div>
   );
 }

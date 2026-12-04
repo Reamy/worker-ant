@@ -19,6 +19,12 @@ import { embeddingEndpointNeedsKey } from '../embedding-endpoint.js';
 import { reviewFocus, isReviewableStatus } from '../task-terminal.js';
 // zx_20260930 M8: 记忆读取谓词取**一处真源**（本文件两处曾各手抄一份 `!= 'archived'`）。
 import { MEM_LIVE_SQL } from '../memory-lifecycle.js';
+// zx_20261204_1 S2「闸」: 巩固空转判据与候选谓词（一处真源；本作业据此决定要不要跑 LLM 密集 Phase）。
+import { APPLICABILITY_CANDIDATE_WHERE, countConsolidationWork, hasLlmWork } from '../memory-consolidation-gate.js';
+// zx_20261204_1 S4「账」: 向量作业的 token 真记账（与 `_embedText` 同一上报口）。
+import { embeddingTokensFromResponse, reportEmbeddingUsage } from '../embedding-usage.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult } from '../aux-llm-usage.js';
 // zx_20261014_4 批四: 项目域知识册（**零 LLM** 派生）——与 panorama 并跑，注入侧由它取代 panorama（见 memory-context §K）。
 import { deriveProjectKnowledge, upsertProjectKnowledge } from '../project-knowledge.js';
 import { distillKnowledgeCards } from '../knowledge-cards.js';
@@ -36,18 +42,32 @@ import { BRIEF_GENERATE_TIMEOUT_MS, runProjectBriefInit } from '../project-brief
 // zx_20261122_1 M3「自·产」：拒绝留痕 → 自省规则提案（只产 pending）；新建后发瞬态线。
 import { generateAcceptanceFailureProposals, generateDenialRuleProposals, generateQualityLowProposals, generateSkillProposals, generatePauseReasonProposals, generatePrincipalContradictionProposals, generateSimplificationFindingProposals } from '../self-evolve-scan.js';
 import { emitKnowledgeChanged, emitModelAdvisorChanged } from '../refresh-events.js';
+// zx_20261204_4 S5：把「复盘判坏」接到自动停效（可解除；回滚仍只由人点）。
+import { runAutoQuarantine } from '../self-evolve-quarantine.js';
 // zx_20261124_1「准·常」：模型配置建议（每日；只产 pending，人工接受才落地）。
 import { runModelAdvisorScan } from '../model-advisor.js';
 // zx_20261128_2 B3b（RSI-2 真接通）：模型候选改进方案作业（开关缺省关）。
 import { runSelfEvolvePropose } from '../self-evolve-propose-job.js';
 // zx_20261113_1 B2「积」: 复盘落库后精炼岗位 pending 候选（只动 pending，人工结论不改写）。
 import { refinePositionLessonFromRetrospective } from '../positions.js';
+import { pruneEndReceipts } from '../end-receipts.js';
+import { reapEndActions, type EndActionKind } from '../end-dispatch.js';
 
 interface JobDeps {
   db: Database.Database;
   ansClient: AnsClient;
   scheduler: TaskScheduler;
   memory: MemoryManager;
+  /**
+   * zx_20261201_3 C3：感知原始件保留期清理（生产＝`sensePort.cleanup`，只清 `data/sense/`）。
+   * 未装配（旧夹具/未开门）⇒ 不注册该 job，不假装跑过。
+   */
+  senseCleanup?: () => { removed: number; kept: number };
+  /**
+   * zx_20261201_3 C5：端动作超时后回落桌面（生产＝用同一个 asyncTasks 端口建一条桌面任务）。
+   * 返回落成的任务 id；未装配 ⇒ 只记 `end_no_response`，不假装已回落。
+   */
+  endActionFallback?: (a: { actionId: string; terminalId: string; kind: EndActionKind; payload: Record<string, unknown>; reason: string }) => Promise<string | null> | string | null;
 }
 
 /** 注册所有后台作业处理器 */
@@ -91,9 +111,19 @@ export function registerAllJobs(deps: JobDeps): void {
             logger.warn({ memId: mem.id.slice(0, 8), status: resp.status }, 'embed-memory: 单条向量请求失败');
             continue;
           }
-          const json = await resp.json() as { data?: Array<{ embedding: number[] }>; embeddings?: number[][] };
+          const json = await resp.json() as {
+            data?: Array<{ embedding: number[] }>;
+            embeddings?: number[][];
+            usage?: { prompt_tokens?: number; total_tokens?: number; input_tokens?: number };
+            prompt_eval_count?: number;
+          };
           const embedding = json.data?.[0]?.embedding || json.embeddings?.[0];
-          if (embedding && embedding.length > 0) memory.updateEmbedding(mem.id, embedding);
+          if (embedding && embedding.length > 0) {
+            memory.updateEmbedding(mem.id, embedding);
+            // zx_20261204_1 S4: 本作业此前**完全不上报**——向量花掉的 token 在账上一条都没有。
+            const modelRef = String(embModel.model_id || embModel.model_name || '').trim();
+            reportEmbeddingUsage(ansClient, modelRef, embeddingTokensFromResponse(json));
+          }
         } catch (err) {
           failed++;
           logger.warn({ memId: mem.id.slice(0, 8), errMsg: (err as Error).message }, 'embed-memory: 单条向量生成异常');
@@ -175,6 +205,7 @@ export function registerAllJobs(deps: JobDeps): void {
         maxTokens: 4000,
         temperature: 0.1,
       });
+      reportAuxLlmResult(ansClient, reviewModel.model_name, result, projectId);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) {
@@ -284,11 +315,27 @@ export function registerAllJobs(deps: JobDeps): void {
         total.challenged += r.challenged;
         total.pruned += r.pruned;
       }
+      // zx_20261204_1 S2「闸」: 先数「有没有活」——五类候选全 0 ⇒ 跳过下面的 LLM 密集 Phase。
+      //   非 LLM 卫生（上面那轮管线 / 下面的聚类 / exemplar / 知识册 / 画像）照跑；
+      //   间隔重复（时间驱动）、再巩固（候选对驱动）、知识全景（输入指纹驱动）**不并入**：
+      //   它们各有自己的判据，失败需下轮重试；闸只挡「可证明无事可做」的五类。
+      let llmWork = false;
+      try {
+        const counts = countConsolidationWork(db, recentProjects.map((p) => p.project_id));
+        llmWork = hasLlmWork(counts);
+        if (!llmWork) logger.info({ projects: recentProjects.length }, 'consolidate: 本轮无新事件/候选，跳过 LLM 密集 Phase');
+      } catch (err) {
+        logger.warn({ errMsg: (err as Error).message }, 'consolidate: 空转判据读取失败（回退全部执行）');
+        llmWork = true;
+      }
+
       // Phase (2026-08-31): 记忆辩证扬弃——效价冲突对 LLM 正反合升华（黑格尔辩证法·否定之否定）
       let totalSublated = 0;
-      for (const { project_id } of recentProjects) {
-        try { totalSublated += await memory.dialecticalSublateMemories(project_id); } catch (err) {
-          logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 辩证扬弃失败');
+      if (llmWork) {
+        for (const { project_id } of recentProjects) {
+          try { totalSublated += await memory.dialecticalSublateMemories(project_id); } catch (err) {
+            logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 辩证扬弃失败');
+          }
         }
       }
       if (totalSublated > 0) logger.info({ sublated: totalSublated }, '记忆辩证扬弃完成');
@@ -333,9 +380,11 @@ export function registerAllJobs(deps: JobDeps): void {
       //   ⇒ 候选被 100% 搬走、本闸在真库恒空转（真库 episodic=2 且 success_count 全 0；另有 4 处
       //   `memory_type='archived'` 改型把累计计数带出活集）。先抽象再改型，两闸各取所需、互不吃掉。
       let totalAbstracted = 0;
-      for (const { project_id } of recentProjects) {
-        try { totalAbstracted += await memory.abstractSemanticKnowledge(project_id); } catch (err) {
-          logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 情景→语义抽象失败');
+      if (llmWork) {
+        for (const { project_id } of recentProjects) {
+          try { totalAbstracted += await memory.abstractSemanticKnowledge(project_id); } catch (err) {
+            logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 情景→语义抽象失败');
+          }
         }
       }
       if (totalAbstracted > 0) {
@@ -357,9 +406,11 @@ export function registerAllJobs(deps: JobDeps): void {
 
       // Phase A (2026-08-26): 程序性记忆→技能草案提取（success_count≥3 + LLM 编译，半自动待审批）
       let totalSkills = 0;
-      for (const { project_id } of recentProjects) {
-        try { totalSkills += await memory.extractProceduralSkills(project_id); } catch (err) {
-          logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 程序性记忆→技能提取失败');
+      if (llmWork) {
+        for (const { project_id } of recentProjects) {
+          try { totalSkills += await memory.extractProceduralSkills(project_id); } catch (err) {
+            logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 程序性记忆→技能提取失败');
+          }
         }
       }
       if (totalSkills > 0) {
@@ -377,20 +428,12 @@ export function registerAllJobs(deps: JobDeps): void {
         logger.info({ reconsolidated: totalReconsolidated }, '记忆再巩固完成');
       }
 
-      // Phase A (2026-08-27): 记忆整合成体系（高价值记忆综合为项目知识全景）
-      let totalPanorama = 0;
-      for (const { project_id } of recentProjects) {
-        try { if (await memory.synthesizeProjectKnowledge(project_id)) totalPanorama++; } catch (err) {
-          logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 记忆整合成体系失败');
-        }
-      }
-      if (totalPanorama > 0) {
-        logger.info({ synthesized: totalPanorama }, '记忆整合成体系完成');
-      }
-
+      // zx_20261204_2 S6「损」：panorama 的注入段早已被零 LLM 事实册取代（`memory-context.ts`），
+      //   但它仍每小时调 LLM 重写一份**无人读**的散文——写而不读的典型浪费。本轮停止生产：
+      //   函数本身保留（直接调用方与旧 rr 仍可用），存量 4 行不删、不改表。
+      //
       // Phase A (zx_20261014_4 批四): 项目域知识册（**零 LLM** 派生——四类真源直接成册）。
-      //   与上面的 panorama **并跑**（后者保留、界面仍可见）；差别在**消费**：panorama 的注入段已移除，
-      //   由本册取代（§批五）——"为学日益，为道日损"：不靠 LLM 每轮重写，只从既有事实**派生**。
+      //   它才是执行期真正注入的“项目知识”；panorama 只作遗留产物，不再重算。
       //
       // zx_20261030_1 M6「荐」（大野耐一·现地现物 / 艾宾浩斯·遗忘曲线）: 改为**水位驱动的增量吸收**。
       //   病根：旧实现只迭代「最近 7 天活跃」项目且每次全量重算——停两周再回来的项目知识书是旧的，
@@ -459,16 +502,18 @@ export function registerAllJobs(deps: JobDeps): void {
 
       // Phase A (2026-08-27): 记忆缘起条件（空性·缘起性空——高价值记忆提取适用条件+稳定性分级）
       let totalApplicability = 0;
-      for (const { project_id } of recentProjects) {
-        try {
-          const candidates = db.prepare(
-            "SELECT id FROM wa_memories WHERE project_id = ? AND memory_type IN ('semantic','procedural') AND importance >= 0.6 AND (context_json NOT LIKE '%\"applicability\"%') ORDER BY importance DESC LIMIT 10",
-          ).all(project_id) as Array<{ id: string }>;
-          for (const c of candidates) {
-            if (await memory.extractApplicabilityConditions(c.id, project_id)) totalApplicability++;
+      if (llmWork) {
+        for (const { project_id } of recentProjects) {
+          try {
+            const candidates = db.prepare(
+              `SELECT id FROM wa_memories WHERE project_id = ? AND ${APPLICABILITY_CANDIDATE_WHERE} ORDER BY importance DESC LIMIT 10`,
+            ).all(project_id) as Array<{ id: string }>;
+            for (const c of candidates) {
+              if (await memory.extractApplicabilityConditions(c.id, project_id)) totalApplicability++;
+            }
+          } catch (err) {
+            logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 记忆缘起条件提取失败');
           }
-        } catch (err) {
-          logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 记忆缘起条件提取失败');
         }
       }
       if (totalApplicability > 0) {
@@ -477,9 +522,11 @@ export function registerAllJobs(deps: JobDeps): void {
 
       // Phase C (2026-08-27): 自我设限信念识别（王阳明·破心中贼——从失败任务提取自我设限假设）
       let totalBeliefs = 0;
-      for (const { project_id } of recentProjects) {
-        try { totalBeliefs += await memory.extractLimitingBeliefs(project_id); } catch (err) {
-          logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 自我设限信念提取失败');
+      if (llmWork) {
+        for (const { project_id } of recentProjects) {
+          try { totalBeliefs += await memory.extractLimitingBeliefs(project_id); } catch (err) {
+            logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 自我设限信念提取失败');
+          }
         }
       }
       if (totalBeliefs > 0) {
@@ -695,6 +742,32 @@ export function registerAllJobs(deps: JobDeps): void {
   setTimeout(() => { scheduler.enqueue('self-evolve-propose', {}).catch(() => {}); }, 30_000);
   setInterval(() => { scheduler.enqueue('self-evolve-propose', {}).catch(() => {}); }, 24 * 3_600_000);
 
+  // ===== zx_20261204_4 S5「进」：自动隔离 =====
+  //   影响复盘判 `worse` 且样本足够 ⇒ 暂时停效（可人工解除）；**不自动回滚**。
+  //   开关 `engine.self_evolve_quarantine_on`（缺省开；关掉即回到全人工）。
+  let _selfEvolveQuarantineRunning = false;
+  scheduler.register('self-evolve-quarantine', async () => {
+    if (_selfEvolveQuarantineRunning) return;
+    if (!readBoolSetting(db, 'engine.self_evolve_quarantine_on')) return;
+    _selfEvolveQuarantineRunning = true;
+    try {
+      const r = runAutoQuarantine(db, {});
+      if (r.applied.length > 0) {
+        emitKnowledgeChanged('self_evolve.quarantine', { quarantined: r.applied.length, failed: r.failed.length });
+        logger.warn({ quarantined: r.applied.length, failed: r.failed.length, scanned: r.scanned }, '自省提案自动隔离：已停效（可人工解除或回滚）');
+      } else if (r.failed.length > 0) {
+        logger.warn({ failed: r.failed }, '自省提案自动隔离：有候选但停效失败');
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '自省提案自动隔离作业失败（不影响主流程）');
+    } finally {
+      _selfEvolveQuarantineRunning = false;
+    }
+  });
+  // 启动后 5 分钟首跑（让影响窗口先有数据），此后每 24h。
+  setTimeout(() => { scheduler.enqueue('self-evolve-quarantine', {}).catch(() => {}); }, 5 * 60_000);
+  setInterval(() => { scheduler.enqueue('self-evolve-quarantine', {}).catch(() => {}); }, 24 * 3_600_000);
+
   // ===== zx_20261124_1「准·常」：模型配置建议 =====
   //   只产 `pending`；用户在模型页点接受才经 ANS API 落地。
   //   开关 `model.advisor_on`（缺省即开）：关 ⇒ 连取数都不取。
@@ -722,4 +795,52 @@ export function registerAllJobs(deps: JobDeps): void {
   });
   setTimeout(() => { scheduler.enqueue('model-advisor-scan', {}).catch(() => {}); }, 12_000);
   setInterval(() => { scheduler.enqueue('model-advisor-scan', {}).catch(() => {}); }, 24 * 3_600_000);
+
+  // ===== sense-retention: 感知原始件保留期清理（zx_20261201_3 C3）=====
+  // 隐私承诺：`data/sense/` 的原始捕获按 `sense.retention_hours`（默认 24h）清理，**只碰专用根**。
+  //   未装配清理函数 ⇒ 不注册（不假装跑过）；启动后 1 分钟首跑，此后每小时一次。
+  if (deps.senseCleanup) {
+    scheduler.register('sense-retention', async () => {
+      try {
+        const r = deps.senseCleanup!();
+        logger.info({ removed: r.removed, kept: r.kept }, '感知保留期清理完成');
+      } catch (err) {
+        logger.warn({ errMsg: (err as Error).message }, '感知保留期清理失败（不影响主流程）');
+      }
+    });
+    setTimeout(() => { scheduler.enqueue('sense-retention', {}).catch(() => {}); }, 60_000);
+    setInterval(() => { scheduler.enqueue('sense-retention', {}).catch(() => {}); }, 3_600_000);
+  }
+
+  // ===== end-receipt-retention: 端回执清理（zx_20261201_3 C4-b）=====
+  // 只删**已 ack 且超 30 天**的回执；未 ack 的永不自动删（端断网回来仍取得到）。每天一次。
+  scheduler.register('end-receipt-retention', async () => {
+    try {
+      const removed = pruneEndReceipts(db as unknown as Parameters<typeof pruneEndReceipts>[0], Date.now(), 30);
+      if (removed > 0) logger.info({ removed }, '端回执清理完成');
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '端回执清理失败（不影响主流程）');
+    }
+  });
+  setTimeout(() => { scheduler.enqueue('end-receipt-retention', {}).catch(() => {}); }, 180_000);
+  setInterval(() => { scheduler.enqueue('end-receipt-retention', {}).catch(() => {}); }, 86_400_000);
+
+  // ===== end-action-reaper: 端动作超时回落（zx_20261201_3 C5）=====
+  // 每 30s 收割超时端动作：记 `end_no_response`，有回落函数则建一条**桌面任务**（不是端上的子任务）。
+  scheduler.register('end-action-reaper', async () => {
+    try {
+      const expired = reapEndActions(db as unknown as Parameters<typeof reapEndActions>[0], Date.now());
+      for (const a of expired) {
+        logger.info({ actionId: a.actionId, terminalId: a.terminalId, reason: a.reason }, '端动作超时');
+        if (!deps.endActionFallback) continue;
+        try {
+          const taskId = await deps.endActionFallback(a);
+          if (taskId) db.prepare('UPDATE wa_end_actions SET fallback_task_id = ? WHERE id = ?').run(taskId, a.actionId);
+        } catch { /* 回落失败不影响收割 */ }
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '端动作收割失败（不影响主流程）');
+    }
+  });
+  setInterval(() => { scheduler.enqueue('end-action-reaper', {}).catch(() => {}); }, 30_000);
 }

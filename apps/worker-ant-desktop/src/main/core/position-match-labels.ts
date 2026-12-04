@@ -10,6 +10,8 @@ export const POSITION_MATCH_SOURCE_LABEL: Record<string, string> = {
   keyword: '自动匹配',
   form_fallback: '形态兜底',
   suggested_not_applied: '仅建议（未采纳）',
+  // zx_20261203_3：团队工作流里显式声明的角色位。
+  step_role: '团队工作流角色',
 };
 
 /** 取人话名；未知来源 ⇒ 空串（不编名字，展示层据此不显示）。 */

@@ -21,6 +21,7 @@ import type Database from 'better-sqlite3';
 import { buildCompletionAccount, goalAchievedOf, syncGoalAchievedFromAccount } from './task-outcome.js';
 import { goalEvidenceOf } from './acceptance-check.js';
 import { promoteTaskFileDeliverables } from './deliverable-lifecycle.js';
+import { clearTerminalPauseKeys } from './pause-settlement.js';
 
 /** 无账时由调用方注入的审计结论（`assessCompletionQuality` 的产出；缺则**如实不编分**）。 */
 export interface FinalizeAudit {
@@ -84,6 +85,8 @@ export function finalizeTaskByHuman(
       cleared.push(k);
     }
   }
+  // zx_20261203_5 S5「净」：人工收口同样清「等用户/等批准」两键（终态与等待不可共存）。
+  clearTerminalPauseKeys(ctx);
 
   // ② 完成账
   const existing = ctx.completion_quality as

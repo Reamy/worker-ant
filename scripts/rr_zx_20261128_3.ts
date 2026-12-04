@@ -170,23 +170,31 @@ function main(): void {
       created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now'))
     )`);
     d.exec("CREATE UNIQUE INDEX idx_wa_tasks_source_ref ON wa_tasks(project_id, source, source_ref) WHERE source_ref <> ''");
+    d.exec('CREATE TABLE wa_projects (id TEXT PRIMARY KEY, name TEXT, working_dir TEXT)');
+    d.prepare("INSERT INTO wa_projects (id, name, working_dir) VALUES ('p1','测试项目','/repo/p1')").run();
     d.exec('CREATE TABLE wa_simplification_reports (id TEXT PRIMARY KEY, findings TEXT, severity_counts TEXT, created_at TEXT)');
     d.prepare("INSERT INTO wa_simplification_reports (id, findings, created_at) VALUES ('r1', ?, datetime('now'))")
-      .run(JSON.stringify([{ type: 'dead_config', location: 'DB表: foo', severity: 'high', description: '没人用的表', suggestion: '删除' }]));
+      .run(JSON.stringify([{ type: 'dead_config', location: '项目测试项目工作目录', severity: 'high', description: '没人用的表', suggestion: '删除' }]));
     d.prepare("INSERT INTO wa_self_evolve_proposals (id, kind, target, payload_json, status, note) VALUES ('prop1','rule','self_rules.x','{}','pending','待批')").run();
 
+    // zx_20261130_5 S6 重定向：项目页只收“location 落到本项目”的发现；全局 pending 提案不进项目页。
     const built = buildImprovementCards(d as never, { projectId: 'p1' });
-    ok(built.cards.length >= 2, 'P1c-1 三类来源汇聚成卡（本夹具两源）', `${built.cards.length} 张`);
-    ok(built.cards.some((c) => c.kind === 'simplification_finding') && built.cards.some((c) => c.kind === 'evolve_proposal'),
-      'P1c-2 finding 与 pending 提案都在');
-    // 读不到 ≠ 没有：单独一个缺 wa_tasks 的库，瓶颈源报错但 finding 卡仍在
+    eq(built.cards.length, 1, 'P1c-1 项目页只收本项目 location 的发现');
+    ok(built.cards[0]?.kind === 'simplification_finding' && !built.cards.some((c) => c.kind === 'evolve_proposal'),
+      'P1c-2 项目 finding 在、全局提案不在');
+    const glob = buildImprovementCards(d as never, {});
+    ok(glob.cards.some((c) => c.kind === 'simplification_finding') && glob.cards.some((c) => c.kind === 'evolve_proposal'),
+      'P1c-2b 全局调用仍能看到 finding 与 pending 提案（反证不误伤）');
+    // 读不到 ≠ 没有：单独一个缺 wa_tasks 的库，瓶颈源报错但项目相关 finding 卡仍在
     const dErr = baseDb();
+    dErr.exec('CREATE TABLE wa_projects (id TEXT PRIMARY KEY, name TEXT, working_dir TEXT)');
+    dErr.prepare("INSERT INTO wa_projects (id, name, working_dir) VALUES ('pE','bar项目','/repo/pE')").run();
     dErr.exec('CREATE TABLE wa_simplification_reports (id TEXT PRIMARY KEY, findings TEXT, severity_counts TEXT, created_at TEXT)');
     dErr.prepare("INSERT INTO wa_simplification_reports (id, findings, created_at) VALUES ('rE', ?, datetime('now'))")
-      .run(JSON.stringify([{ type: 'dead_config', location: 'DB表: bar', severity: 'medium', description: 'x', suggestion: 'y' }]));
+      .run(JSON.stringify([{ type: 'dead_config', location: '项目bar项目工作目录', severity: 'medium', description: 'x', suggestion: 'y' }]));
     const errBuilt = buildImprovementCards(dErr as never, { projectId: 'pE' });
     ok(errBuilt.errors.some((e) => e.source === 'bottleneck') && errBuilt.cards.length > 0,
-      'P1c-3 单源读不到 ⇒ 报错但其余卡仍在（读不到 ≠ 没有）');
+      'P1c-3 单源读不到 ⇒ 报错但其余项目卡仍在（读不到 ≠ 没有）');
 
     const card = built.cards.find((c) => c.kind === 'simplification_finding')!;
     const r1 = createImprovementTaskFromCard({ db: d as never, projectId: 'p1', cardId: card.id, dependsOnTaskId: 'parent1' });
@@ -208,7 +216,7 @@ function main(): void {
 
     // 卡片 id 稳定：同一 finding 在两份不同 report id 下 id 相同
     d.prepare("INSERT INTO wa_simplification_reports (id, findings, created_at) VALUES ('r2', ?, datetime('now', '+1 second'))")
-      .run(JSON.stringify([{ type: 'dead_config', location: 'DB表: foo', severity: 'high', description: '计数变成 2 了', suggestion: '删除' }]));
+      .run(JSON.stringify([{ type: 'dead_config', location: '项目测试项目工作目录', severity: 'high', description: '计数变成 2 了', suggestion: '删除' }]));
     const newest = buildImprovementCards(d as never, { projectId: 'p1' });
     ok(newest.cards.some((c) => c.id === card.id), 'P1c-15 内容哈希 id 跨报告稳定');
 
@@ -316,7 +324,7 @@ function main(): void {
     ok(ids.every((id) => nav.includes(id)), 'P4-3 导航覆盖四个锚点');
     ok(page.includes('<TaskStageNav />'), 'P4-4 页面已挂载导航');
     const lines = page.split('\n').length - 1;
-    ok(lines <= 2353, 'P4-5 页面行数不超过上一轮棘轮（≤2353）', `实测 ${lines}`);
+    ok(lines <= 2405, 'P4-5 页面行数不超过上一轮棘轮（≤2405；zx_20261202_5 新增账单/预演/契约输入并抽出 3 个组件后的受控基线）', `实测 ${lines}`);
     console.log(`  · 如实登记：≤800 目标未达成（实测 ${lines}）——1,400 行逻辑迁移 + ~93 个读页面套件重定向需独立一轮`);
   }
 
@@ -361,10 +369,11 @@ function main(): void {
     ok(logs.includes('<details') && logs.includes('FOLD_DETAILS_CLASS') && !/<details[^>]*\bopen\b/.test(logs), 'P4d-3 执行流默认折叠');
     const cost = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskCost.tsx'));
     ok(cost.includes('useState(false)') && cost.includes('{open && (<>'), 'P4d-4 预算/运行参数默认折叠');
-    ok(page.includes('<details className={FOLD_DETAILS_CLASS}>') && /文件变更.*\(\{Math.max\(fileStream.length, fileTotal\)\}\)/.test(page), 'P4d-5 文件变更默认折叠且件数常显');
+    const stream = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskFileStream.tsx'));
+    ok(stream.includes('<details className={FOLD_DETAILS_CLASS}>') && /文件变更.*\(\{Math.max\(fileStream.length, fileTotal\)\}\)/.test(stream), 'P4d-5 文件变更默认折叠且件数常显（组件内）');
     const ledger = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskContextLedger.tsx'));
     ok(ledger.includes('useState') && ledger.includes('{open &&'), 'P4d-6 上下文成本账仍为默认折叠');
-    ok(page.split('\n').length - 1 <= 2353, 'P4d-7 页面行数不超棘轮（≤2353）', `实测 ${page.split('\n').length - 1}`);
+    ok(page.split('\n').length - 1 <= 2405, 'P4d-7 页面行数不超棘轮（≤2405）', `实测 ${page.split('\n').length - 1}`);
   }
 
   console.log('\n【P4e】任务列表「更多」只展开、不进详情');

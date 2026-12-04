@@ -527,7 +527,11 @@ async function main(): Promise<void> {
     const rec = sp.recordCandidateProposals(d as never, [{ kind: 'skill', target: 'self_skills.demo_skill', text: '演示', note: '夹具' }]);
     eq(rec.created.length, 1, 'RSI4-1 skill 候选可落 pending');
     const pid = rec.created[0]!;
-    const dec = se.decideProposal(d as never, { id: pid, decision: 'approve', by: 'rr' });
+    // zx_20261204_8 S8：`recordCandidateProposals` 产的提案 `counter_required = 1` ⇒ **批准必须带合格反例**
+    //   （`assert:` / `err:` / `log:` / `grep:` 前缀 + 正文 ≥8 字）。S9 统一回归：夹具按**新契约**给反例，
+    //   断言判据一字未放宽（批准仍须真落 draft、仍须可真回滚、同名冲突仍须如实失败）。
+    const COUNTER = 'assert: 批准后 wa_skills 仍为空 ⇒ 说明应用器没落库';
+    const dec = se.decideProposal(d as never, { id: pid, decision: 'approve', by: 'rr', counterEvidence: COUNTER });
     eq([dec.ok, dec.status], [true, 'applied'], 'RSI4-2 批准后 applied（不再是"尚无应用器"）');
     const sk = d.prepare("SELECT id, status, enabled, category FROM wa_skills").all() as Array<{ id: string; status: string; enabled: number; category: string }>;
     eq([sk.length, sk[0]?.status, sk[0]?.enabled, sk[0]?.category], [1, 'draft', 0, 'self_evolve'], 'RSI4-3 落成 draft 且**未启用**');
@@ -535,11 +539,13 @@ async function main(): Promise<void> {
     eq([rb.ok, rb.status], [true, 'rolled_back'], 'RSI4-4 可回滚');
     eq((d.prepare('SELECT COUNT(*) AS c FROM wa_skills').get() as { c: number }).c, 0, 'RSI4-5 回滚删掉那条 draft（不动同名既有技能）');
 
-    // 同名冲突 ⇒ 如实失败、不覆盖既有
+    // 同名冲突 ⇒ 如实失败、不覆盖既有（同样带上反例：让失败**只能**来自同名冲突，而不是反例闸）
     d.prepare("INSERT INTO wa_skills (id,name,status,enabled) VALUES ('keep','同名技能','completed',1)").run();
     const rec2 = sp.recordCandidateProposals(d as never, [{ kind: 'skill', target: 'self_skills.demo2', text: '同名技能' }]);
-    const dec2 = se.decideProposal(d as never, { id: rec2.created[0]!, decision: 'approve', by: 'rr' });
+    const dec2 = se.decideProposal(d as never, { id: rec2.created[0]!, decision: 'approve', by: 'rr', counterEvidence: COUNTER });
     eq(dec2.ok, false, 'RSI4-6 同名冲突 ⇒ 不覆盖既有（如实失败）');
+    ok(String(dec2.reason ?? '').startsWith('apply_failed'),
+      'RSI4-6b 失败因由是应用器（同名冲突），不是反例闸（否则 RSI4-6 会因错的理由变绿）');
     eq((d.prepare("SELECT status FROM wa_skills WHERE id='keep'").get() as { status: string }).status, 'completed', 'RSI4-7 既有技能状态未被改动');
   }
 

@@ -23,9 +23,6 @@ import {
   devices as devicesApi,
   invoke,
   IpcError,
-  type CloudAccountsPayload,
-  type CloudAccountView,
-  type CloudAccountProviderId,
   type DevicesListPayload,
   type DeviceRule,
   type RulePreview,
@@ -33,17 +30,19 @@ import {
 } from '../lib/ipc';
 import { confirmDialog } from '../lib/dialog';
 import { useLiveQuery } from '../lib/useLiveQuery';
+// S6（方案 §4.3.4 迁移顺序 6/7）：设备面板原 30s 状态轮询改为 `devices` 键订阅 + 全局 60s 兜底。
+import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 // zx_20261029_2 M2：布尔 setting 判据取 main 侧**零依赖**真源（settings-bool 不引 electron/sqlite），
 //   界面与引擎读同一个口——不在渲染层另抄一份「'false' 才算关」。
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
 import { useSettings } from '../lib/settingsStore';
 import { FreshnessPill } from '../components/FreshnessPill';
 import { formatDbTime } from '../lib/deliverable-view';
-import { Router, RefreshCw, Radar, Power, PowerOff, ShieldCheck, ShieldOff, Lock, Radio, Pencil, Home, Cloud, Plus, Search } from 'lucide-react';
+import { Router, RefreshCw, Radar, Power, PowerOff, ShieldCheck, ShieldOff, Lock, Radio, Pencil, Home, Plus, Search } from 'lucide-react';
 // zx_20261023_5 批三: 统一接入向导（一步一屏；渠道目录由 main 的 `devices:channels` 给，界面不预判）。
 import { DeviceOnboardingWizard } from '../components/DeviceOnboardingWizard';
-// zx_20261017_1 批八: 区域词表从**零依赖**真源取（不引 `tuya-cloud.ts`——那里有 node:crypto，进不了渲染包）。
-import { TUYA_REGION_LABEL, TUYA_REGIONS } from '../../../src/main/core/providers/tuya-regions.js';
+import { CloudConfigBlock } from '../components/devices/CloudAccountsBlock';
+import { TestResultLine } from '../components/devices/TestResultLine';
 // 台账行 / 审计行 / 控制结果形状取自 main 侧零依赖语义模块真源（仅类型，打包期擦除）。
 import type { AnsDevice, DeviceActionRow, DeviceControlOutcome, DeviceShadow, TaskRef } from '../../../src/main/core/device-registry.js';
 // zx_20261121_3 M5：页头 / 主按钮 / 三态收进共用原语（只换呈现，判据与请求原样）
@@ -95,24 +94,6 @@ function deviceSourceLabel(dev: AnsDevice): string {
   const base = baseProviderIdOf(providerId);
   const name = CLOUD_PROVIDER_LABEL[base] ?? base;
   return name === 'Home Assistant' ? name : `${name}云`;
-}
-
-/**
- * zx_20261022_3 批三: 「测试连接」结果的**统一呈现**（形状取 main 侧 `DeviceTestResult`）。
- * ⚠ `ok:false` 也是结果：把 `detail`（超时/HTTP 码/涂鸦因由）原样上屏，不缩成一句"失败了"。
- */
-function TestResultLine({ r }: { r: DeviceTestResult | null }) {
-  if (!r) return null;
-  return (
-    <div className={`mt-1.5 text-mini ${r.ok ? 'text-ok' : 'text-warn'}`}>
-      {r.ok ? '连接成功' : '连接失败'} · {r.protocol.toUpperCase()} · <span className="font-mono text-ink-soft">{r.endpoint}</span>
-      {r.latencyMs > 0 && <span className="text-ink-mute"> · {r.latencyMs}ms</span>}
-      {r.discoveryTopics != null && <span className="text-ink-mute"> · 测试窗口收到 {r.discoveryTopics} 条保留消息</span>}
-      {r.deviceCount != null && <span className="text-ink-mute"> · 账号下 {r.deviceCount} 台设备</span>}
-      {r.statusCode != null && <span className="text-ink-mute"> · HTTP {r.statusCode}</span>}
-      <div className="text-ink-mute">{r.detail}</div>
-    </div>
-  );
 }
 
 /**
@@ -732,265 +713,6 @@ function HaConfigBlock({ locked }: { locked: boolean }) {
 }
 
 /**
- * zx_20261101_2 M1「接」（庄子·道在屎溺）: **设备云账号**——一账号一 Provider，凭据各自加密。
- *
- * ⚠ 配置态**只读 main 的回包**（`devices:cloud_accounts`，不触网）；界面不自判"连没连上"。
- * ⚠ **Secret/Token 只写不读**：输入框留空 = 不修改；回包里只有 `secretSet`。
- * ⚠ 新增/保存/测试/同步属专业版「设备发现」能力——锁定即禁用；**删除不锁**（档位过期也要能清理）。
- * ⚠ 同步失败如实显示原因（空态 + 原因），不假装"已连上"。
- */
-const CLOUD_ACCOUNT_PROVIDER_NAME: Record<CloudAccountProviderId, string> = {
-  tuya: '涂鸦',
-  homeassistant: 'Home Assistant',
-};
-
-function CloudConfigBlock({ locked }: { locked: boolean }) {
-  const [payload, setPayload] = useState<CloudAccountsPayload | null>(null);
-  const [editing, setEditing] = useState<{ id?: string; provider: CloudAccountProviderId } | null>(null);
-  const [label, setLabel] = useState('');
-  const [region, setRegion] = useState('cn');
-  const [accessId, setAccessId] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [secret, setSecret] = useState('');
-  const [enabled, setEnabled] = useState(true);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, DeviceTestResult | null>>({});
-
-  const load = useCallback(async () => {
-    try {
-      setPayload(await devicesApi.cloudAccounts());
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error)?.message || '读取设备云账号失败' });
-    }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-
-  function startCreate(provider: CloudAccountProviderId) {
-    setEditing({ provider });
-    setLabel('');
-    setRegion('cn');
-    setAccessId('');
-    setBaseUrl('');
-    setSecret('');
-    setEnabled(true);
-    setMsg(null);
-  }
-
-  function startEdit(account: CloudAccountView) {
-    setEditing({ id: account.id, provider: account.provider });
-    setLabel(account.label);
-    setRegion(String(account.config.region ?? 'cn'));
-    setAccessId(String(account.config.access_id ?? ''));
-    setBaseUrl(String(account.config.base_url ?? ''));
-    setSecret('');
-    setEnabled(account.enabled);
-    setMsg(null);
-  }
-
-  async function save() {
-    if (!editing) return;
-    setBusy('save'); setMsg(null);
-    try {
-      const input = {
-        ...(editing.id ? { id: editing.id } : { provider: editing.provider }),
-        label: label.trim(),
-        config: editing.provider === 'tuya'
-          ? { region, access_id: accessId.trim() }
-          : { base_url: baseUrl.trim() },
-        enabled,
-        ...(secret.trim() ? { secret: secret.trim() } : {}),
-      };
-      await devicesApi.cloudAccountSave(input);
-      setEditing(null);
-      setSecret('');
-      setMsg({ ok: true, text: '已保存。可点「同步」把该账号下的设备拉进台账。' });
-      await load();
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error)?.message || '保存失败' });
-    } finally { setBusy(null); }
-  }
-
-  async function sync(account: CloudAccountView) {
-    setBusy(`sync:${account.id}`); setMsg(null);
-    try {
-      const r = await devicesApi.cloudAccountSync(account.id);
-      const skipped = r.skipped > 0 ? `，${r.skipped} 台因容量上限未入账` : '';
-      setMsg({ ok: true, text: `${account.label} 同步完成：新增 ${r.added} 台 / 刷新 ${r.updated} 台${skipped}（账号下共 ${r.total} 台）。` });
-      await load();
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error)?.message || '同步失败' });
-    } finally { setBusy(null); }
-  }
-
-  /** 用**已保存**的凭据只读测一次（不写台账、不改设备）。 */
-  async function test(account: CloudAccountView) {
-    setBusy(`test:${account.id}`); setMsg(null);
-    setTestResults(prev => ({ ...prev, [account.id]: null }));
-    try {
-      const r = await devicesApi.cloudAccountTest(account.id);
-      setTestResults(prev => ({ ...prev, [account.id]: r }));
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error)?.message || '测试失败' });
-    } finally { setBusy(null); }
-  }
-
-  async function remove(account: CloudAccountView) {
-    if (!(await confirmDialog({ title: `删除账号「${account.label}」`, danger: true, confirmText: '删除', body: '该账号下的设备与设备审计会一并移除（不影响其它账号）。' }))) return;
-    setBusy(`delete:${account.id}`); setMsg(null);
-    try {
-      const r = await devicesApi.cloudAccountDelete(account.id);
-      setMsg({ ok: true, text: `已删除「${account.label}」：移除设备 ${r.removedDevices} 台、审计 ${r.removedActions} 条。` });
-      await load();
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error)?.message || '删除失败' });
-    } finally { setBusy(null); }
-  }
-
-  const accounts = payload?.accounts ?? [];
-  const capacity = payload?.capacity;
-  const gateLocked = locked || (payload?.gate != null && !payload.gate.unlocked);
-
-  return (
-    <div className="mb-4 rounded-control border border-accent/30 bg-accent-soft px-4 py-3">
-      <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-        <Cloud className="w-4 h-4 text-accent" />
-        <span className="text-sm font-medium text-ink">设备云账号</span>
-        {capacity && (
-          <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">
-            已用 {capacity.used}/{capacity.limit === 0 ? '不限' : capacity.limit} 个
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-1.5">
-          <button onClick={() => startCreate('tuya')} disabled={gateLocked || busy != null}
-            className="text-mini px-2.5 py-1 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
-            title={gateLocked ? '专业版能力：当前档位不可新增云账号' : '新增涂鸦云账号'}>
-            新增涂鸦账号
-          </button>
-          <button onClick={() => startCreate('homeassistant')} disabled={gateLocked || busy != null}
-            className="text-mini px-2.5 py-1 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
-            title={gateLocked ? '专业版能力：当前档位不可新增云账号' : '新增 Home Assistant 账号（REST 长期令牌）'}>
-            新增 HA
-          </button>
-        </div>
-      </div>
-      <p className="text-mini text-accent mb-2">
-        一个账号一个 Provider，凭据各自加密、互不串用。同步只把设备**读进台账**；控制仍走本机授权闸（K-6：未授权只读、门锁/安防不开放写）。
-        涂鸦请求只发官方区域端点；Home Assistant 连你自己的地址（只认 http/https，不收 URL 内嵌账号密码）。
-        <b>本轮已落地：涂鸦云 + Home Assistant</b>；其它厂商按 Provider 增量接入，未接入的不显示为可用。
-      </p>
-      {gateLocked && (
-        <p className="text-mini text-warn bg-warn-soft border border-warn/30 rounded px-2 py-1 mb-2">
-          当前档位不可新增/测试/同步云账号（「设备发现」归专业版）。已有账号仍可查看与删除。
-        </p>
-      )}
-      {accounts.length === 0 && !editing && (
-        <p className="text-mini text-ink-mute">
-          还没有设备云账号。点右上「新增涂鸦账号」或「新增 HA」开始接入；本机局域网发现不依赖云账号。
-        </p>
-      )}
-      <div className="space-y-2">
-        {accounts.map(account => (
-          <div key={account.id} className="rounded border border-accent/30 bg-surface px-3 py-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-medium text-ink">{CLOUD_ACCOUNT_PROVIDER_NAME[account.provider] ?? account.provider}</span>
-              <span className="text-xs text-ink-mute">{account.label}</span>
-              {!account.enabled && <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute">已停用</span>}
-              {!account.secretSet && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">未配置凭据</span>}
-              {account.configProblem && <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">{account.configProblem}</span>}
-              {account.deviceCount > 0 && <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">台账内 {account.deviceCount} 台</span>}
-              <div className="ml-auto flex items-center gap-1.5">
-                <button onClick={() => void test(account)} disabled={busy != null || gateLocked || !account.secretSet}
-                  className="text-mini px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
-                  title={gateLocked ? '专业版能力：当前档位不可测试' : !account.secretSet ? '请先配置凭据' : '用已保存的凭据只读测一次连接（不写台账）'}>
-                  {busy === `test:${account.id}` ? '测试中…' : '测试'}
-                </button>
-                <button onClick={() => void sync(account)} disabled={busy != null || gateLocked || !account.enabled}
-                  className="text-mini px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
-                  title={gateLocked ? '专业版能力：当前档位不可同步' : !account.enabled ? '账号已停用' : '拉取该账号的设备并幂等入账'}>
-                  {busy === `sync:${account.id}` ? '同步中…' : '同步'}
-                </button>
-                <button onClick={() => startEdit(account)}
-                  className="text-mini px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">
-                  编辑
-                </button>
-                <button onClick={() => void remove(account)} disabled={busy != null}
-                  className="text-mini px-2 py-0.5 rounded border border-bad/30 text-bad hover:bg-bad-soft disabled:opacity-50">
-                  {busy === `delete:${account.id}` ? '删除中…' : '删除'}
-                </button>
-              </div>
-            </div>
-            <div className="mt-1 text-mini text-ink-mute break-all">
-              {account.provider === 'tuya'
-                ? `区域 ${String(account.config.region ?? '—')}${account.config.access_id ? ` · Access ID ${String(account.config.access_id)}` : ''}`
-                : `地址 ${String(account.config.base_url ?? '—')}`}
-              {/* zx_20261115_2：`formatDbTime` 输出的已是**本地时间**，再缀「UTC」即两种口径混写——去掉。 */}
-              <span className="text-ink-mute"> · 最近同步 {account.lastSyncAt ? (formatDbTime(account.lastSyncAt) || account.lastSyncAt) : '从未'}</span>
-              {account.lastSyncError && <span className="text-warn"> · 上次失败：{account.lastSyncError}</span>}
-            </div>
-            <TestResultLine r={testResults[account.id] ?? null} />
-          </div>
-        ))}
-      </div>
-
-      {editing && (
-        <div className="mt-3 rounded border border-accent/30 bg-surface px-3 py-2">
-          <div className="text-xs font-medium text-ink mb-2">
-            {editing.id ? '编辑' : '新增'} · {CLOUD_ACCOUNT_PROVIDER_NAME[editing.provider]}
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <input value={label} onChange={e => setLabel(e.target.value)}
-              placeholder={editing.provider === 'tuya' ? '账号名称（如 家里涂鸦）' : '账号名称（如 客厅 HA）'}
-              className="text-xs px-2 py-1 rounded border border-line-strong w-48" />
-            {editing.provider === 'tuya' ? (
-              <>
-                <select value={region} onChange={e => setRegion(e.target.value)}
-                  className="text-xs px-2 py-1 rounded border border-line-strong bg-surface">
-                  {TUYA_REGIONS.map(r => <option key={r} value={r}>{TUYA_REGION_LABEL[r]}（{r}）</option>)}
-                </select>
-                <input value={accessId} onChange={e => setAccessId(e.target.value)} placeholder="Access ID / Client ID"
-                  className="text-xs px-2 py-1 rounded border border-line-strong w-[14rem] font-mono" />
-                <input type="password" value={secret} onChange={e => setSecret(e.target.value)}
-                  placeholder={editing.id ? 'Access Secret 已配置（留空不修改）' : 'Access Secret'}
-                  className="text-xs px-2 py-1 rounded border border-line-strong w-[14rem] font-mono" autoComplete="off" />
-              </>
-            ) : (
-              <>
-                <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)}
-                  placeholder="http://homeassistant.local:8123"
-                  className="text-xs px-2 py-1 rounded border border-line-strong w-[16rem] font-mono" />
-                <input type="password" value={secret} onChange={e => setSecret(e.target.value)}
-                  placeholder={editing.id ? '长期访问令牌已配置（留空不修改）' : '长期访问令牌（Long-Lived Access Token）'}
-                  className="text-xs px-2 py-1 rounded border border-line-strong w-[16rem] font-mono" autoComplete="off" />
-              </>
-            )}
-            <label className="text-mini text-ink-soft inline-flex items-center gap-1 cursor-pointer">
-              <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
-              启用
-            </label>
-            <button onClick={() => void save()} disabled={busy != null || gateLocked}
-              title={gateLocked ? '专业版能力：当前档位不可保存云账号配置' : '保存云账号配置'}
-              className="text-mini px-2.5 py-1 rounded bg-accent text-paper hover:bg-accent disabled:opacity-50">
-              {busy === 'save' ? '保存中…' : '保存'}
-            </button>
-            <button onClick={() => { setEditing(null); setMsg(null); }} disabled={busy != null}
-              className="text-mini px-2.5 py-1 rounded border border-line-strong text-ink-soft hover:bg-paper disabled:opacity-50">
-              取消
-            </button>
-          </div>
-          <div className="mt-1 text-micro text-ink-mute">
-            {editing.provider === 'tuya'
-              ? 'Access ID / Secret 来自涂鸦开发者平台；Secret 只写不读，保存后界面只显示「已配置」。'
-              : '令牌在 HA 个人资料 → 长期访问令牌里创建；地址只认 http/https，URL 里不要带账号密码。'}
-          </div>
-        </div>
-      )}
-      {msg && <div className={`mt-1.5 text-mini ${msg.ok ? 'text-accent' : 'text-warn'}`}>{msg.text}</div>}
-    </div>
-  );
-}
-
-/**
  * zx_20261018_1 批五「落」（王阳明·知行合一 / 道德经·图难于其易）: **意图演练**——先说"哪个房间、什么感受"，
  * 看见**排好的下一步**（步骤 + 理由 + 被略过的设备及原因），再决定执不执行。
  *
@@ -1010,14 +732,17 @@ const FEELING_OPTIONS: Array<{ value: 'hot' | 'cold' | 'dark' | 'bright'; label:
  * zx_20261104_3 M4「离家」：两类场景共用同一块面板——切换只换意图名与参数字段，
  * 预览/执行两跳仍走 `devices:intent_preview` / `devices:intent_execute`（判据全在 main）。
  */
-const INTENT_SCENES: Array<{ id: 'home.comfort' | 'home.away'; label: string }> = [
+const INTENT_SCENES: Array<{ id: 'home.comfort' | 'home.away' | 'home.ask'; label: string }> = [
   { id: 'home.comfort', label: '居家舒适' },
   { id: 'home.away', label: '离家' },
+  // zx_20261129_4 甲：自由文本——说一句人话，由本机规则优先、模型兜底解析成计划。
+  { id: 'home.ask', label: '说一句' },
 ];
 
 function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: boolean }) {
-  const [scene, setScene] = useState<'home.comfort' | 'home.away'>('home.comfort');
+  const [scene, setScene] = useState<'home.comfort' | 'home.away' | 'home.ask'>('home.comfort');
   const [room, setRoom] = useState('');
+  const [text, setText] = useState('');
   const [feeling, setFeeling] = useState<'hot' | 'cold' | 'dark' | 'bright'>('hot');
   const [busy, setBusy] = useState<'preview' | 'execute' | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -1040,29 +765,33 @@ function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: b
   // 房间名从台账里**人指派的**房间去重取得（不是发现提示、也不猜别的房间）。
   const rooms = Array.from(new Set(devices.map(d => (d.room ?? '').trim()).filter(Boolean)));
 
-  function switchScene(next: 'home.comfort' | 'home.away') {
+  function switchScene(next: 'home.comfort' | 'home.away' | 'home.ask') {
     setScene(next);
     setPlan(null); setPlanNext(null); setResults(null); setMsg(null);
   }
 
   async function preview() {
     const r = room.trim();
-    // 舒适必须给房间；离家房间可空＝全屋。
+    // 舒适必须给房间；离家房间可空＝全屋；说一句可以只给句子（房间可留空，由 main 从句子推断）。
     if (scene === 'home.comfort' && !r) { setMsg({ ok: false, text: '先填写或选择房间名' }); return; }
+    if (scene === 'home.ask' && !text.trim()) { setMsg({ ok: false, text: '先说一句要做什么' }); return; }
     setBusy('preview'); setMsg(null); setPlan(null); setPlanNext(null); setResults(null);
     try {
       const p = scene === 'home.comfort'
         ? await devicesApi.intentPreview({ intent: scene, params: { room: r, feeling } })
-        : await devicesApi.intentPreview({ intent: scene, params: r ? { room: r } : {} });
+        : scene === 'home.away'
+          ? await devicesApi.intentPreview({ intent: scene, params: r ? { room: r } : {} })
+          : await devicesApi.intentPreview({ intent: scene, params: { text: text.trim(), ...(r ? { room: r } : {}) } });
       setPlan(p);
     } catch (e) {
-      const text = (e as Error)?.message || '预览失败';
+      const text2 = (e as Error)?.message || '预览失败';
       // 可行动失败码由 main 定义（与门外/工具同一条解析链）——原样显示它给的下一步说明。
       const code = e instanceof IpcError ? e.code : '';
-      if (code === 'ROOM_UNASSIGNED' || code === 'NO_RECOGNIZED_KIND' || code === 'NO_CONTROLLABLE_DEVICE' || code === 'NO_DEVICES') {
-        setPlanNext(text);
+      if (code === 'ROOM_UNASSIGNED' || code === 'NO_RECOGNIZED_KIND' || code === 'NO_CONTROLLABLE_DEVICE' || code === 'NO_DEVICES'
+        || code === 'ROOM_REQUIRED' || code === 'NO_RULE_MATCH') {
+        setPlanNext(text2);
       } else {
-        setMsg({ ok: false, text });
+        setMsg({ ok: false, text: text2 });
       }
     } finally { setBusy(null); }
   }
@@ -1099,7 +828,7 @@ function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: b
           </button>
         ))}
         <span className="text-micro px-1.5 py-0.5 rounded bg-plum-soft text-plum">{scene}</span>
-        {scene === 'home.comfort' ? (
+        {scene !== 'home.away' ? (
           <button onClick={() => void toggleModelFallback()}
             className={`ml-auto text-micro px-2 py-0.5 rounded border ${modelFallbackOn ? 'border-plum/30 text-plum bg-surface' : 'border-line-strong text-ink-mute bg-paper'}`}
             title="规则排不出、且房间里有可担保的设备时，让模型补一份计划（仍逐个过安全闸）；关掉则只用规则表">
@@ -1115,12 +844,19 @@ function IntentSceneBlock({ devices, locked }: { devices: AnsDevice[]; locked: b
       <p className="text-mini text-plum mb-2">
         {scene === 'home.comfort'
           ? '说一句"哪个房间、什么感受"，先看**排好的步骤与理由**，再决定执行。只动**同房间**且**已授权**的设备；其余设备如实列在「已略过」里。'
-          : '离家：关灯 → 关空调 → 关风扇 → 关窗帘；**不动开关/插座**（避免误关冰箱等）。房间留空＝全屋。'}
+          : scene === 'home.away'
+            ? '离家：关灯 → 关空调 → 关风扇 → 关窗帘；**不动开关/插座**（避免误关冰箱等）。房间留空＝全屋。'
+            : '把一句话交给本机解析（规则优先、模型兜底）：如「客厅有点热」「把客厅灯关了」「我出门了」。先看步骤与理由，再决定执行；房间可留空，由句子推断。'}
         预览不碰设备，计划 120 秒内有效、只执行一次。
       </p>
       <div className="flex items-center gap-2 flex-wrap">
+        {scene === 'home.ask' && (
+          <input value={text} onChange={e => setText(e.target.value)} maxLength={500}
+            placeholder="说一句，如：客厅有点热"
+            className="text-xs px-2 py-1 rounded border border-line-strong flex-1 min-w-48" />
+        )}
         <input value={room} onChange={e => setRoom(e.target.value)} list="intent-room-options"
-          placeholder={scene === 'home.comfort' ? '房间（如 客厅）' : '房间（留空＝全屋）'}
+          placeholder={scene === 'home.comfort' ? '房间（如 客厅）' : scene === 'home.ask' ? '房间（可留空）' : '房间（留空＝全屋）'}
           className="text-xs px-2 py-1 rounded border border-line-strong w-40" />
         <datalist id="intent-room-options">
           {rooms.map(r => <option key={r} value={r} />)}
@@ -1429,33 +1165,19 @@ export default function DevicesPage() {
     await q.reload();
   }, [q.reload]);
 
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | null = null;
-    let inFlight = false;
-    const tick = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      try {
-        await refreshStatesNow('poll');
-      } finally {
-        inFlight = false;
-      }
-    };
-    const start = () => {
-      if (timer != null) return;
-      void tick();
-      timer = setInterval(() => void tick(), 30_000);
-    };
-    const stop = () => {
-      if (timer != null) { clearInterval(timer); timer = null; }
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') start(); else stop();
-    };
-    if (document.visibilityState === 'visible') start();
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => { stop(); document.removeEventListener('visibilitychange', onVisibility); };
-  }, [refreshStatesNow]);
+  /**
+   * S6（方案 §4.3.4「迁移顺序：… → Devices → …」，"每迁一处，删一处 setInterval，不并存"）：
+   * 原实现是 30s `setInterval` 直查设备状态（可见时才跑）。现在改两条：
+   *   · 快路径：订阅 `devices` 键（`device.discovered` / `device.status_changed` 都归 `device.state` 类）；
+   *   · 兜底：登记进全局唯一 60s 刷新（`useAppEventRefresher`），不再由本页自开时钟。
+   * 可见性判据保留：页面不可见时不打 IPC（后台空转无意义），与原有 `visibilitychange` 语义一致。
+   */
+  useAppEvent('devices', () => {
+    if (document.visibilityState === 'visible') void refreshStatesNow('poll');
+  });
+  useAppEventRefresher(() => {
+    if (document.visibilityState === 'visible') void refreshStatesNow('poll');
+  });
 
   async function toggleDiscovery() {
     if (!data) return;

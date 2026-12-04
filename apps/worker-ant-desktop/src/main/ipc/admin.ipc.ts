@@ -8,7 +8,10 @@ import { getToolFrequencyStats, getFailureClusters } from '../core/observability
 import { eventBus } from '../core/event-bus.js';
 import type { MemoryManager, MemoryEntry } from '../core/memory-manager.js';
 import { projectQualityStats, buildPlanMilestoneLine } from '../core/project-analytics.js';
-import { resolveTaskMilestoneLink, resolveMilestoneImplementer, backfillDescendantSchemeRef, milestoneTokenRegex, collectMilestones } from '../core/task-accounting.js';
+import { resolveTaskMilestoneLink, resolveMilestoneImplementer, backfillDescendantSchemeRef, milestoneTokenRegex, collectMilestones, resolvePlanDocRows } from '../core/task-accounting.js';
+// zx_20261202_7 S1：方案里程碑 → 实施任务简报（只读抽取；渲染层「新建实施任务」用）。
+import { buildPlanMilestoneBrief, buildPlanMilestoneFallback, type PlanMilestoneBrief } from '../core/plan-milestone-brief.js';
+import { filterPickerRows } from '../core/task-picker.js';
 import { imChannelEnabledSql } from '../core/im/im-channel-status.js';
 // zx_20260914 M2-3①(罗尔斯·同一把尺): doc 探针判据的**唯一实现**（方案原文称之为"第三份手抄"，
 //   实测为两处内联拷贝 :52/:176）——本文件改为引用，不再自带副本。
@@ -16,9 +19,19 @@ import { imChannelEnabledSql } from '../core/im/im-channel-status.js';
 //   共享真源，本文件两处读点各自只声明"要哪个范围"，不再手拼 WHERE。
 import { countDeliverables, deliverableScopeSql } from '../core/deliverable-lifecycle.js';
 // zx_20260920_1 M7: 本文件有 3 处「新建记忆」的 INSERT（GUI 偏好页）+ 1 处降权，刻度统一取自真源。
-import { MEM_IMPORTANCE_DEFAULT, MEM_SOURCE_USER_CORRECTION } from '../core/memory-constants.js';
+import { MEM_IMPORTANCE_DEFAULT } from '../core/memory-constants.js';
 // zx_20260930 M8: 删除改**落墓碑**（缘由词表 + 写入语句形状 + 读取谓词同出该模块）。
-import { MEM_DELETE_REASONS, MEM_LIVE_SQL, tombstoneMemory } from '../core/memory-lifecycle.js';
+import { MEM_DELETE_REASONS, MEM_LIVE_SQL } from '../core/memory-lifecycle.js';
+// zx_20261129_3 B2/B3「我」：用户偏好的第三记忆中心（身份解析 + 独立表读写/候选）。
+import { resolveOwnerUserId, rememberDefaultOwner } from '../core/user-identity.js';
+import {
+  listUserPreferences,
+  createUserPreference,
+  updateUserPreference,
+  retireUserPreference,
+  normalizePreferenceContent,
+  type UserPreferenceRow,
+} from '../core/user-preferences-store.js';
 // zx_20261012_1 批一（M29）: 记忆子系统失败计数快照上屏（如实排障口径；**不新增 GUI 卡片**）。
 import { memoryFailureSnapshot } from '../core/memory-failure.js';
 // zx_20261018_3 批一: 记忆注入账的读者（`source='memory'` 的明细行 + 主动引用分账）。
@@ -51,6 +64,8 @@ import { readBoolSetting, readBoolSettingDefaultOff } from '../core/settings-boo
 import { emitKnowledgeChanged, emitModelAdvisorChanged } from '../core/refresh-events.js';
 // zx_20261125_1 批5「知·我」：项目/岗位/用户三视角只读知识总账 + 用户习惯建议（实现全在 core）。
 import { knowledgeLedger, type LedgerScope } from '../core/knowledge-ledger.js';
+// zx_20261130_2 S3（M3 · 批三）「迁」：三中心迁移**只读**候选视图（写一律走既有入口）。
+import { buildMigrationCandidates } from '../core/knowledge-migration.js';
 import { habitSuggestions } from '../core/user-habits.js';
 // zx_20261123_1「创·限」：通用 settings:set 若写入创始人模式键，须即时刷新判据（防绕过专用写口）。
 import { FOUNDER_MODE_SETTING_KEY, refreshFounderMode } from '../core/founder-mode.js';
@@ -58,6 +73,8 @@ import { FOUNDER_MODE_SETTING_KEY, refreshFounderMode } from '../core/founder-mo
 //   `runningTasks > 0` **猜**一个 status——名字叫健康检查、看的却是业务量。
 import { runHealthCheck, type HealthReport } from '../core/health-check.js';
 import { findRepoRoot } from '../core/ans-supervisor.js';
+// zx_20261204_11 A「放」：首屏预检所需的**本机生效口径**（与引擎同一份读口；renderer 不另抄派生规则）。
+import { resolvePrecheckLimits } from '../core/precheck-limits.js';
 import { readEngineBuildInfo } from '../core/engine-build-info.js';
 // zx_20260930 M9: 到 ANS 的签名请求**唯一出路**（三个认证头在此一处构造）。
 import { ansSignedRequest, resolveAnsCreds } from '../core/ans-signed-request.js';
@@ -183,6 +200,25 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       const { computeScorecard } = await import('../core/scorecard.js');
       return { data: computeScorecard(db) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261204_4 S4「省」：折叠的全量实绩账 + 最近一次 A/B 结论。
+  //   两段各自 try：一段读不到不拖垮另一段（读不到 ≠ 0）。
+  ipcMain.handle('metrics:toolFold', async () => {
+    const out: Record<string, unknown> = {};
+    try {
+      const { toolFoldImpact } = await import('../core/tool-fold-impact.js');
+      out.impact = toolFoldImpact(db as unknown as { prepare(sql: string): { all(...a: unknown[]): unknown[] } });
+    } catch (err) {
+      out.impactError = (err as Error).message;
+    }
+    try {
+      const { readToolFoldAbSummary } = await import('../core/tool-fold-ab-summary.js');
+      out.ab = readToolFoldAbSummary(healthDeps.dataDir);
+    } catch (err) {
+      out.abError = (err as Error).message;
+    }
+    return { data: out };
   });
 
   ipcMain.handle('admin:stats', async () => {
@@ -498,10 +534,67 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
   // B1 (2026-09-03_1): 方案里程碑追踪——查询 + 手动更新（标记 doing/done + 落地任务）
   ipcMain.handle('plan:milestones', async (_event, { planTaskId }: { planTaskId: string }) => {
     try {
+      // zx_20261204_10 S2/S4：落地任务的验收三态 + 收口原因（只读派生；不改 wa_plan_milestones 表结构）。
+      //   `json_valid` 是真守卫：坏/空 context_json 不进 `json_extract`（后者遇坏 JSON 会抛、拖垮整条看板）。
+      //   注释不上 SQL 行内——SQL 列名扫描器（O-1-e）会逐词扫，注释里的词会被误当列名。
       const rows = db.prepare(
-        "SELECT pm.milestone, pm.status, pm.implemented_by_task_id, pm.updated_at, t.title AS implemented_title FROM wa_plan_milestones pm LEFT JOIN wa_tasks t ON t.id = pm.implemented_by_task_id WHERE pm.plan_task_id = ? ORDER BY pm.milestone ASC"
-      ).all(planTaskId) as Array<{ milestone: string; status: string; implemented_by_task_id: string | null; updated_at: string; implemented_title: string | null }>;
+        `SELECT pm.milestone, pm.status, pm.implemented_by_task_id, pm.updated_at, t.title AS implemented_title,
+                CASE WHEN pm.implemented_by_task_id = pm.plan_task_id THEN 1 ELSE 0 END AS implemented_is_plan,
+                CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.acceptance_check.verified') END AS acceptance_verified,
+                CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.acceptance_check.reason') END AS acceptance_reason,
+                t.acceptance_criteria AS acceptance_criteria,
+                CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.completion_quality.close_reason') END AS close_reason,
+                CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.completion_quality.goal_achieved') END AS goal_achieved
+           FROM wa_plan_milestones pm LEFT JOIN wa_tasks t ON t.id = pm.implemented_by_task_id
+          WHERE pm.plan_task_id = ? ORDER BY pm.milestone ASC`
+      ).all(planTaskId) as Array<{ milestone: string; status: string; implemented_by_task_id: string | null; updated_at: string; implemented_title: string | null; implemented_is_plan: number; acceptance_verified: number | null; acceptance_reason: string | null; acceptance_criteria: string | null; close_reason: string | null; goal_achieved: number | null }>;
       return { data: { milestones: rows } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+  // zx_20261202_7 S1：从方案文档抽某里程碑的**实施简报**（标题/章节/验收草稿；只读，不写库）。
+  //   渲染层「新建实施任务」先取它，再把 title/description/acceptance 交给既有 `task:create`。
+  ipcMain.handle('plan:milestoneBrief', async (_event, { planTaskId, milestone }: { planTaskId: string; milestone: string }) => {
+    try {
+      const plan = db.prepare('SELECT id, project_id, title FROM wa_tasks WHERE id = ?').get(planTaskId) as
+        { id: string; project_id?: string | null; title?: string | null } | undefined;
+      if (!plan) return { error: { code: 'NOT_FOUND', message: '方案任务不存在' } };
+      const ms = String(milestone ?? '').trim();
+      if (!ms) return { error: { code: 'BAD_PARAMS', message: '里程碑号不能为空' } };
+      const row = db.prepare('SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ? AND milestone = ?').get(planTaskId, ms);
+      if (!row) return { error: { code: 'NOT_FOUND', message: `方案板没有里程碑 ${ms}` } };
+      const docs = resolvePlanDocRows(db, planTaskId).filter((d) => !!d.file_path) as Array<{ file_path: string }>;
+      let workingDir = '';
+      try {
+        workingDir = String((db.prepare('SELECT working_dir FROM wa_projects WHERE id = ?').get(plan.project_id) as { working_dir?: string } | undefined)?.working_dir || '');
+      } catch { /* 项目目录读不到就回落绝对路径 */ }
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      const relOf = (p: string): string => {
+        if (!workingDir) return p;
+        const r = path.relative(workingDir, p);
+        return r && !r.startsWith('..') ? r : p;
+      };
+      const candidates: PlanMilestoneBrief[] = [];
+      for (const d of docs) {
+        try {
+          const content = fs.readFileSync(d.file_path, 'utf-8');
+          const brief = buildPlanMilestoneBrief({
+            planTitle: String(plan.title ?? ''),
+            milestone: ms,
+            markdown: content,
+            docPath: d.file_path,
+            relDocPath: relOf(d.file_path),
+          });
+          if (brief) candidates.push(brief);
+        } catch { /* 单文件读不到就跳过 */ }
+      }
+      if (candidates.length > 0) {
+        // 多份文档都命中时取**章节最长**者：§5 详设优先于零散表行/引用。
+        candidates.sort((a, b) => b.description.length - a.description.length);
+        return { data: candidates[0] };
+      }
+      const firstDoc = docs[0]?.file_path ? relOf(docs[0].file_path) : '';
+      return { data: buildPlanMilestoneFallback(String(plan.title ?? ''), ms, firstDoc) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
   ipcMain.handle('plan:milestoneSet', async (_event, opts: { planTaskId: string; milestone: string; status: 'pending' | 'doing' | 'done'; implementedByTaskId?: string }) => {
@@ -527,12 +620,15 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       const t = db.prepare('SELECT id, project_id FROM wa_tasks WHERE id = ?').get(planTaskId) as { id: string; project_id: string } | undefined;
       if (!t) return { error: { code: 'NOT_FOUND', message: '方案任务不存在' } };
       const fs = await import('node:fs');
-      const docs = db.prepare("SELECT file_path FROM wa_deliverables WHERE task_id = ? AND type = 'doc'").all(planTaskId) as Array<{ file_path: string | null }>;
+      // zx_20261130_3 M1：取文档走唯一口——本任务无自有文档时下钻其子任务（规划父任务把文档派给子任务是常态）。
+      const docs = resolvePlanDocRows(db, planTaskId);
       const found = new Set<string>();
+      let docCount = 0;
       for (const d of docs) {
         if (!d.file_path) continue;
         let c = '';
         try { c = fs.readFileSync(d.file_path, 'utf-8'); } catch { continue; }
+        docCount++;
         // zx_20261127_11：与收口侧同一个取号口（收紧 + 声明式号段）。
         for (const ms of collectMilestones(c)) found.add(ms);
       }
@@ -548,7 +644,7 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
         const implId = resolveMilestoneImplementer(db, t.project_id, ms);
         if (implId) { upd.run(implId, planTaskId, ms); linked++; }
       }
-      return { data: { registered: msList, linked } };
+      return { data: { registered: msList, linked, docCount } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -612,6 +708,57 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
+  // ③' zx_20261203_4 S4：**统一任务选择器**只读数据口（落地任务 / 关联方案共用）。
+  //   与 `plan:projectTasks` 的区别：带 parent_task_id（树）、短 ID 用于重名辨识、方案模式带里程碑数；
+  //   q 搜索返回命中行 + 祖先（保证路径完整）；2000 上限，超限如实回 `truncated`。
+  ipcMain.handle('plan:taskPicker', async (_event, { projectId, mode, q }: { projectId: string; mode?: 'landing' | 'plan'; q?: string }) => {
+    try {
+      const pid = String(projectId ?? '').trim();
+      if (!pid) return { error: { code: 'BAD_REQUEST', message: '缺少项目 id' } };
+      const m = mode === 'plan' ? 'plan' : 'landing';
+      const needle = String(q ?? '').trim();
+      const total = (db.prepare('SELECT COUNT(*) AS c FROM wa_tasks WHERE project_id = ?').get(pid) as { c: number }).c;
+      interface PickerDbRow {
+        id: string; title: string; status: string; parent_task_id: string | null;
+        updated_at: string; source: string; milestone_count: number;
+      }
+      const baseSql = `SELECT t.id, COALESCE(t.title, '') AS title, t.status, t.parent_task_id, t.updated_at, t.source,
+        (SELECT COUNT(*) FROM wa_plan_milestones pm WHERE pm.plan_task_id = t.id) AS milestone_count
+        FROM wa_tasks t WHERE t.project_id = ?`;
+      let rows: PickerDbRow[] = needle
+        ? db.prepare(`${baseSql} AND (t.title LIKE ? OR t.id LIKE ?) ORDER BY t.updated_at DESC LIMIT 2000`).all(pid, `%${needle}%`, `${needle}%`) as PickerDbRow[]
+        : db.prepare(`${baseSql} ORDER BY t.updated_at DESC LIMIT 2000`).all(pid) as PickerDbRow[];
+      // 搜索只回命中行时，祖先不在结果里 ⇒ 按 parent_task_id 逐级补，最多 12 层（防环）。
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      let guard = 0;
+      while (guard++ < 12) {
+        const missing = [...new Set(rows.map((r) => String(r.parent_task_id ?? '').trim()).filter((id) => id && !byId.has(id)))];
+        if (missing.length === 0) break;
+        const ph = missing.map(() => '?').join(',');
+        const extra = db.prepare(`${baseSql} AND t.id IN (${ph})`).all(pid, ...missing) as PickerDbRow[];
+        if (extra.length === 0) break;
+        for (const r of extra) { rows.push(r); byId.set(r.id, r); }
+      }
+      // 先 q 命中+祖先，再按 plan 收口（顺序不可反；详见 task-picker.filterPickerRows 注释）。
+      rows = filterPickerRows(rows, m, needle);
+      return {
+        data: {
+          rows: rows.map((r) => ({
+            id: r.id,
+            title: (r.title || '').slice(0, 120),
+            status: r.status,
+            parent_task_id: r.parent_task_id ?? null,
+            updated_at: r.updated_at,
+            source: r.source || '',
+            milestone_count: Number(r.milestone_count) || 0,
+          })),
+          total: Number(total) || 0,
+          truncated: !needle && Number(total) > 2000,
+        },
+      };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
   // A1/A2/A3 (2026-09-03_2): 活动/事件中心——分页/筛选/人性化摘要/对象名（数据源 wa_event_log）
   const EVENT_LABEL: Record<string, string> = {
     'task.completed': '任务完成', 'task.failed': '任务失败', 'task.awaiting_input': '任务等待输入', 'task.acceptance_waived': '验收豁免', 'task.status_changed': '任务状态变更',
@@ -668,67 +815,109 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
   });
 
   // ===== 用户偏好 =====
-  ipcMain.handle('preferences:list', async (_event, { userId }: { userId: string }) => {
+  /**
+   * zx_20261129_3 B2「我」：偏好的用户身份解析——显式 userId 优先，否则按三轮次序解析。
+   * 解析不到 ⇒ `''`，各写口如实拒绝（不再依赖项目 owner）。
+   */
+  function resolvePrefUserId(userId: unknown): string {
+    const explicit = typeof userId === 'string' ? userId.trim() : '';
+    return explicit || resolveOwnerUserId(db as never);
+  }
+
+  /** 行 → 渲染层视图（保留 `reasoning` 字段名：界面既有展示不动；候选附带 `status`/`evidence`）。 */
+  function prefView(r: UserPreferenceRow): Record<string, unknown> {
+    let ev: Record<string, unknown> = {};
+    try { ev = JSON.parse(r.evidence_json) as Record<string, unknown>; } catch { /* 坏 JSON ⇒ 空证据 */ }
+    return {
+      id: r.id, user_id: r.user_id, content: r.content, source: r.source, status: r.status,
+      importance: r.importance, created_at: r.created_at, updated_at: r.updated_at,
+      evidence: ev, reasoning: typeof ev.reasoning === 'string' ? ev.reasoning : '',
+    };
+  }
+
+  const noUser = () => ({ error: { code: 'INVALID_REQUEST', message: '未找到用户身份：请先在偏好页将当前账号设为本机用户' } });
+
+  ipcMain.handle('preferences:list', async (_event, input?: { userId?: string }) => {
     try {
-      const list = db.prepare("SELECT * FROM wa_memories WHERE user_id = ? AND memory_type = 'semantic' ORDER BY importance DESC, updated_at DESC LIMIT 50").all(userId);
-      return { data: list };
+      const uid = resolvePrefUserId(input?.userId);
+      if (!uid) return { data: [] };
+      return { data: listUserPreferences(db as never, uid).map(prefView) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
-  ipcMain.handle('preferences:create', async (_event, { userId, content, source, importance, reasoning }: { userId: string; content: string; source?: string; importance?: number; reasoning?: string }) => {
+  ipcMain.handle('preferences:create', async (_event, { userId, content, source, importance, reasoning }: { userId?: string; content: string; source?: string; importance?: number; reasoning?: string }) => {
     try {
-      const id = crypto.randomUUID();
-      // zx_20260920_1 M7: `??` 而非 `||` —— 显式传 `0` 是"这条不重要"的合法判断，`||` 会把它悄悄抬成默认值。
-    db.prepare("INSERT INTO wa_memories (id, user_id, project_id, task_id, memory_type, content, source, importance, reasoning, valence, updated_at) VALUES (?, ?, NULL, NULL, 'semantic', ?, ?, ?, ?, 0, datetime('now'))").run(id, userId, content, source || 'user_manual', importance ?? MEM_IMPORTANCE_DEFAULT, reasoning || '');
-      return { data: db.prepare('SELECT * FROM wa_memories WHERE id = ?').get(id) };
+      const uid = resolvePrefUserId(userId);
+      if (!uid) return noUser();
+      rememberDefaultOwner(db as never, uid);
+      const res = createUserPreference(db as never, {
+        userId: uid, content: String(content ?? ''), source, importance,
+        ...(reasoning ? { evidence: { reasoning } } : {}),
+      });
+      if (!res.row) return { error: { code: 'INVALID_REQUEST', message: '偏好内容为空或保存失败' } };
+      return { data: prefView(res.row) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
   ipcMain.handle('preferences:update', async (_event, { id, content, importance, reasoning }: { id: string; content?: string; importance?: number; reasoning?: string }) => {
     try {
-      // zx_20260930 M5（GUI 编辑＝用户纠正）: 改**内容**即用户对这条记忆的纠正 ⇒ 来源一并改为
-      //   `user_correction`，由此获得在册已久却此前**不可达**的三条保护：置信顶分 0.95 /
-      //   `sameSourceReplace` 永不覆盖 / 衰减豁免（`isCore` ⇒ 半衰期 ×5）。
-      //   只改重要度或理由**不算**纠正（那是对同一条内容的重新评估）⇒ 不动来源：**不改语义就不改身份**。
-      if (content) db.prepare('UPDATE wa_memories SET content = ?, source = ?, updated_at = datetime(\'now\') WHERE id = ?').run(content, MEM_SOURCE_USER_CORRECTION, id);
-      if (importance !== undefined) db.prepare('UPDATE wa_memories SET importance = ?, updated_at = datetime(\'now\') WHERE id = ?').run(importance, id);
-      if (reasoning !== undefined) db.prepare('UPDATE wa_memories SET reasoning = ?, updated_at = datetime(\'now\') WHERE id = ?').run(reasoning, id);
-      return { data: db.prepare('SELECT * FROM wa_memories WHERE id = ?').get(id) };
+      // 改**内容**即用户纠正 ⇒ 来源改 `user_correction`（B4：该来源已纳入注入白名单，纠正后不会消失）。
+      const row = updateUserPreference(db as never, id, {
+        ...(content !== undefined ? { content, source: 'user_correction' } : {}),
+        ...(importance !== undefined ? { importance } : {}),
+      });
+      if (!row) return { error: { code: 'INVALID_REQUEST', message: '更新失败（内容为空或与他条重复）' } };
+      if (reasoning !== undefined) {
+        // 理由写进证据（保留旧字段语义，不改正文）。
+        const ev = { reasoning };
+        db.prepare("UPDATE wa_user_preferences SET evidence_json = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(JSON.stringify(ev), id);
+        return { data: prefView({ ...row, evidence_json: JSON.stringify(ev) }) };
+      }
+      return { data: prefView(row) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
   ipcMain.handle('preferences:delete', async (_event, id: string) => {
     try {
-      // zx_20260930 M8: 落墓碑（原为物理删）。`memory_type = 'semantic'` 这条守卫**保留**：
-      //   偏好页只该删得动偏好行；不是偏好（含已是墓碑）则**什么都不做**。
-      const row = db.prepare("SELECT id FROM wa_memories WHERE id = ? AND memory_type = 'semantic'").get(id);
-      if (!row) return { data: { id, deleted: false } };
-      const ok = tombstoneMemory(db, id, MEM_DELETE_REASONS.userPreference);
+      // 第三中心的删除 = `retired` 墓碑（不物理删；旧行仍可回滚）。
+      const ok = retireUserPreference(db as never, id);
       return { data: { id, deleted: ok } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
-  ipcMain.handle('preferences:batch', async (_event, { userId, items }: { userId: string; items: Array<{ content: string; source: string; importance?: number; reasoning?: string }> }) => {
+  ipcMain.handle('preferences:batch', async (_event, { userId, items }: { userId?: string; items: Array<{ content: string; source: string; importance?: number; reasoning?: string }> }) => {
     try {
+      const uid = resolvePrefUserId(userId);
+      if (!uid) return noUser();
+      rememberDefaultOwner(db as never, uid);
       const ids: string[] = [];
       for (const item of items) {
-        const id = crypto.randomUUID();
-        // zx_20260920_1 M7: 同 `preferences:create` —— `??` 不把显式的 0 抬成默认值。
-        db.prepare("INSERT INTO wa_memories (id, user_id, project_id, task_id, memory_type, content, source, importance, reasoning, valence, updated_at) VALUES (?, ?, NULL, NULL, 'semantic', ?, ?, ?, ?, 0, datetime('now'))").run(id, userId, item.content, item.source || 'user_onboarding', item.importance ?? MEM_IMPORTANCE_DEFAULT, item.reasoning || '');
-        ids.push(id);
+        const res = createUserPreference(db as never, {
+          userId: uid, content: item.content, source: item.source, importance: item.importance,
+          ...(item.reasoning ? { evidence: { reasoning: item.reasoning } } : {}),
+        });
+        if (res.row) ids.push(res.row.id);
       }
       return { data: { ids } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
-  // E3: 自动提取偏好（从已完成任务的对话中扫描偏好关键词）
-  ipcMain.handle('preferences:autoExtract', async (_event, { userId }: { userId: string }) => {
+  /**
+   * zx_20261129_3 B3「候选制」：自动学习**只产候选**（`pending`），用户采纳后才注入。
+   *   两路零 LLM 信号：① 完成任务的助手对话里"偏好/习惯/喜欢"句式；② 用户指令重复 ≥2 次。
+   *   不再直接写生效行（旧 E3 的写法让模型的一句转述就变成用户偏好）。
+   */
+  ipcMain.handle('preferences:autoExtract', async (_event, { userId }: { userId?: string }) => {
     try {
-      let extracted = 0;
+      const uid = resolvePrefUserId(userId);
+      if (!uid) return noUser();
+      let created = 0;
+      let skipped = 0;
+
       const convs = db.prepare(
         "SELECT tc.content, tc.task_id FROM wa_task_conversations tc JOIN wa_tasks t ON tc.task_id = t.id WHERE t.status = 'completed' AND tc.role = 'assistant' ORDER BY tc.created_at DESC LIMIT 100"
       ).all() as Array<{ content: string; task_id: string }>;
-
       const patterns = [
         /用户偏好[：:]\s*(.+)/g,
         /偏好[：:]\s*(.+)/g,
@@ -736,23 +925,63 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
         /用户.*喜欢\s*(.+)/g,
         /用户.*倾向于\s*(.+)/g,
       ];
-
       for (const conv of convs) {
         for (const pattern of patterns) {
-          let match: RegExpExecArray | null;
-          while ((match = pattern.exec(conv.content)) !== null) {
-            const content = match[1]!.trim().slice(0, 200);
+          // `matchAll` 不共享 `lastIndex`（旧实现用 `exec` + /g，跨对话会漏配）。
+          for (const match of conv.content.matchAll(pattern)) {
+            const content = String(match[1] ?? '').trim().slice(0, 200);
             if (content.length < 5) continue;
-            // 检查是否已存在
-            const exists = db.prepare("SELECT id FROM wa_memories WHERE user_id = ? AND content = ? AND memory_type = 'semantic'").get(userId, content);
-            if (exists) continue;
-            const id = crypto.randomUUID();
-            db.prepare("INSERT INTO wa_memories (id, user_id, project_id, task_id, memory_type, content, source, importance, reasoning, valence, updated_at) VALUES (?, ?, NULL, NULL, 'semantic', ?, 'auto_extract', ?, ?, 0, datetime('now'))").run(id, userId, content, MEM_IMPORTANCE_DEFAULT, `从任务 ${conv.task_id.slice(0, 8)} 对话中自动提取`);
-            extracted++;
+            const res = createUserPreference(db as never, {
+              userId: uid, content, source: 'auto_extract', status: 'pending',
+              evidence: { task_id: conv.task_id, snippet: conv.content.slice(0, 80) },
+            });
+            if (res.created) created += 1;
+            else skipped += 1;
           }
         }
       }
-      return { data: { extracted } };
+
+      // ② 用户指令重复：同一条归一化内容在活记忆里出现 ≥2 次 ⇒ 候选（零 LLM，证据为次数）。
+      const instr = db.prepare(
+        `SELECT content FROM wa_memories
+          WHERE user_id = ? AND memory_type = 'semantic' AND project_id IS NULL
+            AND source = 'user_instruction' AND ${MEM_LIVE_SQL}`,
+      ).all(uid) as Array<{ content?: string }>;
+      const counts = new Map<string, { raw: string; n: number }>();
+      for (const row of instr) {
+        const raw = String(row.content ?? '').trim();
+        const key = normalizePreferenceContent(raw);
+        if (!key) continue;
+        const cur = counts.get(key) ?? { raw, n: 0 };
+        cur.n += 1;
+        counts.set(key, cur);
+      }
+      for (const { raw, n } of counts.values()) {
+        if (n < 2) continue;
+        const res = createUserPreference(db as never, {
+          userId: uid, content: raw, source: 'auto_extract', status: 'pending',
+          evidence: { repeats: n, from: 'user_instructions' },
+        });
+        if (res.created) created += 1;
+        else skipped += 1;
+      }
+
+      return { data: { created, skipped, extracted: created } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261129_3 B3：候选采纳 / 忽略（显式两跳，候选不会自动生效）。
+  ipcMain.handle('preferences:accept', async (_event, id: string) => {
+    try {
+      const row = updateUserPreference(db as never, id, { status: 'accepted' });
+      return row ? { data: prefView(row) } : { error: { code: 'INVALID_REQUEST', message: '候选不存在或已停用' } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  ipcMain.handle('preferences:retire', async (_event, id: string) => {
+    try {
+      const ok = retireUserPreference(db as never, id);
+      return { data: { id, retired: ok } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -765,7 +994,13 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
         `SELECT COUNT(*) AS c FROM wa_memories
           WHERE user_id = ? AND memory_type = 'semantic' AND project_id IS NULL AND ${MEM_LIVE_SQL}`,
       ).get(LEGACY_PREFERENCE_USER_ID) as { c?: unknown } | undefined;
-      const n = Number(row?.c);
+      // 第三中心已接管时，迁移可能已把旧行复制到新表（仍挂在占位用户下）——两本账一起数。
+      let center = 0;
+      try {
+        const row2 = db.prepare('SELECT COUNT(*) AS c FROM wa_user_preferences WHERE user_id = ?').get(LEGACY_PREFERENCE_USER_ID) as { c?: unknown } | undefined;
+        center = Number(row2?.c) || 0;
+      } catch { /* 新表未建 ⇒ 0 */ }
+      const n = (Number(row?.c) || 0) + center;
       return { data: { count: Number.isFinite(n) && n > 0 ? Math.floor(n) : 0 } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
@@ -781,15 +1016,28 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
         `UPDATE wa_memories SET user_id = ?, updated_at = datetime('now')
           WHERE user_id = ? AND memory_type = 'semantic' AND project_id IS NULL AND ${MEM_LIVE_SQL}`,
       ).run(target, LEGACY_PREFERENCE_USER_ID);
-      return { data: { claimed: res.changes } };
+      // 新表同迁：逐行 UPDATE；撞 `(user_id, content_key)` 唯一键时保留既有行（不制造重复）。
+      //   不用 `UPDATE OR IGNORE`——SQLite 方言会让列存在性扫描把 `OR` 当表名（判据误报）。
+      let center = 0;
+      try {
+        const rows = db.prepare('SELECT id FROM wa_user_preferences WHERE user_id = ?').all(LEGACY_PREFERENCE_USER_ID) as Array<{ id?: unknown }>;
+        const upd = db.prepare('UPDATE wa_user_preferences SET user_id = ? WHERE id = ?');
+        for (const r of rows) {
+          try {
+            center += Number(upd.run(target, String(r.id ?? '')).changes) || 0;
+          } catch { /* 与目标用户同内容 ⇒ 保留既有行 */ }
+        }
+      } catch { /* 新表未建 ⇒ 只迁旧表 */ }
+      return { data: { claimed: (Number(res.changes) || 0) + center } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
   // zx_20261125_1 批5：用户习惯建议（只读派生；样本不足不出；**不写库**）。
   ipcMain.handle('preferences:habits', async (_event, { userId }: { userId?: unknown }) => {
     try {
-      const id = typeof userId === 'string' ? userId.trim() : '';
-      if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少用户 id' } };
+      // 与偏好读写同一身份解析：无显式 userId 时按三轮次序回落（不再是"缺 id 就报错"）。
+      const id = resolvePrefUserId(userId);
+      if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少用户 id（且本机尚无默认用户）' } };
       return { data: habitSuggestions(db as never, id) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
@@ -804,6 +1052,18 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       }
       if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少 id' } };
       return { data: knowledgeLedger(db as never, scope as LedgerScope, id) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261130_2 S3（M3）：三中心**迁移候选**（只读聚合；写入走既有 positions/preferences 入口）。
+  //   与 `knowledge:ledger` 同区域、同鉴权口径：入参 `{ userId? }`，缺用户 ⇒ habit 方向如实不可用。
+  ipcMain.handle('knowledge:migrations', async (_event, input?: { userId?: unknown }) => {
+    try {
+      const explicit = typeof input?.userId === 'string' ? input.userId.trim() : '';
+      // 与 `preferences:habits` 同一身份解析：未显式给 userId 时按三轮次序回落，
+      //   避免界面调用永远只能拿到 `available:false / no_user`。
+      const userId = explicit || resolvePrefUserId(undefined);
+      return { data: buildMigrationCandidates(db as never, { userId }) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -912,19 +1172,36 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
+  // zx_20261204_4 S6「进」：自省周报（只读；每格独立报错，读不到不写 0）。
+  ipcMain.handle('selfEvolve:digest', async () => {
+    try {
+      const { buildSelfEvolveDigest } = await import('../core/self-evolve-digest.js');
+      return { data: buildSelfEvolveDigest(db) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
   /**
    * zx_20261016_3 批四 · M34：自产提案的**人工闸**（读面在 `admin:diagnostics.proposals`）。
    *
-   * 为什么只此三个动作、且**没有**任何自动路径：roadmap 红线是"**绝不允许**自动改源码"，而本闸的
+   * 为什么只有这四个动作、且**没有**自动应用路径：roadmap 红线是"**绝不允许**自动改源码"，而本闸的
    * 边界是 `self-evolve.decideProposal` 里那道 `assertProposalTargetAllowed`（源码树目标一律拒）。
    * 闸的**判断**全在 core（本层只转发放行——本文件顶层 import electron，受控回归跑不起来）。
+   * zx_20261204_4 S5：`release` = 解除自动隔离（只对 `quarantined` 有效）；自动**停效**走
+   *   `self-evolve-quarantine` 作业，不走这里——"隔离"与"回滚"仍分开。
    */
-  ipcMain.handle('selfEvolve:decide', async (_event, payload: { id: string; decision: 'approve' | 'reject' | 'rollback'; by?: string }) => {
+  ipcMain.handle('selfEvolve:decide', async (_event, payload: { id: string; decision: 'approve' | 'reject' | 'rollback' | 'release'; by?: string; counterEvidence?: string }) => {
     try {
       if (!PROPOSAL_DECISIONS.includes(payload?.decision)) {
         return { error: { code: 'BAD_PARAMS', message: `decision 仅支持 ${PROPOSAL_DECISIONS.join('/')}` } };
       }
-      const r = decideProposal(db, { id: String(payload?.id ?? ''), decision: payload.decision, by: payload?.by });
+      // S8：批准时可当场补写反例（`counterEvidence`）。判据全在 core 的 `counterGateOf`——
+      //   本层只转发，不在 IPC 里另写一份正则（否则界面与闸门迟早各说各话）。
+      const r = decideProposal(db, {
+        id: String(payload?.id ?? ''),
+        decision: payload.decision,
+        by: payload?.by,
+        ...(payload?.counterEvidence !== undefined ? { counterEvidence: String(payload.counterEvidence) } : {}),
+      });
       if (!r.ok) return { error: { code: 'DECIDE_REJECTED', message: r.detail || r.reason || '未生效' } };
       emitKnowledgeChanged('self_evolve.decide', { id: payload.id, decision: payload.decision });
       // zx_20261128_2 B3c：人工闸成功后，若开关开且确为 applied，跑一次回归门；
@@ -957,6 +1234,17 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
   // 系统设置读写
   // zx_20261022_3 批四：**密钥键过界即脱敏**（`secret-settings.ts` 一处真源）。
   //   未配置回 `null`（不拿 `***` 谎称已配置）；主进程内部一律直读 DB，不经这两个口。
+  // zx_20261204_11 A「放」：首屏第三行（成本上限）的生效口径。
+  //   两键未落库时不再把「引擎有缺省」说成「读不到」——由 main 用引擎同一份读口给出派生/缺省值，
+  //   界面据 `*Source` 明写「缺省口径」。只读；读失败回 INTERNAL（界面退回旧严格行为，不编绿）。
+  ipcMain.handle('engine:precheckLimits', async () => {
+    try {
+      return { data: resolvePrecheckLimits(db) };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
   ipcMain.handle('settings:get', async (_event, key: string) => {
     const row = db.prepare('SELECT value FROM wa_settings WHERE key=?').get(key) as {value:string}|undefined;
     return { data: redactedSettingValue(key, row?.value ?? null) };

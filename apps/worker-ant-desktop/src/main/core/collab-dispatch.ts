@@ -53,6 +53,11 @@ import { routeCategoryForTask } from './task-routing.js';
 import { getPosition, positionDispatchSummary, type DispatchPosition, type PositionDb } from './positions.js';
 import { statusWord } from './task-notice.js';
 import { UPSTREAM_MAX_CHARS, UPSTREAM_MAX_ITEMS, type UpstreamSummaryItem } from './exec-prelude.js';
+import { previewBeforeDispatch, type DispatchPreview } from './dispatch-preview.js';
+// zx_20261202_1 S4「契」：派发前必须过**契约六件**（方案 §4.2.2「缺一不派」）。
+import { contractFromTask, describeContractValidation, validateDispatchContract, missingContractText, type DispatchContract, type DispatchContractValidation } from './dispatch-contract.js';
+// zx_20261202_1 S4「裁」：裁决账结构（只借类型与三件判据；本模块只负责落库）。
+import { judgeAcceptedVerdict, type VerdictRecord } from './dispatch-verdict.js';
 import { createLogger } from './logger.js';
 
 const logger = createLogger('collab-dispatch');
@@ -335,6 +340,13 @@ export type CreateDispatchReason =
   | 'position-local-only'
   /** zx_20261115_1 M4：本机被用户设为**不把活派出去**（与"接不接"分开的开关）。 */
   | 'participate-out-off'
+  /**
+   * zx_20261202_1 S4「契」：契约六件不全（方案 §4.2.2「缺一不派」）。
+   * ⚠ 只在调用方**显式**要求强制契约（`opts.enforceContract === true`）时才拒派——
+   *   存量任务行没有 `deadline_at` / `permission_scope` 两列，硬开会把整条派发链路打断；
+   *   不强制时，契约缺口如实记进 `dispatch_decision.contract_ok/missing`（留痕，不静默）。
+   */
+  | 'contract-incomplete'
   | 'no-category';
 
 export interface CreateDispatchDecision {
@@ -417,6 +429,7 @@ export const CREATE_DISPATCH_REASON_LABEL: Record<CreateDispatchReason, string> 
   'position-local-only': '该岗位已设为不参与跨机派单（只在本机跑）',
   'participate-out-off': '本机已关闭「把活派出去」（只在本机跑）',
   'local-capacity': '本机尚有余力（满负荷才溢出到其他节点）',
+  'contract-incomplete': '派发契约不完整（输入/产出格式/验收标准/截止时间/权限边界/回执方式必须齐备且验收可机检）',
   'no-category': '任务形态不明确（留在本机）',
 };
 
@@ -446,6 +459,39 @@ export interface CreateDispatchOutcome {
   reason: string;
   /** 成功时的目标节点；未定目标/失败为空。 */
   nodeId?: string;
+  /**
+   * zx_20261202_1 S3「先算后派」：**派发预演**——只在自动派发**显式**开时产出（缺省开不弹，
+   *   免得"没让看也拦一下"）。内容纯展示：候选 Top-3 / 四维 / 否决原因 / 预计等待 / 建议。
+   * ⚠ 它**不改变**派发结果：`dispatchNodeRequest` 的入参与原链路逐字节相同。
+   */
+  preview?: DispatchPreview;
+  /**
+   * zx_20261202_1 S4「契」：**契约六件是否过**（方案 §4.2.2「缺一不派」）。
+   * `false` 时 `contract_missing` / `contract_errors` 说明缺什么、错在哪——
+   * 如实留痕（随 `dispatch_decision` 落库），不静默、也不假装"没这回事"。
+   */
+  contract_ok?: boolean;
+  contract_missing?: string[];
+  contract_errors?: string[];
+  /**
+   * zx_20261202_1 S4「裁」：裁决账（方案 §4.2.3「谁验的/依据/证据」）。
+   * 派发阶段通常还没有裁决（要等远端回执）⇒ 只有**被拒派**这类"当拍就有结论"的路才写。
+   */
+  verdict?: VerdictRecord;
+}
+
+/**
+ * zx_20261202_1 S4「契」：契约校验结局 → 结局件上的三个可选字段（**一处真源**，
+ * 免得每个出口手抄一遍 `contract_ok/missing/errors` 而漏掉某条路）。
+ * `ok` 时只写 `contract_ok:true`（缺口数组不塞空壳）。
+ */
+function contractOutcomeOf(
+  ok: boolean,
+  v: DispatchContractValidation,
+): Pick<CreateDispatchOutcome, 'contract_ok' | 'contract_missing' | 'contract_errors'> {
+  return ok
+    ? { contract_ok: true }
+    : { contract_ok: false, contract_missing: [...v.missing], contract_errors: [...v.errors] };
 }
 
 export interface CreatedTaskInput {
@@ -471,6 +517,21 @@ export interface DispatchCreatedTaskOpts {
   targetNodeId?: string;
   /** 团队许可库（缺省与主库同一份）。 */
   licenseDb?: LicenseSettingDb;
+  /**
+   * zx_20261202_1 S4「契」：契约六件里**不在 `wa_tasks` 行上**的三件，由调用方补（推不出就留空，
+   * 留空即进 `contract_missing`——不猜默认值）。
+   */
+  contract?: Partial<Pick<DispatchContract, 'deliverable_format' | 'deadline_at' | 'permission_scope' | 'receipt_via' | 'inputs' | 'acceptance'>>;
+  /**
+   * zx_20261202_1 S4「契」：**是否强制契约**（方案 §4.2.2「缺一不派」的落地口径）。
+   *
+   * 缺省 `false`：校验结果照记（`contract_ok`），但不拦派发。
+   * 理由（如实）：存量任务行没有 `deadline_at` / `permission_scope` 列，硬开会把**所有**既有
+   *   派发打断（既有 rr 套件与真实用户都会被误伤）；本里程碑把这个开关交给调用方显式打开，
+   *   待 S2/S6 把字段补进建单面之后再讨论缺省开。
+   * 打开后：契约不过 ⇒ **拒派**（理由 `contract-incomplete`），且裁决账写"被拒派"。
+   */
+  enforceContract?: boolean;
 }
 
 /** 读任务 context_json（读不到 ⇒ `undefined`；调用方按"不当作有值"处置）。 */
@@ -671,13 +732,47 @@ export async function dispatchCreatedTask(
   const decision = decideCreateDispatch({ ...facts, projectTargeted, projectDispatchOff: dispatchOff });
   if (!decision.eligible) return { attempted: false, ok: false, reason: decision.reason };
   const category = decision.category!;
+  /**
+   * zx_20261202_1 S4「契」（方案 §4.2.2「契约六件（派发时必带，缺一不派）」）：
+   * 派发前先验契约——输入、产出格式、验收标准、截止时间、权限边界、回执方式。
+   *
+   * 两条纪律：
+   *   ① **能推导的才填**：`inputs` 取标题+描述、`acceptance` 取任务上的判据原文；
+   *      其余三件 `wa_tasks` 无列 ⇒ 由 `opts.contract` 补，补不出就**留空记缺**（不猜默认值）；
+   *   ② **拒派要显式**：只有调用方打开 `enforceContract` 才拒（否则存量派发全被打断——
+   *      见 `DispatchCreatedTaskOpts.enforceContract` 的长注释）。不拒时缺口照样如实留痕。
+   */
+  const contractValidation = validateDispatchContract(contractFromTask(task, { ...(opts.contract ?? {}) }));
+  const contractOk = contractValidation.ok;
+  if (opts.enforceContract === true && !contractOk) {
+    // 方案 §4.2.2「缺一不派」的**强制口径**：拒派 + 回执原因（不进入派发，更不进入 running）。
+    const reasonText = describeContractValidation(contractValidation);
+    logger.warn({ taskId: task.id, missing: contractValidation.missing, errors: contractValidation.errors }, `契约六件校验未过 ⇒ 拒派：${reasonText}`);
+    return {
+      attempted: false,
+      ok: false,
+      reason: 'contract-incomplete',
+      contract_ok: false,
+      contract_missing: [...contractValidation.missing],
+      contract_errors: [...contractValidation.errors],
+      // 裁决账（方案 §4.2.3「谁验的/依据/证据」）：拒派也是一次裁决，必须说得清。
+      verdict: {
+        task_id: task.id,
+        verdict: 'rejected',
+        verified_by: 'dispatch-contract（契约六件校验）',
+        basis: reasonText || missingContractText(contractValidation.missing),
+        evidence_ref: `task:${task.id}#contract`,
+        at: new Date(opts.nowMs ?? Date.now()).toISOString(),
+      },
+    };
+  }
   // zx_20261120_1 M5：研究类 + 有仓 + 开关开 ⇒ 只读分析随单带走（对端 clone 后读）。
   const repoBinding = facts.repoBinding ?? (projectId ? repoBindingForProject(db, projectId) : null);
   const readonlyRepo = category === 'research' && repoBinding
     && readBoolSetting(db as unknown as BoolSettingDb, 'node.remote_readonly_code')
     ? repoBinding : null;
 
-  if (alreadyDispatched(db, task.id)) return { attempted: false, ok: false, reason: 'already-dispatched' };
+  if (alreadyDispatched(db, task.id)) return { attempted: false, ok: false, reason: 'already-dispatched', ...contractOutcomeOf(contractOk, contractValidation) };
 
   const nowMs = opts.nowMs ?? Date.now();
   let ledger: NodeLedger;
@@ -686,10 +781,41 @@ export async function dispatchCreatedTask(
       ? await opts.listLedger()
       : await fetchNodes(db, ensureNodeIdentity(db as unknown as NodeSettingDb).id);
   } catch (e) {
-    return { attempted: false, ok: false, reason: `ledger-failed: ${(e as Error)?.message || String(e)}` };
+    return { attempted: false, ok: false, reason: `ledger-failed: ${(e as Error)?.message || String(e)}`, ...contractOutcomeOf(contractOk, contractValidation) };
   }
+
+  /**
+   * zx_20261202_1 S3「先算后派」：自动派发**显式开**时，先出一份预演再真派。
+   *
+   * 三条纪律：
+   *   ① 只在 `source !== 'default'` 时出——"缺省开"是替用户默认的，不该每次都拦一下看；
+   *      显式开是用户自己的选择，先算后派正是给他看的。
+   *   ② 预演**只解释、不决定**：它算完后派发照旧走 `peersSupportingCategory` → `dispatchNodeRequest`。
+   *   ③ 预演失败**不阻断**派发（它只是解释层，抛了就记一条 warn）。
+   */
+  let preview: DispatchPreview | undefined;
+  if (facts.settingOn === true && facts.autoDispatchSource !== 'default') {
+    try {
+      preview = previewBeforeDispatch({
+        task,
+        ledger,
+        now: nowMs,
+        // 用户意志（岗位不跨机 / 本机不派出去）⇒ 预演直接给"锁本机"的建议，别推荐一个派不出去的节点。
+        lockedLocal: facts.positionLocalOnly === true || facts.localParticipateOut === false,
+      });
+    } catch (e) {
+      logger.warn({ taskId: task.id, err: (e as Error)?.message }, '派发预演生成失败（不影响派发）');
+    }
+  }
+  /** 把已算好的预演挂到结局上（没算/算失败 ⇒ 原样返回，不塞空壳）；契约结论一律随结局走。 */
+  const withPreview = (o: CreateDispatchOutcome): CreateDispatchOutcome => ({
+    ...o,
+    ...(preview ? { preview } : {}),
+    // S4「契」：任何一次派发结局都带契约结论（缺什么、错在哪都写清，便于任务详情对账）。
+    ...contractOutcomeOf(contractOk, contractValidation),
+  });
   if (peersSupportingCategory(ledger, category, nowMs).length === 0) {
-    return { attempted: false, ok: false, reason: 'no-peer' };
+    return withPreview({ attempted: false, ok: false, reason: 'no-peer' });
   }
 
   // zx_20261101_2 M3：有项目分工 ⇒ 把"候选白名单 + 权重倍率"随单交给 ANS（它只收窄/缩放，不重排）。
@@ -705,13 +831,13 @@ export async function dispatchCreatedTask(
   }
   // 已有一单正在派（占位未过期）⇒ 不重复提交（建单重放/双击都会走到这里）。
   if (isRemoteOffered(readTaskContextJson(db, task.id), nowMs)) {
-    return { attempted: false, ok: false, reason: 'dispatch-in-flight' };
+    return withPreview({ attempted: false, ok: false, reason: 'dispatch-in-flight' });
   }
 
   // zx_20261018_3 批三：**提交前**先落占位——从这一刻起本机不再认领它（回包前也无从知目标，故只记时刻）。
   const offeredAt = new Date(nowMs).toISOString();
   if (!markRemoteOffered(db as unknown as OrchestrateDb, task.id, offeredAt)) {
-    return { attempted: false, ok: false, reason: 'offer-mark-failed' };
+    return withPreview({ attempted: false, ok: false, reason: 'offer-mark-failed' });
   }
 
   const clearOffer = () => clearRemoteOffered(db as unknown as OrchestrateDb, task.id);
@@ -735,15 +861,15 @@ export async function dispatchCreatedTask(
     );
   } catch (e) {
     clearOffer();
-    return { attempted: false, ok: false, reason: `dispatch-threw: ${(e as Error)?.message || String(e)}` };
+    return withPreview({ attempted: false, ok: false, reason: `dispatch-threw: ${(e as Error)?.message || String(e)}` });
   }
   if (!result.ok) {
     clearOffer();
-    return { attempted: true, ok: false, reason: result.note };
+    return withPreview({ attempted: true, ok: false, reason: result.note });
   }
   if (!result.targetNodeId || !result.requestId) {
     clearOffer();
-    return { attempted: true, ok: false, reason: 'ans-returned-incomplete' };
+    return withPreview({ attempted: true, ok: false, reason: 'ans-returned-incomplete' });
   }
 
   const marked = markRemoteAssigned(
@@ -757,7 +883,7 @@ export async function dispatchCreatedTask(
   );
   // 三键落定后占位让位（三键在 `remoteBlockOf` 里优先——即便这一清失败也仍按"已派定"拦）。
   clearOffer();
-  if (!marked) return { attempted: true, ok: false, reason: 'assign-mark-failed' };
+  if (!marked) return withPreview({ attempted: true, ok: false, reason: 'assign-mark-failed' });
   if (readonlyRepo) {
     // 只记「这次是只读分析、仓库脱敏串、提交」——供任务详情上屏；不写任何凭据。
     try {
@@ -766,7 +892,7 @@ export async function dispatchCreatedTask(
       ).run(redactUrl(readonlyRepo.url), readonlyRepo.ref, task.id);
     } catch { /* 标记失败不影响派发本身 */ }
   }
-  return { attempted: true, ok: true, reason: '', nodeId: result.targetNodeId };
+  return withPreview({ attempted: true, ok: true, reason: '', nodeId: result.targetNodeId });
 }
 
 /**
@@ -778,7 +904,23 @@ export async function dispatchCreatedTask(
  */
 export function mergeDispatchDecision(
   rawCtx: unknown,
-  decision: { attempted: boolean; ok: boolean; reason: string; nodeId?: string; at: string },
+  decision: {
+    attempted: boolean;
+    ok: boolean;
+    reason: string;
+    nodeId?: string;
+    at: string;
+    /** zx_20261202_1 S3：派发预演（只有自动派发显式开时才有；缺省不写这个键）。 */
+    preview?: DispatchPreview;
+    /**
+     * zx_20261202_1 S4「契」/「裁」：契约结论与裁决账——**沿用这一列**（方案 §13.2「不新建数据库表」），
+     * 只在这一个键内追加子键，兄弟键逐字节保留。
+     */
+    contract_ok?: boolean;
+    contract_missing?: string[];
+    contract_errors?: string[];
+    verdict?: VerdictRecord;
+  },
 ): { json: string; parsed: boolean } {
   const s = rawCtx == null ? '' : Buffer.isBuffer(rawCtx) ? rawCtx.toString('utf-8') : String(rawCtx);
   let obj: Record<string, unknown> = {};
@@ -809,12 +951,67 @@ export function persistDispatchDecision(
       ok: outcome.ok,
       reason: outcome.reason,
       ...(outcome.nodeId ? { nodeId: outcome.nodeId } : {}),
+      // zx_20261202_1 S3：预演一并留痕（任务详情 / 改派卡据此说清"当时算的是什么"）。
+      ...(outcome.preview ? { preview: outcome.preview } : {}),
+      // zx_20261202_1 S4「契」：契约六件结论随结局落库（缺什么、错在哪都留在账上）。
+      ...(outcome.contract_ok !== undefined ? { contract_ok: outcome.contract_ok } : {}),
+      ...(outcome.contract_missing && outcome.contract_missing.length > 0 ? { contract_missing: outcome.contract_missing } : {}),
+      ...(outcome.contract_errors && outcome.contract_errors.length > 0 ? { contract_errors: outcome.contract_errors } : {}),
+      // zx_20261202_1 S4「裁」：当拍就有裁决时（如拒派）一并落账。
+      ...(outcome.verdict ? { verdict: outcome.verdict } : {}),
       at: atIso,
     });
     db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(json, taskId);
     return true;
   } catch (e) {
     logger.warn({ taskId, err: (e as Error)?.message }, '派发结局落库失败（不影响建单）');
+    return false;
+  }
+}
+
+/**
+ * zx_20261202_1 S4「裁」：把**契约结论 / 裁决账**并入 `context_json.dispatch_decision`（远端收口时用）。
+ *
+ * 纪律（与 `persistDispatchDecision` 同一条）：
+ *   · **只改 `dispatch_decision` 这一个键的子键**，兄弟键（`acceptance_check` / `completion_summary` /
+ *     `remote_*` 三键…）逐字节保留——本仓已三次踩过"JSON 列整体覆写"的坑；
+ *   · `dispatch_decision` 不存在就先建一个最小对象（**不凭空补 `attempted/ok/reason`**——
+ *     那几个键的语义是"派发结局"，不是本函数能编的）；
+ *   · 永不抛（记账失败不该改收口结论），返回是否真写成功。
+ */
+export function persistDispatchVerdict(
+  db: Database.Database,
+  taskId: string,
+  patch: { contract_ok?: boolean; verdict?: VerdictRecord },
+): boolean {
+  try {
+    const raw = readTaskContextJson(db, taskId);
+    const s = raw == null ? '' : Buffer.isBuffer(raw) ? raw.toString('utf-8') : String(raw);
+    let ctx: Record<string, unknown> = {};
+    try {
+      const o: unknown = s.trim() ? JSON.parse(s) : null;
+      if (o && typeof o === 'object' && !Array.isArray(o)) ctx = o as Record<string, unknown>;
+    } catch { /* 坏 JSON 当空对象：不把"读不成"当成"有值"，也不因此丢弃本笔裁决 */ }
+    const prev = ctx.dispatch_decision;
+    const decision: Record<string, unknown> = prev && typeof prev === 'object' && !Array.isArray(prev)
+      ? { ...(prev as Record<string, unknown>) }
+      : {};
+    if (patch.contract_ok !== undefined) decision.contract_ok = patch.contract_ok;
+    if (patch.verdict) {
+      // 方案 §4.2.3「避免嘴上通过」：**落库口就是最后一道闸**——判 `accepted` 而三件不齐，
+      // 宁可拒写并留 warn，也不让一笔"没有依据的验收"进账（读点据此判"没验收"）。
+      const judgement = judgeAcceptedVerdict(patch.verdict);
+      if (!judgement.ok && patch.verdict.verdict === 'accepted') {
+        logger.warn({ taskId, missing: judgement.missing, reason: judgement.reason }, '裁决账三件不齐 ⇒ 拒写 accepted 裁决');
+        return false;
+      }
+      decision.verdict = patch.verdict;
+    }
+    ctx.dispatch_decision = decision;
+    db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), taskId);
+    return true;
+  } catch (e) {
+    logger.warn({ taskId, err: (e as Error)?.message }, '裁决账落库失败（不影响收口结论）');
     return false;
   }
 }

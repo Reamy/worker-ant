@@ -46,7 +46,7 @@ import { SELF_EVOLVE_DDL, listProposals } from '../apps/worker-ant-desktop/src/m
 // E · M34 批四：人工闸（approve/reject/rollback）+ 红线守卫 + 决策词表
 import {
   assertProposalTargetAllowed, recordProposal, hasPendingProposalFor, decideProposal,
-  PROPOSAL_DECISIONS, SELF_EVOLVE_STATUSES, SOURCE_TREE_PREFIXES,
+  PROPOSAL_DECISIONS, SELF_EVOLVE_STATUSES, SOURCE_TREE_PREFIXES, DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
 } from '../apps/worker-ant-desktop/src/main/core/self-evolve.js';
 // E · 向前依赖的兑现点：阈值提案**真的被读到行为里**（`runHealthScan` 第 1 项的取数口）
 import { readDaemonStaleMinutes, runHealthScan } from '../apps/worker-ant-desktop/src/main/core/self-healing-monitor.js';
@@ -400,8 +400,15 @@ function groupC(): void {
     eq([rows.length, rows[0]?.kind, rows[0]?.target, rows[0]?.status], [1, 'threshold', DAEMON_STALE_MINUTES_SETTING_KEY, 'pending'],
       'C-16 ★★`守护进程无心跳` 对策**以 `pending` 进台账**（M34 台账的**第一个真生产者**——'
       + '承「不为 M34 造空壳」纪律：台账建好就必须有真东西进来）');
-    eq(JSON.parse(rows[0]!.payload_json ?? '{}'), { current: DAEMON_STALE_MINUTES_CURRENT, suggested: DAEMON_STALE_MINUTES_SUGGESTED },
-      'C-17 提案体带**现值与建议值**（人工闸上看得到"从多少改到多少"，不是一句"请调阈值"）');
+    // zx_20261204_11 C：自愈线现在同源带上回归门 `verify_cmds`，故不再对「整个载荷」做逐字相等；
+    //   改钉两件更本质的事：① 现值/建议值仍在；② 回归门命令与默认真源逐字一致（更强，不是放宽）。
+    {
+      const body = JSON.parse(rows[0]!.payload_json ?? '{}') as Record<string, unknown>;
+      eq({ current: body.current, suggested: body.suggested }, { current: DAEMON_STALE_MINUTES_CURRENT, suggested: DAEMON_STALE_MINUTES_SUGGESTED },
+        'C-17 提案体带**现值与建议值**（人工闸上看得到"从多少改到多少"，不是一句"请调阈值"）');
+      eq(body.verify_cmds, [...DEFAULT_SELF_EVOLVE_VERIFY_CMDS],
+        'C-17b 自愈线带默认回归门命令（与 scan / 模型线同源）');
+    }
     eq(rows[0]?.source, 'self_healing:守护进程无心跳', 'C-18 来源可溯：这条提案是自愈那一路产的（不是凭空出现的）');
 
     // 熔断支每 10 分钟都会再命中一次 ⇒ 必须**去重**，否则人工闸被噪声淹没
@@ -833,9 +840,12 @@ function groupE(): void {
     ok(decideBody.includes('assertProposalTargetAllowed('),
       'E-30 ★★`decide` 内**再判红线**（与写口两处同判据——只判一处，绕一处即全线失守）');
 
-    eq([...PROPOSAL_DECISIONS], ['approve', 'reject', 'rollback'], 'E-31 决策词表三态（IPC 与面板同引此份）');
-    eq([...SELF_EVOLVE_STATUSES], ['pending', 'approved', 'rejected', 'applied', 'rolled_back'],
-      'E-32 状态词表五态（renderer 的观感表按它穷举，加态即类型报错）');
+    // zx_20261204_4 S5：状态机新增 `quarantined`（自动停效、可解除）；决策新增 `release`。
+    //   这里仍按**真源数组逐项**核对（不吞成 includes），只把新态纳入同一把尺。
+    eq([...PROPOSAL_DECISIONS], ['approve', 'reject', 'rollback', 'release'], 'E-31 决策词表四态（IPC 与面板同引此份）');
+    eq([...SELF_EVOLVE_STATUSES], ['pending', 'approved', 'rejected', 'applied', 'quarantined', 'rolled_back'],
+      'E-32 状态词表六态（renderer 的观感表按它穷举，加态即类型报错）');
+    ok(ev.includes('export function quarantineProposal('), 'E-31b 自动隔离的真源函数在册');
     eq([...SOURCE_TREE_PREFIXES], ['apps/', 'packages/', 'scripts/', '.github/'],
       'E-33 红线前缀表（改目录结构须同步此表——它是这条红线的唯一真源）');
   }

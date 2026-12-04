@@ -309,8 +309,13 @@ export function importPositionPackage(
   mode: PositionImportMode = 'merge',
   fileName = '',
   nowIso = new Date().toISOString(),
+  opts: { inTransaction?: boolean } = {},
 ): PackageResult<PositionImportResult> {
   if (!POSITION_IMPORT_MODES.includes(mode)) return bad('BAD_MODE', '导入模式只能是 merge / replace');
+  // zx_20261202_8：团队包安装由调用方托管事务（外层 `db.transaction`）——此时跳过本函数的
+  //   BEGIN/COMMIT/ROLLBACK，否则内层 BEGIN 会抛 "cannot start a transaction within a transaction"。
+  //   默认（不传）行为完全不变：Pro 文件导入 / rr 旧调用仍自行开事务。
+  const inTx = opts.inTransaction === true;
   const existing = getPositionByName(db, pkg.position.name);
   let addedSections = 0;
   let addedLessons = 0;
@@ -321,16 +326,16 @@ export function importPositionPackage(
   let created = false;
 
   try {
-    db.exec('BEGIN');
+    if (!inTx) db.exec('BEGIN');
     if (!existing) {
       const r = createPosition(db, pkg.position, nowIso);
-      if (!r.ok) { db.exec('ROLLBACK'); return bad(r.code, r.message); }
+      if (!r.ok) { if (!inTx) db.exec('ROLLBACK'); return bad(r.code, r.message); }
       position = r.position;
       created = true;
       addedSections = pkg.position.rules.length + pkg.position.skills.length + pkg.position.knowledge.length;
     } else if (mode === 'replace') {
       const r = updatePosition(db, existing.id, pkg.position, nowIso);
-      if (!r.ok) { db.exec('ROLLBACK'); return bad(r.code, r.message); }
+      if (!r.ok) { if (!inTx) db.exec('ROLLBACK'); return bad(r.code, r.message); }
       position = r.position;
       addedSections = pkg.position.rules.length + pkg.position.skills.length + pkg.position.knowledge.length;
     } else {
@@ -348,13 +353,13 @@ export function importPositionPackage(
           knowledge: knowledge.items,
           enabled: existing.enabled,
         }, nowIso);
-        if (!r.ok) { db.exec('ROLLBACK'); return bad(r.code, r.message); }
+        if (!r.ok) { if (!inTx) db.exec('ROLLBACK'); return bad(r.code, r.message); }
         position = r.position;
       } else {
         position = existing;
       }
     }
-    if (!position) { db.exec('ROLLBACK'); return bad('INTERNAL', '导入后岗位读不回来'); }
+    if (!position) { if (!inTx) db.exec('ROLLBACK'); return bad('INTERNAL', '导入后岗位读不回来'); }
 
     for (const lesson of pkg.lessons) {
       const exists = db
@@ -393,9 +398,9 @@ export function importPositionPackage(
       `pimp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
       position.id, String(fileName ?? ''), mode, addedSections, addedLessons, skippedLessons, addedSkills, skippedSkills, nowIso,
     );
-    db.exec('COMMIT');
+    if (!inTx) db.exec('COMMIT');
   } catch (e) {
-    try { db.exec('ROLLBACK'); } catch { /* 已回滚/事务未开 */ }
+    try { if (!inTx) db.exec('ROLLBACK'); } catch { /* 已回滚/事务未开 */ }
     return bad('INTERNAL', (e as Error)?.message || String(e));
   }
 

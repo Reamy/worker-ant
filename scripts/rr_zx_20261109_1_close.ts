@@ -138,8 +138,10 @@ console.log('\n【G】B2 命令窗口合并（run 级一次盘点）与完成路
   const iClose = code.indexOf('const closePromise = runCloseSection(');
   ok(iFlush > 0 && iAssess > iFlush && iClose > iAssess,
     'G7 次序：命令窗口补登记 → 质量评估（判卷读产出物） → 收口段（读交付）');
-  ok(code.includes('return closePromise.then(') && code.includes('runWorldAudit?.(); return r;'),
-    'G8 主路审计**延后到收口 settle 之后**触发（异步函数的 finally 不等待 return 的 Promise——故用 .then）');
+  // zx_20261204_10 S3：success handler 多了「settle 后再合并 execution_metrics」一跳，
+  //   故按语义钉：`.then(` 内 runWorldAudit 紧接 return r（审计仍在 settle 之后，不是 finally 先跑）。
+  ok(code.includes('return closePromise.then(') && /runWorldAudit\?\.\(\)[\s\S]{0,120}return r;/.test(code),
+    'G8 主路审计**延后到收口 settle 之后**触发（.then 内紧接 return r，不靠 finally）');
   ok(code.includes('if (!closePathTaken) runWorldAudit?.();'),
     'G9 早退/异常路由 finally 触发审计（主路已触发 ⇒ `runWorldAudit` 的 started 闸使其幂等）');
   eq((code.match(/flushTaskCommandWrites\(/g) || []).length, 3,

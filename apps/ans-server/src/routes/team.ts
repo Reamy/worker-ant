@@ -20,10 +20,10 @@ import { parsePagination, paginationClause, paginationArgs, pageMeta } from '../
 import { deriveRequesterNodeId } from './nodes.js';
 import {
   TEAM_ITEM_KINDS,
-  TEAM_ITEM_MAX_BODY_BYTES,
   TEAM_ITEM_MAX_PER_NODE,
   TEAM_ITEM_MAX_TITLE,
   isTeamItemKind,
+  maxBodyBytesForKind,
   type TeamItem,
   type TeamItemKind,
 } from '@worker-ant/shared-types';
@@ -84,9 +84,11 @@ function validateInput(input: unknown): string | null {
     return `标题过长：${o.title.length} 字符（上限 ${TEAM_ITEM_MAX_TITLE}）`;
   }
   if (!o.body || typeof o.body !== 'object' || Array.isArray(o.body)) return 'body 须为对象';
+  // zx_20261202_8：上限按 kind 取（bundle 512KB，其余 64KB）；刻度仍在 shared-types 一处。
+  const limit = maxBodyBytesForKind(o.kind as TeamItemKind);
   const bytes = Buffer.byteLength(JSON.stringify(o.body), 'utf8');
-  if (bytes > TEAM_ITEM_MAX_BODY_BYTES) {
-    return `载荷过大：${bytes} 字节（上限 ${TEAM_ITEM_MAX_BODY_BYTES}）`;
+  if (bytes > limit) {
+    return `载荷过大：${bytes} 字节（上限 ${limit}）`;
   }
   return null;
 }

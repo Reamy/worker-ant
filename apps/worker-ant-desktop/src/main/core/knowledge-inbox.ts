@@ -21,6 +21,17 @@ import { listSuggestedDomainPacks } from './domain-pack.js';
 import { listProposals } from './self-evolve.js';
 // zx_20261122_1 M4「自·见」：已生效规则提案的「批准前后同类拒绝频率」只读复盘。
 import { ruleProposalImpact, type RuleProposalImpact } from './self-evolve-impact.js';
+// zx_20261130_2 S4/S5（批二 · 闭环）：三类提案同一把尺（ImpactReport）+ 一张改进账（impactSummary）。
+//   ⚠ 上面的 `ruleProposalImpact` / `RuleProposalImpact` 是既有证据链，**一行不删、语义不改**：
+//     rr_zx_20261122_1 的 F 组断言的正是「读模型带已生效规则 + 影响」这条老路。
+import {
+  impactSummary,
+  proposalImpact,
+  type ImpactReport,
+  type ImpactSummary,
+} from './self-evolve-impact.js';
+// zx_20261204_9 S5「方·待」：方案任务完成后的 P/Q 待确认项（只读；读不到 ≠ 0）。
+import { listPlanPending, type PlanPendingItem } from './plan-pending.js';
 
 /** 本模块用到的库窄面（只读）——rr 传内存库即可跑真实现。 */
 export interface InboxDb {
@@ -89,8 +100,30 @@ export interface ProposalItem {
   createdAt: string;
   /** 提案状态（pending / applied / rolled_back …）——界面据此说清「待批 / 已生效 / 已回滚」。 */
   status?: string;
+  /** zx_20261204_10 S5：反例必填闸三字段——Inbox 批准时可直接补写反例（不必跳 Dashboard）。 */
+  counterRequired?: number | null;
+  counterEvidence?: string | null;
+  counterKind?: string | null;
   /** 已生效的 rule 提案：批准前后同类拒绝频率；不适用 ⇒ 缺席（不是 0）。 */
   impact?: RuleProposalImpact;
+  /**
+   * zx_20261130_2 S4：三类提案**同一把尺**的影响报告（rule / skill / threshold 都有；
+   * 算不出 ⇒ `verdict:'insufficient'` 且带 `reason`，**不缺席也不冒充 flat**）。
+   */
+  impactReport?: ImpactReport;
+  /**
+   * zx_20261130_2 S5：**建议**回滚（只读标记）。
+   *
+   * 只有 `impactReport.verdict === 'worse'` 才置 `true`；本模块**不改提案状态、不调
+   * `decideProposal`**——「回滚」仍然必须由人在审批台点（人闸不动，方案 §聚焦点二 边界）。
+   */
+  recommendRollback?: true;
+  /** zx_20261204_4 S5：被自动/人工隔离的提案（可解除、也可回滚）。 */
+  quarantined?: true;
+  /** 为什么被隔离（给人看的一句话）。 */
+  quarantineReason?: string;
+  /** 最近一次隔离时刻（DB 口径，UTC）。 */
+  quarantineAt?: string;
 }
 
 export interface KnowledgeInbox {
@@ -100,7 +133,27 @@ export interface KnowledgeInbox {
   proposals: InboxGroup<ProposalItem>;
   /** 已生效/已回滚的 rule 提案（不是待办，但要能看「批准前后同类拒绝」）。 */
   rulesInEffect: InboxGroup<ProposalItem>;
+  /**
+   * zx_20261130_2 S5「一张改进账」：**三类**已生效/已回滚提案同尺上屏
+   * （rule / skill / threshold 各带 `impactReport`；`worse` 的带 `recommendRollback`）。
+   */
+  improvements: InboxGroup<ProposalItem>;
+  /**
+   * zx_20261204_9 S5「方·待」：**已完成的方案任务**里还没裁定的 P/Q 条目（只读读模型）。
+   * 不是知识资产——不进上面的知识待办计数；读不到同样如实 `error`，不冒充「没有」。
+   */
+  planPending: InboxGroup<PlanPendingItem>;
+  /**
+   * zx_20261130_2 S5：改进账汇总（四类分布 + 按类摊开）。
+   * 读不到 ⇒ `status:'error'`，**不回落成「全 0」**（全 0 的意思是「查过了，确实一条都没有」）。
+   */
+  impactSummary: ImpactSummaryGroup;
 }
+
+/** 改进账汇总的读口：成功给 `summary`，失败如实给 `error`（与 `InboxGroup` 同一纪律）。 */
+export type ImpactSummaryGroup =
+  | { status: 'ok'; summary: ImpactSummary }
+  | { status: 'error'; error: string };
 
 export interface KnowledgeInboxOpts {
   /** 每项最多展示多少条；缺省 20，钳在 1..100。 */
@@ -303,6 +356,10 @@ function groupProposals(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
         note: String(p.note ?? ''),
         createdAt: String(p.created_at ?? ''),
         status: 'pending',
+        // zx_20261204_10 S5：反例三字段随待审提案带出（缺省 null，不补 0/不编）。
+        counterRequired: p.counter_required == null ? null : Number(p.counter_required),
+        counterEvidence: p.counter_evidence == null ? null : String(p.counter_evidence),
+        counterKind: p.counter_kind == null ? null : String(p.counter_kind),
         ...(impact ? { impact } : {}),
       };
     }),
@@ -313,7 +370,8 @@ function groupProposals(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
 function groupRulesInEffect(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
   if (!tableExists(db, 'wa_self_evolve_proposals')) return errGroup(new Error('缺少表 wa_self_evolve_proposals'));
   const all = listProposals(db as unknown as Parameters<typeof listProposals>[0], 200);
-  const rows = all.filter((p) => String(p.kind ?? '') === 'rule' && (p.status === 'applied' || p.status === 'rolled_back'));
+  // zx_20261204_4 S5：隔离态也进「生效过」这一组——人要看得到它为什么被停效。
+  const rows = all.filter((p) => String(p.kind ?? '') === 'rule' && (p.status === 'applied' || p.status === 'quarantined' || p.status === 'rolled_back'));
   return okGroup(
     rows.length,
     rows.slice(0, limit).map((p) => {
@@ -326,6 +384,11 @@ function groupRulesInEffect(db: InboxDb, limit: number): InboxGroup<ProposalItem
         createdAt: String(p.created_at ?? ''),
         status: String(p.status ?? ''),
         ...(impact ? { impact } : {}),
+        ...(p.status === 'quarantined' ? {
+          quarantined: true as const,
+          quarantineReason: String(p.quarantine_reason ?? ''),
+          quarantineAt: String(p.quarantine_at ?? ''),
+        } : {}),
       };
     }),
   );
@@ -333,7 +396,59 @@ function groupRulesInEffect(db: InboxDb, limit: number): InboxGroup<ProposalItem
 
 /* ── 对外：全量四组 / 单任务 ─────────────────────────────────── */
 
-/** 全量四组待办。每组独立读取；任何一组失败只影响该组。 */
+/**
+ * zx_20261130_2 S5：三类已生效提案的**一张改进账**（同尺上屏 + 建议回滚标记）。
+ *
+ * 与 `groupRulesInEffect` 的关系：那个只给 rule（既有证据链，保留不动）；
+ * 本组按 `proposalImpact` 覆盖 rule / skill / threshold，`target` 与 `kind` 原样带上，
+ * 界面据此说清「这条是什么类、算出来是变好还是变坏」。
+ *
+ * 纪律：单条算账失败 ⇒ 该条 `impactReport` 缺省（如实「算不出」）+ 不带 `recommendRollback`
+ * （**不猜**它坏），不中断整组。
+ */
+function groupImprovements(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
+  if (!tableExists(db, 'wa_self_evolve_proposals')) return errGroup(new Error('缺少表 wa_self_evolve_proposals'));
+  const all = listProposals(db as unknown as Parameters<typeof listProposals>[0], 200);
+  const rows = all.filter((p) => p.status === 'applied' || p.status === 'quarantined' || p.status === 'rolled_back');
+  return okGroup(
+    rows.length,
+    rows.slice(0, limit).map((p) => {
+      let report: ImpactReport | null = null;
+      try {
+        report = proposalImpact(db as unknown as Parameters<typeof proposalImpact>[0], p);
+      } catch {
+        report = null; // 算不出就说算不出（缺省字段），不编结论、不猜「变坏」
+      }
+      return {
+        id: String(p.id ?? ''),
+        kind: String(p.kind ?? ''),
+        target: String(p.target ?? ''),
+        note: String(p.note ?? ''),
+        createdAt: String(p.created_at ?? ''),
+        status: String(p.status ?? ''),
+        ...(report ? { impactReport: report } : {}),
+        ...(report?.verdict === 'worse' ? { recommendRollback: true as const } : {}),
+        ...(p.status === 'quarantined' ? {
+          quarantined: true as const,
+          quarantineReason: String(p.quarantine_reason ?? ''),
+          quarantineAt: String(p.quarantine_at ?? ''),
+        } : {}),
+      };
+    }),
+  );
+}
+
+/** zx_20261130_2 S5：改进账汇总；读不到如实 `error`（不回落成「全 0」）。 */
+function readImpactSummary(db: InboxDb): ImpactSummaryGroup {
+  if (!tableExists(db, 'wa_self_evolve_proposals')) return { status: 'error', error: '缺少表 wa_self_evolve_proposals' };
+  try {
+    return { status: 'ok', summary: impactSummary(db as unknown as Parameters<typeof impactSummary>[0]) };
+  } catch (e) {
+    return { status: 'error', error: errText(e) };
+  }
+}
+
+/** 全量待办组（含方案待确认与改进账）。每组独立读取；任何一组失败只影响该组。 */
 export function buildKnowledgeInbox(db: InboxDb, opts: KnowledgeInboxOpts = {}): KnowledgeInbox {
   const limit = clampLimit(opts.limit);
   const safe = <T>(fn: () => InboxGroup<T>): InboxGroup<T> => {
@@ -345,6 +460,11 @@ export function buildKnowledgeInbox(db: InboxDb, opts: KnowledgeInboxOpts = {}):
     packs: safe(() => groupPacks(db, limit)),
     proposals: safe(() => groupProposals(db, limit)),
     rulesInEffect: safe(() => groupRulesInEffect(db, limit)),
+    // zx_20261204_9 S5「方·待」：方案任务完成后仍未裁定的 P/Q 条目（只读；独立失败，不影响其余组）。
+    planPending: safe(() => listPlanPending(db, { limit })),
+    // zx_20261130_2 S5：三类同尺的一张改进账（只读；建议回滚也是只读标记）。
+    improvements: safe(() => groupImprovements(db, limit)),
+    impactSummary: readImpactSummary(db),
   };
 }
 

@@ -10,6 +10,15 @@
 import { useState } from 'react';
 import { ChevronRight, Gauge } from 'lucide-react';
 import { injectionSourceLabel } from '../../../../src/main/core/injection-sources.js';
+// zx_20261204_8 S7「省」：省账文案的唯一生成口（一律 inferred + 估算器名；空/非正数 ⇒ 不写行）。
+import { inferredSavings } from '../../../../src/main/core/context-handle-view.js';
+// zx_20261204_11 B「见」：压缩层账的人话摘要（零依赖；字符口径，不报 token/百分比）。
+import {
+  contextCompressSummary,
+  type ContextCompressStatsView,
+} from '../../../../src/main/core/context-compress-view.js';
+/** 详情页也要这个形状——从组件再导出，免得它再写一条 import（该页有行数棘轮）。 */
+export type { ContextCompressStatsView };
 // zx_20261115_3 M6：账的形状取 main 侧纯函数模块（类型擦除，不引运行时依赖链）。
 import type { ContextLedgerView } from '../../../../src/main/core/context-ledger-view.js';
 import { formatTokens } from '../../lib/format';
@@ -57,6 +66,7 @@ export default function TaskContextLedger({
   error,
   injections,
   roiBudget,
+  compress,
 }: {
   /** `null` = 本轮执行没有落分账（旧任务）；`undefined` 不应出现（main 总会给键）。 */
   ledger: ContextLedgerView | null;
@@ -64,10 +74,19 @@ export default function TaskContextLedger({
   injections: InjectionSummaryRow[];
   /** zx_20261120_1 M8：按效预算（影子/生效/样本不足三态）；无记录 ⇒ 不渲染。 */
   roiBudget?: RoiBudgetView | null;
+  /** zx_20261204_11 B：确定性压缩层账；旧任务/未接线 ⇒ null（不渲染，不补 0）。 */
+  compress?: ContextCompressStatsView | null;
 }) {
   const [open, setOpen] = useState(false);
   const total = Number(ledger?.totalTokens) || 0;
   const hasInjection = injections.length > 0;
+  const compressSummary = compress ? contextCompressSummary(compress) : null;
+  // zx_20261204_8 S7「省」：省账口径 = 被执行预算**真裁掉的字符**（`trimmedChars` 七源之和），
+  //   换算一律走 `inferredSavings`（inferred + 估算器名）；没有裁剪 ⇒ tokens=0 ⇒ 不写省账行（宁缺不吹）。
+  const trimmedTotal = ledger?.trimmedChars
+    ? Object.values(ledger.trimmedChars).reduce((a, v) => a + (Number(v) || 0), 0)
+    : 0;
+  const savings = inferredSavings(trimmedTotal);
   const summary = error
     ? '读不到'
     : ledger
@@ -118,6 +137,17 @@ export default function TaskContextLedger({
               )}
               {ledger.cost != null && ledger.cost > 0 && <span>估算费用 <span className="font-mono text-ink">¥{ledger.cost.toFixed(4)}</span></span>}
             </div>
+            {/* zx_20261204_8 S7「省」：省账可见，但一律标 inferred + 估算器名；没有裁剪就不写这一行。 */}
+            {savings.tokens > 0 ? (
+              <div className="text-mini text-ink-soft bg-paper border border-line rounded px-2 py-1">
+                <span className="font-medium">省账（估算）</span>
+                ：按预算裁掉 {trimmedTotal} 字 ≈ 少注入 {savings.tokens} token
+                —— <span className="font-medium">推断 inferred</span> · 估算器 {savings.estimator}；
+                不是 provider 真值、不称「账单」、不与实报 token 相加。
+              </div>
+            ) : (
+              <p className="text-micro text-ink-mute">本轮没有因预算裁剪字符 ⇒ 不写省账行（宁缺不吹：压完不省就不报）。</p>
+            )}
             {roiBudget && (
               <div className="text-mini text-ink-soft bg-paper border border-line rounded px-2 py-1">
                 <span className="font-medium">按效预算</span>
@@ -129,6 +159,12 @@ export default function TaskContextLedger({
             )}
             <p className="text-micro text-ink-mute">口径：token 为 chars÷4 估算（`core/token-estimate.ts` 一处真源）；「实报 token」取 provider usage。两者不可相加。</p>
           </>
+        )}
+        {/* zx_20261204_11 B「见」：压缩层账——shadow 也可见（此前只写 DB、无人读）。 */}
+        {compressSummary && (
+          <div className={`text-mini rounded px-2 py-1 border ${compressSummary.tone === 'ok' ? 'text-ok bg-ok-soft border-ok/30' : 'text-ink-soft bg-paper border-line'}`}>
+            <span className="font-medium">确定性压缩</span>：{compressSummary.text}
+          </div>
         )}
         <div className="pt-1 border-t border-line">
           <p className="text-mini text-ink-mute mb-1">注入账（本任务树写进了哪些记忆/知识，来源与人话名同源）</p>

@@ -18,7 +18,8 @@
  *       （生产分支 × 生产 SQL × 生产夹具）。切片一变（SQL 改、分支改序、出现 await），断言即红。
  *   §S2 库真值：第二次调用除返回既有行外，**不产生任何库变更**（全表前后快照逐字比对）。
  *   §S3 渲染层按读点穷举：两处 handleCreate × 在途标志、两处按钮 disabled、键"一会话一个"。
- *   §S4 调用面穷举：renderer 内 task 创建调用点恰 2 处（断言名 = 扫描面）。
+ *   §S4 调用面穷举：renderer 内 task 创建调用点恰 4 处（断言名 = 扫描面；增 `useMilestoneBoard` 方案板建单入口
+ *       与 `DispatchComposer` 一句话下达入口，两处都仍须带 clientRequestId）。
  *
  * ⚠ 本文件不打开任何真库（真库只读实测见 data/baseline_zx_20260914.json）。
  * ⚠ 本批实施期为热修（当时 build 仍 zx_20260913）；**zx_20260914 M4 收口已刷值**，本脚本现接轮级 build 闸。
@@ -82,6 +83,7 @@ CREATE TABLE wa_tasks (id TEXT PRIMARY KEY, project_id TEXT,
   priority INTEGER DEFAULT 0, depends_on TEXT DEFAULT '', parent_task_id TEXT DEFAULT '',
   source TEXT DEFAULT 'user', acceptance_criteria TEXT DEFAULT '',
   position_id TEXT NOT NULL DEFAULT '',
+  deadline_at TEXT, permission_scope TEXT, deliverable_format TEXT,
   aggregate_version INTEGER DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE wa_task_conversations (id TEXT PRIMARY KEY, task_id TEXT,
@@ -143,6 +145,7 @@ const mkCreate = (db: AnyDb) => new Function(
   'parent_task_id', 'childBreadthRefusal', 'buildCreateReplay', 'positionId', 'resolveTaskPosition',
   'position_explicit', 'readBoolSetting', 'defaultPositionForProject',
   'deriveTaskPosition', 'resolveDispatchPosition', 'positionContextFields',
+  'deadline_at', 'permission_scope', 'deliverable_format',
   `${branch}\nreturn { data: db.prepare('SELECT * FROM wa_tasks WHERE id = ?').get(id) };`,
 ) as (db: AnyDb, crypto: { randomUUID: () => string }, projectId: string, title: string,
   description: string | undefined, priority: number | undefined, acceptance_criteria: string | undefined,
@@ -165,7 +168,8 @@ const create = (db: AnyDb, key: string | undefined, title = '同名任务', proj
     deriveTaskPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
     // zx_20261127_10 DSP-1：生产分支改调统一口 —— 沙箱同步喂**真实现**（比喂旧名更强）。
     resolveDispatchPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
-    positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>);
+    positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>,
+    undefined, undefined, undefined);
 
 // §S1-0（zx_20261105_1 M7）：重放回执体是**具名纯函数**——原行键一个不少，候选只读附上。
 {
@@ -223,6 +227,7 @@ const snap = (db: AnyDb) => {
     'parent_task_id', 'childBreadthRefusal', 'positionId', 'resolveTaskPosition',
     'position_explicit', 'readBoolSetting', 'defaultPositionForProject',
     'deriveTaskPosition', 'resolveDispatchPosition', 'positionContextFields',
+    'deadline_at', 'permission_scope', 'deliverable_format',
     `${stripped}\nreturn { data: { id } };`) as (db: AnyDb, crypto: { randomUUID: () => string }, projectId: string,
       title: string, description: string | undefined, priority: number | undefined,
       acceptance_criteria: string | undefined, client_request_id: string | undefined,
@@ -238,7 +243,8 @@ const snap = (db: AnyDb) => {
   const callCreate = (f: typeof noDedupe, k: string | undefined) => f(db, cryptoShim, 'p1', '同名任务', '', 0, '', k, undefined, childBreadthRefusal, undefined, resolveTaskPosition, undefined, readBoolSetting, defaultPositionForProject,
     deriveTaskPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
     resolveDispatchPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
-    positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>);
+    positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>,
+    undefined, undefined, undefined);
   callCreate(noDedupe, 'key-A');
   callCreate(noDedupe, 'key-A');
   eq(rowCount(db), 2, '反证③：摘掉去重分支 ⇒ 同键两次 2 行（正是 M0.6 修前的实机现象）⇒ ①的判据真的抓得住缺陷');
@@ -376,9 +382,9 @@ console.log('\n【S3】渲染层两处入口均：在途标志 + 一会话一键
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// §S4 调用面穷举：renderer 内 task 创建调用点恰 2 处
+// §S4 调用面穷举：renderer 内 task 创建调用点恰 4 处
 // ─────────────────────────────────────────────────────────────────────────────
-console.log('\n【S4】调用面穷举——renderer 内 task 创建调用点恰 2 处（多一处即有人绕过键）');
+console.log('\n【S4】调用面穷举——renderer 内 task 创建调用点恰 4 处（多一处即有人绕过键）');
 {
   const R = path.join(root, A, 'renderer/src');
   const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -387,12 +393,28 @@ console.log('\n【S4】调用面穷举——renderer 内 task 创建调用点恰
     rel: path.relative(R, f).split(path.sep).join('/'),
     n: (stripComments(fs.readFileSync(f, 'utf-8')).match(/tasksApi?\.create\(|tasks\.create\(/g) || []).length,
   })).filter((h) => h.n > 0);
-  eq(hits.map((h) => h.rel).sort(), ['pages/TaskDetailPage.tsx', 'pages/TasksPage.tsx'],
-    `renderer 内 task 创建调用点恰 2 处（实测扫描面 ${walk(R).length} 个 .ts/.tsx）`);
+  // zx_20261204_8 S3「一句话下达」新增第四个建单入口（`DispatchComposer`）——**不是放宽**：新入口同样必须带键，
+  //   故期望表加它，并（下一段）逐位核它把键落在 `clientRequestId` 槽。
+  const expected = ['components/task/DispatchComposer.tsx', 'hooks/useMilestoneBoard.ts', 'pages/TaskDetailPage.tsx', 'pages/TasksPage.tsx'];
+  eq(hits.map((h) => h.rel).sort(), expected,
+    `renderer 内 task 创建调用点恰 4 处（实测扫描面 ${walk(R).length} 个 .ts/.tsx）`);
   eq(hits.every((h) => h.n === 1), true, '每处文件内恰 1 个调用点（不存在"漏传键的第二个入口"）');
+  // zx_20261202_7 S2：新增的方案板建单入口也必须带 clientRequestId（不能因为"新入口"绕过幂等键）。
+  const hookSrc = stripComments(fs.readFileSync(path.join(R, 'hooks/useMilestoneBoard.ts'), 'utf-8'));
+  ok(/taskId,\s*taskId,\s*newClientRequestId\(\),/.test(hookSrc),
+    'hooks/useMilestoneBoard.ts：第 6/7 位均为方案任务 id，第 8 位仍是 newClientRequestId()（父任务改造未绕过幂等键）');
+  // zx_20261204_8 S3：直达下达入口的第 8 位实参同样必须是 newClientRequestId()（槽位取 ipc 声明的真源，不手数字）。
+  const ipcForSlot = stripComments(RD(`${A}/renderer/src/lib/ipc.ts`));
+  const declForSlot = ipcForSlot.slice(ipcForSlot.indexOf('create: (projectId: string'));
+  const reqSlot = splitTopLevelArgs(declForSlot.slice(declForSlot.indexOf('(') + 1, declForSlot.indexOf(') =>')))
+    .findIndex((p) => p.includes('clientRequestId'));
+  const composeSrc = stripComments(fs.readFileSync(path.join(R, 'components/task/DispatchComposer.tsx'), 'utf-8'));
+  const composeArgs = splitTopLevelArgs(extractCall(composeSrc, /(?:tasksApi|tasks)\.create\(/));
+  eq(composeArgs[reqSlot]?.trim(), 'newClientRequestId()',
+    `components/task/DispatchComposer.tsx：第 ${reqSlot + 1} 位实参 = newClientRequestId()（一句话下达不绕过幂等键）`);
   // 反证：凭空多一处调用点必被抓住
   ok(JSON.stringify([...hits, { rel: 'pages/NewCreatePage.tsx', n: 1 }].map((x) => x.rel).sort())
-    !== JSON.stringify(['pages/TaskDetailPage.tsx', 'pages/TasksPage.tsx']),
+    !== JSON.stringify(expected),
     '反证：多一处创建入口 ⇒ 断言为否 ⇒ 判据抓得住"新增入口未接键"');
 }
 

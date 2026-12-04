@@ -273,7 +273,10 @@ async function sectionC(): Promise<void> {
 
   // C1-C3 配额派生（research 抬到 30；其它形态逐值不变）
   eq(resolveExplorationQuota(30, 'research'), { soft: 12, hard: 24 }, 'C1 research 30 步：硬线按比例给到 24（旧值恒 20）');
-  eq(resolveExplorationQuota(40, 'research').hard, 30, 'C2 research 40 步：硬线封顶 30');
+  // zx_20261204_9 S9：research cap 30→36。40 步 32（改前被 cap 压成 30）；45 步 36；37 步仍 30。
+  eq(resolveExplorationQuota(40, 'research').hard, 32, 'C2 research 40 步：硬线按比例给到 32（cap 36 未压住）');
+  eq(resolveExplorationQuota(45, 'research').hard, 36, 'C2b research 45 步：硬线到 cap 36');
+  eq(resolveExplorationQuota(37, 'research').hard, 30, 'C2c research 37 步：仍 30（小步数逐值不变）');
   eq(resolveExplorationQuota(10, 'conversation'), { soft: 4, hard: 6 }, 'C3 conversation 逐值不变（不顺手放大）');
   eq(resolveExplorationQuota(60, 'code').hard, 30, 'C4 code 仍 30（未被本轮改动）');
 
@@ -492,7 +495,8 @@ async function sectionE(): Promise<void> {
   // E28-E32（2026-11-27 用户实测）：规划类任务抽到 0 个 M 号里程碑时，必须**如实说一句**（此前静默空板）
   const n0 = milestoneEmptyNotice({ found: 0, gateOk: true, hasDocDeliverable: true });
   ok(n0.includes('M 号里程碑') && n0.includes('看板不会跟踪'), 'E28 抽到 0 个 ⇒ 有提示，且说清看板不跟踪');
-  ok(n0.includes('关联方案'), 'E29 提示里给出补救路径（阶段标题用 M0–Mn + 关联方案）');
+  ok(n0.includes('M0–Mn') && n0.includes('里程碑编号：S1–S7') && n0.includes('重新扫描方案'),
+    'E29 提示里给出补救路径（M0–Mn 或声明行 + 重新扫描方案）');
   eq(milestoneEmptyNotice({ found: 2, gateOk: true, hasDocDeliverable: true }), '', 'E30 抽到了 ⇒ 不提示');
   eq(milestoneEmptyNotice({ found: 0, gateOk: false, hasDocDeliverable: true }), '', 'E31 非规划类 ⇒ 不提示（不刷噪声）');
   eq(milestoneEmptyNotice({ found: 0, gateOk: true, hasDocDeliverable: false }), '', 'E32 没有 doc 交付物 ⇒ 不提示');

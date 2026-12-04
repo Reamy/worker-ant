@@ -152,6 +152,35 @@ export function settlePause(
 }
 
 /**
+ * zx_20261203_5 S5「净」：终态任务不再需要「等用户 / 等批准」两键。
+ *
+ * 病根（真标本 `6584144d`）：任务在 06:24 因 `ask_user` 暂停，06:29 恢复并完成，但
+ * `context_json.awaiting_input` 仍在。`settlePause(clear=true)` 本会删，但该恢复路径没有走到它。
+ * 本函数是**终态写口的统一清理**：只清 `awaiting_input` / `pending_approval`，**不动 `pause_note`**
+ * （停摆说明是历史，另有 S5 的自动恢复改写）。返回“是否真改动”，供调用方只在需要时落库。
+ *
+ * ⚠ 由调用方保证只在**终态**调用；paused 任务上的真实提问不得被它清掉。
+ */
+export function clearTerminalPauseKeys(ctx: Record<string, unknown>): boolean {
+  let changed = false;
+  if ('awaiting_input' in ctx) { delete ctx.awaiting_input; changed = true; }
+  if ('pending_approval' in ctx) { delete ctx.pending_approval; changed = true; }
+  return changed;
+}
+
+/** 读-改-写一体的终态清理口；读不到/坏库 ⇒ false（不抛，不阻断收口）。 */
+export function clearTerminalPauseKeysInDb(db: PauseDb, taskId: string): boolean {
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null } | undefined;
+    if (!row) return false;
+    const ctx = JSON.parse(String(row.context_json || '{}')) as Record<string, unknown>;
+    if (!clearTerminalPauseKeys(ctx)) return false;
+    db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), taskId);
+    return true;
+  } catch { return false; }
+}
+
+/**
  * zx_20260910_3 M2d-a: 用户介入恢复 → **返还目标偏离额度**（叫 resume 就必须真的 resume）。
  *
  * 人工介入意味着"我已知情并要求继续"，应重新获得完整额度；不返还则出现 E20 的死锁/空转：

@@ -16,8 +16,121 @@ import { createSafeProvider } from './ai-provider.js';
 import { sanitizeLoneSurrogates } from './tool-guards.js';
 import { estimateTokensFromChars } from './token-estimate.js';
 import { planSummaryChunks, buildRuleDigest, mergeCompactionSummaries, COMPACTION_BUDGET_MS, compactionBudgetMs } from './context-compaction.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult, type BillingPostClient } from './aux-llm-usage.js';
 
 const logger = createLogger('compaction');
+
+/**
+ * zx_20261201_2 B4：压缩摘要的**任务不变量**块。
+ *
+ * 病根：压缩提示只要求"保留目标/约束/待解决"，摘要可把"任务/目标文件不存在"说成事实
+ * （真标本 `9af46f3f` 的 `history_summary`）。不变量块由引擎从 `task_goal`、验收标准、
+ * doc 目标文件与状态**确定性生成**，并**始终追加**到 `history_summary`——不依赖模型是否照做。
+ */
+const TASK_INVARIANT_MARKER = '[任务不变量]';
+const TASK_INVARIANT_MAX_CHARS = 1400;
+const LATEST_DECISION_MAX_CHARS = 220;
+const LATEST_DECISION_LIMIT = 5;
+
+export function buildTaskInvariantBlock(input: {
+  goal?: string | null;
+  acceptance?: string | null;
+  targetFile?: string | null;
+  status?: string | null;
+  /**
+   * zx_20261202_6 S2-A：用户最新明确裁定（按时间升序；来自 `task.answer_recorded`）。
+   * 原始题面/验收是**旧的不变量**；用户中途改的口径必须压过它——否则压缩摘要会把
+   * “S0–S5 六段式”（用户 07:08 才确认）静默改回题面的“S1–S4”（真标本 `899a8e67`）。
+   */
+  latestDecisions?: string[] | null;
+}): string {
+  const lines: string[] = [];
+  const goal = String(input.goal ?? '').trim();
+  const acceptance = String(input.acceptance ?? '').trim();
+  const targetFile = String(input.targetFile ?? '').trim();
+  const status = String(input.status ?? '').trim();
+  const decisions = (input.latestDecisions ?? [])
+    .map((d) => String(d ?? '').trim())
+    .filter(Boolean)
+    .slice(-LATEST_DECISION_LIMIT);
+  if (goal) lines.push(`目标：${goal}`);
+  if (acceptance) lines.push(`验收：${acceptance}`);
+  if (decisions.length > 0) {
+    lines.push('用户最新裁定（优先于原始题面）：');
+    for (const d of decisions) lines.push(`- ${d.slice(0, LATEST_DECISION_MAX_CHARS)}`);
+  }
+  if (targetFile) lines.push(`目标文件：${targetFile}`);
+  if (status) lines.push(`当前状态：${status}`);
+  if (lines.length === 0) return '';
+  const body = lines.join('\n').slice(0, TASK_INVARIANT_MAX_CHARS);
+  return `${TASK_INVARIANT_MARKER}\n${body}`;
+}
+
+/**
+ * 从 `wa_event_log` 读本任务最近 N 条用户答复（`task.answer_recorded`），按时间升序返回
+ * `[asked_at] value`。读不到/坏 JSON/空 value 一律跳过——不编。
+ *
+ * 为什么读事件而不是 `wa_task_conversations`：答复的权威原文在事件载荷 `payload.value`；
+ * 对话行可能被压缩/遮蔽，事件账不受压缩边界影响。与 `exec-evidence.ts` 的 `collectPauseAnswerEvidence`
+ * 同源（同一张表、同一事件类型），但本函数只取“最新裁定”，不配对问答。
+ */
+export function readLatestUserDecisions(db: Database.Database, taskId: string, limit = LATEST_DECISION_LIMIT): string[] {
+  try {
+    const rows = db.prepare(
+      `SELECT payload, occurred_at FROM wa_event_log
+        WHERE aggregate_id = ? AND event_type = 'task.answer_recorded'
+          AND CASE WHEN json_valid(payload)
+                   THEN TRIM(COALESCE(json_extract(payload, '$.value'), ''))
+                   ELSE '' END <> ''
+        ORDER BY occurred_at DESC LIMIT ?`,
+    ).all(taskId, Math.max(1, limit)) as Array<{ payload?: string | null; occurred_at?: string | null }>;
+    return rows.reverse().map((r) => {
+      try {
+        const p = JSON.parse(r.payload || '{}') as { value?: unknown; asked_at?: unknown };
+        const value = String(p.value ?? '').trim();
+        if (!value) return '';
+        const at = String(p.asked_at ?? r.occurred_at ?? '').trim();
+        return at ? `[${at}] ${value}` : value;
+      } catch {
+        return '';
+      }
+    }).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** 追加不变量块；先剥掉旧块，保证多次压缩不重复。 */
+export function appendTaskInvariant(summary: string, block: string): string {
+  if (!block) return String(summary ?? '');
+  const markerAt = String(summary ?? '').indexOf(`\n${TASK_INVARIANT_MARKER}`);
+  const base = markerAt >= 0 ? String(summary).slice(0, markerAt) : String(summary ?? '');
+  const trimmed = base.trimEnd();
+  return trimmed ? `${trimmed}\n\n${block}` : block;
+}
+
+/** 从任务账读"不变量"四件套；读不到就空块（不编）。 */
+export function readTaskInvariantBlock(db: Database.Database, taskId: string): string {
+  try {
+    const row = db.prepare('SELECT acceptance_criteria, status, context_json FROM wa_tasks WHERE id = ?').get(taskId) as
+      { acceptance_criteria?: string | null; status?: string | null; context_json?: string | null } | undefined;
+    if (!row) return '';
+    let ctx: { task_goal?: { goal?: unknown } } = {};
+    try { ctx = JSON.parse(row.context_json || '{}'); } catch { ctx = {}; }
+    const goal = typeof ctx.task_goal?.goal === 'string' ? ctx.task_goal.goal : '';
+    const doc = db.prepare("SELECT file_path FROM wa_deliverables WHERE task_id = ? AND type = 'doc' ORDER BY created_at DESC LIMIT 1").get(taskId) as { file_path?: string | null } | undefined;
+    return buildTaskInvariantBlock({
+      goal,
+      acceptance: row.acceptance_criteria ?? '',
+      targetFile: doc?.file_path ?? '',
+      status: row.status ?? '',
+      latestDecisions: readLatestUserDecisions(db, taskId),
+    });
+  } catch {
+    return '';
+  }
+}
 
 /** A5: 上下文压缩——用 LLM 将对话压缩为结构化摘要（maxRows 限制**单次**压缩输入规模）。
  *
@@ -31,7 +144,8 @@ export async function compressConversations(
   conversations: Array<{ role: string; content: string }>,
   maxRows: number = 40,
   // zx_20261110_2 B5「损」: 总预算截止时刻 + 本 run 的中止信号（用户按暂停即中止压缩）。
-  opts?: { deadlineAt?: number; signal?: AbortSignal; budgetMs?: number },
+  // zx_20261204_1 S5「账」: client 可选——有则把每段压缩的真实 token 记入 ANS（不把辅助调用留成暗账）。
+  opts?: { deadlineAt?: number; signal?: AbortSignal; budgetMs?: number; invariantText?: string; client?: BillingPostClient },
 ): Promise<{ ok: boolean; summary: string; degraded?: 'budget' | 'aborted' | 'error' }> {
   try {
     const { generateText } = await import('ai');
@@ -55,6 +169,7 @@ export async function compressConversations(
 3. 摘要总长度不超过500字
 4. 直接输出摘要，不要其他内容
 
+${opts?.invariantText ? `以下为任务不变量（原始目标/验收）与用户最新裁定。若两者冲突，以**用户最新裁定**为准；若仍有冲突，保留两者并明确标注，不得静默取旧值。不确定就原样抄，不得说成"没有任务/目标文件"：\n${opts.invariantText}\n` : ''}
 对话记录：
 ${convText}
 
@@ -71,6 +186,7 @@ ${convText}
           ? AbortSignal.any([opts.signal, AbortSignal.timeout(Math.min(30_000, leftMs))])
           : AbortSignal.timeout(Math.min(30_000, leftMs)),
       });
+      reportAuxLlmResult(opts?.client, modelName, result);
       const part = (result.text || '').trim();
       if (part.length < 20) return { ok: false, summary: '' };
       parts.push(part);
@@ -126,9 +242,11 @@ export async function compactTaskConversations(
   apiKey: string, baseUrl: string, modelName: string,
   contextWindow: number,
   // zx_20261110_2 B5「损」: 总预算 + 本 run 的中止信号——压缩不再是无界关键路径。
-  opts?: { signal?: AbortSignal; budgetMs?: number },
+  // zx_20261204_1 S5「账」: client 透传给底层压缩，逐段记真实 token。
+  opts?: { signal?: AbortSignal; budgetMs?: number; client?: BillingPostClient },
 ): Promise<{ summary: string; recentConversations: Array<{ role: string; content: string }>; degraded?: 'budget' | 'aborted' }> {
   const { summary: existingSummary, rows } = deriveConversationRows(db, taskId);
+  const invariantText = readTaskInvariantBlock(db, taskId);
   const cw = Number(contextWindow) > 0 ? Number(contextWindow) : 128_000;
   const estimatedTokens = estimateContextTokens(rows);
 
@@ -156,6 +274,8 @@ export async function compactTaskConversations(
     deadlineAt: Date.now() + budgetMs,
     signal: opts?.signal,
     budgetMs,
+    invariantText,
+    client: opts?.client,
   });
   // 预算用尽 / 用户中止 ⇒ **回退规则摘要但绝不推进边界**：本轮模型看的是这份临时摘要，
   //   下一轮仍会从同一 boundary 重试压缩（"压了一半就当作压完"会把没进摘要的行永久遮蔽）。
@@ -163,7 +283,7 @@ export async function compactTaskConversations(
     const rule = buildRuleDigest(older);
     const transient = [existingSummary.trim(), rule ? `[规则摘要]${rule}` : ''].filter(Boolean).join('\n');
     return {
-      summary: transient || existingSummary,
+      summary: appendTaskInvariant(transient || existingSummary, invariantText),
       recentConversations: rows.slice(boundary).map(r => ({ role: r.role, content: r.content })),
       degraded: comp.degraded,
     };
@@ -180,9 +300,10 @@ export async function compactTaskConversations(
   // 避免多次 resume 后最早期意图逐轮塌缩丢失；超长时截旧保新并标注（早期首段仍优先保留）。
   // zx_20261113_2 M12：重复摘要不再线性拼接；超长仍按既有口径截旧保新。
   const mergedRaw = mergeCompactionSummaries(existingSummary, newSummary);
-  const mergedSummary = mergedRaw.length > 12_000
+  const mergedBase = mergedRaw.length > 12_000
     ? `${(existingSummary || '').trim().slice(0, 4000)}\n…[早期记忆保留至此]…\n[续]${(newSummary || '').trim().slice(0, 7800)}`
     : mergedRaw;
+  const mergedSummary = appendTaskInvariant(mergedBase, invariantText);
   taskCtx.history_summary = mergedSummary;
   taskCtx.compacted_up_to_rowid = lastShadowedRid;
   db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(taskCtx), taskId);

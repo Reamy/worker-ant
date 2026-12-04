@@ -65,6 +65,22 @@ export function classifyExecutionFailure(
 }
 
 /**
+ * zx_20261130_4 S4「不误杀」：`transport` 故障的处置动作——首次自动重试一次，二次暂停。
+ *
+ * 病根（真标本 M1 `89e0ccd5`）：ANS 瞬时 `fetch failed` 被外层 catch 直接 `markTaskFailed`，
+ *   子任务 failed → 父 `children_failed` → M2/M3/端到端连坐。传输失败是外部时序故障，不是任务内容失败。
+ *
+ * 非 transport（429/账户级/未知）返回 `null`，由既有分支各管各的；本函数不抢它们的处置。
+ */
+export function transportFailureAction(
+  err: unknown,
+  retryState?: { retried?: boolean },
+): 'retry' | 'pause' | null {
+  if (classifyExecutionFailure(err) !== 'transport') return null;
+  return retryState?.retried === true ? 'pause' : 'retry';
+}
+
+/**
  * zx_20261125_2 B1「时」：单轮执行时限（毫秒）的唯一解析处。
  *
  * `code` 形态 ×3：代码任务常含全量构建/测试（怡寿里标本 `mvn test` 实测 10:29），

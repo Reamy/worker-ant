@@ -17,15 +17,20 @@
  */
 import { PageHeader } from '../components/ui';
 import { useEffect, useState } from 'react';
-import { BookOpen, Download, Eye, RefreshCw, Share2, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react';
 import {
+  BookOpen, Download, Eye, Package, Plus, RefreshCw, Share2, ShieldCheck, Trash2, Upload, UserRound,
+} from 'lucide-react';
+import {
+  positions as positionsApi,
   projects as projectsApi,
   team as teamApi, IpcError, type TeamItem, type TeamItemsPayload, type LocalTeamItem,
+  type InstalledBundleRow, type ShareBundleInput,
 } from '../lib/ipc';
 import { confirmDialog } from '../lib/dialog';
 import { useLiveQuery } from '../lib/useLiveQuery';
 import { FreshnessPill } from '../components/FreshnessPill';
 import TeamItemPreview, { type PreviewView } from '../components/TeamItemPreview';
+import BundleCreateDialog from '../components/BundleCreateDialog';
 import {
   TEAM_ITEM_KINDS, TEAM_ITEM_KIND_LABEL, type TeamItemKind,
 } from '../../../../../packages/shared-types/src/team.js';
@@ -41,6 +46,8 @@ function localCandidatesOf(payload: TeamItemsPayload, kind: TeamItemKind): Local
   if (kind === 'project_profile') return payload.local.profiles;
   // zx_20261115_4 M7「墙」：岗位是团队资产——四段 + 已采纳经验可共享，导入落待审候选。
   if (kind === 'position') return payload.local.positions;
+  // zx_20261202_8：团队包走专用栏（新建入口），本机候选槽 v1 恒空——不落到成果兜底。
+  if (kind === 'bundle') return payload.local.bundles;
   return payload.local.deliverables;
 }
 
@@ -168,6 +175,150 @@ function KindColumn({ kind, payload, busy, onShare, onImport, onDelete, onPrevie
   );
 }
 
+interface BundleColumnProps {
+  payload: TeamItemsPayload;
+  busy: string | null;
+  installed: InstalledBundleRow[];
+  onInstall: (item: TeamItem) => void;
+  onUninstall: (row: InstalledBundleRow) => void;
+  onEnablePositions: (row: InstalledBundleRow) => void;
+  onDelete: (item: TeamItem) => void;
+  onPreviewRemote: (item: TeamItem) => void;
+  onCreate: () => void;
+}
+
+/** zx_20261202_8：团队包专用栏——远端「安装/预览/删除」+ 本机「新建/已装登记」。 */
+function BundleColumn({
+  payload, busy, installed, onInstall, onUninstall, onEnablePositions, onDelete, onPreviewRemote, onCreate,
+}: BundleColumnProps) {
+  const remote = payload.remote
+    .filter((it) => it.kind === 'bundle')
+    .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  const installedIds = new Set(installed.map((r) => r.manifestId));
+
+  return (
+    <section className="rounded-control border border-line bg-surface flex flex-col min-h-[280px]">
+      <header className="px-3 py-2 border-b border-line flex items-center justify-between">
+        <span className="text-sm font-semibold text-ink flex items-center gap-1">
+          <Package className="w-3.5 h-3.5" />团队包
+        </span>
+        <span className="text-mini text-ink-mute">已共享 {remote.length}</span>
+      </header>
+
+      <div className="px-3 py-2 border-b border-line flex-1">
+        {remote.length === 0 ? (
+          <div className="text-xs text-ink-mute py-6 text-center">
+            {payload.error ? '远端暂不可读，无法确认共享情况。' : '还没有人分享团队包。'}
+          </div>
+        ) : (
+          <ul className="space-y-2 max-h-[320px] overflow-y-auto">
+            {remote.map((item) => {
+              const mine = item.source_node_id === payload.localNodeId;
+              const manifestRaw = item.body?.manifest;
+              const manifestId = manifestRaw && typeof manifestRaw === 'object' && !Array.isArray(manifestRaw)
+                ? String((manifestRaw as Record<string, unknown>).id ?? '')
+                : '';
+              const already = manifestId !== '' && installedIds.has(manifestId);
+              return (
+                <li key={item.id} className="rounded border border-line px-2 py-1.5">
+                  <div className="text-sm text-ink break-words">{item.title || '(无标题)'}</div>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="text-micro text-ink-mute">
+                      {mine ? '本机分享' : `来自 ${item.source_node_id.slice(0, 8)}`}
+                      {item.created_at ? ` · ${formatWhen(item.created_at)}` : ''}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <button
+                        onClick={() => onPreviewRemote(item)}
+                        disabled={busy !== null}
+                        className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-paper text-ink-soft hover:bg-paper disabled:opacity-50"
+                        title="查看团队包内容（只读）"
+                      >
+                        <Eye className="w-3 h-3" />查看
+                      </button>
+                      <button
+                        onClick={() => onInstall(item)}
+                        disabled={busy !== null || already}
+                        className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-ok-soft text-ok hover:bg-ok-soft disabled:opacity-50"
+                        title={already ? '已安装该团队包' : '原子导入全部组件'}
+                      >
+                        <Download className="w-3 h-3" />{already ? '已装' : '安装'}
+                      </button>
+                      {mine && (
+                        <button
+                          aria-label="从团队共享库删除（其他节点将不再看到）"
+                          onClick={() => onDelete(item)}
+                          disabled={busy !== null}
+                          className="flex items-center gap-1 text-mini px-2 py-1 rounded bg-bad-soft text-bad hover:bg-bad-soft disabled:opacity-50"
+                          title="从团队共享库删除（其他节点将不再看到）"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="px-3 py-2 space-y-2">
+        <button
+          onClick={onCreate}
+          disabled={busy !== null}
+          className="w-full flex items-center justify-center gap-1 text-xs px-2 py-1.5 rounded bg-accent-soft text-accent hover:bg-accent-soft disabled:opacity-50"
+        >
+          <Plus className="w-3 h-3" />新建团队包…
+        </button>
+        <div>
+          <div className="text-mini text-ink-mute mb-1">已安装（{installed.length}）</div>
+          {installed.length === 0 ? (
+            <div className="text-xs text-ink-mute py-1">本机还没有安装团队包。</div>
+          ) : (
+            <ul className="space-y-1 max-h-[180px] overflow-y-auto">
+              {installed.map((row) => (
+                <li key={row.id} className="flex items-center justify-between gap-2 py-0.5">
+                  <span className="min-w-0">
+                    <span className="text-xs text-ink-soft block truncate" title={row.name}>{row.name}</span>
+                    <span className="text-micro text-ink-mute block truncate">
+                      v{row.version} · {row.components.length} 个组件
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => onEnablePositions(row)}
+                      disabled={busy !== null}
+                      className="text-mini px-2 py-1 rounded bg-paper text-ink-soft hover:bg-paper disabled:opacity-50"
+                      title="把本包岗位启用进页面上方所选项目（角色才会生效）"
+                    >
+                      启用岗位
+                    </button>
+                    <button
+                      onClick={() => onUninstall(row)}
+                      disabled={busy !== null}
+                      className="text-mini px-2 py-1 rounded bg-bad-soft text-bad hover:bg-bad-soft disabled:opacity-50"
+                      title="解除安装登记（组件保留）"
+                    >
+                      卸载
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {installed.length > 0 && (
+            <p className="text-micro text-ink-mute mt-1">
+              岗位需启用进项目后，团队工作流的角色才会生效（导入 ≠ 启用）。
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function TeamLibraryPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -179,6 +330,9 @@ export default function TeamLibraryPage() {
   const [preview, setPreview] = useState<PreviewView | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  // zx_20261202_8：团队包——新建弹层 + 本机已装登记。
+  const [createOpen, setCreateOpen] = useState(false);
+  const installedQ = useLiveQuery<InstalledBundleRow[]>(async () => teamApi.installedBundles(), []);
 
   useEffect(() => {
     void projectsApi.list().then((rows) => {
@@ -248,6 +402,68 @@ export default function TeamLibraryPage() {
       await teamApi.remove(item.id);
       return `已删除：${item.title || '(无标题)'}`;
     });
+  }
+
+  function handleInstallBundle(item: TeamItem): void {
+    void run(`install:${item.id}`, async () => {
+      const r = await teamApi.installBundle(item);
+      await installedQ.reload();
+      const warn = r.warnings.length > 0 ? `；${r.warnings.join('；')}` : '';
+      return `已安装：${item.title || '(无标题)'}（${r.components.length} 个组件${warn}）`;
+    });
+  }
+
+  async function handleUninstallBundle(row: InstalledBundleRow): Promise<void> {
+    if (!(await confirmDialog({
+      title: '卸载团队包',
+      danger: true,
+      confirmText: '卸载',
+      body: `「${row.name}」将解除安装登记；已导入的岗位/模板会保留。`,
+    }))) return;
+    void run(`uninstall:${row.id}`, async () => {
+      const r = await teamApi.uninstallBundle(row.id);
+      await installedQ.reload();
+      return `已卸载：${row.name}——${r.note}`;
+    });
+  }
+
+  async function handleEnablePositions(row: InstalledBundleRow): Promise<void> {
+    const positionIds = row.components.filter((c) => c.kind === 'position').map((c) => c.id);
+    if (positionIds.length === 0) {
+      setActionError('这个团队包没有岗位组件。');
+      return;
+    }
+    if (!targetProjectId) {
+      setActionError('请先在页面上方选择目标项目。');
+      return;
+    }
+    void run(`enable:${row.id}`, async () => {
+      let okCount = 0;
+      const failed: string[] = [];
+      for (const id of positionIds) {
+        try {
+          await positionsApi.projectToggle(id, targetProjectId, true);
+          okCount += 1;
+        } catch (e) {
+          failed.push(`${id.slice(0, 8)}：${(e as Error).message}`);
+        }
+      }
+      const target = projectOptions.find((o) => o.id === targetProjectId)?.name || targetProjectId;
+      return `已把 ${okCount}/${positionIds.length} 个岗位启用进「${target}」${failed.length > 0 ? `；失败：${failed.join('；')}` : ''}`;
+    });
+  }
+
+  async function handleCreateBundle(input: ShareBundleInput): Promise<void> {
+    setBusy('bundle:create');
+    setActionError(null);
+    setActionNote(null);
+    try {
+      const item = await teamApi.shareBundle(input);
+      setActionNote(`已分享团队包：${item.title || input.name}`);
+      await q.reload();
+    } finally {
+      setBusy(null);
+    }
   }
 
   function openPreview(kind: TeamItemKind, localId: string): void {
@@ -354,17 +570,32 @@ export default function TeamLibraryPage() {
           {payload && (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3 sm:gap-4">
               {TEAM_ITEM_KINDS.map((kind) => (
-                <KindColumn
-                  key={kind}
-                  kind={kind}
-                  payload={payload}
-                  busy={busy}
-                  onShare={handleShare}
-                  onImport={handleImport}
-                  onDelete={handleDelete}
-                  onPreview={openPreview}
-                  onPreviewRemote={openRemotePreview}
-                />
+                kind === 'bundle' ? (
+                  <BundleColumn
+                    key={kind}
+                    payload={payload}
+                    busy={busy}
+                    installed={installedQ.data ?? []}
+                    onInstall={handleInstallBundle}
+                    onUninstall={(row) => void handleUninstallBundle(row)}
+                    onEnablePositions={(row) => void handleEnablePositions(row)}
+                    onDelete={handleDelete}
+                    onPreviewRemote={openRemotePreview}
+                    onCreate={() => setCreateOpen(true)}
+                  />
+                ) : (
+                  <KindColumn
+                    key={kind}
+                    kind={kind}
+                    payload={payload}
+                    busy={busy}
+                    onShare={handleShare}
+                    onImport={handleImport}
+                    onDelete={handleDelete}
+                    onPreview={openPreview}
+                    onPreviewRemote={openRemotePreview}
+                  />
+                )
               ))}
             </div>
           )}
@@ -381,6 +612,16 @@ export default function TeamLibraryPage() {
             setPreviewError(null);
             setPreviewLoading(false);
           }}
+        />
+      )}
+
+      {createOpen && payload && (
+        <BundleCreateDialog
+          positions={payload.local.positions}
+          templates={payload.local.templates}
+          busy={busy !== null}
+          onClose={() => setCreateOpen(false)}
+          onSubmit={handleCreateBundle}
         />
       )}
     </div>

@@ -52,6 +52,8 @@ import type { TaskOutcomeDb } from './task-outcome.js';
 import { markGoalNotAchieved } from './task-outcome.js';
 import { buildTaskNotice } from './task-notice.js';
 import { pushImNotify } from './im/im-notify.js';
+// zx_20261202_2 O5：失败路也把 updated_at 写成 SQLite 口径（`opts.at` 可能是事件 ISO）。
+import { toSqlTs } from './db-compat.js';
 
 /**
  * zx_20260930 M5: `background-review` 的**可复盘终态集**——一个概念一个值。
@@ -137,7 +139,7 @@ export function markTaskFailed(db: TaskTerminalDb, taskId: string, opts: MarkFai
     const stmt = opts.at
       ? db.prepare(`UPDATE wa_tasks SET status = 'failed', updated_at = ?${where}`)
       : db.prepare(`UPDATE wa_tasks SET status = 'failed', updated_at = datetime('now')${where}`);
-    const res = opts.at ? stmt.run(opts.at, ...whereArgs) : stmt.run(...whereArgs);
+    const res = opts.at ? stmt.run(toSqlTs(String(opts.at)), ...whereArgs) : stmt.run(...whereArgs);
     changed = (res?.changes ?? 0) > 0;
   } catch {
     return { changed: false, pageTurned: false };

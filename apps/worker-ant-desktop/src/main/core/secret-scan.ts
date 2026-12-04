@@ -32,8 +32,14 @@ export interface FileSecretHit extends SecretHit {
   file: string;
 }
 
-/** `-p` 口令参数：token 内必须至少有一个数字或 `@+`，避免把 `-partition`、`-plan-only-word` 误判；`-p***` 不命中。 */
-const PASSWORD_ARG_RE = /-p(?=[A-Za-z0-9@+._-]*[0-9@+])[A-Za-z0-9@+._-]{8,}/g;
+/**
+ * `-p` 口令参数：`-p` 必须是独立旗标（前面不是单词/斜杠/短横），排除常见同前缀选项
+ * （`-partition` / `-profile` / `-port` / `-package` / `-plugin` / `-plot` / `-prefix`）与
+ * 文件名形态（`plans/finance-optimization-plan-2.md` 这类路径/扩展名）；token 内仍需至少
+ * 一个数字或 `@+`。`-p***` 不命中。
+ */
+const PASSWORD_ARG_RE =
+  /(?<![\w/-])-p(?!lan\b|artition|rofile|ort\b|ackage|lugin|lot\b|refix)(?![A-Za-z0-9@+._/-]*\.(?:md|json|ya?ml|txt|log|ts|js|java|py|xml|properties)\b)(?=[A-Za-z0-9@+._-]*[0-9@+])[A-Za-z0-9@+._-]{8,}/g;
 /** `password: "..."` / `passwd=...` / `pwd: '...'` */
 const PASSWORD_KEY_RE = /(?:\b(?:password|passwd|pwd)\s*[:=]\s*)(["'])([^"']{6,})\1/gi;
 // 运行时拼接：本文件自身也要能通过 scanForSecrets（否则提交扫描器会被自己的闸拦住）。
@@ -50,6 +56,20 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * 只跳过 high_entropy；password/private/cloud key 规则仍照常。
  */
 const PATH_LIKE_RE = /^(?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/]|~[\\/]|[A-Za-z0-9._-]+\/)/;
+
+/**
+ * zx_20261203_6 S3「鉴」：**结构化串不按高熵凭据报**。
+ * 真标本（怡寿里 S6）：测试里一行 CSV 模板串 `"withdrawNo,feeAmount,paidAmount\nW2026…"`
+ * 含大写/小写/数字/符号 ⇒ 命中 `high_entropy`，逼模型把单号改成 `W-A` 才提交成功。
+ * 真凭据极少以逗号/分号/花括号/方括号分隔，也不会带 `\n`/`\t` 转义；这些字符出现即视为
+ * 结构化数据（CSV/JSON/模板），只跳过 high_entropy——password/private/cloud key 规则照常。
+ */
+const STRUCTURED_RE = /[,;{}\[\]]/;
+const ESCAPE_SEQ_RE = /\\[nrt]/;
+
+function looksStructuredToken(token: string): boolean {
+  return STRUCTURED_RE.test(token) || ESCAPE_SEQ_RE.test(token);
+}
 
 /** 脱敏：前 2 + *** + 后 2。长度 <=4 时全遮。 */
 export function redactSecret(raw: string): string {
@@ -89,6 +109,8 @@ export function scanForSecrets(text: string): SecretHit[] {
       const token = m[1] ?? '';
       if (HEX_RE.test(token) || UUID_RE.test(token)) continue;
       if (PATH_LIKE_RE.test(token) && !/[=:]/.test(token)) continue;
+      // zx_20261203_6 S3：CSV/JSON/模板等结构化长串不是凭据（真标本见 looksStructuredToken 注释）。
+      if (looksStructuredToken(token)) continue;
       const hasUpper = /[A-Z]/.test(token);
       const hasLower = /[a-z]/.test(token);
       const hasDigit = /[0-9]/.test(token);

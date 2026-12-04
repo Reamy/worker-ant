@@ -77,6 +77,8 @@ const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString
 const mkCtx = (): AnyDb => {
   const db = mkdb();
   db.prepare("INSERT INTO wa_settings (key,value) VALUES ('ans_server_url','http://127.0.0.1:1')").run();
+  // zx_20261204_3：`retrieve_tool_output` 是 `on` 才注册的条件工具；工具面判据应在**功能全开**下比对。
+  db.prepare("INSERT INTO wa_settings (key,value) VALUES ('engine.tool_result_fold','on')").run();
   return db;
 };
 

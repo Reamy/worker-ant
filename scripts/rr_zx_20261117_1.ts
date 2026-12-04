@@ -148,7 +148,7 @@ async function groupG(): Promise<void> {
 
   // G6 旧字形通道不退（反证：不因新通道重复/吞掉）
   const glyph = extractVerificationIssues(['| 渠道单号 | ❌ 未落地 |']);
-  ok(glyph.issues.length >= 1, 'G6 旧 ❌ 字形通道仍能立项');
+  ok(glyph.issues.length >= 1, 'G6 旧失败字形通道仍能立项');
   eq(extractDeferredItems(['已落地：留到后续批已全部完成']).items, [], 'G6 已完成措辞不被新通道重复收');
 }
 

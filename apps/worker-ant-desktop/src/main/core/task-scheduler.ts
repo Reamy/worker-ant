@@ -17,7 +17,7 @@ import { boolSetting } from './settings-bool.js';
 // zx_20261018_3 批二: 依赖现状的读点与三条人工入口**同一处**（`task-dep-gate`）——
 //   调度器不再自带一份 SELECT/classify 组合，免得"自动调度一把尺、人工入口另一把尺"。
 import { taskDepState } from './task-dep-gate.js';
-import { isChildrenIncompletePause, PAUSE_REASON_PLANNING_TIMEOUT } from './pause-reason.js';
+import { isChildrenIncompletePause, PAUSE_REASON_PLANNING_TIMEOUT, rewriteStalledNoteOnAutoResume } from './pause-reason.js';
 import { pauseTask } from './pause-task.js';
 import { autoPullJobType, EXECUTION_TRACE_ROLES } from './resume-ledger.js';
 import { isTerminalTask } from './task-jobs.js';
@@ -25,6 +25,7 @@ import { isTerminalTask } from './task-jobs.js';
 import { withJobSource } from './job-enqueuer.js';
 import { shouldAutoResumeOnStepCap, stepCapContinuationOf } from './step-budget.js';
 import { chainBlockReason } from './task-chain.js';
+import { backgroundWaitVerdict } from './background-jobs.js';
 // zx_20260929 M5-d（管子·度量衡）：项目并发口径取既有真源（`task-accounting.resolveProjectConcurrency`），
 // 与硬闸 `jobs/ai-task.ts` 读**同一函数、同一数**——此前本处写 `rhythm.maxConcurrency ?? 2` 且只数 executing。
 // zx_20260930 M11-7: 「该不该扫这个项目」同取真源（`projectScanVerdict`：项目状态 + 活跃时段窗口两条件合一）。
@@ -606,7 +607,7 @@ export class TaskScheduler {
    */
   private watchBackgroundJobs(): void {
     const rows = this.db.prepare(
-      `SELECT j.id AS job_id, j.task_id, j.status, j.exit_code,
+      `SELECT j.id AS job_id, j.task_id, j.status, j.exit_code, j.command,
               t.project_id, t.context_json
          FROM wa_background_jobs j
          JOIN wa_tasks t ON t.id = j.task_id
@@ -614,14 +615,36 @@ export class TaskScheduler {
           AND t.status = 'paused'
           AND json_extract(t.context_json, '$.pause_reason') = 'waiting_background_job'
           AND json_extract(t.context_json, '$.background_wait.jobId') = j.id`,
-    ).all() as Array<{ job_id: string; task_id: string; status: string; exit_code: number | null; project_id: string; context_json: string | null }>;
+    ).all() as Array<{ job_id: string; task_id: string; status: string; exit_code: number | null; command: string | null; project_id: string; context_json: string | null }>;
     for (const r of rows) {
       let ctx: Record<string, unknown>;
       try { ctx = JSON.parse(r.context_json || '{}') as Record<string, unknown>; } catch { continue; }
       const wait = ctx.background_wait as { jobId?: string; label?: string } | undefined;
       if (wait?.jobId !== r.job_id) continue;
+      const verdict = backgroundWaitVerdict(r.status);
+      if (verdict === 'wait-leftover' || verdict === 'wait-unsupported') {
+        // zx_20261130_5 S3：进程组仍活不是"作业结束"——保持 paused，只通知一次，等用户停止或继续等。
+        if (ctx.background_leftover_notified !== r.job_id) {
+          ctx.background_leftover_notified = r.job_id;
+          ctx.background_wait = { ...(wait ?? {}), jobId: r.job_id, lastStatus: r.status };
+          this.db.prepare('UPDATE wa_tasks SET context_json = ?, updated_at = datetime(\'now\') WHERE id = ?').run(JSON.stringify(ctx), r.task_id);
+          const cmd = String(r.command ?? '').slice(0, 180);
+          const msg = `[后台作业仍在运行] ${r.job_id} 状态=${r.status}（命令已返回、进程组仍活）${cmd ? `：${cmd}` : ''}。任务保持暂停；请到「活动 → 后台进程」停止它，或继续等它退出。`;
+          this.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))").run(randomUUID(), r.task_id, msg);
+          eventBus.emit('task.execution_signal', { taskId: r.task_id, task_id: r.task_id, projectId: r.project_id, signalType: 'background_job_leftover', message: msg }).catch(() => {});
+          logger.warn({ taskId: r.task_id.slice(0, 8), jobId: r.job_id, status: r.status }, '后台作业进程组仍活，保持暂停并通知');
+        }
+        continue;
+      }
+      if (verdict !== 'resume') continue;
       delete ctx.background_wait;
       ctx.background_wait_done = { jobId: r.job_id, status: r.status, exitCode: r.exit_code, at: new Date().toISOString() };
+      // zx_20261203_5 S5「净」：停摆说明写的是“不会自动恢复”，但这次调度确实自动恢复了——
+      //   把**当前**说明改写为已恢复，避免用户读着过期结论；`[停摆]` 历史会话不删。
+      {
+        const rewritten = rewriteStalledNoteOnAutoResume(ctx.pause_note, '后台作业已退出，任务已由调度自动续跑。');
+        if (rewritten) ctx.pause_note = rewritten;
+      }
       const changed = this.db.prepare(
         `UPDATE wa_tasks SET context_json = ?, updated_at = datetime('now')
           WHERE id = ? AND status = 'paused'

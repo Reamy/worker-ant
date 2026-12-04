@@ -274,9 +274,11 @@ async function m2(): Promise<void> {
   {
     const page = stripComments(rd(`${A}/renderer/src/pages/IMPage.tsx`));
     ok(page.includes('function closeQr()'), '统一收口入口 closeQr');
-    ok(/function closeQr\(\)\s*\{[\s\S]*?clearInterval[\s\S]*?setQrChannel\(null\)/.test(page), 'closeQr 清轮询 + 关弹窗');
+    // S6（zx_20261202_1 §4.3.4）：二维码 5s 兜底轮询已删 ⇒ `closeQr` 里没有 interval 可清，
+    //   只剩 8 分钟硬上限（`setTimeout`）。判据按新真源重钉，语义不变：**收口只此一处、关闭必清句柄**。
+    ok(/function closeQr\(\)\s*\{[\s\S]*?clearTimeout\(qrHardStopRef\.current\)[\s\S]*?setQrChannel\(null\)/.test(page), 'closeQr 清硬上限定时器 + 关弹窗（S6：5s 轮询已删，无可清 interval）');
     ok(page.includes('qrHardStopRef'), '8 分钟硬上限句柄可清（旧实现 setTimeout 后从不清理）');
-    ok(page.includes("st==='expired'") && page.includes("q?.status==='expired'"), '过期态：弹窗内如实说明 + 轮询终态收口');
+    ok(page.includes("st==='expired'") && /q\?\.status === 'expired'/.test(page), '过期态：弹窗内如实说明 + 终态收口（S6：收口由事件/全局 60s 兜底各查一次 `checkQrOnce`）');
     ok(page.includes('该渠道不支持扫码登录'), 'unsupported 如实告知（不冒充"加载中"）');
     ok(/onClick=\{closeQr\}/.test(page), '关闭按钮/遮罩同样清轮询（旧实现手动关闭会漏）');
     ok(page.includes('qrMsg.text'), '无码时弹窗渲染 qrMsg 说明文本');

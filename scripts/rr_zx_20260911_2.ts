@@ -436,7 +436,7 @@ function statics(): void {
   // zx_20260913 M2-6: 预览判据由手抄 `delivPreview.type === 'doc'` 收敛为共享 isPreviewType(doc/code)。
   ok(tdp.includes('fileExists: rd.file_exists === true') && tdp.includes('delivPreview.fileExists === false && isPreviewType(delivPreview.type)')
     && tdp.includes("from '../../../src/main/core/deliverable-types.js'"), '预览捕获 file_exists 并在缺失时警示（判据=共享 isPreviewType）');
-  ok(ddc.includes('任务★{r.quality}') && /任务级质量分/.test(ddc), 'digest 质量标签正名为任务级');
+  ok(ddc.includes('任务★{qualityLabel(r.quality, r.quality_via)}') && /任务级质量分/.test(ddc), 'digest 质量标签正名为任务级（含自评来路）');
 }
 
 async function main(): Promise<void> {

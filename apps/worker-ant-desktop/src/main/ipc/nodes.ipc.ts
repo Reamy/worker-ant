@@ -23,7 +23,13 @@ import { listNodeCallRecords, type NodeCallRecord } from '../core/node-call-log.
 // zx_20261011 M3/M4: 出站（本机派出去）——派发 core（`node-dispatcher.ts`）+ 出站台账（`node-dispatch-log.ts`）。
 import { dispatchNodeRequest, refreshDispatchResult, answerQuestion, cancelNodeRequest } from '../core/node-dispatcher.js';
 import { listNodeDispatchRecords, type NodeDispatchRecord } from '../core/node-dispatch-log.js';
-import { isNodeRole, type AnsNode, type NodePatch } from '@worker-ant/shared-types';
+import { canDispatch, isNodeCardCategory, isNodeOnline, isNodeRole, type AnsNode, type NodePatch } from '@worker-ant/shared-types';
+// zx_20261204_3 S7–S9「队」：项目级组队计划 / 实绩聚合（纯函数，判据复用 `matchNode`）。
+import { buildTeamPlan } from '../core/team-plan.js';
+import { teamPlanImpact } from '../core/team-plan-impact.js';
+import { requirementsForTask } from '../core/task-capability.js';
+// zx_20261129_3 A4：手工派活按项目分工收窄（与自动派发同一份策略构造）。
+import { buildDispatchPolicy, toWireDispatchPolicy, type ProjectNodePolicyDb } from '../core/project-node-policy.js';
 // zx_20261005 M22（Team 档软闸）: 协同面板的读/写口各经**同一判据**（`core/team-gate.ts`）——
 //   锁定即**不触 ANS**（面板据 payload.gate 显示升级提示），改档口如实回 `TEAM_REQUIRED`。
 import { resolveTeamGate, teamFeatureRefusal, type TeamGate } from '../core/team-gate.js';
@@ -45,6 +51,8 @@ import { ORCHESTRATE_MODES, isOrchestrateMode, readOrchestrateMode } from '../co
 import { applyAutoDispatchOnboarding, autoDispatchPolicy, dispatchBoard, isAutoDispatchPrompted, lastAutoDispatch } from '../core/collab-dispatch.js';
 // zx_20261017_1 批四: 改档留痕——写点收 `core/audit-log.ts`（一处），此处只转调。
 import { recordAudit, recordNodeUpdate, type AuditDb } from '../core/audit-log.js';
+// zx_20261130_2 S7（M3 · 批三）「问」：按需拉卡——只读探测对端能力卡（复用发现模块的四条边界，不新开网络栈）。
+import { probeNodeCard } from '../core/node-probe.js';
 
 /**
  * 本机台账行的投影——`nodes:list` / `nodes:card` 共用。
@@ -161,11 +169,10 @@ export function initNodesIpc(db: Database.Database): void {
     }
   });
 
-  // 改档：先落 ANS（真源），本机再镜像进 settings + 广播。
-  ipcMain.handle('nodes:update', async (_event, { nodeId, patch }: { nodeId: string; patch: NodePatch }) => {
+  // 改档的唯一执行体：先落 ANS（真源），本机再镜像进 settings + 广播 + 留痕。
+  // `nodes:update` 与 `nodes:teamApply` 共用它——两处各写一份必然漂。
+  const applyNodePatch = async (nodeId: string, patch: NodePatch): Promise<{ data?: AnsNode; error?: { code: string; message: string } }> => {
     try {
-      const refusal = teamFeatureRefusal(licDb, 'multi_node');
-      if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
       const localNodeId = ensureNodeIdentity(settingDb).id;
       const creds = resolveAnsCreds(db as unknown as AnsSettingDb);
       const r = await ansSignedRequest(creds, `/api/v1/nodes/${encodeURIComponent(nodeId)}`, { method: 'PATCH', body: patch });
@@ -201,11 +208,102 @@ export function initNodesIpc(db: Database.Database): void {
         }
       }
       // zx_20261017_1 批四: 改档留痕——**真改成了**才写（`!r.ok` / 回执坏已在上面早退）。
-      //   actor 取本机节点 id；detail 只记"改了哪几项 + 是否改自己"，不复制档位值。
       recordNodeUpdate(db as unknown as AuditDb, { nodeId, localNodeId, patch });
-      // 面板复取 + 广播（`node.presence_changed` 已入事件溯源映射）。
       void eventBus.emit('node.presence_changed', { nodeId, node });
       return { data: node };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  };
+
+  ipcMain.handle('nodes:update', async (_event, { nodeId, patch }: { nodeId: string; patch: NodePatch }) => {
+    const refusal = teamFeatureRefusal(licDb, 'multi_node');
+    if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
+    return applyNodePatch(nodeId, patch);
+  });
+
+  /**
+   * zx_20261204_3 S8「队」：项目级组队计划（只读）+ 确认后采纳（逐条走同一 `applyNodePatch`）。
+   * 采纳只改角色/权重，不自动派发任务；每条失败逐条如实回，不静默。
+   */
+  ipcMain.handle('nodes:teamPlan', async (_event, input: { projectId?: string; taskIds?: string[] } = {}) => {
+    try {
+      const refusal = teamFeatureRefusal(licDb, 'multi_node');
+      if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
+      const identity = ensureNodeIdentity(settingDb);
+      const localRole = (() => { const raw = readNodeSetting(settingDb, NODE_SETTING_KEYS.role); return isNodeRole(raw) ? raw : 'worker'; })();
+      const ledger = await fetchNodes(db, identity.id);
+      if (ledger.error) return { data: { plan: buildTeamPlan({ nodes: [], tasks: [], localNodeId: identity.id, requesterRole: localRole, dispatches: [] }), nodes: [], error: ledger.error } };
+      const taskIds = Array.isArray(input?.taskIds) ? input.taskIds.filter((x): x is string => typeof x === 'string').slice(0, 20) : [];
+      const projectId = typeof input?.projectId === 'string' ? input.projectId.trim() : '';
+      const rows = taskIds.length > 0
+        ? db.prepare(`SELECT id, title, description, context_json, position_id FROM wa_tasks WHERE id IN (${taskIds.map(() => '?').join(',')})`).all(...taskIds) as Array<{ id: string; title: string; description: string | null; context_json: string | null; position_id: string | null }>
+        : projectId
+          ? db.prepare("SELECT id, title, description, context_json, position_id FROM wa_tasks WHERE project_id = ? AND status = 'pending' ORDER BY created_at ASC LIMIT 20").all(projectId) as Array<{ id: string; title: string; description: string | null; context_json: string | null; position_id: string | null }>
+          : [];
+      const tasks = rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        requirements: requirementsForTask({ title: r.title, description: r.description ?? '', contextJson: r.context_json, positionId: r.position_id }),
+      }));
+      const dispatches = listNodeDispatchRecords(db as unknown as Parameters<typeof listNodeDispatchRecords>[0], 200);
+      const plan = buildTeamPlan({ nodes: ledger.nodes, tasks, localNodeId: identity.id, requesterRole: localRole, dispatches });
+      const nodes = ledger.nodes.map((n) => ({ id: n.node_id, name: n.name || n.node_id.slice(0, 8), role: n.role, online: isNodeOnline(n.last_seen_at, Date.now()), local: n.node_id === identity.id }));
+      return { data: { plan, nodes } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('nodes:teamApply', async (_event, input: { roleChanges?: unknown; weightChanges?: unknown } = {}) => {
+    try {
+      const refusal = teamFeatureRefusal(licDb, 'multi_node');
+      if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
+      const identity = ensureNodeIdentity(settingDb);
+      const localRole = (() => { const raw = readNodeSetting(settingDb, NODE_SETTING_KEYS.role); return isNodeRole(raw) ? raw : 'worker'; })();
+      const localNodeId = identity.id;
+      const canPeer = canDispatch({ role: localRole });
+      const roleChanges = Array.isArray(input?.roleChanges) ? input.roleChanges : [];
+      const weightChanges = Array.isArray(input?.weightChanges) ? input.weightChanges : [];
+      const applied: Array<{ nodeId: string; patch: NodePatch }> = [];
+      const failed: Array<{ nodeId: string; code: string; message: string }> = [];
+      const touch = async (nodeId: string, patch: NodePatch) => {
+        if (nodeId !== localNodeId && !canPeer) {
+          failed.push({ nodeId, code: 'FORBIDDEN', message: '当前节点是工作节点，只能调整自己的角色/权重' });
+          return;
+        }
+        const r = await applyNodePatch(nodeId, patch);
+        if (r.error) failed.push({ nodeId, ...r.error });
+        else applied.push({ nodeId, patch });
+      };
+      for (const c of roleChanges) {
+        const o = c as { nodeId?: unknown; to?: unknown };
+        if (typeof o.nodeId !== 'string' || !isNodeRole(o.to)) { failed.push({ nodeId: String(o.nodeId ?? ''), code: 'INVALID', message: '角色建议不合法' }); continue; }
+        await touch(o.nodeId, { role: o.to });
+      }
+      for (const c of weightChanges) {
+        const o = c as { nodeId?: unknown; to?: unknown };
+        const w = Number(o.to);
+        if (typeof o.nodeId !== 'string' || !Number.isFinite(w) || w < 1 || w > 10) { failed.push({ nodeId: String(o.nodeId ?? ''), code: 'INVALID', message: '权重建议不合法（1–10）' }); continue; }
+        await touch(o.nodeId, { weight: w });
+      }
+      if (applied.length > 0) {
+        try {
+          const prev = Number((db.prepare("SELECT value FROM wa_settings WHERE key = 'node.team_plan_adoptions'").get() as { value?: string } | undefined)?.value) || 0;
+          db.prepare("INSERT OR REPLACE INTO wa_settings (key, value, updated_at) VALUES ('node.team_plan_adoptions', ?, datetime('now'))").run(String(prev + 1));
+        } catch { /* 计数失败不影响已生效的改档 */ }
+      }
+      return { data: { applied, failed } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('nodes:teamImpact', async () => {
+    try {
+      const dispatches = listNodeDispatchRecords(db as unknown as Parameters<typeof listNodeDispatchRecords>[0], 200);
+      const adoptions = Number((db.prepare("SELECT value FROM wa_settings WHERE key = 'node.team_plan_adoptions'").get() as { value?: string } | undefined)?.value) || 0;
+      return { data: teamPlanImpact(dispatches, { adoptions }) };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }
@@ -244,6 +342,28 @@ export function initNodesIpc(db: Database.Database): void {
       const payload = await fetchNodes(db, localNodeId);
       const node = payload.nodes.find(n => n.node_id === localNodeId) ?? null;
       return { data: { localNodeId, node, gate, ...(payload.error ? { error: payload.error } : {}) } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  // zx_20261130_2 S7（M3）「按需拉卡」：单次点击单次请求（5 分钟缓存），只读、不落库、不当成授权。
+  //   地址由调用方给出——台账 `AnsNode` 不含主机地址（已知缺口，如实拒，不虚构默认地址）。
+  ipcMain.handle('nodes:probeCapability', async (_event, input?: { address?: unknown; nodeId?: unknown }) => {
+    try {
+      const address = typeof input?.address === 'string' ? input.address.trim() : '';
+      const nodeId = typeof input?.nodeId === 'string' ? input.nodeId.trim() : '';
+      if (!address) {
+        return {
+          data: {
+            ok: false,
+            nodeId: nodeId || null,
+            reason: '未提供对端地址——环境卡不含主机地址，请从「发现」或手填地址再问',
+          },
+        };
+      }
+      const result = await probeNodeCard({ address });
+      return { data: { ...result, nodeId: nodeId || null } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }
@@ -433,16 +553,42 @@ export function initNodesIpc(db: Database.Database): void {
   //   过 Team 软闸（与 `nodes:update`/`nodes:enroll` 同源）——真源在 ANS（`POST /requests`）。
   //   成功 ⇒ 广播 `node.presence_changed` 供面板复取（出站台账另由 `node.request_dispatched` 事件驱动重取）。
   //   未入网 ⇒ core 如实回 `not-enrolled`（没有身份就没有读回凭据），此处不编假成功。
-  ipcMain.handle('nodes:dispatch', async (_event, { category, payload, targetNodeId }:
-    { category: string; payload?: Record<string, unknown>; targetNodeId?: string }) => {
+  ipcMain.handle('nodes:dispatch', async (_event, { category, payload, targetNodeId, projectId }:
+    { category: string; payload?: Record<string, unknown>; targetNodeId?: string; projectId?: string }) => {
     try {
       const refusal = teamFeatureRefusal(licDb, 'multi_node');
       if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
+      // zx_20261129_3 A4「一闸」：手工派活不再绕开项目分工——给了 projectId 就按项目白名单收窄。
+      //   读不到台账/分工 ⇒ 退回不按项目收窄（不因一次读失败把用户的活钉死），并在结果里如实说明。
+      let policy: ReturnType<typeof toWireDispatchPolicy> | undefined;
+      let policyNote = '';
+      if (typeof projectId === 'string' && projectId.trim() !== '') {
+        try {
+          if (!isNodeCardCategory(category)) {
+            policyNote = 'category-invalid: 项目分工只支持能力卡类目';
+          } else {
+            const ledger = await fetchNodes(db, ensureNodeIdentity(settingDb).id);
+            const p = buildDispatchPolicy(
+              db as unknown as ProjectNodePolicyDb,
+              projectId.trim(),
+              category,
+              ledger,
+              Date.now(),
+            );
+            policy = p ? toWireDispatchPolicy(p) : undefined;
+            if (!p) policyNote = 'project-policy-empty: 该项目未登记节点分工，按全局自动选';
+          }
+        } catch (e) {
+          policyNote = `project-policy-unreadable: ${(e as Error)?.message || String(e)}`;
+        }
+      }
       const result = await dispatchNodeRequest(db, {
         category,
         ...(payload !== undefined ? { payload } : {}),
         ...(targetNodeId !== undefined && targetNodeId !== '' ? { targetNodeId } : {}),
+        ...(policy !== undefined ? { policy } : {}),
       });
+      if (policyNote && !result.ok) result.note = `${result.note}；${policyNote}`;
       if (result.ok) void eventBus.emit('node.presence_changed', { nodeId: result.targetNodeId ?? '', dispatched: true });
       return { data: result };
     } catch (e) {

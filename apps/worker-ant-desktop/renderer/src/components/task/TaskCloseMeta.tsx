@@ -16,6 +16,10 @@ export function TaskCloseMeta(props: TaskCloseMetaProps): ReactNode {
   const { preludeTokens, sideTokensCe, bgReviewTokens } = props.ledger;
   const { modelSelection, PIN_SOURCE_LABEL } = props.model;
   const { completionVia, completionViaNote, estimateMissingNote, finalizeChecks, milestonesWithoutChildTasks } = props.close;
+  // zx_20261203_4 S5：收口 checks 里已有「未提交/未跟踪条目」的 [INFO]；升格为一行 warn，避免被当普通信息划走。
+  const uncommittedCheck = Array.isArray(finalizeChecks)
+    ? finalizeChecks.find((c: unknown) => typeof c === 'string' && c.startsWith('[INFO]') && /未提交\/未跟踪条目/.test(c))
+    : null;
   return (
     <>
                       {/* zx_20261107_1 B7: 三笔执行外记账（预读/旁路/复盘）从头部徽标行移到「记账明细」——
@@ -63,6 +67,7 @@ export function TaskCloseMeta(props: TaskCloseMetaProps): ReactNode {
                           （zx_20260922_1 M5 加 `[INFO]`：世界模型审计的"未做判定"如实说明），此处必须**显式**列一档，
                           否则它会落进末尾的兜底灰、与"不认识的前缀"混同（`zx_20260912` G9 的老病）。 */}
                       {finalizeChecks && finalizeChecks.length > 0 && <div className="mt-2 space-y-0.5">{finalizeChecks.map((c: any, i: any) => <p key={i} className={`text-xs ${c.startsWith('[PASS]')?'text-ok':c.startsWith('[WARN]')?'text-warn':c.startsWith('[FAIL]')?'text-bad':c.startsWith('[INFO]')?'text-accent':'text-ink-mute'}`}>{c}</p>)}</div>}
+                      {uncommittedCheck && <p className="mt-2 px-2 py-1 rounded bg-warn-soft border border-warn/30 text-xs text-warn">未提交改动：本任务仍有未提交/未跟踪条目（项目约定要求提交；引擎不自动提交）。</p>}
                       {/* zx_20260924_1 M9-c: 里程碑缺口**升格**（原来是 finalize_checks 里的一句 [WARN]，条数不明、易被当过场）
                           ——「登记在板」≠「已执行」。⚠ **只显示，不拦截完成**（V-8 已裁定：本轮不动完成决定）。 */}
                       {milestonesWithoutChildTasks.length > 0 && <p className="mt-2 px-2 py-1 rounded bg-warn-soft border border-warn/30 text-xs text-warn">⚠️ {milestonesWithoutChildTasks.length} 个里程碑尚无对应子任务：{milestonesWithoutChildTasks.join('、')}（"登记在板上" ≠ "已执行"；本提示只报不拦，不影响完成判定）</p>}

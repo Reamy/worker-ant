@@ -33,6 +33,8 @@ import { RELAY_TREE_KEY, beginRelayTree } from './relay-tree.js';
 import { terminateRelayTree } from './relay-tree-terminate.js';
 // zx_20261011_1 M5（收口真源统一）：本任务产出的文件/completion_summary 由 task-outcome 一处判定，IM 通知同引。
 import { readDeliveredOutputs, resolveTaskOutcome } from './task-outcome.js';
+// zx_20261204_2 S1「交」：完成回执随带**有界文本产出**；取数与裁剪只此一处（`remote-artifact.ts`）。
+import { collectRemoteArtifacts, remoteArtifactRoots } from './remote-artifact.js';
 // zx_20261011_1 M4（双向澄清）：派单 id 写进任务上下文——`ask_user` 据此找到"上游是谁、问哪一单"。
 import { NODE_ANSWER_KEY, NODE_REQUEST_ID_KEY } from './node-clarify.js';
 import type { RequestRunner, RequestRunResult } from './node-request-worker.js';
@@ -457,10 +459,27 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
         const lessons = buildRemoteLessons(db, taskId, { status, ...(status === 'completed' ? {} : { error: `relay task ended as ${status}` }) });
         const metrics = readRemoteMetrics(db, taskId);
         const tail = { ...(lessons.length > 0 ? { lessons } : {}), ...(metrics ? { metrics } : {}) };
+        // zx_20261204_2 S1「交」：完成时随单带**有界文本产出**；失败/叫停不带任何文件内容。
+        const remoteArtifacts = status === 'completed'
+          ? collectRemoteArtifacts({
+              db,
+              taskId,
+              roots: remoteArtifactRoots(
+                db,
+                (() => {
+                  try {
+                    const r = db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(taskId) as { project_id?: unknown } | undefined;
+                    return r?.project_id ?? '';
+                  } catch { return ''; }
+                })(),
+                dataDir,
+              ),
+            })
+          : null;
         const result =
           status === 'completed'
             // M4：完成回传附**产出清单**（元数据）——派活方据此做回执核对（缺清单只能算"自报"）。
-            ? { taskId: originTaskId || taskId, ...(originTaskId ? { remoteTaskId: taskId } : {}), taskStatus: status, outputs: readDeliveredOutputs(db, taskId), ...(remote && repo ? { readonly: true, repo: { url: redactUrl(repo.url), ref: repo.ref, commit: remote.commit } } : {}), ...outcome, ...tail }
+            ? { taskId: originTaskId || taskId, ...(originTaskId ? { remoteTaskId: taskId } : {}), taskStatus: status, outputs: readDeliveredOutputs(db, taskId), ...(remoteArtifacts ? { artifacts: remoteArtifacts } : {}), ...(remote && repo ? { readonly: true, repo: { url: redactUrl(repo.url), ref: repo.ref, commit: remote.commit } } : {}), ...outcome, ...tail }
             : { taskId: originTaskId || taskId, ...(originTaskId ? { remoteTaskId: taskId } : {}), taskStatus: status, error: `relay task ended as ${status}`, ...outcome, ...tail };
         const finalStatus = status === 'completed' ? 'done' : 'error';
         // 收口即入账：回传失败后重拉时原样重放这一份（同一 taskId，不重建任务）。

@@ -65,6 +65,11 @@ export interface LocalCandidates {
   profiles: LocalTeamItem[];
   /** 岗位（zx_20261115_4 M7）：本机岗位（四段 + 已采纳经验）——Team 的组织资产。 */
   positions: LocalTeamItem[];
+  /**
+   * 团队包（zx_20261202_8）：v1 **不落本机草稿**——作者在页面内临时组装后直接分享，
+   * 故这里恒为空数组；保留槽位让"每个共享类目都有本机候选列"的判据仍可按槽派生。
+   */
+  bundles: LocalTeamItem[];
   /** 任一列被 `CANDIDATE_LIMIT` 截断 ⇒ true（界面如实说"还有更多"）。 */
   truncated: boolean;
 }
@@ -171,6 +176,8 @@ export function listLocalItems(db: TeamLibraryDb): LocalCandidates {
       title: r.name || '(未命名岗位)',
       subtitle: [r.category, Number(r.enabled) === 1 ? '' : '已停用'].filter(Boolean).join(' · '),
     })),
+    // v1 不落本机草稿：团队包在页面内临时组装后直接分享，故候选恒空。
+    bundles: [],
     truncated,
   };
 }
@@ -195,6 +202,8 @@ export class TeamLibraryError extends Error {
  * ⚠ 成果**绝不**带 `file_path`（不传文件；只在团队库留"曾经有这份成果"的元数据）。
  */
 export function shareItem(db: TeamLibraryDb, kind: TeamItemKind, localId: string): TeamSharePayload {
+  // zx_20261202_8：团队包不走单件分享（否则会落到成果兜底，发出一条假成果）。
+  if (kind === 'bundle') throw new TeamLibraryError('团队包请走「新建团队包」入口（不走单件分享）');
   if (kind === 'template') {
     const row = db
       .prepare('SELECT id, name, category, description, subtasks, keywords FROM wa_task_templates WHERE id = ?')
@@ -275,6 +284,8 @@ export function shareItem(db: TeamLibraryDb, kind: TeamItemKind, localId: string
         position: pkg.position,
         // 只带**可被采纳**的经验；待审/已拒的属于某台机器的私账，不该随团队流出去。
         lessons: pkg.lessons,
+        // zx_20261204_2 S5-B：可调用技能随团队包一起走（导入侧固定落 draft，不绕过审批）。
+        positionSkills: pkg.positionSkills,
       },
     };
   }
@@ -492,6 +503,55 @@ export function previewTeamBody(kind: TeamItemKind, title: string, body: Record<
     if (runtimeLines.length) out.sections.push({ label: '运行面', content: runtimeLines.join('\n') });
     return out;
   }
+  if (kind === 'bundle') {
+    // zx_20261202_8：团队包 = manifest + 一组岗位/模板。**不 import team-bundle**（会与
+    //   `importItem` 形成循环依赖），按形状防御性读取；坏形状只少几节，不抛。
+    const manifest = asRecord(body.manifest);
+    const components = asRecord(body.components);
+    const positions = Array.isArray(components.positions) ? components.positions : [];
+    const templates = Array.isArray(components.templates) ? components.templates : [];
+    const requires = asRecord(manifest.requires);
+    const mcp = Array.isArray(requires.mcpServers)
+      ? requires.mcpServers.map((x) => str(x)).filter(Boolean)
+      : [];
+    out.rows = rowsOf([
+      ['版本', str(manifest.version)],
+      ['标识', str(manifest.id)],
+      ['最低应用版本', str(manifest.minAppVersion) || '不限'],
+      ['依赖 MCP', mcp.length > 0 ? mcp.join('、') : '无硬依赖'],
+    ]);
+    const posLines = positions.map((p) => {
+      const po = asRecord(p);
+      const pos = asRecord(po.position);
+      const lessons = Array.isArray(po.lessons) ? po.lessons.length : 0;
+      return `${str(pos.name) || '(未命名岗位)'} · ${str(pos.category)} · ${lessons} 条经验`;
+    });
+    if (posLines.length > 0) {
+      out.sections.push({ label: `岗位（${posLines.length}）`, content: posLines.join('\n') });
+    }
+    // zx_20261203_3：工作流——每个模板先一行，再逐步列出「步骤 ← 角色（依赖）」。
+    if (templates.length > 0) {
+      const lines: string[] = [];
+      for (const t of templates) {
+        const to = asRecord(t);
+        const steps = Array.isArray(to.subtasks) ? to.subtasks : [];
+        lines.push(`${str(to.name) || '(未命名模板)'} · ${str(to.category)}${steps.length > 0 ? `（${steps.length} 步）` : ''}`);
+        steps.forEach((s, index) => {
+          const step = asRecord(s);
+          const role = str(step.position).trim();
+          const deps = Array.isArray(step.dependsOn)
+            ? step.dependsOn.map((d) => `#${String(d)}`).join('、')
+            : '';
+          lines.push(`  ${index + 1}. ${str(step.title) || '(未命名步骤)'} ← ${role || '继承/自动'}${deps ? `（依赖 ${deps}）` : ''}`);
+        });
+      }
+      out.sections.push({ label: `工作流（模板 ${templates.length}）`, content: lines.join('\n') });
+    }
+    const desc = str(manifest.description);
+    if (desc) out.sections.push({ label: '说明', content: desc });
+    out.note = '安装 = 原子导入全部组件；缺依赖整包拒；卸载只解绑、不删组件。';
+    return out;
+  }
   // deliverable：只元数据
   out.rows = rowsOf([
     ['类型', str(body.type)],
@@ -530,10 +590,12 @@ function requireBody(item: TeamItem): Record<string, unknown> {
 export function importItem(
   db: TeamLibraryDb,
   item: TeamItem,
-  opts: { projectId?: string | null } = {},
+  opts: { projectId?: string | null; inTransaction?: boolean } = {},
 ): { id: string; kind: TeamItemKind; target: string } {
   const kind = item?.kind;
   if (!isTeamItemKind(kind)) throw new TeamLibraryError(`未知的共享类型：${String(kind)}`);
+  // zx_20261202_8：团队包是**一组件**安装单元，不走单件导入（否则会落到成果兜底）。
+  if (kind === 'bundle') throw new TeamLibraryError('团队包请走「安装团队包」入口（不走单件导入）');
   const body = requireBody(item);
   const projectId = opts.projectId ?? null;
   const id = randomUUID();
@@ -610,7 +672,9 @@ export function importItem(
     //   `parsePositionPackage` 会校验 kind/version/条数/长度——坏包如实拒，不把损坏转嫁给下一个节点。
     const parsed = parsePositionPackage(JSON.stringify(body));
     if (!parsed.ok) throw new TeamLibraryError(`共享条目不是合法的岗位知识包：${parsed.message}`);
-    const r = importPositionPackage(db as unknown as PositionDbLike, parsed.value, 'merge', '', new Date().toISOString());
+    const r = importPositionPackage(db as unknown as PositionDbLike, parsed.value, 'merge', '', new Date().toISOString(), {
+      inTransaction: opts.inTransaction === true,
+    });
     if (!r.ok) throw new TeamLibraryError(`岗位导入失败：${r.message}`);
     return { id: r.value.position.id, kind, target: 'wa_positions' };
   }

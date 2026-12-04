@@ -182,7 +182,10 @@ function sectionB(): void {
   ok(ipc.includes('suggestPositionsForTask(db, { projectId, title: String(title'), 'B1 task:create 调用建议派生');
   ok(ipc.includes('task.positionSuggestion = positionSuggestion'), 'B2 建单回执附建议');
   ok(ipc.includes('mergeTaskContext(db, id, { position_suggested: positionSuggestion })'), 'B3 建议落 context_json（读改写）');
-  ok(ipc.includes('wantedPositionId, JSON.stringify('), 'B4 既有指派路径不变（INSERT 仍写 wantedPositionId）');
+  // zx_20261202_5 S6：INSERT 增契约三列（wantedPositionId 之后、context_json 之前）——
+  //   按更强的新形状钉：既有指派仍在写，且三列确实在同一句 INSERT 上。
+  ok(ipc.includes('wantedPositionId,') && ipc.includes('deadline_at, permission_scope, deliverable_format, context_json'),
+    'B4 既有指派路径不变（INSERT 仍写 wantedPositionId，并新增契约三列）');
   // 反证：建议块代码里不出现写 position_id / UPDATE wa_tasks（注释先剥）。
   const s0 = ipc.indexOf('let positionSuggestion');
   const s1 = ipc.indexOf('let attachmentsImported', s0);
@@ -191,7 +194,8 @@ function sectionB(): void {
   ok(!/position_id/.test(block) && !/UPDATE\s+wa_tasks/i.test(block), 'B6 建议块不写 position_id（只读）');
 
   const ctl = readSrc('apps/worker-ant-desktop/src/main/core/tools/control.ts');
-  ok(ctl.includes('suggestPositionsForTask(db, { projectId, title: args.title'), 'B7 create_task 调用建议派生');
+  // zx_20261202_5 S1：标题先经 cleanTaskTitle 归一，建议派生改用 `title` 变量（更强：仍调同一真源）。
+  ok(ctl.includes('suggestPositionsForTask(db, { projectId, title, description: args.description }'), 'B7 create_task 调用建议派生');
   ok(ctl.includes('position_suggested: suggestedPosition'), 'B8 create_task 落建议键');
   ok(ctl.includes('...(suggestedPosition ? { suggestedPosition } : {})'), 'B9 create_task 回执附建议');
 

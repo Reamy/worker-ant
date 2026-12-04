@@ -34,6 +34,17 @@ import { capacityRefusal, countApprovedTerminals } from './tier-capacity.js';
 import { negotiateTerminalMode, type TerminalNegotiation } from './terminal-negotiation.js';
 // zx_20261121_2 M1「授·界」：授权边界（设备范围/频率/联动）的读写与缺省。
 import { defaultGrant, parseGrant, type TerminalGrant } from './external-grant.js';
+// zx_20261201_1 S1（F1 形制 / O5 默认收窄）：形制与通道的**词表在 shared-types**，
+//   本文件只**存事实**（`kind` / `channels_json`）并按形制给"默认值"（桥接在 `terminal-kind.ts`）。
+//   ⚠ 端自报 `kind` 只影响默认值与文案，**不作为放行依据**（放行仍看 `capabilities_json`）。
+import {
+  defaultCapsForKind,
+  describeEndKind,
+  normalizeEndChannels,
+  normalizeTerminalKind,
+  type EndChannel,
+  type TerminalKind,
+} from './terminal-kind.js';
 
 /** 只用到的库接口——使本模块可脱 better-sqlite3，在受控回归里跑真逻辑（同 `settings-bool.ts` 范式）。 */
 export interface TerminalDb {
@@ -73,6 +84,18 @@ export interface TerminalRow {
   source?: string | null;
   /** zx_20261106_3 B7：发现时门牌自报的意图（JSON 字符串数组；老库缺列按未声明兜底）。 */
   card_intents_json?: string | null;
+  /**
+   * zx_20261201_1 S1（F1）：端自报的**形制**（`glasses`/`earbuds`/…，真源 `shared-types/terminals`）。
+   * 老库缺列 / 端未自报 ⇒ 读时归一为 `other`（行为与今天**逐字一致**，不静默收紧存量）。
+   */
+  kind?: string | null;
+  /** zx_20261201_1 S1（F1）：端自报的**通道**（JSON 字符串数组：sight/voice/display/haptic/motion）。 */
+  channels_json?: string | null;
+  /**
+   * zx_20261201_1 S1（F2）：端所属**主人**——缺省 `local`（一个人，多个端）。
+   * ⚠ 主人是**归属**，不是权限继承：同一 owner 下的端各有各的凭据与 scope（方案 §9.1 三条不可让渡）。
+   */
+  owner_id?: string | null;
   created_at: string;
   approved_at: string | null;
   revoked_at: string | null;
@@ -80,12 +103,13 @@ export interface TerminalRow {
 }
 
 /**
- * 申请来路（面板据此显示"局域网发现 / A2A 地址发现"，IM 通知据此说明来由）。
+ * 申请来路（面板据此显示"局域网发现 / A2A 地址发现 / 桌面批量签发"，IM 通知据此说明来由）。
  * zx_20261106_3 B7：新增 `discovery`（按通用 agent card 约定探测到后由用户发起）。
+ * zx_20261201_1 S1：新增 `batch`（**桌面一次性签发多端**——不是端自己敲门，也不是局域网发现）。
  * ⚠ 新增值须穷举全部读取谓词（`rowToPublic` / `getTerminalBrief` / `buildPairNotice` /
  *   `approval-inbox` / renderer 两处），承 `feedback_enum_value_sweep_readers`。
  */
-export type TerminalSource = 'remote' | 'lan' | 'discovery';
+export type TerminalSource = 'remote' | 'lan' | 'discovery' | 'batch';
 
 /** 对外可见的终端行（面板用）——**不含** `secret_hash` / `pair_code`。 */
 export interface TerminalPublic {
@@ -105,6 +129,14 @@ export interface TerminalPublic {
   delivered: boolean;
   /** 申请来路（`lan`/`discovery` = 工蚁先看见后由用户发起；`remote` = 终端自己敲门）。 */
   source: TerminalSource;
+  /** zx_20261201_1 S1：形制（缺列/未自报 ⇒ `other`）。只影响默认值与文案，不是放行依据。 */
+  kind: TerminalKind;
+  /** zx_20261201_1 S1：通道声明（未自报 ⇒ 按形制缺省；`other` ⇒ 空表）。 */
+  channels: EndChannel[];
+  /** zx_20261201_1 S1：所属主人（缺省 `local`）——归属，不是权限继承。 */
+  owner: string;
+  /** zx_20261201_1 S1：形制 + 通道的一行人话（面板/通知直接上屏）。 */
+  kind_label: string;
   /** zx_20261106_3 B7：双模协商结果——按**当前已授予的能力**现算（意图优先、指令兜底）。 */
   negotiation: TerminalNegotiation;
   /** zx_20261121_2 M1：授权边界（设备范围/频率/是否允许联动）。 */
@@ -113,7 +145,7 @@ export interface TerminalPublic {
 
 /** 来路归一：未知/缺列一律按 `remote`（不因一个展示字段编造来路）。 */
 function terminalSourceOf(raw: unknown): TerminalSource {
-  return raw === 'lan' ? 'lan' : raw === 'discovery' ? 'discovery' : 'remote';
+  return raw === 'lan' ? 'lan' : raw === 'discovery' ? 'discovery' : raw === 'batch' ? 'batch' : 'remote';
 }
 
 /** 授权有效期（天）——默认值；`approveTerminal(..., {ttlDays:0})` 可显式改为长期。 */
@@ -171,11 +203,19 @@ function parseCaps(json: string | null | undefined): string[] {
 
 function rowToPublic(r: TerminalRow): TerminalPublic {
   const capabilities = parseCaps(r.capabilities_json);
+  // zx_20261201_1 S1：形制/通道/主人一律**读时归一**（老库缺列 ⇒ `other` / 形制缺省通道 / `local`）。
+  const kind = normalizeTerminalKind(r.kind);
+  const channels = normalizeEndChannels(parseCaps(r.channels_json), kind);
+  const owner = String(r.owner_id ?? '').trim() || 'local';
   return {
     id: r.id,
     name: r.name,
     status: r.status,
     capabilities,
+    kind,
+    channels,
+    owner,
+    kind_label: describeEndKind(kind, channels),
     key_prefix: r.key_prefix,
     last_remote_addr: r.last_remote_addr,
     last_seen_at: r.last_seen_at,
@@ -232,19 +272,37 @@ export function createPairRequest(
   db: TerminalDb,
   name: string,
   remoteAddr?: string,
-  opts: { source?: TerminalSource; cardIntents?: readonly string[] } = {},
-): { pairingId: string; pairCode: string } {
+  opts: {
+    source?: TerminalSource;
+    cardIntents?: readonly string[];
+    /** zx_20261201_1 S1：端自报的形制（缺省/表外 ⇒ `other`）。类型 `unknown`：来的是网络值。 */
+    kind?: unknown;
+    /** zx_20261201_1 S1：端自报的通道（缺省 ⇒ 按形制缺省，见 `terminal-kind.ts`）。 */
+    channels?: unknown;
+    /** zx_20261201_1 S1：所属主人（缺省 `local`）。 */
+    owner?: string | null;
+  } = {},
+): { pairingId: string; pairCode: string; kind: TerminalKind } {
   const pairingId = randomUUID();
   const pairCode = generatePairCode();
+  const kind = normalizeTerminalKind(opts.kind);
+  const channels = normalizeEndChannels(opts.channels, kind);
+  const owner = String(opts.owner ?? '').trim() || 'local';
   db.prepare(
     `INSERT INTO wa_external_terminals (id, name, status, pair_code, capabilities_json, last_remote_addr, last_seen_at)
      VALUES (?, ?, 'pending', ?, '[]', ?, datetime('now'))`,
   ).run(pairingId, name, pairCode, remoteAddr ?? null);
-  if (opts.source === 'lan' || opts.source === 'discovery') {
+  if (opts.source === 'lan' || opts.source === 'discovery' || opts.source === 'batch') {
     try {
       db.prepare(`UPDATE wa_external_terminals SET source = ? WHERE id = ?`).run(opts.source, pairingId);
     } catch { /* 缺列（老库/老夹具）：来路标签如实缺失，配对不受影响 */ }
   }
+  // zx_20261201_1 S1：形制/通道/主人**旁挂写**（同 `source` 范式）——老库缺列时只丢声明，
+  //   读口按 `other`/形制缺省通道/`local` 兜底，配对本身照常成立（存量行为逐字不变）。
+  try {
+    db.prepare(`UPDATE wa_external_terminals SET kind = ?, channels_json = ?, owner_id = ? WHERE id = ?`)
+      .run(kind, JSON.stringify(channels), owner, pairingId);
+  } catch { /* 缺列（老库/老夹具）：形制未声明，读口按 other 兜底 */ }
   if (Array.isArray(opts.cardIntents) && opts.cardIntents.length > 0) {
     // zx_20261106_3 B7：门牌声明的意图随申请落库——协商结果读时现算，不留一份会漂的快照。
     try {
@@ -252,7 +310,7 @@ export function createPairRequest(
         .run(JSON.stringify(opts.cardIntents.filter((x): x is string => typeof x === 'string')), pairingId);
     } catch { /* 缺列（老库/老夹具）：协商按"未声明意图"兜底（走 invoke），不影响配对 */ }
   }
-  return { pairingId, pairCode };
+  return { pairingId, pairCode, kind };
 }
 
 /**
@@ -264,7 +322,7 @@ export const MAX_PENDING_PAIRS_PER_ADDR = 3;
 
 /** 配对申请的**如实结局**——超上限是拒因，不假装建了一张。 */
 export type PairRequestResult =
-  | { ok: true; pairingId: string; pairCode: string }
+  | { ok: true; pairingId: string; pairCode: string; kind: TerminalKind }
   | { ok: false; reason: 'too_many_pending' };
 
 /**
@@ -275,7 +333,15 @@ export function createPairRequestGuarded(
   db: TerminalDb,
   name: string,
   remoteAddr?: string,
-  opts: { maxPendingPerAddr?: number; source?: TerminalSource; cardIntents?: readonly string[] } = {},
+  opts: {
+    maxPendingPerAddr?: number;
+    source?: TerminalSource;
+    cardIntents?: readonly string[];
+    /** 门外来的 JSON：类型上只能说"不知道"，归一在 `createPairRequest` 一处。 */
+    kind?: unknown;
+    channels?: unknown;
+    owner?: string | null;
+  } = {},
 ): PairRequestResult {
   if (remoteAddr) {
     const max = opts.maxPendingPerAddr ?? MAX_PENDING_PAIRS_PER_ADDR;
@@ -295,8 +361,117 @@ export function createPairRequestGuarded(
     ...createPairRequest(db, name, remoteAddr, {
       ...(opts.source ? { source: opts.source } : {}),
       ...(opts.cardIntents ? { cardIntents: opts.cardIntents } : {}),
+      ...(opts.kind !== undefined ? { kind: opts.kind } : {}),
+      ...(opts.channels !== undefined ? { channels: opts.channels } : {}),
+      ...(opts.owner !== undefined ? { owner: opts.owner } : {}),
     }),
   };
+}
+
+/**
+ * zx_20261201_1 S1（F2 一主多端配对）：**一次签发，多端各一份**。
+ *
+ * 病（方案 §4 G5）：现有流程是"一端一码一批"，四台端要走四遍 6 位码；而"共享一把钥匙"与
+ *   三条既有纪律冲突（只存 hash / 只回一次 / 重启作废）。
+ *
+ * 治法：批量**只批量建 pending 行**——每端一条行、一个短码、一个 `pairing_id`，
+ *   批准时**各铸各的凭据**（`approveTerminal` 逐条调，`secret` 各自 `randomBytes(32)`）。
+ *   ⚠ 反证即判据：批量签发**不得**产出"同一把 secret 的多份派发"——那等于一个戒指因配对就
+ *   拿到手机的权限面（方案 §9.1 第 2 条"权限不继承"）。
+ *
+ * 上限：与单端申请同一把尺（先过 Team 容量闸的"有效终端数"由 `approveTerminal` 把关；
+ *   这里只拦"一次要求太多"的荒诞入参，避免一次点击把待批列表刷满）。
+ */
+export const MAX_BATCH_PAIR_ENDS = 8;
+
+export interface BatchPairEndInput {
+  name: string;
+  /** 形制（缺省 `other`）；同批各端可以不同形制（一副耳机 + 一枚戒指）。 */
+  kind?: string | null;
+  /** 通道（缺省按形制缺省）。 */
+  channels?: unknown;
+}
+
+export interface BatchPairIssued {
+  name: string;
+  pairingId: string;
+  pairCode: string;
+  kind: TerminalKind;
+  channels: EndChannel[];
+}
+
+export type BatchPairResult =
+  | { ok: true; owner: string; ends: BatchPairIssued[] }
+  | { ok: false; reason: 'no_ends' | 'too_many_ends'; limit?: number };
+
+export function createBatchPairRequests(
+  db: TerminalDb,
+  ends: readonly BatchPairEndInput[],
+  opts: { owner?: string | null; source?: TerminalSource } = {},
+): BatchPairResult {
+  const list = (Array.isArray(ends) ? ends : []).filter((e) => String(e?.name ?? '').trim().length > 0);
+  if (list.length === 0) return { ok: false, reason: 'no_ends' };
+  if (list.length > MAX_BATCH_PAIR_ENDS) return { ok: false, reason: 'too_many_ends', limit: MAX_BATCH_PAIR_ENDS };
+  const owner = String(opts.owner ?? '').trim() || 'local';
+  const issued: BatchPairIssued[] = [];
+  for (const end of list) {
+    const kind = normalizeTerminalKind(end.kind);
+    const channels = normalizeEndChannels(end.channels, kind);
+    const r = createPairRequest(db, String(end.name).trim(), undefined, {
+      source: opts.source ?? 'lan',
+      kind,
+      channels,
+      owner,
+    });
+    issued.push({ name: String(end.name).trim(), pairingId: r.pairingId, pairCode: r.pairCode, kind, channels });
+  }
+  return { ok: true, owner, ends: issued };
+}
+
+/**
+ * 读一台端的**形制**（不存在/缺列 ⇒ `other`）。
+ *
+ * 给"批准时按形制取默认能力"用（IPC 与 IM 两条批准路同引这一处，不各写一份）。
+ */
+export function terminalKindOf(db: TerminalDb, terminalId: string): TerminalKind {
+  try {
+    const row = db.prepare('SELECT kind FROM wa_external_terminals WHERE id = ?').get(String(terminalId ?? '').trim()) as
+      | { kind?: unknown }
+      | undefined;
+    return normalizeTerminalKind(row?.kind);
+  } catch {
+    // 缺列（老库/老夹具）：形制未声明 ⇒ `other`（默认能力＝今天的全局缺省）。
+    return normalizeTerminalKind(undefined);
+  }
+}
+
+/**
+ * 批准**新端**时的默认能力：**按形制派生**（方案 §8.1 O5）。
+ *
+ * 只用于"用户没指定能力"的那一路（IPC 未传 `capabilities` / IM 回一句话批准）。
+ * 用户显式勾选（含显式空集＝只配对）永远优先——默认值再聪明也不越过人的选择。
+ */
+export function defaultCapabilitiesForTerminal(db: TerminalDb, terminalId: string): ExternalCapability[] {
+  return defaultCapsForKind(terminalKindOf(db, terminalId));
+}
+
+/**
+ * zx_20261201_3 C2（O5 收口）：批准时**实际采用**的能力清单。
+ *
+ * 判据只此一处：用户显式传了数组（含空数组 `[]`＝只配对不授予）⇒ 原样采用；
+ * 未传 ⇒ 按该端**形制**取默认（手机含 `task_request`、眼镜不含 `device_control`、老端 `other` 回全局缺省）。
+ *
+ * 为什么抽出来：上一轮 `defaultCapsForKind` / `defaultCapabilitiesForTerminal` 只被 rr 调用，
+ *   批准路径仍用全局 `DEFAULT_TERMINAL_CAPABILITIES`——纯函数有测试、生产不用，等于没接。
+ *   现在 IPC 只调本函数，判据可被 rr 直跑。
+ */
+export function approveCapabilitiesFor(
+  db: TerminalDb,
+  terminalId: string,
+  explicit?: readonly string[],
+): ExternalCapability[] {
+  if (Array.isArray(explicit)) return explicit.filter(isExternalCapability);
+  return defaultCapabilitiesForTerminal(db, terminalId);
 }
 
 /** 一台终端的登记摘要（拒绝时据来源判断要不要进静默名单；`null` = 查无此人）。 */
@@ -524,8 +699,12 @@ export function verifyTerminal(db: TerminalDb, key: string, secret: string, remo
  * 定义在此（生产者侧），门模块只按结构消费（`import type`），不反向依赖。
  */
 export interface PairingPort {
-  /** 带闸的申请（超上限如实拒，不抛）。 */
-  requestPair(name: string, remoteAddr?: string): PairRequestResult;
+  /** 带闸的申请（超上限如实拒，不抛）。zx_20261201_1：可带形制/通道声明（缺省即 `other`/形制缺省）。 */
+  /**
+   * zx_20261201_1 S1：形制/通道声明**原样收 `unknown`**——门外来的是网络 JSON，类型只可能"不知道"；
+   *   归一到词表的责任在 `createPairRequestGuarded` 一处（门模块不做第二处判断）。
+   */
+  requestPair(name: string, remoteAddr?: string, opts?: { kind?: unknown; channels?: unknown }): PairRequestResult;
   pairStatus(pairingId: string, pairCode: string): PairStatusResult;
   verify(key: string, secret: string, remoteAddr?: string): VerifyResult;
 }
@@ -533,7 +712,10 @@ export interface PairingPort {
 /** 把一组真实现绑到某个 db 上，供门模块注入（rr 传内存库，生产传主库）。 */
 export function createPairingPort(db: TerminalDb): PairingPort {
   return {
-    requestPair: (name, remoteAddr) => createPairRequestGuarded(db, name, remoteAddr),
+    requestPair: (name, remoteAddr, opts) => createPairRequestGuarded(db, name, remoteAddr, {
+      ...(opts?.kind !== undefined ? { kind: opts.kind } : {}),
+      ...(opts?.channels !== undefined ? { channels: opts.channels } : {}),
+    }),
     pairStatus: (pairingId, pairCode) => pairStatus(db, pairingId, pairCode),
     verify: (key, secret, remoteAddr) => verifyTerminal(db, key, secret, remoteAddr),
   };
@@ -567,21 +749,36 @@ export function buildPairNotice(o: {
    * 不写"它能做什么"的猜测。
    */
   capabilities?: readonly string[];
+  /**
+   * zx_20261201_1 S1：端自报的形制（有则写进通知——"它是什么"是核对的一部分）。
+   * ⚠ 收窄到 `TerminalKind`：文案只认词表里的七格（表外值在归一那一步已落 `other`），
+   *   这里若留 `string`，`describeEndKind` 就得再防御一次（判据两处 ⇒ 迟早漂移）。
+   */
+  kind?: TerminalKind | null;
+  /** zx_20261201_1 S1：端自报的通道（缺省按形制缺省）。 */
+  channels?: readonly EndChannel[];
 }): string {
   // zx_20261023_5 批四：来路如实写在通知里——"工蚁先看见它"与"它自己敲门"是两种情形。
   // zx_20261106_3 B7：`discovery` = 按通用 agent card 探测到（可能是手工填的地址，不冒充"局域网"）。
+  // zx_20261201_1 S1：`batch` = 桌面一次性签发（用户自己点的，不是门外来客）。
   const origin = o.source === 'lan'
     ? '（来自局域网发现）'
     : o.source === 'discovery'
       ? '（来自 A2A 地址发现）'
-      : '';
+      : o.source === 'batch'
+        ? '（桌面批量签发）'
+        : '';
+  // zx_20261201_1 S1：形制一行——"眼镜（看得见 / 能说能听 / 有屏）"；`other` 只写"其它端"。
+  const kindText = o.kind === undefined || o.kind === null
+    ? ''
+    : `形制：${describeEndKind(o.kind, o.channels ?? [])}。`;
   // zx_20261029_2 M4：能力类目从**白名单的标签表**派生（不手抄一份），空/表外值一律不计。
   const caps: ExternalCapability[] = (o.capabilities ?? DEFAULT_TERMINAL_CAPABILITIES)
     .filter(isExternalCapability);
   const capText = caps.length
     ? `获准后将授予能力：${caps.map((c) => EXTERNAL_CAPABILITY_LABEL[c]).join('、')}。`
     : '获准后不授予任何能力（仅配对）。';
-  return `🤖 有终端请求接入工蚁：「${o.name}」${origin}（核对码 ${o.pairCode}）。${capText}批准后可在「协同面板」页撤销。回复「同意接入 ${o.pairCode}」允许，回复「拒绝接入 ${o.pairCode}」拒绝。`;
+  return `🤖 有终端请求接入工蚁：「${o.name}」${origin}（核对码 ${o.pairCode}）。${kindText}${capText}批准后可在「协同面板」页撤销。回复「同意接入 ${o.pairCode}」允许，回复「拒绝接入 ${o.pairCode}」拒绝。`;
 }
 
 /** 用户 IM 回复解析结果的形状（`code:null` = 没带核对码，靠"当前只有一条待批"来定；见 `resolvePairTarget`）。 */

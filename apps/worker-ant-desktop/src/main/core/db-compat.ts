@@ -40,3 +40,43 @@ export function withTransaction<T>(db: T & { exec(sql: string): unknown }): T {
   (db as unknown as { transaction: unknown }).transaction = wrapped;
   return db;
 }
+
+/**
+ * zx_20261202_2 O5（管子·度量衡）：把 ISO 时刻写成 SQLite 口径 `'YYYY-MM-DD HH:MM:SS'`（保留到秒）。
+ *
+ * 病根：事件投影器用 `event.timestamp`（ISO）写 `wa_tasks.updated_at`，其余写点用 `datetime('now')`
+ * （空格）⇒ 同一列两种格式。JS 侧 `dbTimeMs()` 两种都能解析，但**原生 SQL `ORDER BY updated_at`**
+ * 会把 ISO 排在空格之后（`'T' > ' '`），列表排序可能错位。
+ */
+export function toSqlTs(iso: string): string {
+  const s = String(iso ?? '').trim();
+  if (!s) return s;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : s;
+}
+
+interface SqlTsDb {
+  prepare(sql: string): {
+    run(...args: unknown[]): unknown;
+    get(...args: unknown[]): unknown;
+  };
+}
+
+/**
+ * zx_20261202_2 O5：幂等归一——只把带 `'T'` 的 `updated_at` 改成 SQL 格式，**不动时刻**。
+ * 返回改动行数。表/列不存在时跳过（老库/测试库）。
+ */
+export function normalizeSqlTimestamps(db: SqlTsDb): number {
+  let n = 0;
+  for (const table of ['wa_tasks', 'wa_projects']) {
+    try {
+      const c = (db.prepare(`SELECT count(*) AS c FROM ${table} WHERE updated_at LIKE '%T%'`).get() as { c?: number } | undefined)?.c ?? 0;
+      if (c > 0) {
+        db.prepare(`UPDATE ${table} SET updated_at = replace(substr(updated_at, 1, 19), 'T', ' ') WHERE updated_at LIKE '%T%'`).run();
+        n += c;
+      }
+    } catch { /* 表不存在/无该列 ⇒ 跳过 */ }
+  }
+  return n;
+}

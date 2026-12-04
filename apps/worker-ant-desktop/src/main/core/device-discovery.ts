@@ -161,6 +161,9 @@ export function deriveDeviceKind(text: string): string {
   if (/(aircon|air.?condition|climate|hvac)/.test(t)) return 'aircon';
   if (/(light|\blamp\b|bulb|dimmer)/.test(t)) return 'light';
   if (/(\bfan\b|ventilat)/.test(t)) return 'fan';
+  // zx_20261129_4 甲：补冰箱/净水器（可识别、可审计；不参与舒适规则）。
+  if (/(fridge|refrigerator|icebox|freezer)/.test(t)) return 'fridge';
+  if (/(water.?purifier|\bpurifier\b)/.test(t)) return 'water_purifier';
   if (/(switch|relay|socket|plug|outlet)/.test(t)) return 'switch';
   if (/(sensor|\btemp\b|humid|thermo|meter|probe)/.test(t)) return 'sensor';
   if (/(speaker|audio|\bmedia\b|music|sound)/.test(t)) return 'speaker';

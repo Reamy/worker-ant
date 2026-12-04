@@ -9,6 +9,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { findStaleExecutingTasks } from './self-healing-monitor.js';
 import { outboxStats } from './im/im-outbox.js';
+import { auditAttachments, type AttachmentAuditValue } from './attachment-audit.js';
 
 export interface OpsBlock<T> { ok: boolean; value?: T; reason?: string }
 
@@ -49,6 +50,8 @@ export interface OpsOverview {
   cron: OpsBlock<OpsCronValue>;
   ans: OpsBlock<OpsAnsValue>;
   disk: OpsBlock<OpsDiskValue>;
+  /** zx_20261201_2 B7：附件只读审计（零删除）。 */
+  attachments: OpsBlock<AttachmentAuditValue>;
 }
 
 export interface OpsDeps {
@@ -76,6 +79,7 @@ export async function buildOpsOverview(deps: OpsDeps): Promise<OpsOverview> {
     cron: safeBlock(() => cronBlock(deps.db, deps.dataDir, now())),
     ans: await ansBlock(deps.ansBaseUrl, deps.probeAns),
     disk: await diskBlock(deps.dataDir),
+    attachments: safeBlock(() => attachmentsBlock(deps.db, deps.dataDir, now())),
   };
 }
 
@@ -197,6 +201,36 @@ async function defaultProbe(baseUrl: string): Promise<{ ok: boolean; latencyMs: 
   } catch (e) {
     return { ok: false, latencyMs: null, reason: (e instanceof Error ? e.message : String(e)) || 'probe_failed' };
   }
+}
+
+/** zx_20261201_2 B7：附件只读审计——引用集从任务/文件账/成果账三处取真源，不猜。 */
+function attachmentsBlock(db: Database.Database, dataDir: string, nowMs: number): AttachmentAuditValue {
+  const refs = new Set<string>();
+  const root = path.dirname(dataDir);
+  const add = (p: unknown): void => {
+    if (typeof p !== 'string' || !p.trim()) return;
+    refs.add(path.isAbsolute(p) ? p : path.resolve(root, p));
+  };
+  try {
+    const rows = db.prepare("SELECT context_json FROM wa_tasks WHERE context_json LIKE '%\"attachments\"%'").all() as Array<{ context_json?: string | null }>;
+    for (const r of rows) {
+      try {
+        const ctx = JSON.parse(r.context_json || '{}') as { attachments?: unknown };
+        if (Array.isArray(ctx.attachments)) {
+          for (const e of ctx.attachments) {
+            if (e && typeof e === 'object') add((e as { path?: unknown }).path);
+          }
+        }
+      } catch { /* 坏行跳过：审计不因一行坏账失败 */ }
+    }
+  } catch { /* 任务账读不到 ⇒ 引用集可能偏小；block 仍如实返回计数 */ }
+  try {
+    for (const r of db.prepare('SELECT path FROM wa_task_files WHERE path IS NOT NULL').all() as Array<{ path?: string | null }>) add(r.path);
+  } catch { /* 旧库无该表 ⇒ 跳过 */ }
+  try {
+    for (const r of db.prepare('SELECT file_path FROM wa_deliverables WHERE file_path IS NOT NULL').all() as Array<{ file_path?: string | null }>) add(r.file_path);
+  } catch { /* 读不到 ⇒ 跳过 */ }
+  return auditAttachments({ dir: path.join(dataDir, 'attachments'), referenced: refs, nowMs });
 }
 
 async function diskBlock(dataDir: string): Promise<OpsBlock<OpsDiskValue>> {

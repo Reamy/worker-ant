@@ -73,6 +73,13 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   'node.remote_readonly_code',
   // zx_20261120_1 M7：上下文按效预算（**缺省关**，读口 `readBoolSettingDefaultOff`；进白名单只为设置页可点）。
   'context.roi_budget',
+  // zx_20261201_3 C4-b（F11/O3）：任务完成回执走「在场路由 → 端回执 → 桌面兜底」。
+  //   `presence.route` **缺省开**（只写回执/走路由，不改 `wa_notifications` 落账）；
+  //   `presence.speak_desktop` **缺省关**（不改变“任务完成不自动念”的既有行为，显式开才念）。
+  'presence.route',
+  'presence.speak_desktop',
+  // zx_20261201_3 C5（F12）：轻活可派给最近的端（**缺省关**，读口 `readBoolSettingDefaultOff`）。
+  'end.dispatch',
   // zx_20261127_1「代」：浏览器代发三闸——**缺省全关**（读口 `readBoolSettingDefaultOff`；进白名单只为设置页可点）。
   //   ① enabled=只读/开页/截图；② act=点击/填写/按键；③ publish=发布/提交类动作。三道授权缺一不做。
   'publish.browser_enabled',
@@ -191,6 +198,21 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   // zx_20261128_2 B3c：提案应用后的回归门（**缺省关**，读口 `readBoolSettingDefaultOff`）。
   //   开 ⇒ approve 且 applied 后跑 payload.verify_cmds（只认 scripts/rr_*.ts），失败即回滚。
   'engine.self_evolve_verify_on',
+  // zx_20261204_4 S5：影响复盘判 `worse` 时自动**隔离**已生效提案（**缺省开**）。
+  //   关 ⇒ 只出复盘结论与「建议回滚」，一切状态变更都等人点。隔离可解除，回滚仍只由人点。
+  'engine.self_evolve_quarantine_on',
+  // zx_20261204_9 S8「界」：任务级写作用域**强制**开关（**缺省关**，读口 `readBoolSettingDefaultOff`）。
+  //   关 ⇒ shell 侧写形命令只记 `scope_shadow` 证据、不拒绝（影子期）；开 ⇒ 仅读/仅方案任务的
+  //   写形 shell 命令被拒。`write_file`/`edit_file` 的写口本身对显式 scope 恒拒，不受本键影响。
+  //   ⚠ 读端**必须**用 `readBoolSettingDefaultOff`——`boolSetting` 缺省即开会把影子期直接变成强制。
+  'engine.task_scope_enforce',
+  // zx_20261204_9 S2「证」：运行证据去重折叠**展示**开关（**缺省即开**）。
+  //   关 ⇒ 运行证据面板按原始行逐条显示；**不删任何历史证据、不改 `run:<id>`**（只影响展示层）。
+  'engine.runtime_evidence_collapse',
+  // zx_20261204_8 S6「简·留」：被压缩/被裁掉的**原文副本**落本机 SQLite 的开关（**缺省即开**）。
+  //   关 ⇒ 不再落盘（装配时不给句柄、提示文案与旧口径一字不差）；**表与既有副本保留不删**——
+  //   停用是"以后不记"，不是"把账烧了"。只有这条是整体停用口；64 MiB 是硬上限，不可关闭。
+  'context.payload_store',
 ];
 
 /** 仅需 prepare().run()/.get()/.all() 的最小库接口——使本模块可脱 better-sqlite3，在受控回归里跑真逻辑 */

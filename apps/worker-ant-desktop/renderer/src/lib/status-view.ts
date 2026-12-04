@@ -50,6 +50,24 @@ export const JOB_STATUS_LABEL: Record<string, string> = {
   pending: '待执行', running: '执行中', done: '已完成', failed: '失败',
 };
 
+/** 后台作业状态词表。取值域：`wa_background_jobs.status`（zx_20261130_5 S3 任务详情卡与活动页共用）。 */
+export const BACKGROUND_JOB_STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  leftover: '命令已返回、进程组仍在',
+  exited: '已退出',
+  stopped: '已停止',
+  unsupported: '无法整组停止',
+};
+
+/** 后台作业状态色调（与文案同域；未知按中性灰）。 */
+export const BACKGROUND_JOB_STATUS_TONE: Record<string, string> = {
+  running: 'bg-accent-soft text-accent border-accent/25',
+  leftover: 'bg-warn-soft text-warn border-warn/30',
+  exited: 'bg-ok-soft text-ok border-ok/25',
+  stopped: 'bg-line text-ink-mute border-line-strong',
+  unsupported: 'bg-warn-soft text-warn border-warn/30',
+};
+
 /**
  * 未知取值**如实回显原值**，不伪造成某个已知态——「不认识这个词」与「它是某某态」不是一回事。
  * 调用方一律用它，别再各自写 `TBL[k] || k`（那样"忠实回显"这件事就有了第二份实现）。

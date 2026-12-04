@@ -45,11 +45,51 @@ export function execBadge(state: string | null | undefined): { label: string; to
   return execBadgeVisible(state) ? { label: EXEC_STATE_LABEL[state], tone: EXEC_STATE_TONE[state] } : null;
 }
 
+/**
+ * 状态事件到达时的**执行态即时翻牌**（zx_20261202_6 S3）。
+ *
+ * 病根（2026-12-02 用户实测）：已完成任务「追加输入」恢复后，`task:resume` 只把状态置 `pending`
+ * 并入队；详情页 `loadProject()` 此刻读到的 `execState` 是 `queued`（已排队）。作业真正开跑时，
+ * main 发 `task.status_changed{newStatus:'executing'}`，页面只更新了状态词，**没有更新执行态徽标**
+ * ⇒ 徽标一直停在「已排队」，直到用户手点右上角刷新。状态事件是 main 发出的权威转换
+ * （`exec-claim` 先 CAS 置 executing 再 emit），故这里按事件即时翻牌；下一次 `task:get` 仍会
+ * 用 `deriveExecState` 校准（真正的 live/ghost 判据不变）。
+ *
+ * 只映射明确的四类；未知状态返回 `null`（不猜、不覆盖当前态）。
+ */
+export function execStateOnStatusEvent(status: string): { state: ExecState; reason: string } | null {
+  const s = String(status || '').trim();
+  if (s === 'executing' || s === 'running') return { state: 'live', reason: 'status_event:executing' };
+  if (s === 'pending') return { state: 'queued', reason: 'status_event:pending' };
+  if (s === 'paused') return { state: 'idle', reason: 'status_event:paused' };
+  if (s === 'completed' || s === 'failed' || s === 'archived') return { state: 'terminal', reason: `status_event:${s}` };
+  return null;
+}
+
 /** 时刻距现在多少毫秒；无/坏时刻 ⇒ `null`（不冒充"刚刚"）。
  *  zx_20261111_3「显」：导出给任务详情第一行用（同一把换算尺，不另写距离计算）。 */
 export function ageMsOf(at: string | null | undefined, nowMs: number): number | null {
   const d = parseDbTime(at ?? null);
   return d ? Math.max(0, nowMs - d.getTime()) : null;
+}
+
+/**
+ * zx_20261203_5 S1「显」：事件时刻推进“最后进展”——只前进、不倒退；坏时刻不覆盖已有值。
+ *
+ * 病根：`lastProgressAt` 只在整页 `loadProject()` 时由 `applyExecState` 写入；执行中持续写事件
+ *   （`task.step_finished` / `task.heartbeat` / `status_changed → executing`）都不更新它，于是
+ *   `progressAgeMs` 变成“页面打开时长”，10 分钟后必报“没有新进展”。
+ *
+ * 语义：事件时刻 `eventAt` 解析不出 ⇒ 原样返回 `prev`（坏时刻不倒灌）；
+ *   `prev` 解析不出 ⇒ 采用 `eventAt`（首次推进）；两者可比时取较晚者（相等保留）。
+ *   时间解析统一走 `parseDbTime`，不另写一份。
+ */
+export function advanceProgressAt(prev: string | null | undefined, eventAt: string | null | undefined): string | null {
+  const b = parseDbTime(eventAt ?? null);
+  if (!b) return prev ?? null;
+  const a = parseDbTime(prev ?? null);
+  if (!a) return eventAt ?? null;
+  return b.getTime() >= a.getTime() ? (eventAt ?? null) : (prev ?? null);
 }
 
 /** 毫秒 → 人话时长（"已卡 2 小时 5 分钟"用）。负数/非数 ⇒ `''`（不编一个 0）。

@@ -23,6 +23,7 @@ import {
   MEM_DELETE_REASONS,
   MEM_LIVE_SQL,
   MEM_SOURCE_MANUAL,
+  MEM_TYPE_DELETED,
   MEM_TYPE_LABEL,
   memSourceLabel,
   tombstoneMemory,
@@ -31,6 +32,8 @@ import {
 import { MEM_IMPORTANCE_DEFAULT, MEM_SOURCE_USER_CORRECTION } from './memory-constants.js';
 import { recordAudit } from './audit-log.js';
 import { injectionSourceLabel } from './injection-sources.js';
+// zx_20261130_2 S1（M1）：强度/半衰期/衰减态由**既有纯函数**组装（`decayView`），本模块只挂字段、不重算。
+import { decayView, type DecaySubject, type DecayView } from './memory-decay.js';
 
 /** 最小库接口（可脱 better-sqlite3 被 rr 直跑）。 */
 export interface MemoryAdminDb {
@@ -85,6 +88,14 @@ export interface MemoryAdminRow {
   deleted_reason: string;
   /** 无项目归属（用户偏好/全局经验）——界面据此标「跨项目经验」。 */
   cross_project: boolean;
+  /**
+   * zx_20261130_2 S1（M1）「会遗忘」可见：强度 / 有效半衰期 / 最近使用 / 衰减态。
+   *
+   * **可选**：组装失败（缺时间戳以外的异常，如坏 `memory_type` 之外的类型意外）⇒ **省略整个字段**，
+   * 绝不补 `strength: 0` / `state: 'faded'`——"读不到"与"已经淡没了"是两件事，
+   * 补 0 会让一条好记忆在界面上看起来要被遗忘（承 `knowledge-ledger.ts`「读不到≠0」纪律）。
+   */
+  decay?: DecayView;
 }
 
 export interface MemoryListResult {
@@ -135,7 +146,7 @@ export function normalizeDbTime(raw: unknown, endOfDay = false): string {
 function mapRow(r: Record<string, unknown>): MemoryAdminRow {
   const memoryType = String(r.memory_type ?? '');
   const source = String(r.source ?? '');
-  return {
+  const row: MemoryAdminRow = {
     id: String(r.id ?? ''),
     project_id: r.project_id == null ? null : String(r.project_id),
     project_name: String(r.project_name ?? ''),
@@ -162,6 +173,14 @@ function mapRow(r: Record<string, unknown>): MemoryAdminRow {
     deleted_reason: String(r.deleted_reason ?? ''),
     cross_project: r.project_id == null,
   };
+  // zx_20261130_2 S1：衰减视图由既有纯函数组装。**组装失败 ⇒ 省略字段**（不补 0、不伪造 faded）。
+  //   墓碑行同样组装：正文已清空但"它是什么时候被写、活过多久"仍是审计事实（上屏由界面决定不显示）。
+  try {
+    row.decay = decayView(r as unknown as DecaySubject);
+  } catch {
+    /* 省略 `decay`：界面据此显示「强度未知」，而不是显示一个像真值的 0 */
+  }
+  return row;
 }
 
 /**
@@ -293,6 +312,15 @@ export interface MemoryDetail {
   roi: MemoryDetailRoi;
   /** 该记忆的人工改账（`recordAudit` 写的）；旧库无表时为空数组。 */
   history: MemoryAuditRow[];
+  /**
+   * zx_20261130_2 S2（M3）「谁把我改了」：再巩固次数与改写来源。
+   *
+   * `reconsolidatedCount` 恒读（0 即从未重构）；`reconsolidatedFrom` 逐 id 回查真源记忆，
+   * 命中给 80 字预览 + 创建时刻；**查不到（已进墓碑 / 已删）⇒ `tombstoned:true`、预览留空**——
+   * 如实标注不隐藏（承「读不到≠没有」纪律）。读失败时 `reconsolidatedFrom` 为空数组、不崩。
+   */
+  reconsolidatedCount: number;
+  reconsolidatedFrom: Array<{ id: string; contentPreview: string; at: string; tombstoned: boolean }>;
 }
 
 function parseObject(raw: unknown): Record<string, unknown> {
@@ -370,6 +398,12 @@ export function memoryDetail(db: MemoryAdminDb, id: string): MemoryDetail | null
 
   const context = parseObject(row.context_json);
   const memory = mapRow(row);
+  // zx_20261130_2 S2：组装「重构痕迹」——计数恒读；来源数组逐 id 回查真源（墓碑/已删 ⇒ tombstoned:true）。
+  const reconsolidatedCount = (() => {
+    const n = context.reconsolidated_count;
+    return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  })();
+  const reconsolidatedFrom = buildReconsolidatedFrom(db, context.reconsolidated_from);
   return {
     memory,
     context,
@@ -378,7 +412,52 @@ export function memoryDetail(db: MemoryAdminDb, id: string): MemoryDetail | null
     injections,
     roi,
     history,
+    reconsolidatedCount,
+    reconsolidatedFrom,
   };
+}
+
+/**
+ * zx_20261130_2 S2：把 `context_json.reconsolidated_from`（新证据 id 数组）逐条回查成可展示的「改写来源」。
+ *
+ * 每条：`id` 原样；命中真源 ⇒ 取 `content` 前 80 字预览 + `created_at`；查不到（已进墓碑 / 已删）⇒
+ * `tombstoned:true`、预览与时刻留空——**如实标注不隐藏**。坏输入（非数组/元素非串）⇒ 空数组不崩。
+ * `wa_memories` 查询失败（旧库/夹具）⇒ 该行按 `tombstoned:true`（读不到就当查不到，不编内容）。
+ */
+function buildReconsolidatedFrom(
+  db: MemoryAdminDb,
+  raw: unknown,
+): Array<{ id: string; contentPreview: string; at: string; tombstoned: boolean }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ id: string; contentPreview: string; at: string; tombstoned: boolean }> = [];
+  for (const v of raw) {
+    if (typeof v !== 'string' || !v) continue;
+    let row: { content?: unknown; created_at?: unknown; memory_type?: unknown } | undefined;
+    try {
+      row = db.prepare('SELECT content, created_at, memory_type FROM wa_memories WHERE id = ?').get(v) as
+        | { content?: unknown; created_at?: unknown; memory_type?: unknown }
+        | undefined;
+    } catch {
+      row = undefined;
+    }
+    // 命中＝行在 ∧ 非墓碑（墓碑 `memory_type='deleted'` 且正文已清空）∧ 正文是串。
+    //   墓碑虽仍有行，但\"它是什么\"已被抹除 ⇒ 按 tombstoned 标注（不隐藏、不拿空串冒充内容）。
+    const isTombstoned = !row
+      || row.memory_type === MEM_TYPE_DELETED
+      || typeof row.content !== 'string'
+      || row.content === '';
+    if (!isTombstoned) {
+      out.push({
+        id: v,
+        contentPreview: (row!.content as string).slice(0, 80),
+        at: row!.created_at == null ? '' : String(row!.created_at),
+        tombstoned: false,
+      });
+    } else {
+      out.push({ id: v, contentPreview: '', at: '', tombstoned: true });
+    }
+  }
+  return out;
 }
 
 // ==================== 三、人工写口（新增 / 修订 / 遗忘） ====================

@@ -7,11 +7,13 @@
  *
  * ⚠ **纯函数、零 IO** ⇒ 受控回归可直引跑真实现（同 `node-list.ts` 的判据范式）。
  * ⚠ **不知道就说不知道**：槽位/CPU/内存/磁盘取不到 ⇒ `null`，不拿 0 冒充"全空/空闲"；
- *   成功率样本 < 3 单 ⇒ `null`（一单成功不等于"稳"）。他机档位不随心跳上送 ⇒ 他机 `tier` 恒 `null`（不猜）。
+ *   成功率样本 < 3 单 ⇒ `null`（一单成功不等于"稳"）。
+ * ⚠ 档位（zx_20261130_2 S6）：**本机**取 `localTier`（本地许可）；**他机**从环境卡（心跳 `status.tier`）
+ *   解析，缺字段/脏值 ⇒ `null`（不猜别人的档，也不给缺失档位编默认档）。
  * ⚠ 成功率/延迟只认**已收口**的派发出站单（`done`/`error`）；`cancelled` 既非成也非败，不进分母。
  */
 import { isNodeCardCategory, isNodeOnline, type AnsNode, type NodeCardCategory, type NodeRole } from '@worker-ant/shared-types';
-import type { LicenseTier } from './feature-limits.js';
+import { isLicenseTier, type LicenseTier } from './feature-limits.js';
 import type { NodeDispatchRecord } from './node-dispatch-log.js';
 import { MIN_RELIABILITY_SAMPLES, type NodeReliability } from './node-match.js';
 
@@ -26,7 +28,10 @@ export interface ClusterNode {
   online: boolean;
   /** 本机行——UI 置顶并标"本机"。 */
   local: boolean;
-  /** 档位：本机读得到；他机不随心跳上送 ⇒ `null`（不猜别人的档）。 */
+  /**
+   * 档位：本机读本地许可（`localTier`）；他机从**环境卡**（心跳 `status.tier`）解析，
+   * 缺字段 / 脏值 ⇒ `null`（不猜别人的档）。
+   */
   tier: LicenseTier | null;
   /** 能力类目（取不到卡 ⇒ `[]`，不伪装成"什么都能干"）。 */
   capabilities: NodeCardCategory[];
@@ -81,6 +86,19 @@ function ratio(part: number | null, total: number | null): number | null {
 
 function statusOf(node: Pick<AnsNode, 'status'>): Record<string, unknown> {
   return node.status && typeof node.status === 'object' ? (node.status as Record<string, unknown>) : {};
+}
+
+/**
+ * zx_20261130_2 S6（M1）：**他机档位**的唯一读取点——从环境卡（心跳 `status.tier`）解析。
+ *
+ * 三条如实（承「不知道就说不知道」）：
+ *   · 字段缺失（旧版客户端/从未心跳）⇒ `null`（不是"社区版"）；
+ *   · 脏值/越界串（如 `enterprise`、数字、null）⇒ `null`（过 `isLicenseTier` 收窄，不猜）；
+ *   · 不读本机档位——本机档位是**本地许可**的实况，由 `input.localTier` 给（两处各答各的，不互相顶替）。
+ */
+function tierOf(node: Pick<AnsNode, 'status'>): LicenseTier | null {
+  const raw = statusOf(node).tier;
+  return isLicenseTier(raw) ? raw : null;
 }
 
 /** 能力类目（与派单侧同源判据；卡不是 JSON/无 `categories` ⇒ `[]`）。 */
@@ -168,7 +186,7 @@ export function buildClusterView(input: {
       role: n.role,
       online,
       local: isLocal,
-      tier: isLocal ? input.localTier : null,
+      tier: isLocal ? input.localTier : tierOf(n),
       capabilities: capabilitiesOf(n),
       freeSlots,
       cpu: num(s.cpu_usage_percent),

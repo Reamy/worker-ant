@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { createLogger } from './logger.js';
 import { eventBus } from './event-bus.js';
 import { setDeliverableStatus } from './deliverable-lifecycle.js';
-import { PAUSE_REASON_EXEC_TIMEOUT, PAUSE_REASON_PLANNING_TIMEOUT, PAUSE_REASON_STALE_TIMEOUT, PAUSE_REASON_STARTUP_SWEEP, PAUSE_REASON_ABNORMAL_END, PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_CHILDREN_FAILED, recordedPauseReason, pauseReasonLabel } from './pause-reason.js';
+import { PAUSE_REASON_EXEC_TIMEOUT, PAUSE_REASON_PLANNING_TIMEOUT, PAUSE_REASON_STALE_TIMEOUT, PAUSE_REASON_STARTUP_SWEEP, PAUSE_REASON_ABNORMAL_END, PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_CHILDREN_FAILED, PAUSE_REASON_AWAITING_INPUT, PAUSE_REASON_PENDING_CONFIRMATION, recordedPauseReason, pauseReasonLabel } from './pause-reason.js';
 // zx_20261116_1 M1: 因由回退的“确无 failed 子”用严格读（读失败返 null，不返 0）——与收口闸同一 SQL 真源。
 import { countFailedChildrenStrict } from './children-gate.js';
 import { pauseTask } from './pause-task.js';
@@ -26,7 +26,7 @@ import { outcomeIsSuccess, type HealOutcome } from './healing-outcome.js';
 // zx_20261016_3 批二（M33-a）: 熔断产出的"对策"落到行为——项目级策略熔断（只降不升）取 `feedback-engine` 真源。
 import { setStrategyBreaker, STRATEGY_BREAKER_HOURS } from './feedback-engine.js';
 // zx_20261016_3 批二（M34 半边）: "能改变引擎行为的东西"一律先落 `pending` 提案，经人工闸才生效。
-import { recordProposal, hasPendingProposalFor, ensureSelfEvolveTable, type SelfEvolveKind } from './self-evolve.js';
+import { recordProposal, hasPendingProposalFor, ensureSelfEvolveTable, DEFAULT_SELF_EVOLVE_VERIFY_CMDS, type SelfEvolveKind } from './self-evolve.js';
 // zx_20261022_2 批二: 两种时刻写法用同一把尺归一后再比。
 import { utcSql } from './sql-time.js';
 // zx_20261110_2 B4「恒」: 回收**必须真断**——只置 paused 不动执行体，是本轮事故的根：
@@ -242,6 +242,15 @@ export function runHealthScan(db: Database.Database): void {
       }
       for (const id of rec.dispatched) {
         findings.push({ anomaly: `父执行被打断的悬空子任务: ${id}`, action: '派发ai-task救起', outcome: 'healed' });
+      }
+    }
+
+    // 4.2（zx_20261202_5 S2/A3）：**根任务**（无父）被 failed/archived 前置卡死 ⇒ 通知 + 待人工移除。
+    //   既有 `reconcileStalledSubtasks` 只扫有父子任务（JOIN parent），根任务会静默 pending 到永远。
+    {
+      const rec = noticeRootDeadDepTasks(db);
+      for (const id of rec.noticed) {
+        findings.push({ anomaly: `根任务被死前置卡死: ${id}`, action: '通知+待人工移除', outcome: 'recorded' });
       }
     }
 
@@ -479,6 +488,96 @@ function parentInterrupted(contextJson: string | null | undefined): boolean {
  * 导出是为让受控回归**直引真实现**跑通（同 `checkParentTaskAfterChildDone` 的既有手法）：
  * 抽一份等价物给 rr 用就只是自我印证，证不了这条自愈路真的接上了。
  */
+/**
+ * zx_20261202_5 S2（A3）——**根任务**（`parent_task_id` 空）在「死前置」下静默永挂的通知。
+ *
+ * 病根（真标本 `f3a64904`，2026-12-02）：S5 收口时自动立的修复任务是**根任务**，
+ *   `depends_on` 里的旧 S7 随后归档 ⇒ `depState='dead'` ⇒ 调度器永不入队（0 作业）、
+ *   `task:updateStatus('running')` 也被 `dependencyRefusal` 拒；而 `reconcileStalledSubtasks`
+ *   的扫描 SQL `JOIN wa_tasks p ON p.id = c.parent_task_id` **只扫有父的子任务** ⇒
+ *   根任务既不失败、也不通知，用户只看到它一直 pending。
+ *
+ * 本函数只做**通知 + 去重**，不改状态（根任务可能是用户故意建的；自动 failed 会越界）：
+ *   · 候选：status=pending ∧ 无父 ∧ 有 depends_on ∧ 无在途作业；
+ *   · 只对 `failed`/`archived` 前置发通知（`paused` 可人工恢复，不按“永不可满足”刷）；
+ *   · 通知签名写 `context_json.blocked_dead_deps_notified`，同签名只发一次；
+ *   · 处置入口在任务详情「任务依赖关系」的「移除不可满足的前置」（复用 task:update）。
+ *
+ * 导出供 rr 直跑真实现。
+ */
+export function noticeRootDeadDepTasks(db: Database.Database): { noticed: string[] } {
+  const noticed: string[] = [];
+  let rows: Array<{ id: string; title: string; project_id: string | null; depends_on: string | null; context_json: string | null }>;
+  try {
+    rows = db.prepare(
+      `SELECT id, title, project_id, depends_on, context_json
+         FROM wa_tasks
+        WHERE status = 'pending'
+          AND (parent_task_id IS NULL OR parent_task_id = '')
+          AND COALESCE(depends_on, '') <> ''
+          AND NOT EXISTS (
+            SELECT 1 FROM wa_jobs j
+             WHERE j.type IN ('ai-task','resume-ai-task')
+               AND j.status IN ('pending','running')
+               AND json_extract(j.payload, '$.taskId') = wa_tasks.id)`,
+    ).all() as Array<{ id: string; title: string; project_id: string | null; depends_on: string | null; context_json: string | null }>;
+  } catch {
+    return { noticed };
+  }
+  if (rows.length === 0) return { noticed };
+
+  const rowStmt = db.prepare('SELECT status, context_json, title FROM wa_tasks WHERE id = ?');
+  const cache = new Map<string, { status?: string; context?: string | null; title?: string }>();
+  const look = (id: string): { status?: string; context?: string | null; title?: string } => {
+    if (!cache.has(id)) {
+      const r = rowStmt.get(id) as { status?: string; context_json?: string | null; title?: string } | undefined;
+      cache.set(id, { status: r?.status, context: r?.context_json, title: r?.title });
+    }
+    return cache.get(id) as { status?: string; context?: string | null; title?: string };
+  };
+  const statusOf = (id: string): string | undefined => look(id).status;
+  const contextOf = (id: string): string | null | undefined => look(id).context;
+  const nameOf = (id: string): string => String(look(id).title || id.slice(0, 8));
+
+  for (const row of rows) {
+    const depIds = parseDepIds(row.depends_on);
+    if (depIds.length === 0) continue;
+    const info = depBlockInfo(depIds, statusOf, nameOf, contextOf);
+    if (info.state !== 'dead') continue;
+    // 只对**永不可恢复**的前置发通知；paused 属“可人工恢复”，不按死前置刷。
+    const deadIds = depIds.filter((id) => {
+      const st = statusOf(id);
+      return st === 'failed' || st === 'archived';
+    });
+    if (deadIds.length === 0) continue;
+    const sig = `dead:${deadIds.slice().sort().join(',')}`;
+    let ctx: Record<string, unknown> = {};
+    try { ctx = JSON.parse(String(row.context_json || '{}')) as Record<string, unknown>; } catch { ctx = {}; }
+    if (String(ctx.blocked_dead_deps_notified ?? '') === sig) continue;
+
+    const title = String(row.title || `任务 ${row.id.slice(0, 8)}`);
+    const body = `任务「${title}」的前置任务已失败/归档（${info.deadNames.join('、') || deadIds.map((x) => x.slice(0, 8)).join('、')}），`
+      + '不会再自动启动。请到任务详情「任务依赖关系」点「移除不可满足的前置」，或归档此任务。';
+    try {
+      db.prepare(
+        "INSERT INTO wa_notifications (id, type, task_id, project_id, title, body, created_at) VALUES (?, 'task.paused', ?, ?, ?, ?, datetime('now'))",
+      ).run(randomUUID(), row.id, row.project_id ?? null, `任务被前置卡死：${title}`, body);
+      db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.blocked_dead_deps_notified', ?) WHERE id = ?")
+        .run(sig, row.id);
+      logHealing(db, {
+        anomaly: `根任务被死前置卡死: ${row.id}`,
+        action: '通知+待人工移除',
+        outcome: 'recorded',
+        detail: `target: ${row.id} · ${body}`,
+      });
+      noticed.push(row.id);
+    } catch (err) {
+      logger.warn({ err: String(err), taskId: row.id }, '[自愈] 根任务死前置通知失败（跳过该条）');
+    }
+  }
+  return { noticed };
+}
+
 export function reconcileStalledSubtasks(db: Database.Database): StallReconcileResult {
   const out: StallReconcileResult = { candidates: 0, reconciled: [], dispatched: [] };
 
@@ -579,13 +678,20 @@ export function reconcileStalledSubtasks(db: Database.Database): StallReconcileR
       // 只对**此刻仍是 pending** 的行动手（扫描与写入之间可能已被别的路放行/启动）——CAS 由 `expectStatus` 承担
       // 批五 M5: 带因——本路只发 `task.status_changed`（**不是** `task.failed`），事件投影器看不到它，
       //   故失败 IM 只能由此处的 `markTaskFailed` 带因发出（见 `notifyFailure` 头注的"带因的后一跳"）。
+      // zx_20261130_4 S4：真因**同时**写进 `context_json.failure_reason`——通知/详情即使只读状态事件，
+      //   也能从账上取到真因，不再落成「未提供失败原因」。
+      try {
+        db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.failure_reason', ?) WHERE id = ?")
+          .run(reason, row.id);
+      } catch { /* 写因失败不阻断失败落账 */ }
       const upd = markTaskFailed(db, row.id, { expectStatus: 'pending', reason });
       if (!upd.changed) continue;
       db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content) VALUES (?, ?, 'system', ?)").run(
         randomUUID(), row.id, `[自愈] 本子任务已无出路，无法执行，已如实标记为失败。${reason}`,
       );
       // 事件在场（承 zx_20260915 P0-3(d)：状态转移必须有事件，否则界面停在旧态）
-      eventBus.emit('task.status_changed', { taskId: row.id, task_id: row.id, projectId: row.project_id, newStatus: 'failed', new_status: 'failed' }).catch(() => {});
+      // zx_20261130_4 S4：事件**带 error**——通知路的 `status_changed` 分支据此取真因（此前只带 newStatus）。
+      eventBus.emit('task.status_changed', { taskId: row.id, task_id: row.id, projectId: row.project_id, newStatus: 'failed', new_status: 'failed', error: reason }).catch(() => {});
       out.reconciled.push(row.id);
       // zx_20260930 M14-2: 留痕。`markTaskFailed` 回报 `changed` 才走到这里 ⇒ 这一笔确实把状态改了 ⇒ `healed`；
       //   `detail` 记**真因**（与那条 system 回话同一句），诊断页据它就能说清"为什么这笔被判无出路"。
@@ -790,7 +896,16 @@ export function noticeStalledWaitingParents(db: Database.Database): { noticed: s
         if (state !== 'dead') { stillMoving = true; break; }
         stops.push({ id: c.id, title: c.title || c.id, state: 'blocked', why: depBlockInfo(depIds, statusOf, nameOf, contextOf).text });
       } else if (c.status === 'paused') {
-        stops.push({ id: c.id, title: c.title || c.id, state: 'paused', why: pauseReasonLabel(recordedPauseReason(c.context_json)) || '未记因由' });
+        const reason = recordedPauseReason(c.context_json);
+        // zx_20261202_6 S1-B：`awaiting_input` / `pending_confirmation` 是**等用户答复**，答复后原路续跑，
+        //   不是“子树全停”。旧实现把这类子任务算进 stops，写出“本任务不会自动恢复”的假话
+        //   （真标本 `c5a7a591`：07:10:52 写“不会自动恢复”，07:11:45 用户答复，07:13:38 父自动恢复）。
+        //   语义与 `pause-reason.ts` 的 `pauseSettlesParent` 已排除的“还会自己走”同类——不在此另造词表。
+        if (reason === PAUSE_REASON_AWAITING_INPUT || reason === PAUSE_REASON_PENDING_CONFIRMATION) {
+          stillMoving = true;
+          break;
+        }
+        stops.push({ id: c.id, title: c.title || c.id, state: 'paused', why: pauseReasonLabel(reason) || '未记因由' });
       } else {
         // 未知非终态：不喊停（宁可少说，不误报）。
         stillMoving = true;
@@ -1073,7 +1188,16 @@ export function applyCountermeasure(
     const p = cm.proposal;
     if (!p) return '未落到行为：对策缺提案体';
     if (hasPendingProposalFor(db, p.target)) return '已有同目标待批提案，不重复记账';
-    const r = recordProposal(db, { kind: p.kind, target: p.target, payload: p.payload, source: `self_healing:${o.anomaly}`, note: cm.text });
+    // S8（方案 §3.2「反例必填闸」）：自愈熔断产出的提案**一律须带反例才可批准**（`requireCounter`）。
+    //   反例不在这里替人编——那等于把「什么算无效」从人手里偷走；留空，由人在批准时当场写
+    //   （`selfEvolve:decide` 支持补写 `counterEvidence`），补不成就不许批。
+    const r = recordProposal(db, {
+      kind: p.kind, target: p.target, payload: p.payload,
+      // zx_20261204_11 C「闭」：与 scan / 模型线同源地把默认回归门带上——
+      //   否则自愈线提案即使批了也永远缺 `verify_evidence`，闭环在数据上不可达。
+      verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
+      source: `self_healing:${o.anomaly}`, note: cm.text, requireCounter: true,
+    });
     if (!r.ok) return `提案未落账：${r.reason}`;
     return `已投提案 ${r.id}（pending，待人工闸批准）`;
   }

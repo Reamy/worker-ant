@@ -76,6 +76,8 @@ const oldHasUnmet = (db: AnyDb, taskId: string): boolean => {
 const schedSrc = () => stripComments(RD(`${A}/src/main/core/task-scheduler.ts`));
 const aeSrc = () => stripComments(engineSrc());
 const ipcSrc = () => stripComments(RD(`${A}/src/main/ipc/project.ipc.ts`));
+// zx_20261203_3：GUI 模板落行抽到 `template-apply.ts`（模板拆解判据随之搬家）。
+const applySrc = () => stripComments(RD(`${A}/src/main/core/template-apply.ts`));
 const imSrc = () => stripComments(RD(`${A}/src/main/services/im-router.ts`));
 const aiSrc = () => stripComments(RD(`${A}/src/main/core/jobs/ai-task.ts`));
 
@@ -278,12 +280,17 @@ console.log('\n[S2b M3-1 四处创建路径落 pending（父亦 pending）]');
   //   按本仓纪律**改钉更强的新真源**：断言"序号那一格经换算写出"，而不是把那一段从判据里删掉
   //   （删掉＝钉子在原地拔掉，裸 `i` 复辟也照样绿）。
   // zx_20261120_3 M1：模板子任务增 `position_id` 与来源键——按更强的新形状钉（不删原主张）。
-  ok(ipc.includes("'pending', decomposePriority(tpl.subtasks.length, i), JSON.stringify({")
-    && ipc.includes('depth: 1, auto_decomposed: true, parent_task_id: id, template: tpl.id')
-    && ipc.includes('positionContextFields({ positionId: wantedPositionId')
-    && ipc.includes(", 'template', tpl.subtasks[i]!.acceptance_criteria, depIds, wantedPositionId)"),
-    '模板拆解：子任务落 pending，priority 经唯一换算，且岗位随父继承（M1 新形状）');
-  ok(!ipc.includes("'pending', i, JSON.stringify({ depth: 1, auto_decomposed: true, parent_task_id: id"),
+  // zx_20261203_3：模板落行抽到 `template-apply.ts` ⇒ 判据重定向（语义不变：pending + 唯一换算 + 岗位解析）。
+  const apply = applySrc();
+  ok(/'pending',\s*decomposePriority\(steps\.length, i\),\s*JSON\.stringify\(/.test(apply)
+    && apply.includes('depth: 1')
+    && apply.includes('auto_decomposed: true')
+    && apply.includes('parent_task_id: opts.parentTaskId')
+    && apply.includes('template: opts.template.id')
+    && apply.includes('resolveStepPosition(')
+    && apply.includes('position_id) VALUES'),
+    '模板拆解：子任务落 pending，priority 经唯一换算，岗位按角色/回落解析（template-apply）');
+  ok(!/'pending',\s*i,\s*JSON\.stringify\(/.test(apply),
     '反证：裸序号 `i` 直接进 priority 槽位的写法已除（否则同批"最后一个最先起跑"的病根复现）');
   // zx_20260924 缺陷B（用户报「父任务从来没落过拆解标记」）：本断言原**逐字钉住病根本身**——
   //   `json_set(json_set(json_set(json_set(`（4 层套 5 组键值）⇒ 层数≠键值对数抛 `near ",": syntax error`，
@@ -314,9 +321,11 @@ console.log('\n[S2b M3-1 四处创建路径落 pending（父亦 pending）]');
   //   落行形状只剩**一处**可钉。故本判据一分为二：形状钉在唯一实现上（更强：同时覆盖引擎路与 IM 路），
   //   另加一条**反证**证"IM 路确已不带第二份"——"归一处"这件事本身要被断言，不能只靠"没扫到"。
   const decRaw = RD(`${A}/src/main/core/task-decompose.ts`);
+  // zx_20261130_5 S1 重定向：深度/约束/方案关联统一由 `buildChildContext(parentCtx, childDepth)` 派生
+  //   （不再手写 `depth: childDepth`）；落行 priority 仍钉唯一换算。
   ok(decRaw.includes("'pending', decomposePriority(planned, i), JSON.stringify(ctx), opts.parentTaskId, opts.source,")
-    && /depth:\s*childDepth/.test(decRaw),
-    '唯一落行实现：子任务落 pending，priority 经唯一换算 `decomposePriority(planned, i)`，深度由 `depth + 1` 派生');
+    && /\.\.\.buildChildContext\(parentCtx, childDepth\)/.test(decRaw),
+    '唯一落行实现：子任务落 pending，priority 经唯一换算 `decomposePriority(planned, i)`，深度/约束/scheme_ref 由 `buildChildContext` 派生');
   ok(!/INSERT INTO wa_tasks[\s\S]{0,200}?'pending', i,/.test(decRaw),
     '反证：裸序号 `i` 直接进 priority 槽位的写法在唯一实现里亦不存在（"最后一个最先起跑"的病根不复现）');
   ok(im.includes('planSubtasksFromTemplate(ctx.db, {') && im.includes("source: 'auto-decompose',")
@@ -383,10 +392,10 @@ console.log('\n[S3 M3-3 resolveIndexDeps（序号→id，越界如实丢弃）]'
   // ⚠ 2026-09-21（zx_20260921 M6）扫描面**放宽**而非收紧：`resolveIndexDeps` 现多一个**可选**第三参
   //   `selfId`（滤自环，D4 断点②）。旧正则写死两参形状 ⇒ 生产多传一个**合法**实参就判红，
   //   属于"判据的形状假设"跟不上源码演进，不是回归。故正则容许第三参**在场或不在场**。
-  ok(/const depIds = resolveIndexDeps\(\(tpl\.subtasks\[i\] as \{ dependsOn\?: unknown \}\)\.dependsOn, childIds(?:, childId)?\);/.test(ipc),
-    '模板拆解：dependsOn 经 resolveIndexDeps 映射后再落库');
-  ok(ipc.includes(', depIds);') || /, depIds\)\n/.test(ipc), '模板拆解把**映射后的 id 串**写库（不是序号）');
-  ok(!/depends_on[^\n]{0,60}subtasks\[i\]\.dependsOn/.test(ipc),
+  ok(/const depIds = resolveIndexDeps\(step\.dependsOn, childIds, childId\);/.test(applySrc()),
+    '模板拆解：dependsOn 经 resolveIndexDeps 映射后再落库（template-apply）');
+  ok(applySrc().includes('depIds,') || /depIds,\s*\n/.test(applySrc()), '模板拆解把**映射后的 id 串**写库（不是序号）');
+  ok(!/depends_on[^\n]{0,60}step\.dependsOn/.test(applySrc()),
     '反证：depends_on 未直写序号数组（否则读点要猜"这串是序号还是 id"）');
   eq(parseDepIds('id-a, id-b ,id-a'), ['id-a', 'id-b'], 'parseDepIds：去空/trim/去重/保序');
   eq(parseDepIds(null), [], 'parseDepIds：null ⇒ 空');

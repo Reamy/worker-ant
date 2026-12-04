@@ -17,6 +17,8 @@ import { recordMemoryFailure, MEM_FAIL } from './memory-failure.js';
 import { auxModelRequest } from './model-request.js';
 // zx_20261018_3 批一: 项目类主语＝项目名（与旧行回填同一处真源）。
 import { projectSubjectFor } from './memory-kg-subjects.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult } from './aux-llm-usage.js';
 
 const logger = createLogger('memory');
 
@@ -175,6 +177,7 @@ ${text.slice(0, 3000)}
     const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
     const model = provider(m.model_name);
     const result = await generateText({ model, prompt, temperature: 0.2, maxTokens: m.max_output_tokens || 4096 });
+    reportAuxLlmResult(mgr.ansClient, m.model_name, result, projectId);
     const content = result.text || '';
     const jsonMatch = content.match(/\[[\s\S]*\]/);
     if (!jsonMatch) return 0;

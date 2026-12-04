@@ -3,16 +3,19 @@
  * **整块原样搬出**（JSX 与注释逐字未改）；依赖面实测 4 个（去掉 map 参数后 3 个），一组 props。
  */
 import type { ReactNode } from 'react';
+import { TaskRemoteArtifactsCard } from './TaskRemoteArtifactsCard';
 
 export interface TaskDispatchMetaProps {
   dispatch: { dispatchDecision: any; dispatchView: any; dispatchPreview: any };
   /** 节点名解析（原页面闭包，扫描器漏了这一处；编译抓出来的） */
   remoteNameOf: (id: string) => string;
+  /** zx_20261204_2 S3：跨机回传成果物账（无该键 ⇒ 卡片不渲染）。 */
+  remoteArtifacts?: unknown;
 }
 
 export function TaskDispatchMeta(props: TaskDispatchMetaProps): ReactNode {
   const { dispatchDecision, dispatchView, dispatchPreview } = props.dispatch;
-  const { remoteNameOf } = props;
+  const { remoteNameOf, remoteArtifacts } = props;
   return (
     <>
                   {/* zx_20261023_5 批一（意义即使用）: 派单理由三行——与真派共用同一把尺
@@ -71,6 +74,7 @@ export function TaskDispatchMeta(props: TaskDispatchMetaProps): ReactNode {
                       </details>
                     );
                   })()}
+                  <TaskRemoteArtifactsCard data={remoteArtifacts} />
     </>
   );
 }

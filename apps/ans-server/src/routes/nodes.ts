@@ -64,7 +64,7 @@ interface NodeRow {
 }
 
 /** 落库 JSON 列 → 对上面（**收窄**：`role` 非法值回落缺省，不让脏值上屏）。 */
-function toNode(row: NodeRow): AnsNode {
+function toNode(row: NodeRow & { assigned_count?: number | null; oldest_assigned_sec?: number | null }): AnsNode {
   return {
     node_id: row.node_id,
     name: row.name,
@@ -79,7 +79,71 @@ function toNode(row: NodeRow): AnsNode {
     status: jsonObject(row.status_json),
     enrolled_at: row.enrolled_at,
     last_seen_at: row.last_seen_at,
+    // zx_20261129_3 A5：只有列表查询带出这两列；单行读取（心跳/改档回包）不伪造 0。
+    ...(typeof row.assigned_count === 'number' ? { assigned_count: row.assigned_count } : {}),
+    ...(row.oldest_assigned_sec === undefined
+      ? {}
+      : { oldest_assigned_sec: typeof row.oldest_assigned_sec === 'number' ? row.oldest_assigned_sec : null }),
   };
+}
+
+/**
+ * zx_20261129_3 A2「约」：执行租约时长（秒）。
+ * 与桌面等待回传的 15 分钟同尺；执行方每次心跳拉取时续租 ⇒ 活着就一直持有，
+ * 心跳断超过它即由 ANS 如实收口（不再让 `assigned` 成为永久状态）。
+ */
+export const NODE_REQUEST_LEASE_SEC = 900;
+
+/** 优先级上限（0–9）；越界夹紧、非数按 0——脏值不该改变认领顺序。 */
+export const NODE_REQUEST_MAX_PRIORITY = 9;
+
+function normalizeRequestPriority(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 0;
+  const n = Math.trunc(v);
+  return Math.min(NODE_REQUEST_MAX_PRIORITY, Math.max(0, n));
+}
+
+/** 与库内 `datetime('now')` **同基准同格式**（UTC、`YYYY-MM-DD HH:MM:SS`）——可直接做字符串比较。 */
+export function sqliteUtcPlus(sec: number): string {
+  return new Date(Date.now() + sec * 1000).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/** 该节点名下**未收口**件数（assigned + awaiting_answer）——容量准入与积压解释同用。 */
+function assignedCountFor(db: Database.Database, nodeId: string): number {
+  const row = db
+    .prepare(
+      "SELECT COUNT(*) AS c FROM ans_node_requests WHERE target_node_id = ? AND status IN ('assigned', 'awaiting_answer')",
+    )
+    .get(nodeId) as { c?: number } | undefined;
+  const n = Number(row?.c);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/**
+ * zx_20261129_3 A2「约」：租约过期的 `assigned` 件**如实收口**为 `error(lease_expired)`。
+ *
+ * 为什么不退回 pending：派活方 15 分钟就停止等待（`node-remote-driver`），过期件早已无人等；
+ * 退回 pending 只会让另一台机器把"没人要的活"再跑一遍（重复执行）。收口则把真实结局留在台账上，
+ * 派活方按既有改派逻辑处理（`redispatch` 另开新单）。
+ *
+ * ⚠ 惰性调用（GET /requests、提交口、GET /nodes 三处入口），**不挂定时器**——
+ *   便于 rr 用显式时刻驱动，也不给进程增加裸露定时器。
+ * ⚠ 兼容旧行：`lease_expires_at IS NULL` 的 assigned 行（本列上线前就已卡住的件）按
+ *   `claimed_at + 租约` 判定；`claimed_at` 也为空的按 `created_at`。
+ */
+export function reclaimExpiredNodeRequests(db: Database.Database): number {
+  const r = db
+    .prepare(
+      `UPDATE ans_node_requests
+          SET status = 'error',
+              result_json = json_object('reason', 'lease_expired', 'lease_basis', COALESCE(lease_expires_at, claimed_at, created_at)),
+              done_at = datetime('now'),
+              attempts = COALESCE(attempts, 0) + 1
+        WHERE status = 'assigned'
+          AND COALESCE(lease_expires_at, datetime(COALESCE(claimed_at, created_at), '+' || ? || ' seconds')) < datetime('now')`,
+    )
+    .run(NODE_REQUEST_LEASE_SEC);
+  return r.changes;
 }
 
 function jsonArray(s: string): string[] {
@@ -149,6 +213,10 @@ interface NodeRequestRow {
   progress_json: string | null;
   /** zx_20261030_1 M3：叫停标志（1 = 派活方已请求停止；旧库补列后为 0）。 */
   cancel_requested: number | null;
+  /** zx_20261129_3 A1/A2：优先级、租约到期时刻、回收次数（旧库补列后为 0 / NULL / 0）。 */
+  priority: number | null;
+  lease_expires_at: string | null;
+  attempts: number | null;
   created_at: string;
   claimed_at: string | null;
   done_at: string | null;
@@ -172,6 +240,9 @@ function toNodeRequest(row: NodeRequestRow): AnsNodeRequest {
     selection: row.selection_json == null ? null : jsonObject(row.selection_json),
     progress: jsonProgress(row.progress_json),
     cancel_requested: row.cancel_requested === 1,
+    priority: normalizeRequestPriority(row.priority),
+    lease_expires_at: row.lease_expires_at ?? null,
+    attempts: typeof row.attempts === 'number' && row.attempts >= 0 ? Math.floor(row.attempts) : 0,
     created_at: row.created_at,
     claimed_at: row.claimed_at,
     done_at: row.done_at,
@@ -258,6 +329,31 @@ function reliabilityByNode(db: Database.Database, nodeIds: readonly string[]): M
 }
 
 /**
+ * zx_20261129_3 A3：每个节点名下**未收口**件数（`assigned` + `awaiting_answer`）。
+ * 节点上限 20，一次 GROUP BY，不做 N+1；表/列异常时如实回空表（不崩、不编 0）。
+ */
+function backlogByNode(db: Database.Database, nodeIds: readonly string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  if (nodeIds.length === 0) return out;
+  const ph = nodeIds.map(() => '?').join(', ');
+  try {
+    const rows = db
+      .prepare(
+        `SELECT target_node_id, COUNT(*) AS c
+           FROM ans_node_requests
+          WHERE target_node_id IN (${ph})
+            AND status IN ('assigned', 'awaiting_answer')
+          GROUP BY target_node_id`,
+      )
+      .all(...nodeIds) as Array<{ target_node_id: string; c: number }>;
+    for (const row of rows) out.set(row.target_node_id, Number(row.c) || 0);
+  } catch {
+    /* 读不到就按 0，排序退回原口径 */
+  }
+  return out;
+}
+
+/**
  * zx_20261101_2 M3：**收窄请求体里的项目分工策略**（网络入参，先过闸再用）。
  *
  * 为什么要收窄而不是直接信任：`dispatch_policy` 来自调用方，脏值（非数组/非有限数/超长）
@@ -327,6 +423,11 @@ export function selectTargetNode(
     db,
     pool.map((r) => r.node_id),
   );
+  // zx_20261129_3 A3「有无相生」：把"已有多少待办"也交给排序——同层同分时积压少者优先。
+  const backlog = backlogByNode(
+    db,
+    pool.map((r) => r.node_id),
+  );
   const ranked = rankDispatchCandidates(
     pool.map((row) => ({
       node_id: row.node_id,
@@ -335,6 +436,7 @@ export function selectTargetNode(
       status_json: row.status_json,
       last_seen_at: row.last_seen_at,
       reliability: reliability.get(row.node_id) ?? null,
+      backlog: backlog.get(row.node_id) ?? 0,
       row,
     })),
   );
@@ -354,9 +456,9 @@ export function selectTargetNode(
 function claimPendingForNode(db: Database.Database, nodeId: string): number {
   const node = db
     .prepare(
-      "SELECT card_json FROM ans_nodes WHERE node_id = ? AND status = 'active' AND participate = 1 AND role != 'observer'",
+      "SELECT card_json, status_json FROM ans_nodes WHERE node_id = ? AND status = 'active' AND participate = 1 AND role != 'observer' AND weight > 0",
     )
-    .get(nodeId) as { card_json: string } | undefined;
+    .get(nodeId) as { card_json: string; status_json: string } | undefined;
   if (!node) return 0;
   // ⚠ `card_json` 是**对象**（`{name,node_id,platform,categories}`），不是裸数组——类目在 `$.categories`。
   // 与 `selectTargetNode` 的 `json_each(card_json, '$.categories')` 同源；此处把裸 `jsonArray` 误用在
@@ -364,14 +466,44 @@ function claimPendingForNode(db: Database.Database, nodeId: string): number {
   const card = jsonObject(node.card_json);
   const cats = card && Array.isArray(card.categories) ? card.categories.filter(isNodeCardCategory) : [];
   if (cats.length === 0) return 0;
+
+  // zx_20261129_3 A2「知止」：**容量准入**——不再一把全改。
+  //   `free_slots` 未知按 1（保守但不为零）；已知 0（满载）则不取件。
+  //   已积压（assigned + awaiting_answer）先占用额度，避免同一节点堆一长串。
+  const status = jsonObject(node.status_json);
+  const rawSlots = status?.free_slots;
+  const freeSlots =
+    typeof rawSlots === 'number' && Number.isFinite(rawSlots) && rawSlots >= 0 ? Math.floor(rawSlots) : null;
+  const limit = freeSlots === null ? 1 : freeSlots;
+  const room = Math.max(0, limit - assignedCountFor(db, nodeId));
+  if (room === 0) return 0;
+
   const placeholders = cats.map(() => '?').join(', ');
-  const r = db
+  // 优先级高者先取，同日先来先得；LIMIT 取容量余量。
+  const picked = db
     .prepare(
-      `UPDATE ans_node_requests SET target_node_id = ?, status = 'assigned'
-     WHERE status = 'pending' AND category IN (${placeholders})`,
+      `SELECT id FROM ans_node_requests
+        WHERE status = 'pending' AND category IN (${placeholders})
+        ORDER BY priority DESC, created_at ASC
+        LIMIT ?`,
     )
-    .run(nodeId, ...cats);
-  return r.changes;
+    .all(...cats, room) as Array<{ id: string }>;
+  if (picked.length === 0) return 0;
+
+  const claimOne = db.prepare(
+    `UPDATE ans_node_requests
+        SET target_node_id = ?,
+            status = 'assigned',
+            claimed_at = COALESCE(claimed_at, datetime('now')),
+            lease_expires_at = datetime('now', '+' || ? || ' seconds'),
+            attempts = COALESCE(attempts, 0)
+      WHERE id = ? AND status = 'pending'`,
+  );
+  let claimed = 0;
+  db.transaction(() => {
+    for (const row of picked) claimed += claimOne.run(nodeId, NODE_REQUEST_LEASE_SEC, row.id).changes;
+  })();
+  return claimed;
 }
 
 /**
@@ -493,12 +625,34 @@ export function nodesRoutes(db: Database.Database) {
       // 列表（分页；缺省只列 active，`?all=1` 含已吊销）。
       .get('/', ({ query }) => {
         const includeAll = (query as Record<string, unknown> | undefined)?.all === '1';
-        const filter = includeAll ? '' : "WHERE status = 'active'";
+        const filter = includeAll ? '' : "WHERE n.status = 'active'";
         const page = parsePagination(query as Record<string, unknown>);
-        const total = (db.prepare(`SELECT COUNT(*) AS c FROM ans_nodes ${filter}`).get() as { c: number }).c;
+        // zx_20261129_3 A2/A5：列表入口也回收过期租约，并带出每节点积压数与最久等待。
+        //   `assigned_count` 只数未收口件（assigned/awaiting_answer）；`oldest_assigned_sec` 无积压为 NULL。
+        try {
+          reclaimExpiredNodeRequests(db);
+        } catch {
+          /* 回收失败不拦列表 */
+        }
+        const total = (
+          db.prepare(`SELECT COUNT(*) AS c FROM ans_nodes ${includeAll ? '' : "WHERE status = 'active'"}`).get() as {
+            c: number;
+          }
+        ).c;
         const rows = db
-          .prepare(`SELECT * FROM ans_nodes ${filter} ORDER BY enrolled_at DESC${paginationClause(page)}`)
-          .all(...paginationArgs(page)) as NodeRow[];
+          .prepare(
+            `SELECT n.*,
+                    (SELECT COUNT(*) FROM ans_node_requests r
+                      WHERE r.target_node_id = n.node_id AND r.status IN ('assigned', 'awaiting_answer')) AS assigned_count,
+                    (SELECT CAST((julianday('now') - julianday(MIN(r2.claimed_at))) * 86400 AS INTEGER)
+                       FROM ans_node_requests r2
+                      WHERE r2.target_node_id = n.node_id AND r2.status IN ('assigned', 'awaiting_answer')) AS oldest_assigned_sec
+               FROM ans_nodes n ${filter}
+              ORDER BY n.enrolled_at DESC${paginationClause(page)}`,
+          )
+          .all(...paginationArgs(page)) as Array<
+          NodeRow & { assigned_count: number; oldest_assigned_sec: number | null }
+        >;
         return { data: rows.map(toNode), ...pageMeta(total, page, rows.length) };
       })
       // 改档：`id` 指 **node_id**（客户端手上的是它，不是内部 UUID）。
@@ -598,7 +752,8 @@ export function nodesRoutes(db: Database.Database) {
             .prepare(
               `UPDATE ans_node_requests
                     SET status = 'pending', target_node_id = NULL, question_json = NULL,
-                        answer_json = NULL, question_status = NULL, claimed_at = NULL
+                        answer_json = NULL, question_status = NULL, claimed_at = NULL,
+                        lease_expires_at = NULL
                   WHERE target_node_id = ? AND status IN ('assigned', 'awaiting_answer')`,
             )
             .run(nodeId).changes;
@@ -619,6 +774,12 @@ export function nodesRoutes(db: Database.Database) {
         ({ body, request, set }) => {
           if (!isNodeCardCategory(body.category)) {
             throw new AppError(ErrorCode.INVALID_REQUEST, `Invalid request category: ${body.category}`, 400);
+          }
+          // zx_20261129_3 A2：提交入口顺手回收过期租约（惰性、无定时器；失败不拦提交）。
+          try {
+            reclaimExpiredNodeRequests(db);
+          } catch {
+            /* 回收失败不该让新单提交失败 */
           }
           // zx_20261011_1 M3（C2/M9 角色语义 · 毛泽东《中国社会各阶级的分析》）: **派发侧也要看角色**——
           //   此前只有接收侧 `isDispatchable` 闸，派发侧谁都放行 ⇒ `worker`（只接不分）也能派。
@@ -659,6 +820,7 @@ export function nodesRoutes(db: Database.Database) {
               weight: manualRow.weight,
               status_json: manualRow.status_json,
               last_seen_at: manualRow.last_seen_at,
+              backlog: assignedCountFor(db, wanted),
             });
             target = { row: manualRow, selection: { ...snapshot, reason: `手动指定：${snapshot.reason}` } };
           } else {
@@ -683,10 +845,12 @@ export function nodesRoutes(db: Database.Database) {
             );
           }
           const id = randomUUID();
+          // zx_20261129_3 A1/A2：优先级随单落库；选中目标即刻起租约（执行方每心跳续租）。
+          const priority = normalizeRequestPriority(body.priority);
           db.prepare(
             `INSERT INTO ans_node_requests
-               (id, category, payload_json, requester_key_prefix, requester_node_id, target_node_id, status, selection_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+               (id, category, payload_json, requester_key_prefix, requester_node_id, target_node_id, status, selection_json, priority, lease_expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).run(
             id,
             body.category,
@@ -696,6 +860,8 @@ export function nodesRoutes(db: Database.Database) {
             target?.row.node_id ?? null,
             target ? 'assigned' : 'pending',
             target ? JSON.stringify(target.selection) : null,
+            priority,
+            target ? sqliteUtcPlus(NODE_REQUEST_LEASE_SEC) : null,
           );
           const row = db.prepare('SELECT * FROM ans_node_requests WHERE id = ?').get(id) as NodeRequestRow;
           set.status = 201;
@@ -709,6 +875,8 @@ export function nodesRoutes(db: Database.Database) {
             require_target: t.Optional(t.Boolean()),
             // zx_20261101_2 M3：项目分工策略（运行时经 `sanitizeDispatchPolicy` 收窄；这里只放行形状）。
             dispatch_policy: t.Optional(t.Any()),
+            // zx_20261129_3 A1：优先级（0–9；越界夹紧、非数按 0）。
+            priority: t.Optional(t.Number()),
           }),
         },
       )
@@ -718,6 +886,12 @@ export function nodesRoutes(db: Database.Database) {
       //     ② 调用方 key 前缀 === `requester_key_prefix`（非节点终端持原 key 读回自身请求的退路）。
       //   二者皆无 ⇒ 403（读不到 ≠ 猜得到；承"无知之幕"）。⚠ 前缀仅 8 位可撞，属已知弱点，待 C3 终端台账收紧。
       .get('/requests/:id', ({ params: { id }, request }) => {
+        // zx_20261129_3 A2：派活方读回时顺手回收过期租约——否则卡死件要等到下一次提交/拉取才被收口。
+        try {
+          reclaimExpiredNodeRequests(db);
+        } catch {
+          /* 回收失败不拦读回 */
+        }
         const row = db.prepare('SELECT * FROM ans_node_requests WHERE id = ?').get(id) as NodeRequestRow | undefined;
         if (!row) throw notFound('Node request', id);
         const groups = getResourceGroupsFromApiKey(db, request);
@@ -755,14 +929,20 @@ export function nodesRoutes(db: Database.Database) {
           | { participate?: number }
           | undefined;
         if ((partRow?.participate ?? 1) === 0) return { data: [] };
-        // 先认领积压的 pending 件（`pending → assigned`），再回本节点的 assigned 件。
+        // zx_20261129_3 A2「约」：先回收过期租约（如实收口），再认领积压，最后给**活着的**
+        //   assigned/awaiting_answer 续租——心跳即续租，只有心跳断超 15 分钟的件才会过期。
+        reclaimExpiredNodeRequests(db);
         claimPendingForNode(db, nodeId);
         db.prepare(
-          "UPDATE ans_node_requests SET claimed_at = COALESCE(claimed_at, datetime('now')) WHERE target_node_id = ? AND status = 'assigned'",
-        ).run(nodeId);
+          `UPDATE ans_node_requests
+              SET claimed_at = COALESCE(claimed_at, datetime('now')),
+                  lease_expires_at = datetime('now', '+' || ? || ' seconds')
+            WHERE target_node_id = ? AND status IN ('assigned', 'awaiting_answer')`,
+        ).run(NODE_REQUEST_LEASE_SEC, nodeId);
+        // 回件按优先级（高者先）再先来后到——执行顺序与认领顺序同一把尺。
         const rows = db
           .prepare(
-            "SELECT * FROM ans_node_requests WHERE target_node_id = ? AND status = 'assigned' ORDER BY created_at ASC",
+            "SELECT * FROM ans_node_requests WHERE target_node_id = ? AND status = 'assigned' ORDER BY priority DESC, created_at ASC",
           )
           .all(nodeId) as NodeRequestRow[];
         return { data: rows.map(toNodeRequest) };

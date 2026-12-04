@@ -29,7 +29,7 @@ export type ImIntent = ImIntentToken | 'ambiguous';
 export type ImRoute =
   | 'help' | 'query' | 'start' | 'create' | 'greeting' | 'llm' | 'ambiguous'
   | 'group_gate' | 'group_silent'
-  | 'preference' | 'selection' | 'terminal_pair' | 'approval' | 'agent_reply' | 'command'
+  | 'preference' | 'selection' | 'terminal_pair' | 'intent_approval' | 'approval' | 'agent_reply' | 'command'
   // zx_20261110_1 B2: 中置信模型判定先请用户确认（问题与答复两行都记这条路）。
   | 'confirmation';
 

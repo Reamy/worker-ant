@@ -32,6 +32,7 @@ import type Database from 'better-sqlite3';
 import { eventBus } from './event-bus.js';
 import { toolRegistry, SHELL_EXPLORE_QUOTA_KEY, deriveShellExploreQuota, type ExploreQuotaLedger } from './tool-registry.js';
 import { costGateReasonOf } from './exec-budget.js';
+import { stepCapRemainingText, quotaKeyOfTask } from './step-budget.js';
 // zx_20261127_4 B3-b：新代码直连新模块（不经执行体转手，见 agent-executor 的搬迁注记）。
 import { isExplicitSingleFileRead } from './exec-strategy.js';
 import { pauseTask } from './pause-task.js';
@@ -117,6 +118,8 @@ export interface StepScope {
   get db(): Database.Database;
   get projectId(): string;
   get archetype(): TaskArchetype;
+  /** zx_20261201_2 B1：规划子档（可选；旧夹具不建该属性时按普通形态走）。 */
+  planProfile?: boolean;
   get complexityLevel(): ComplexityLevel;
   get ansClient(): { getOptimalModel: (params: Record<string, unknown>) => Promise<Record<string, unknown>>; };
   get modelName(): string;
@@ -562,13 +565,16 @@ export function createStepHandler(d: StepScope) {
     // zx_20260916_3 M5（O-H · D4）: 判定（软只响一次 / 到硬线）由真账本 `ExploreQuotaLedger.gate` 出——
     //   本处只落动作。到硬线时按**同账工具一并禁用**（`quotaKeyPeers`）：只禁被调用的那一个，
     //   同账的另一半（bash ↔ execute_command）仍能继续吃这本账 ⇒ 账没归成一本。
+    // zx_20261204_9 S9「度」：探索配额派生键由**一处**决定（规划父任务的子任务按 `plan_profile` 派生）。
+    //   本步所有工具共用同一键，避免 574/622 两处各写一份判定；父任务只读一次。
+    const exploreQuotaKey = quotaKeyOfTask(d.db, d.taskId, d.planProfile, d.archetype);
     for (const tc of toolCalls) {
       const baseLimit = toolRegistry.getQuota(tc.toolName);
       if (!baseLimit) continue;
       // zx_20261104_1 M4（G4 取于民有度）：探索配额**按本次总步数派生**，不再读静态 12/20——
       //   唯一派生口在 tool-registry（比例表在 step-budget 纯函数）。其余工具照旧读 meta 配额。
       const limit = toolRegistry.quotaKeyOf(tc.toolName) === SHELL_EXPLORE_QUOTA_KEY
-        ? deriveShellExploreQuota(d.maxSteps, d.archetype)
+        ? deriveShellExploreQuota(d.maxSteps, exploreQuotaKey)
         : baseLimit;
       const action = d.quotaLedger.gate(toolRegistry.quotaKeyOf(tc.toolName), limit);
       if (action.softMsg) {
@@ -616,7 +622,7 @@ export function createStepHandler(d: StepScope) {
     //   只能 `ask_user` 请"特权执行"——38 秒往返，且须人在电脑前（§1.4-Ⅱ）。
     const cmdN = d.exploreCmdN;
     // zx_20261113_2 M10：D3 硬线与 A3 配额**同源派生**——不再手写 15，避免「软 12 / 硬 15 / A3 硬 20」三本账。
-    const convergeHard = deriveShellExploreQuota(d.maxSteps, d.archetype).hard;
+    const convergeHard = deriveShellExploreQuota(d.maxSteps, exploreQuotaKey).hard;
     if (cmdN >= convergeHard) {
       const pureKeys = D3_GATE_TOOLS.filter((k) => d.toolMap[k] && isExplorationToolAlways(k) && !d.disabledTools.has(k));
       const cappedKeys = D3_GATE_TOOLS.filter((k) => d.toolMap[k] && !isExplorationToolAlways(k) && !d.cappedTools.has(k));
@@ -833,13 +839,24 @@ export function createStepHandler(d: StepScope) {
             removed.push(key);
           }
         }
+        // zx_20261130_4 S5：剩余工作取**进度**（working_memory → history_summary → 本轮末步），
+        //   不把整段 task_goal.goal 当"还没做"。
+        let progressText = '';
+        try {
+          const c = JSON.parse(String((d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json?: string } | undefined)?.context_json || '{}')) as Record<string, unknown>;
+          progressText = stepCapRemainingText({
+            workingMemory: typeof c.working_memory === 'string' ? c.working_memory : '',
+            historySummary: typeof c.history_summary === 'string' ? c.history_summary : '',
+            lastStep: d.textWritten.slice(-300),
+          });
+        } catch { /* 读不到进度 ⇒ 不编剩余 */ }
         d.db.prepare(
           "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
         // zx_20260916_1 M4 (#5): 撞顶须如实告知。原文案只说"剩余步数不足3步"（事实），
         //   却不说"没做完"这一后果——模型据此收尾时会把半成品当交付，用户也从交付文本里看不出来。
         //   措辞为**条件式**：此刻尚未被截（可能还剩 1-3 步就完成），写死"已被截"即预言；
         //   真正"已被截"的断言在收口处按实际步数判定（step-budget.stepsCapReached）后进交付文本。
-        ).run(crypto.randomUUID(), d.taskId, `[末步强制产出] 已进入末步预留（剩余 ${d.maxSteps - d.stepCount} 步 ≤ 预留 ${reserveSteps} 步；步数上限 ${d.maxSteps}，已用 ${d.stepCount}）且尚未产出。已禁用: ${removed.join(', ') || '无'}。保留: ${[...OUTPUT_ONLY_TOOLS].join(', ')}。请立即用 write_file 写入产出文件，然后 finalize_task 结束任务。**若目标未能全部完成，本次执行即是被上限所截**——须在收尾回复中如实说明未完成部分，勿视为交付完成。${d.taskGoal?.goal ? `剩余工作：${d.taskGoal.goal.slice(0, 80)}` : ''}`);
+        ).run(crypto.randomUUID(), d.taskId, `[末步强制产出] 已进入末步预留（剩余 ${d.maxSteps - d.stepCount} 步 ≤ 预留 ${reserveSteps} 步；步数上限 ${d.maxSteps}，已用 ${d.stepCount}）且尚未产出。已禁用: ${removed.join(', ') || '无'}。保留: ${[...OUTPUT_ONLY_TOOLS].join(', ')}。请立即用 write_file 写入产出文件，然后 finalize_task 结束任务。**若目标未能全部完成，本次执行即是被上限所截**——须在收尾回复中如实说明未完成部分，勿视为交付完成。[收口提醒] 若产出已齐，先 finalize_task；不要重新探索。${progressText ? `剩余工作：${progressText.slice(0, 200)}` : ''}`);
       }
     }
     // 预算追踪 + 强制执行

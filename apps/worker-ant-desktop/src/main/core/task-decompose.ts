@@ -31,7 +31,9 @@ import path from 'node:path';
 import { resolveChatCompletionsUrl } from '@worker-ant/ans-client';
 import { createLogger } from './logger.js';
 import { parseDepIds, resolveIndexDeps } from './dep-graph.js';
-import { MAX_TASK_DEPTH, MAX_CHILD_BREADTH, childBreadthRefusalFor, countActiveChildren, decomposePriority, alreadyDecomposed, inheritedConstraintContext, milestoneRefsIn, milestoneTitledRefsIn, type AccountingDb } from './task-accounting.js';
+// zx_20261204_9 S4：方案文档硬规则（本段与收口 lint 共用 `isPlanDocTaskText` 唯一判据）。
+import { planDocRuleOf } from './plan-doc-lint.js';
+import { MAX_TASK_DEPTH, MAX_CHILD_BREADTH, childBreadthRefusalFor, countActiveChildren, decomposePriority, alreadyDecomposed, buildChildContext, milestoneOwnLabel, milestonePrefixOf, ownMilestoneOfTask, milestoneRefsIn, milestoneTitledRefsIn, resolvePlanDocRows, type AccountingDb } from './task-accounting.js';
 import { relayTreeRefusal } from './relay-tree.js';
 import { readBoolSetting, type BoolSettingDb } from './settings-bool.js';
 import { acceptancePreflight, formatAcceptanceFactsForPrompt, readAcceptanceFacts } from './acceptance-preflight.js';
@@ -225,6 +227,13 @@ export interface DecomposeDeps {
 
 export const DECOMPOSE_MODEL_TIMEOUT_MS = 5_000;
 export const DECOMPOSE_CHAT_TIMEOUT_MS = 15_000;
+/** zx_20261201_2 B6：超时/网络错误的一次有界重试超时。 */
+export const DECOMPOSE_RETRY_TIMEOUT_MS = 20_000;
+
+/** 只有超时/网络类失败值得重试；无端点/鉴权类重试只会拖慢。 */
+export function isRetryableDecomposeFailure(detail: string): boolean {
+  return /timeout|timed out|aborted|ETIMEDOUT|ECONNRESET|fetch failed|network/i.test(String(detail ?? ''));
+}
 export const DECOMPOSE_MAX_TOKENS = 2_000;
 export const DECOMPOSE_TEMPERATURE = 0.3;
 export const DECOMPOSE_DEFAULT_MODEL = 'qwen2.5:3b';
@@ -237,6 +246,19 @@ export const DECOMPOSE_MIN_SUBTASKS = 2;
  * 同一个"最多几个"有两个答案（超出的会被 `childBreadthRefusal` 拒、如实报未建满）。
  */
 export const DECOMPOSE_MAX_SUBTASKS = MAX_CHILD_BREADTH;
+
+/**
+ * zx_20261130_4 S2「容量」：拆解粒度上界**由里程碑数派生**，但不改全局广度闸。
+ *
+ * 病根（真标本 20261130-2）：方案 8 个 S 里程碑，提示词却写死「2–5 个子任务」，
+ * 与同一段里的「一里程碑一子任务、不得合并」自相矛盾 ⇒ 模型只能合并/自造 M1/M2/M3。
+ * 本函数只回答"提示词允许模型列几条"；真正落库仍由 `planSubtasksFromTemplate` 的
+ * 槽位闸与 `decomposition_deferred.remaining` 滚动续拆决定。
+ */
+export function decomposeSubtaskRange(milestoneLabels: readonly string[]): { min: number; max: number } {
+  const n = Array.isArray(milestoneLabels) ? milestoneLabels.length : 0;
+  return { min: DECOMPOSE_MIN_SUBTASKS, max: Math.max(DECOMPOSE_MAX_SUBTASKS, n) };
+}
 
 /**
  * 拆解请求的能力串与策略——取模型那一步用。
@@ -273,8 +295,17 @@ export function buildDecomposePrompt(taskDescription: string, decompositionPatte
   const patternHint = decompositionPatterns
     ? `\n\n历史拆解模式参考（同类任务的典型子任务数，供参考而非强制）：\n${decompositionPatterns}`
     : '';
+  // zx_20261130_4 S1/S2：标签逐字来自 hint（S1 名字、M2 名字…），不再硬编码 M<i>；
+  //   提示词允许的条数由标签数派生，超过广度闸时明说"列全、引擎分批建"。
+  const milestoneLabels = milestoneHint
+    ? milestoneHint.split('、').map((s) => s.trim()).filter(Boolean)
+    : [];
+  const range = decomposeSubtaskRange(milestoneLabels);
+  const overflowRule = milestoneLabels.length > DECOMPOSE_MAX_SUBTASKS
+    ? `\n\n**容量说明**：本方案有 ${milestoneLabels.length} 个里程碑，多于当前可并发槽位 ${DECOMPOSE_MAX_SUBTASKS} 个。请**列全**所有里程碑（不得合并），引擎会按槽位分批建；本次未建的会登记为余量，槽位释放后自动续拆。`
+    : '';
   const milestoneRule = milestoneHint
-    ? `\n\n**必须**按下列里程碑一一对应切片（**一里程碑一子任务**，不得合并相邻里程碑；子任务标题**即该里程碑的名字**——带标题者逐字用「M<i> 标题」，不得另起通用词；仅 M 号者标题以 \`M<i>\` 开头）：${milestoneHint}`
+    ? `\n\n**必须**按下列里程碑一一对应切片（**一里程碑一子任务**，不得合并相邻里程碑；子任务标题**即该里程碑的名字**——逐字用给定标签开头（如「S1 名字」），不得另起通用词）：${milestoneHint}${overflowRule}`
     : '';
   // zx_20261106_1 M3：父任务已设判据时**追加一段**（空则逐字不加——既有夹具的提示词逐字节不变）。
   const parentRule = parentAcceptance
@@ -299,9 +330,12 @@ export function buildDecomposePrompt(taskDescription: string, decompositionPatte
   const dateRule = /命名规则|命名规范|命名格式|zx_\d{8}/.test(taskDescription)
     ? `\n\n**日期基准**：今天是 ${localDateStamp()}（本地时区）。产出文件名若按日期编号，必须用这个日期；且**不得与已有文件重名**（同名即覆盖别人的文档）。`
     : '';
-  return `你是一个任务拆解专家。请将以下任务拆解为${DECOMPOSE_MIN_SUBTASKS}-${DECOMPOSE_MAX_SUBTASKS}个子任务，每个子任务应该是独立可执行的。
+  // zx_20261204_9 S4「规」：题面点名方案落点/命名规则时才追加——未命中返回空串，
+  //   任务描述后**一个字节也不加**（与上面各条件段同形，保既有夹具）。
+  const planDocRule = planDocRuleOf(taskDescription);
+  return `你是一个任务拆解专家。请将以下任务拆解为${range.min}-${range.max}个子任务，每个子任务应该是独立可执行的。
 
-任务描述：${taskDescription}${patternHint}${milestoneRule}${parentRule}${briefRule}${repoBoundaryRule}${acceptanceFactsRule}${dateRule}
+任务描述：${taskDescription}${patternHint}${milestoneRule}${parentRule}${briefRule}${repoBoundaryRule}${acceptanceFactsRule}${dateRule}${planDocRule}
 
 请以JSON数组格式返回，每个元素包含：
 - title: 子任务标题（简洁，10字以内）
@@ -478,8 +512,14 @@ export async function decomposeTask(
   try {
     const model = await opts.deps.resolveModel();
     if (!model?.url || !model?.api_key) return failed('未取到可用的 chat 模型端点');
-    const r = await opts.deps.chat(model, prompt, DECOMPOSE_CHAT_TIMEOUT_MS);
-    if (!r.ok) return failed(`模型调用失败：${r.detail}`);
+    let r = await opts.deps.chat(model, prompt, DECOMPOSE_CHAT_TIMEOUT_MS);
+    // zx_20261201_2 B6：超时/网络错误**只重试一次**；无端点/鉴权类立即按单任务。
+    let retried = false;
+    if (!r.ok && isRetryableDecomposeFailure(r.detail)) {
+      retried = true;
+      r = await opts.deps.chat(model, prompt, DECOMPOSE_RETRY_TIMEOUT_MS);
+    }
+    if (!r.ok) return failed(`${retried ? '重试一次后仍失败：' : ''}模型调用失败：${r.detail}`);
     let template = parseDecomposition(r.text, taskDescription);
     if (template.length >= 2) {
       // ① 有界补写一次：只补空判据条目；失败/超时不阻断拆解（补不上就走派生）。
@@ -1020,7 +1060,9 @@ export function planSubtasksFromTemplate(db: AccountingDb, opts: PlanSubtasksOpt
           ? { position_match: { ...parentDiffCtx, source: resolvedPos.fallback.source, reason: resolvedPos.fallback.reason } }
           : (parentDiff ? { position_match: { ...parentDiffCtx, source: 'parent' } } : {});
       const ctx = withAcceptanceSource({
-        depth: childDepth,
+        // zx_20261130_5 S1：与 create_task/spawn_subagent 同一继承口——父确有 scheme_ref 才复制，
+        //   不再只继承约束键（此前自动拆解子任务在创建那一刻丢掉方案关联）。
+        ...buildChildContext(parentCtx, childDepth),
         auto_decomposed: true,
         parent_task_id: opts.parentTaskId,
         // zx_20261016_3 M33-b: 目的因落进子任务 context（详情页读 `$.purpose` 显示）。
@@ -1032,7 +1074,7 @@ export function planSubtasksFromTemplate(db: AccountingDb, opts: PlanSubtasksOpt
         dispatch_requirements: preflightRecord ? { ...requirements, preflight: preflightRecord } : requirements,
         // zx_20261115_1 M6：父任务不可交互 ⇒ 子任务同样不可交互。
         // zx_20261115_2 M2：再随树带上 node_archetype / dispatch_position / relay_tree（显式 contextExtra 仍可覆盖）。
-        ...inheritedConstraintContext(parentCtx),
+        // zx_20261130_5 S1：约束与 scheme_ref 已由上面的 buildChildContext 一并带入，不在此重复。
         ...positionContextFields(childPosition),
         ...positionMatchCtx,
         ...accPreCtx,
@@ -1150,48 +1192,125 @@ export function loadDecompositionPatterns(db: BoolSettingDb, projectId: string |
  * **不新造里程碑正则**：提取一律走 `milestoneRefsIn`（既有真源）。
  */
 export const MILESTONE_HINT_MAX_BYTES = 256 * 1024;
+/** 多份方案文档合计读取上限（主方案 + 分册；只用于提示词，不落库）。 */
+export const MILESTONE_HINT_TOTAL_MAX_BYTES = 512 * 1024;
+
+/**
+ * 从**一段已读入的文本**里提取里程碑提示（纯函数，不碰磁盘）。
+ * 与 `milestoneHintOf` 同一份逻辑；拆出来是为了让 `milestoneHintFromDocs`（scheme_ref 路）
+ * 与文件路共用，不各写一套。
+ */
+function milestoneHintFromText(content: string): string {
+  const refs = [...milestoneRefsIn(content)].sort();
+  // zx_20261015_2 D3: 带上方案里写着的**名字**（`M0 口径与前置确认`），不是光一个编号——
+  //   否则提示词约束不出真名，拆出的子任务名字对不上方案（见 `milestoneTitledRefsIn` 头注释）。
+  //   取不到标题的号逐字回退为"仅号"（如实降级）——故 M 号版方案的交出**逐字不变**。
+  const titled = milestoneTitledRefsIn(content);
+  const ms = refs.map((m) => { const t = titled.get(m); return t ? `${m} ${t}` : m; });
+  if (ms.length >= 2) return ms.join('、');
+  // zx_20261116_3 M5「拆」：T/B 编号的排期（真标本：怡寿里方案 §10.3 `T01~T18`）——
+  //   与 M 号同族的「表行/标题行」两形态；不足 2 条才回空（不拿 1 条冒充“按里程碑切片”）。
+  // 优先 T（任务级单元）；T 不足 2 条再退 B（批次级）。B0/B2 这类批次号不该与 T 号混进同一份切片清单。
+  const gather = (prefix: 'T' | 'B'): string[] =>
+    [...new Set([...content.matchAll(new RegExp(String.raw`\b(${prefix}\d+(?:\.\d+)?)\b`, 'g'))].map((m) => m[1]!))].sort();
+  const tRefs = gather('T');
+  const unitRefs = tRefs.length >= 2 ? tRefs : gather('B');
+  if (unitRefs.length >= 2) {
+    const unitTitled = new Map<string, string>();
+    for (const line of content.split('\n')) {
+      // 两种表行：`| T01 标题 |`（M 号旧形）与 `| **T01** | 标题 |`（T 号常用形）。
+      const row = /^\s*\|\s*\*{0,2}([TB]\d+(?:\.\d+)?)\*{0,2}\s*\|\s*([^|]+?)\s*\|/.exec(line)
+        || /^\s*\|\s*\*{0,2}([TB]\d+(?:\.\d+)?)\*{0,2}\s+([^|]+?)\s*\|/.exec(line);
+      if (row && !unitTitled.has(row[1]!)) unitTitled.set(row[1]!, row[2]!.trim());
+      const head = /^\s*#{1,6}\s+([TB]\d+(?:\.\d+)?)\s+([^（(]+)/.exec(line);
+      if (head && !unitTitled.has(head[1]!)) unitTitled.set(head[1]!, head[2]!.trim());
+    }
+    return unitRefs.map((u) => { const t = unitTitled.get(u); return t ? `${u} ${t}` : u; }).join('、');
+  }
+  return '';
+}
+
+/**
+ * zx_20261130_4 S1「读方案」：从**已读到的多份文档文本**取里程碑提示。
+ * 调用方负责读盘（`resolvePlanDocRows` + 有界读取）；本函数只做拼接与取号，纯函数可 rr。
+ */
+export function milestoneHintFromDocs(texts: readonly string[]): string {
+  const parts: string[] = [];
+  let total = 0;
+  for (const t of texts) {
+    if (!t) continue;
+    const chunk = t.length > MILESTONE_HINT_MAX_BYTES ? t.slice(0, MILESTONE_HINT_MAX_BYTES) : t;
+    if (total + chunk.length > MILESTONE_HINT_TOTAL_MAX_BYTES) break;
+    parts.push(chunk);
+    total += chunk.length;
+  }
+  return milestoneHintFromText(parts.join('\n\n'));
+}
+
 export function milestoneHintOf(db: BoolSettingDb, goal: string, projectId: string | null | undefined): string {
-  // ① 目标文本里点名了 plans 下的 .md 文件吗？（路径形态：plans/…/x.md，可含多级目录）
-  const m = /(?:^|[\s"'（(])((?:[\w.-]+\/)*plans\/[\w./-]+\.md)/.exec(goal);
+  // ① 目标文本里点名了 plans 下的方案路径吗？——**允许不写 `.md`**（真库描述常写目录名/去扩展名）。
+  const m = /(?:^|[\s"'（(])((?:[\w.-]+\/)*plans\/[\w./-]+)(?=[\s"'）).,，。；;:：]|$)/.exec(goal);
   if (!m) return '';
   const rel = m[1] as string;
   try {
     // ② 以项目工作目录为根解析（取法与边界探测同一处：`readProjectWorkingDir`）
     const root = readProjectWorkingDir(db, projectId);
-    const abs = path.isAbsolute(rel) ? rel : path.join(root, rel);
-    const st = fs.statSync(abs);
-    if (!st.isFile() || st.size > MILESTONE_HINT_MAX_BYTES) return '';
-    const content = fs.readFileSync(abs, 'utf-8');
-    const refs = [...milestoneRefsIn(content)].sort();
-    // zx_20261015_2 D3: 带上方案里写着的**名字**（`M0 口径与前置确认`），不是光一个编号——
-    //   否则提示词约束不出真名，拆出的子任务名字对不上方案（见 `milestoneTitledRefsIn` 头注释）。
-    //   取不到标题的 M 号逐字回退为"仅 M 号"（如实降级）——故 M 号版方案的交出**逐字不变**。
-    const titled = milestoneTitledRefsIn(content);
-    const ms = refs.map((m) => { const t = titled.get(m); return t ? `${m} ${t}` : m; });
-    if (ms.length >= 2) return ms.join('、');
-    // zx_20261116_3 M5「拆」：T/B 编号的排期（真标本：怡寿里方案 §10.3 `T01~T18`）——
-    //   与 M 号同族的「表行/标题行」两形态；不足 2 条才回空（不拿 1 条冒充“按里程碑切片”）。
-    // 优先 T（任务级单元）；T 不足 2 条再退 B（批次级）。B0/B2 这类批次号不该与 T 号混进同一份切片清单。
-    const gather = (prefix: 'T' | 'B'): string[] =>
-      [...new Set([...content.matchAll(new RegExp(String.raw`\b(${prefix}\d+(?:\.\d+)?)\b`, 'g'))].map((m) => m[1]!))].sort();
-    const tRefs = gather('T');
-    const unitRefs = tRefs.length >= 2 ? tRefs : gather('B');
-    if (unitRefs.length >= 2) {
-      const unitTitled = new Map<string, string>();
-      for (const line of content.split('\n')) {
-        // 两种表行：`| T01 标题 |`（M 号旧形）与 `| **T01** | 标题 |`（T 号常用形）。
-        const row = /^\s*\|\s*\*{0,2}([TB]\d+(?:\.\d+)?)\*{0,2}\s*\|\s*([^|]+?)\s*\|/.exec(line)
-          || /^\s*\|\s*\*{0,2}([TB]\d+(?:\.\d+)?)\*{0,2}\s+([^|]+?)\s*\|/.exec(line);
-        if (row && !unitTitled.has(row[1]!)) unitTitled.set(row[1]!, row[2]!.trim());
-        const head = /^\s*#{1,6}\s+([TB]\d+(?:\.\d+)?)\s+([^（(]+)/.exec(line);
-        if (head && !unitTitled.has(head[1]!)) unitTitled.set(head[1]!, head[2]!.trim());
-      }
-      return unitRefs.map((u) => { const t = unitTitled.get(u); return t ? `${u} ${t}` : u; }).join('、');
+    const candidates = rel.toLowerCase().endsWith('.md') ? [rel] : [rel, `${rel}.md`];
+    for (const candidate of candidates) {
+      const abs = path.isAbsolute(candidate) ? candidate : path.join(root, candidate);
+      try {
+        const st = fs.statSync(abs);
+        if (!st.isFile() || st.size > MILESTONE_HINT_MAX_BYTES) continue;
+        return milestoneHintFromText(fs.readFileSync(abs, 'utf-8'));
+      } catch { /* 试下一个候选 */ }
     }
     return '';
   } catch {
     return '';
   }
+}
+
+/** 板上里程碑行的最小形状（拆解过滤只需要号 + 状态）。 */
+export interface DecomposeMilestoneBoardRow {
+  milestone: string;
+  status?: string | null;
+}
+
+/**
+ * zx_20261203_5 S2「拆」：plan 级任务的里程碑 hint 过滤——**已完成/可选**的标签不再自动建子任务。
+ *
+ * 病根（2026-12-03 复盘）：`milestoneHintOf` 从整份方案取全部 S0–S5，其中 S0/S1 早已完成、
+ * S5 标着「（可选）」；拆解器仍按「一里程碑一子任务」把它们建了一遍，用户要逐条归档。
+ *
+ * 只做三件事（纯函数，不读库）：
+ *   ① 按 `、` 拆标签；前缀从**板上行 + 标签本身**推断（板上有 S 就认 S 号）；
+ *   ② 命中板上 `status='done'` 的标签丢弃；
+ *   ③ 标签含 `（可选）`/`(可选)`/`可选` 且**不是自身里程碑**的丢弃。
+ * 过滤后不足 2 个标签 ⇒ `hint=''`（1 个不构成「按里程碑切片」的约束，逐字回旧行为）。
+ * `skipped` 如实交出被丢弃的标签（调用方据此留痕，不静默）。
+ */
+export function filterDecomposeMilestoneHint(
+  hint: string,
+  board: readonly DecomposeMilestoneBoardRow[],
+  own: string | null,
+): { hint: string; skipped: string[] } {
+  const raw = String(hint ?? '').trim();
+  if (!raw) return { hint: '', skipped: [] };
+  const labels = raw.split('、').map((s) => s.trim()).filter(Boolean);
+  const prefixes = new Set<string>([...milestonePrefixOf(board.map((b) => b.milestone))]);
+  for (const label of labels) for (const p of milestonePrefixOf([label])) prefixes.add(p);
+  const allowed = [...prefixes];
+  const done = new Set(board.filter((b) => b.status === 'done').map((b) => b.milestone));
+  const kept: string[] = [];
+  const skipped: string[] = [];
+  for (const label of labels) {
+    const ms = milestoneOwnLabel(label, allowed);
+    if (ms && done.has(ms)) { skipped.push(label); continue; }
+    const optional = /（可选）|\(可选\)|可选/.test(label);
+    if (optional && (!ms || ms !== own)) { skipped.push(label); continue; }
+    kept.push(label);
+  }
+  return { hint: kept.length >= 2 ? kept.join('、') : '', skipped };
 }
 
 /**
@@ -1570,6 +1689,49 @@ function isTerminalStatusLike(status: string | undefined): boolean {
 }
 
 /**
+ * zx_20261130_4 S1「读关联方案」：父任务若显式关联了方案任务（`scheme_ref.plan_task_id`），
+ * 拆解时就该读那块板的方案文档——而不是只靠目标文本里有没有 `.md` 路径。
+ * 读不到/坏 JSON ⇒ 空串（回落 `milestoneHintOf` 的路径解析，不阻断拆解）。
+ */
+function readSchemePlanTaskId(db: AccountingDb, taskId: string): string {
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null } | undefined;
+    const ctx = JSON.parse(String(row?.context_json ?? '{}')) as { scheme_ref?: { plan_task_id?: unknown } };
+    const id = ctx.scheme_ref?.plan_task_id;
+    return typeof id === 'string' ? id.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** 读方案板上的里程碑行（号 + 状态）；读不到 / 无板 ⇒ 空数组（如实降级，不猜号段）。 */
+function readBoardMilestones(db: AccountingDb, planTaskId: string): DecomposeMilestoneBoardRow[] {
+  try {
+    return db.prepare('SELECT milestone, status FROM wa_plan_milestones WHERE plan_task_id = ?').all(planTaskId) as DecomposeMilestoneBoardRow[];
+  } catch {
+    return [];
+  }
+}
+
+/** 读方案任务的 doc 交付物（经 `resolvePlanDocRows`，与回填同一取文档口）；有界、读不到跳过。 */
+function readPlanDocsText(db: AccountingDb, planTaskId: string): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const row of resolvePlanDocRows(db, planTaskId)) {
+    const p = String(row.file_path ?? '').trim();
+    if (!p) continue;
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() || st.size > MILESTONE_HINT_MAX_BYTES) continue;
+      if (total + st.size > MILESTONE_HINT_TOTAL_MAX_BYTES) break;
+      out.push(fs.readFileSync(p, 'utf-8'));
+      total += st.size;
+    } catch { /* 单份读不到不阻断 */ }
+  }
+  return out;
+}
+
+/**
  * zx_20261002 M5（「意义即用法」）：把"到点即拆"的**门 + 拆 + 落行 + 留痕**收成**一处实现**。
  *
  * 此前这四件事内联在 `enter_plan_mode` 工具里（`control.ts`）——**只有模型主动调这个工具**才会走到
@@ -1592,9 +1754,46 @@ export async function autoDecomposeForTask(opts: AutoDecomposeOptions): Promise<
   if (!readBoolSetting(opts.db, 'engine.plan_auto_decompose')) return null;
   if (alreadyDecomposed(opts.db, opts.taskId)) return null;
   try {
+    // 里程碑提示：先看父任务显式关联的方案（scheme_ref），再回落目标文本里点名的方案文件；
+    //   两路都读不到 ⇒ 空串（如实降级，不猜号段）。
+    const planTaskId = readSchemePlanTaskId(opts.db, opts.taskId);
+    const fromDocs = planTaskId ? milestoneHintFromDocs(readPlanDocsText(opts.db, planTaskId)) : '';
+    const rawMilestoneHint = fromDocs || milestoneHintOf(opts.db, opts.goal, opts.projectId);
+    // zx_20261203_5 S2「拆」：先判「本任务自己就是某枚里程碑的实施任务」——是则**不整案重拆**。
+    //   号段前缀只从板上取（无板再从 hint 标签取；都没有则回落 M），引擎不猜。
+    const board = planTaskId ? readBoardMilestones(opts.db, planTaskId) : [];
+    const allowed = board.length > 0
+      ? [...milestonePrefixOf(board.map((b) => b.milestone))]
+      : [...milestonePrefixOf(rawMilestoneHint.split('、'))];
+    const selfRow = opts.db.prepare('SELECT title, description FROM wa_tasks WHERE id = ?').get(opts.taskId) as
+      { title?: string | null; description?: string | null } | undefined;
+    const own = ownMilestoneOfTask(selfRow?.title, selfRow?.description, allowed);
+    if (own) {
+      // 真标本 S4 `222771ab`：用户只建了 S4，旧路按整份方案建出 S0–S5 再复核一遍。
+      //   里程碑任务要做子步骤时由模型显式 `create_task`，不再由引擎整案重拆。
+      opts.db.prepare('INSERT INTO wa_task_conversations (id, task_id, role, content) VALUES (?, ?, ?, ?)').run(
+        randomUUID(), opts.taskId, 'system',
+        `[智能拆解] 里程碑实施任务（${own}）不再自动整案拆解。`,
+      );
+      logger.info({ taskId: opts.taskId.slice(0, 8), own }, '里程碑实施任务不自动整案拆解');
+      return null;
+    }
+    // plan 级任务：板上已完成的里程碑与「可选」项不再自动建子任务（有跳过就如实留痕）。
+    const filtered = filterDecomposeMilestoneHint(rawMilestoneHint, board, own);
+    const milestoneHint = filtered.hint;
+    if (filtered.skipped.length > 0) {
+      const doneSkipped = filtered.skipped.filter((label) => {
+        const ms = milestoneOwnLabel(label, allowed);
+        return !!ms && board.some((b) => b.milestone === ms && b.status === 'done');
+      });
+      const optionalSkipped = filtered.skipped.filter((label) => !doneSkipped.includes(label));
+      const notes: string[] = [];
+      if (doneSkipped.length > 0) notes.push(`已跳过板上已完成：${doneSkipped.join('、')}`);
+      if (optionalSkipped.length > 0) notes.push(`可选未自动建：${optionalSkipped.join('、')}`);
+      logger.info({ taskId: opts.taskId.slice(0, 8), skipped: filtered.skipped.length }, `[智能拆解] ${notes.join('；')}`);
+    }
+    // 拆解依赖**惰性**取：自身里程碑在上一段已返回 ⇒ 此处分母为 0 时一次都不问模型端点。
     const deps = await opts.getDeps();
-    // 里程碑提示：目标若点名了方案文件，按其中的 M 号强制"一里程碑一子任务"（读不到即空串、如实降级）
-    const milestoneHint = milestoneHintOf(opts.db, opts.goal, opts.projectId);
     // zx_20261106_1 M3：父任务已设的判据传给拆解器——子任务判据须能支撑它；缺口时也作为派生来源。
     const parentAcceptance = readParentAcceptance(opts.db, opts.taskId);
     // zx_20261109_1 G9（判据读项目真身）：按**内容**判——解析出须知就注入；
@@ -1637,6 +1836,11 @@ export async function autoDecomposeForTask(opts: AutoDecomposeOptions): Promise<
           // zx_20261028_1 M4：拆解失败同样说清怎么办（`fetch failed` ⇒ 先启 ANS）；非已知故障逐字不变。
           `[智能拆解] ${opts.label}：未能拆解（${describeExecutionError(reason)}），本任务按单任务执行。`,
         );
+        // zx_20261201_2 B6：结构化因由落任务账（与会话行分开：GUI/审计可读，不靠解析文本）。
+        try {
+          opts.db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.decompose_failed', json(?)), updated_at = datetime('now') WHERE id = ?")
+            .run(JSON.stringify({ at: new Date().toISOString(), reason, attempts: /重试/.test(reason) ? 2 : 1 }), opts.taskId);
+        } catch { /* 结构化因由 best-effort，不阻断单任务执行 */ }
       },
     });
     if (template.length < 2) return null;

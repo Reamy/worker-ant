@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useSettings } from '../lib/settingsStore';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——渲染层不再自带第二份写法
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
+// S6（方案 §4.3.4）：本地秒针改走共用钟（原每组件一个 1s setInterval）。
+import { useNowTick } from '../lib/useNowTick';
 import { Activity, AlertTriangle } from 'lucide-react';
 
 /**
@@ -21,13 +23,9 @@ export default function PresenceBar() {
   const staleHint = boolSetting(settings['ui.stale_running_hint']);
   const [tasks, setTasks] = useState<PresenceTask[]>([]);
   // 本地秒针——场条时长 1s 平滑走（非每 20s 更新一次的"跳秒"，看着不冻）；主进程空转会发空列表清场
-  const [, setTick] = useState(0);
+  // S6（方案 §4.3.4）：秒针由共用钟提供（原此处自开 1s setInterval），`nowTick` 变化即触发重算。
   const lastBeatRef = useRef(Date.now());
-  useEffect(() => {
-    if (!enabled) return;
-    const t = window.setInterval(() => setTick((n) => n + 1), 1000);
-    return () => window.clearInterval(t);
-  }, [enabled]);
+  const nowTick = useNowTick(1_000, enabled);
 
   useEffect(() => {
     if (!enabled || !window.electronAPI?.onTaskEvent) return;
@@ -41,7 +39,8 @@ export default function PresenceBar() {
 
   if (!enabled || tasks.length === 0) return null;
   // 本地秒针平滑：距上次 presence.update 内逐秒累加(上限 25s，防挂起/漏beat后虚高)；主进程空转会发空列表清场
-  const liveExtra = Math.min(25, Math.max(0, Math.floor((Date.now() - lastBeatRef.current) / 1000)));
+  // S6：基准用共用钟的 `nowTick`（随秒推进），而不是渲染时的 `Date.now()`——后者不会自行触发重渲染。
+  const liveExtra = Math.min(25, Math.max(0, Math.floor((nowTick - lastBeatRef.current) / 1000)));
   const smooth = (s?: number) => (s || 0) + liveExtra;
   const longest = tasks.reduce((m, t) => Math.max(m, smooth(t.elapsedSec)), 0);
   const staleCount = staleHint ? tasks.filter(t => (t.staleSec || 0) > STALE_MS).length : 0;

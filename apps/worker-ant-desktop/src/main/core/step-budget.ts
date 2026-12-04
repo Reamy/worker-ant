@@ -32,10 +32,34 @@ import { PAUSE_REASON_QUALITY_BELOW_BAR, pauseReasonLabel } from './pause-reason
  * zx_20261021_4 批四：「恢复续额」`bonusSteps` 加在取大结果**之上**（不复与它取大）——
  * 续额的语义是"在上一轮实际用尽的上限之外，再加这么多步"，不是"换一个更宽松的公式再算一遍"。
  * 真库标本 `03c71f39`：估算 40 步、实跑 90 步撞顶；用户恢复一次、原样再撞一次——上限成了天花板而非预算。 */
-export function resolveMaxSteps(baseMaxSteps: number, sizeMultiplier: number, estSteps: number, bonusSteps = 0): number {
+/** zx_20261201_2 B2：把本次步数上限落账（收口判"探索是否撞顶"用；不在 finalize 重算公式）。 */
+export function recordMaxSteps(
+  db: { prepare(sql: string): { run(...args: unknown[]): unknown } },
+  taskId: string,
+  maxSteps: number,
+): void {
+  try {
+    db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.max_steps', ?) WHERE id = ?").run(maxSteps, taskId);
+  } catch { /* 落账 best-effort */ }
+}
+
+/** zx_20261201_2 B1：规划子档的 base/封顶（纯函数，执行体只调这两句）。 */
+export function planProfileBaseMaxSteps(planProfile: boolean, adaptiveMaxSteps: number): number {
+  return planProfile ? Math.max(40, adaptiveMaxSteps) : adaptiveMaxSteps;
+}
+export function capPlanProfileMaxSteps(planProfile: boolean, maxSteps: number): number {
+  return planProfile ? Math.min(60, maxSteps) : maxSteps;
+}
+
+export function resolveMaxSteps(baseMaxSteps: number, sizeMultiplier: number, estSteps: number, bonusSteps = 0, milestoneCount = 0): number {
   const base = Math.max(Math.round(baseMaxSteps * sizeMultiplier), estSteps > 0 ? Math.ceil(estSteps * 1.5) : 0);
   const bonus = Number.isFinite(bonusSteps) && bonusSteps > 0 ? Math.ceil(bonusSteps) : 0;
-  return base + bonus;
+  // zx_20261130_5 S6：一个任务覆盖多个里程碑时（真标本 M3 = S2+S3+S7），每个额外里程碑 +20 步，
+  //   上限 5 个额外（+100）——只做有界补偿，不把全局上限抬成无限；单里程碑/旧调用（0）逐字不变。
+  const extra = Number.isFinite(milestoneCount) && milestoneCount > 1
+    ? Math.min(5, Math.floor(milestoneCount) - 1) * 20
+    : 0;
+  return base + bonus + extra;
 }
 
 /**
@@ -57,16 +81,26 @@ export function resolveMaxSteps(baseMaxSteps: number, sizeMultiplier: number, es
 export const EXPLORATION_QUOTA_RATIO: Record<string, number> = {
   code: 0.5, analysis: 0.5, configuration: 0.5, conversation: 0.5,
   document: 0.6, research: 0.8,
+  // zx_20261201_2 B2：规划子档（不是 archetype，仅作为配额派生键）——大仓盘点比单篇文档更费探索。
+  plan_profile: 0.8,
 };
 
 /** 探索硬线的**原型上限表**（唯一真源）；表外原型走 {@link EXPLORATION_HARD_CAP_DEFAULT}。 */
 export const EXPLORATION_HARD_CAP: Record<string, number> = {
-  code: 30,
+  // zx_20261203_6 S2-B「度」：30 → 40。真标本（怡寿里 S6，130 步、5 仓）：首轮把 30 用光后，
+  //   续跑轮次仍被拒 11 次（其中 4–5 次是判据误判，已在 S2-A 修）。多仓 code 任务确实需要更多次
+  //   只读盘点；40 仍受 ratio=0.5 × 步数派生约束，不抬成无限，小步数原型逐值不变。
+  code: 40,
   configuration: 30,
   // zx_20261127_4 B3-a「度」：`research` 的 ratio 是**最高一档**（0.8），可上限一直卡在 20 ⇒ 对 ≥25 步的
   //   研究类任务，比例**从未生效**（`min(20, ceil(25×0.8)) = 20`）。真标本 `06f9ecf0`：29 页界面盘点，
   //   12 次就被软告警"立即停止探索"，最终只抽查了 3 处标题写法。抬到 30 与 code 同档，让 0.8 真正起作用。
-  research: 30,
+  // zx_20261204_9 S9「度」：30 → 36，与 `plan_profile` 同档。41 步研究任务 `ceil(41×0.8)=33` 此前被
+  //   cap=30 压住；抬到 36 后 41 步拿到 33、45 步拿到 36（45×0.8=36）。小步数（≤37）派生值仍 <30，
+  //   逐值不变；仍受 ratio 约束，不是无限配额。
+  research: 36,
+  // zx_20261201_2 B2：规划子档上限 36（40 步派生 32、60 步派生 36）；仍是有界补偿，不是无限配额。
+  plan_profile: 36,
 };
 
 /** 表外原型的硬线上限（与分档前的固定值相同：不是"没给上限"，是这一类只给 20）。 */
@@ -84,6 +118,60 @@ export function resolveExplorationQuota(maxSteps: number, archetype?: string): {
   const hard = Math.min(cap, Math.max(6, Math.ceil(steps * ratio)));
   const soft = Math.min(12, hard - 1, Math.max(4, Math.floor(steps * ratio * 0.6)));
   return { soft, hard };
+}
+
+/**
+ * zx_20261204_9 S9「度」：探索配额的**派生键**由一处决定（供 `exec-step` 的两处调用共用）。
+ *
+ * 病根：规划父任务拆出的子任务是 `research`/`code` 等普通形态，它们只认自己的 `archetype`，
+ * 拿不到规划档更宽的探索预算；同一个 41 步研究子任务无论是不是在写方案，都按 `research`
+ * 的 30（旧值）封顶。于是"写方案"这类需要多轮盘点大仓的活，被普通研究任务的边界卡住。
+ *
+ * 判定顺序（**父任务只读查询一次**）：
+ *   1. 本任务自身 `planProfile` ⇒ `'plan_profile'`；
+ *   2. 无父任务 / 父行不存在 / 读失败 ⇒ 非规划，回 `archetype`（**不阻断执行**）；
+ *   3. 父 `context_json.plan_profile === true` ⇒ `'plan_profile'`；
+ *   4. 父 `description` 命中方案命名规则（`plans/improve` / `命名规则` / `实施方案计划`）⇒ `'plan_profile'`。
+ *
+ * 只读、零副作用；`db` 用结构型，rr 可直接喂 `node:sqlite` 或 better-sqlite3。
+ */
+export interface QuotaKeyDb {
+  prepare(sql: string): { get(...args: unknown[]): unknown };
+}
+
+const PLAN_PARENT_DESC_RE = /plans\/improve|命名规则|实施方案计划/;
+
+export function quotaKeyOfTask(
+  db: QuotaKeyDb,
+  taskId: string,
+  planProfile: boolean | undefined,
+  archetype: string,
+): string {
+  if (planProfile) return 'plan_profile';
+  try {
+    const row = db.prepare('SELECT parent_task_id FROM wa_tasks WHERE id = ?').get(taskId) as
+      | { parent_task_id?: unknown }
+      | undefined;
+    const parentId = String(row?.parent_task_id ?? '').trim();
+    if (!parentId) return archetype;
+    const parent = db.prepare('SELECT description, context_json FROM wa_tasks WHERE id = ?').get(parentId) as
+      | { description?: unknown; context_json?: unknown }
+      | undefined;
+    if (!parent) return archetype;
+    let ctx: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(String(parent.context_json ?? '{}'));
+      ctx = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
+    } catch {
+      ctx = null;
+    }
+    if (ctx?.plan_profile === true) return 'plan_profile';
+    if (PLAN_PARENT_DESC_RE.test(String(parent.description ?? ''))) return 'plan_profile';
+    return archetype;
+  } catch {
+    // 读父行失败按非规划处理，绝不阻断执行。
+    return archetype;
+  }
 }
 
 /**
@@ -250,15 +338,48 @@ export function budgetCapReached(ctxJson: unknown): boolean {
   return band >= BUDGET_BAND_CAP;
 }
 
+/**
+ * zx_20261130_4 S5「知足」：步数撞顶时的**剩余工作**取哪一段。
+ *
+ * 病根（真标本 M1 `89e0ccd5`）：旧接线把 `ctxJson.task_goal.goal` **整段**当"剩余工作"，
+ * 而 M1 的产出已在盘上——提示却说"整个 M1 还没做"，既误导执行体也误导用户。
+ *
+ * 优先级：working_memory（本任务当前进度）→ history_summary（压缩后的进度）→ last_step（本轮末步文本）。
+ * **刻意不回退 goal**——goal 是"要做什么"，不是"还剩什么"；没有进度就如实说"请核验已产出内容"。
+ */
+export interface StepCapProgress {
+  goal?: string;
+  workingMemory?: string;
+  historySummary?: string;
+  lastStep?: string;
+}
+
+export function stepCapRemainingText(progress: StepCapProgress): string {
+  const pick = [progress.workingMemory, progress.historySummary, progress.lastStep]
+    .map((v) => String(v ?? '').trim())
+    .find((v) => v.length > 0);
+  return pick ? pick.replace(/\s+/g, ' ').slice(0, 500) : '';
+}
+
+/** 从任务上下文取进度（调用方只传 ctx + 本轮末步；取哪几格只在此一处）。 */
+export function stepCapRemainingFromCtx(ctxJson: Record<string, unknown>, lastStep: string): string {
+  return stepCapRemainingText({
+    goal: String((ctxJson.task_goal as { goal?: string } | undefined)?.goal || ''),
+    workingMemory: typeof ctxJson.working_memory === 'string' ? ctxJson.working_memory : '',
+    historySummary: typeof ctxJson.history_summary === 'string' ? ctxJson.history_summary : '',
+    lastStep,
+  });
+}
+
 /** 撞顶的如实告知——注入最终交付文本。
  *
  * 治的病（§1.5）：模型在步数用尽时被 SDK 截停，收尾文本只剩一句拼接的"开始 M0…开始 M2"，
  * 用户无从判断任务其实**没做完**，只当它做完了。故把"未完成、仅为上限所截"这句**事实**写进交付文本，
- * 并带上任务目标里还没做完的部分，供人接手。
+ * 并带上**进度里还没做完的部分**（由 `stepCapRemainingText` 派生，不是整段 goal），供人接手。
  *
- * `goal` 为空则如实只说截断、不编"剩余工作"。 */
-export function buildStepCapNote(maxSteps: number, goal: string): string {
-  const rest = (goal || '').trim();
+ * `remaining` 为空则如实只说截断、不编"剩余工作"。 */
+export function buildStepCapNote(maxSteps: number, remaining: string): string {
+  const rest = (remaining || '').trim();
   return `[步数上限已到] 步数上限（${maxSteps}）已到：任务**未完成**，仅为上限所截，请勿视为交付完成。`
     + (rest ? `剩余工作：${rest}` : '请核验已产出的内容并决定是否恢复继续。');
 }

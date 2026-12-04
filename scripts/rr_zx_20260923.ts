@@ -864,9 +864,11 @@ async function main(): Promise<void> {
       `status=${rowOf(dbT, 'CAS').status} · changed=${rCas.changed}`);
 
     // 投影路：`at` 取**事件时刻**（本路刻意不取库钟）
+    // zx_20261202_2 O5：业务表 `updated_at` 统一为 SQLite 口径（只改格式、不改时刻）——
+    //   钉仍钉"取事件时刻"这个更强的语义，只是期望值随之落到 `YYYY-MM-DD HH:MM:SS`。
     const rAt = markTaskFailed(dbT as never, 'AT', { at: '2026-09-23T03:34:42.000Z' });
-    crit('M6', rowOf(dbT, 'AT').updated_at === '2026-09-23T03:34:42.000Z' && rAt.pageTurned === true,
-      'M6-B 投影路 `updated_at` **取事件时刻**（`at`），不取库钟 ⇒ 事件溯源侧的时间语义未被改掉',
+    crit('M6', rowOf(dbT, 'AT').updated_at === '2026-09-23 03:34:42' && rAt.pageTurned === true,
+      'M6-B 投影路 `updated_at` **取事件时刻**（`at`，统一 SQL 口径），不取库钟 ⇒ 事件溯源侧的时间语义未被改掉',
       `updated_at=${rowOf(dbT, 'AT').updated_at}`);
     insT.run('CLOCK', 'paused', '{}', null, '2026-01-01T00:00:00.000Z');
     markTaskFailed(dbT as never, 'CLOCK');
@@ -1005,9 +1007,14 @@ async function main(): Promise<void> {
     crit('M7', countOcc(control7m, 'uncommittedCount: verdict.ownedDirty.length') === 1
       && countOcc(control7m, 'ownedDirty: shown') === 1,
       'M7-A 报出**本任务自有**脏文件数与明细（不清算他人改动，也不只报个总数）——拦得住还得说得清');
-    crit('M7', countOcc(control7m, 'git add -- ${shown.map(p => `"${p}"`).join(\' \')} && git commit -m') === 1
+    // zx_20261202_5 S1（A2）：提交话术由「add && 裸 commit」（会被并行任务的已暂存文件污染）
+    //   改为**路径限定两条命令**；旧断言按更强形状重定向，不放宽。
+    crit('M7', countOcc(control7m, 'git commit -m "<说明>" --') === 1
+      && countOcc(control7m, '1) git add --') === 1
+      && countOcc(control7m, '&& git commit -m') === 0
       && countOcc(control7m, '工作树中其他改动的归属不在本任务，不要求你提交。') === 1,
-      'M7-A 拦截话术给出**逐文件**提交命令，并明说他人改动不要求提交（任务作用域提交，防误拦）');
+      'M7-A 拦截话术给出**路径限定**提交命令（add 与 commit 分两条、commit 带 `-- <paths>`），'
+      + '并明说他人改动不要求提交（任务作用域提交，防并行任务互抢 index）');
 
     // ── M7-B 放行留痕：`forcedByBudget` 短路时如实说出"没做什么" ────────────────
     const WARN_BUDGET_SKIP = '预算强制收尾放行：产出内容充分性校验未执行';

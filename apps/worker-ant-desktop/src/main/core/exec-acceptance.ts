@@ -27,6 +27,8 @@ import { findPathCandidates } from "./path-candidates.js";
 import { loadStoredSnapshot } from "./world-snapshot.js";
 import { loadProjectBrief, renderProjectBriefForJudge } from "./project-brief.js";
 import { recordPitfallCandidate } from "./knowledge-cards.js";
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult } from "./aux-llm-usage.js";
 // zx_20261118_2 M5「豁」：用户逐条豁免（GUI 写口落 context_json，引擎只读）。
 import { readAcceptanceWaivers } from "./acceptance-waiver.js";
 
@@ -323,6 +325,7 @@ export async function checkAcceptanceCriteria(
           + `\n\n输出 JSON 数组：[{"criterion":"...","passed":true/false,"reason":"...","evidence_refs":["run:<id>", ...]}]，每条验收标准对应一项。只输出 JSON，不要其他文字。`,
       });
       text = result.text || '';
+      reportAuxLlmResult(ansClient as unknown as { post(p: string, b: unknown): Promise<unknown> }, m.model_name as string, result);
       // 省耗账实(1a): 验收为旁路子 LLM——usage 记入执行期账本，收口并账(不入步进，防双计)
       addSideTokens(ctx, usageTokensOf(result as unknown as { usage?: unknown; text?: string }, criteria + evidence));
     }

@@ -11,6 +11,12 @@ import { pauseTask } from './pause-task.js';
 import { PAUSE_REASON_RUN_TIMEOUT, PAUSE_REASON_WAITING_BACKGROUND_JOB } from './pause-reason.js';
 import { resolveRunTimeoutMs } from './exec-error.js';
 import { readNumberSetting } from './settings-number.js';
+import {
+  RUN_TIMEOUT_DEFAULT_MS,
+  RUN_TIMEOUT_MAX_MS,
+  RUN_TIMEOUT_MIN_MS,
+  RUN_TIMEOUT_SETTING_KEY,
+} from './settings-keys.js';
 
 type Log = {
   info(obj: Record<string, unknown>, msg: string): void;
@@ -32,7 +38,10 @@ export function runTimeoutMsOf(
   if (maxSteps <= 5) return 120_000;
   return resolveRunTimeoutMs(
     archetype,
-    readNumberSetting(db, 'engine.run_timeout_ms', 600_000, { min: 60_000, max: 6 * 60 * 60 * 1000 }),
+    readNumberSetting(db, RUN_TIMEOUT_SETTING_KEY, RUN_TIMEOUT_DEFAULT_MS, {
+      min: RUN_TIMEOUT_MIN_MS,
+      max: RUN_TIMEOUT_MAX_MS,
+    }),
   );
 }
 
@@ -45,8 +54,8 @@ export function finishRunTimeout(
   logger: Log,
 ): { content: ''; steps: number; runTimedOut: true } {
   const note = runTimeoutMs != null
-    ? `单轮执行时长上限 ${Math.round(runTimeoutMs / 1000)}s 已到，已保留本轮进度。恢复后按原目标继续；若反复到点，请拆成更小任务或调大 engine.run_timeout_ms（code 形态 ×3）。`
-    : '单轮执行时长上限已到，已保留本轮进度。恢复后按原目标继续；若反复到点，请拆成更小任务或调大 engine.run_timeout_ms（code 形态 ×3）。';
+    ? `单轮执行时长上限 ${Math.round(runTimeoutMs / 1000)}s 已到，已保留本轮进度。恢复后按原目标继续；若反复到点，请拆成更小任务或调大 ${RUN_TIMEOUT_SETTING_KEY}（code 形态 ×3）。`
+    : `单轮执行时长上限已到，已保留本轮进度。恢复后按原目标继续；若反复到点，请拆成更小任务或调大 ${RUN_TIMEOUT_SETTING_KEY}（code 形态 ×3）。`;
   pauseTask(db, { taskId, reason: PAUSE_REASON_RUN_TIMEOUT, note });
   db.prepare(
     "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",

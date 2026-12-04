@@ -18,6 +18,10 @@ import { dbTimeMs, decayFactor } from './memory-decay.js';
 import { MEM_LIVE_SQL, tombstoneMemory, consolidatedIntoReason } from './memory-lifecycle.js';
 import { recordMemoryFailure, MEM_FAIL } from './memory-failure.js';
 import { cosineSimilarity } from './memory-retrieval.js';
+// zx_20261204_1 S2「闸」: 冲突标记谓词与巩固空转计数**同源**。
+import { CONFLICT_WHERE } from './memory-consolidation-gate.js';
+// zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
+import { reportAuxLlmResult } from './aux-llm-usage.js';
 // 仅类型（打包期擦除）——不构成 `memory-manager.ts` 的运行期反向依赖。
 import type { MemoryEntry } from './memory-manager.js';
 
@@ -230,6 +234,7 @@ export async function spacedRepetition(mgr: MemoryConsolidationHost, projectId: 
           model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
           prompt: `以下是工蚁系统项目的一条重要经验记忆。请判断它是否仍然成立、值得保留（只需回答"是"或"否"）：\n\n${mem.content.slice(0, 400)}\n\n是否仍成立？`,
         });
+        reportAuxLlmResult(mgr.ansClient, m.model_name, result, projectId);
         const verdict = (result.text || '').trim();
         if (/否|不成立|过时|错误/.test(verdict)) {
           const existing = typeof ctx.confidence_penalty === 'number' ? ctx.confidence_penalty : 1;
@@ -335,7 +340,7 @@ export function detectAndResolveConflicts(mgr: MemoryConsolidationHost, projectI
 export async function dialecticalSublateMemories(mgr: MemoryConsolidationHost, projectId: string): Promise<number> {
   try {
     const conflictPairs = mgr.db.prepare(
-      `SELECT id, content, context_json FROM wa_memories WHERE project_id = ? AND ${MEM_LIVE_SQL} AND context_json LIKE '%"conflict_flag":true%' AND context_json LIKE '%"conflict_with"%' LIMIT 5`
+      `SELECT id, content, context_json FROM wa_memories WHERE project_id = ? AND ${MEM_LIVE_SQL} AND ${CONFLICT_WHERE} LIMIT 5`
     ).all(projectId) as Array<{ id: string; content: string; context_json: string }>;
     if (conflictPairs.length === 0) return 0;
 
@@ -385,6 +390,7 @@ async function sublateWithLLM(mgr: MemoryConsolidationHost, thesis: string, anti
       model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
       prompt: `以下是关于同一主题的两条矛盾记忆。请辩证扬弃（黑格尔正反合）：既保留两者精华、又超越两者局限、显性化适用条件，综合为一条更高的记忆。\n\n正题：${thesis.slice(0, 300)}\n反题：${antithesis.slice(0, 300)}\n\n输出 JSON：{"synthesis": "综合记忆（含适用条件：在什么条件下成立、什么条件下不成立）"}，简洁中文，不要泛泛而谈。`,
     });
+    reportAuxLlmResult(mgr.ansClient, m.model_name, result);
     const text = result.text || '';
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return null;

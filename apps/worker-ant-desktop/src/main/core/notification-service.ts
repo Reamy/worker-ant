@@ -186,11 +186,16 @@ export function showSystemNotification(title: string, body: string, type = 'im.m
   n.show();
 }
 
-export function setupTaskNativeNotifications(opts: { db: Database.Database; eventBus: EventBus }): void {
+export function setupTaskNativeNotifications(opts: {
+  db: Database.Database;
+  eventBus: EventBus;
+  /** zx_20261201_1 S6（O3）：完成回执旁挂（生产＝在场路由 + 口播；缺省不改变既有行为）。 */
+  onCompleted?: (info: { taskId: string; title: string; status: string; summary?: string }) => void;
+}): void {
   const { db, eventBus } = opts;
   _notifDb = db;
   // 两个施加器先注入再订阅：否则首个事件在被去重前到达时无处投递（角标/横幅都要闭包住 db）
   setNotifBadge(applyBadge);
   setNotifPopup((req) => popup(db, req));
-  subscribeTaskNotifications({ db, eventBus });
+  subscribeTaskNotifications({ db, eventBus, ...(opts.onCompleted ? { onCompleted: opts.onCompleted } : {}) });
 }

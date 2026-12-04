@@ -2,13 +2,16 @@ import { useState, useEffect, useRef } from 'react';
 // zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
 import { Section } from '../components/ui/Card';
 import { confirmDialog } from '../lib/dialog';
-import { invoke, projects as projectsApi, admin, skills } from '../lib/ipc';
+import { invoke, projects as projectsApi, admin, skills, knowledge as knowledgeApi } from '../lib/ipc';
 import { useLiveQuery } from '../lib/useLiveQuery';
 import { FreshnessPill } from '../components/FreshnessPill';
 import { Brain, RefreshCw, Star, Trash2, Search, ThumbsDown, Plus, X, Pencil, FileText } from 'lucide-react';
 import { formatDbTime } from '../lib/deliverable-view';
 // zx_20261121_3 M5：页头 / 按钮 / 三态统一走共用原语（一处形状），逻辑与文案保持原样。
-import { PageHeader, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
+import { PageHeader, Button, EmptyState, ErrorState, Skeleton, Pill } from '../components/ui';
+// zx_20261130_2 S1（M1）「会遗忘」可见：三态人话名引 main 侧真源——阈值 0.75/0.35 与本页无关，
+//   本页只认 `m.decay`（main 侧 `decayView` 组装好的强度/半衰期/锚点/三态）；这里不重算任何衰减公式。
+import { DECAY_STATE_LABEL, type DecayState } from '../../../src/main/core/memory-decay.js';
 // zx_20260920_1 M7: 星号阈值引真源（同 ProjectDetailPage）——基线抬到 0.6 后 `> 0.5` 会让每条新记忆默认亮星。
 import { MEM_IMPORTANCE_DEFAULT } from '../../../src/main/core/memory-constants.js';
 // zx_20260930 M8: 哨兵取值（归档/墓碑）的中文名**不在这里手抄**——分级词表唯一真源在 core/memory-lifecycle.ts。
@@ -18,6 +21,8 @@ import { MEM_GRADES, MEM_SOURCE_LABEL, MEM_TYPE_ARCHIVED, MEM_TYPE_DELETED, MEM_
 import type { InjectionRoiView } from '../../../src/main/core/memory-injection-stats.js';
 // zx_20261108_1 B4: 列表行/详情/容量的形状同取 main 侧零依赖真源（仅类型，打包期擦除）。
 import type { MemoryAdminRow, MemoryCapacity, MemoryDetail, MemoryListResult, MemoryMutation } from '../../../src/main/core/memory-admin.js';
+// zx_20261130_2 S3（M3）「迁」：三中心迁移候选的形状与方向中文名取 main 侧真源（仅类型/常量引用）。
+import { MIGRATION_DIRECTION_LABEL, type MigrationResult } from '../../../src/main/core/knowledge-migration.js';
 
 interface InjectionStats { injected: number; distinctMemories: number; usedTimes: number; completed: number; failed: number; pending: number; charsInjected: number; hitRate: number; failedShare: number; wasteChars: number; }
 interface ProjectItem { id: string; name: string; }
@@ -30,12 +35,42 @@ const PAGE_SIZE = 50;
 const TYPE_OPTIONS = Object.entries(MEM_TYPE_LABEL).filter(([k]) => k !== MEM_TYPE_ARCHIVED && k !== MEM_TYPE_DELETED);
 const SOURCE_OPTIONS = Object.entries(MEM_SOURCE_LABEL);
 
+/**
+ * 衰减三态 → Pill 色（S1）。颜色是**表现层的事**，三态名仍取 `DECAY_STATE_LABEL` 的唯一一份。
+ * `faded` 用 `neutral` 而非 `bad`：衰减是自然变旧，**不是错误**，更不是"该删了"（墓碑纪律不变）。
+ */
+const DECAY_TONE: Record<DecayState, 'ok' | 'warn' | 'neutral'> = { fresh: 'ok', aging: 'warn', faded: 'neutral' };
+/** 细进度条的填充色——与上面 Pill 同一套三态，不新增视觉原语。 */
+const DECAY_BAR: Record<DecayState, string> = { fresh: 'bg-ok', aging: 'bg-warn', faded: 'bg-ink-mute' };
+
+/**
+ * 列表里的「强度」一格（S1）：一个 Pill（三态名 + 数值）＋ 一条细进度条。
+ *
+ * ⚠ 数值与三态**都读 `decay`**（main 侧 `decayView` 的产出）：本组件只做百分比与着色，
+ *   不重算 `0.5 ** (age/halfLife)`——渲染层重算公式＝第二处落到同一件事上。
+ */
+function StrengthCell({ decay }: { decay: NonNullable<MemoryAdminRow['decay']> }) {
+  const pct = Math.max(1, Math.min(100, Math.round(decay.strength * 100)));
+  const title = `强度 ${decay.strength.toFixed(2)} · 有效半衰期 ${decay.halfLifeDays.toFixed(1)} 天 · 已过 ${decay.ageDays.toFixed(1)} 天 · ` +
+    `最近使用 ${decay.lastUsedAt ?? '（未记）'}`;
+  return (
+    <span className="inline-flex items-center gap-1.5" title={title}>
+      <Pill tone={DECAY_TONE[decay.state]}>强度 {decay.strength.toFixed(2)} · {DECAY_STATE_LABEL[decay.state]}</Pill>
+      <span className="w-14 h-1 rounded-full bg-line overflow-hidden" aria-hidden="true">
+        <span className={`block h-full ${DECAY_BAR[decay.state]}`} style={{ width: `${pct}%` }} />
+      </span>
+    </span>
+  );
+}
+
 export default function MemoriesPage() {
   const [items, setItems] = useState<MemoryAdminRow[]>([]);
   const [counts, setCounts] = useState<Array<{memory_type:string;cnt:number}>>([]);
   const [health, setHealth] = useState<HealthData | null>(null);
   const [injStats, setInjStats] = useState<InjectionStats | null>(null);
   const [roi, setRoi] = useState<InjectionRoiView | null>(null);
+  // zx_20261130_2 S3（M3）：三中心迁移候选（只读；`null` = 还没读到，不当成「0 条」）。
+  const [migrations, setMigrations] = useState<MigrationResult | null>(null);
   const [drafts, setDrafts] = useState<SkillDraft[]>([]);
   const [typeFilter, setTypeFilter] = useState('');
   const [projFilter, setProjFilter] = useState('');
@@ -67,7 +102,7 @@ export default function MemoriesPage() {
   }, [search]);
   useEffect(() => { setPage(0); }, [typeFilter, projFilter, sourceFilter, debouncedSearch, timeFrom, timeTo]);
 
-  useEffect(() => { loadProjects(); loadHealth(); loadDrafts(); }, []);
+  useEffect(() => { loadProjects(); loadHealth(); loadDrafts(); void loadMigrations(); }, []);
 
   // A1/A2 (2026-09-04_2): useLiveQuery 统一保鲜 —— 记忆列表随 memory_injected（命中当前项目筛选）自动刷新；
   // 无常·保鲜：超 90s 无事件即提示"可能已过期"
@@ -122,6 +157,14 @@ export default function MemoriesPage() {
   }
   async function loadDrafts() { try { const d = await skills.listDrafts(); setDrafts((d as unknown as { drafts: SkillDraft[] }).drafts || []); clearFail('技能草案'); } catch (e) { markFail('技能草案', e); } }
   async function loadCapacity() { try { setCapacity(await admin.memoryCapacity()); } catch (e) { setNotice({ kind: 'err', text: `容量读取失败：${(e as Error).message}` }); } }
+  // zx_20261130_2 S3（M3）「迁」：三中心迁移候选——只读聚合，读失败如实记在 fail 列表、不补「0 条」。
+  async function loadMigrations() {
+    try {
+      const r = await knowledgeApi.migrations();
+      setMigrations(r);
+      clearFail('迁移全景');
+    } catch (e) { markFail('迁移全景', e); }
+  }
 
   /** 写后统一刷新：列表 + 健康 +（若容量已展开）容量。 */
   async function refreshAfterWrite() {
@@ -347,6 +390,56 @@ export default function MemoriesPage() {
         </Section>
       )}
 
+      {/* zx_20261130_2 S3（M3）「迁」：三中心迁移全景——**只读候选**；采纳一律走既有写入口（本块不写库、不自动迁移）。
+          `available:false` 行原样显示原因（缺表 / 缺用户），不折成「没有可迁移内容」。 */}
+      {migrations && (
+        <Section padded={false} className="p-3 mb-4">
+          <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+            <span className="text-xs font-medium text-ink-soft">三中心迁移全景</span>
+            <span className="text-micro text-ink-mute">
+              候选 {migrations.summary.total} 条（项目→岗位 {migrations.summary.project_to_position} · 岗位→项目 {migrations.summary.position_to_project} · 习惯→偏好 {migrations.summary.habit_to_user}）
+              <button type="button" onClick={() => void loadMigrations()} className="ml-2 underline">刷新</button>
+            </span>
+          </div>
+          {migrations.candidates.length === 0 ? (
+            <p className="text-mini text-ink-mute">暂无迁移候选——三中心之间目前没有值得搬的内容。</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-mini tnum">
+                <thead>
+                  <tr className="text-ink-mute text-left">
+                    <th className="py-1 pr-3 font-normal">方向</th>
+                    <th className="py-1 pr-3 font-normal">内容</th>
+                    <th className="py-1 pr-3 font-normal">证据</th>
+                    <th className="py-1 pr-3 font-normal">风险</th>
+                    <th className="py-1 font-normal">采纳去向</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {migrations.candidates.map((c) => (
+                    <tr key={c.key} className={c.available ? 'text-ink-soft' : 'text-ink-mute'}>
+                      <td className="py-1 pr-3 whitespace-nowrap">{MIGRATION_DIRECTION_LABEL[c.direction]}</td>
+                      <td className="py-1 pr-3">{c.title}</td>
+                      <td className="py-1 pr-3 text-micro font-mono">
+                        {c.available ? JSON.stringify(c.evidence) : `不可用：${c.reason ?? '原因未知'}`}
+                      </td>
+                      <td className="py-1 pr-3 text-micro text-ink-mute">{c.risk}</td>
+                      <td className="py-1 text-micro text-ink-mute">
+                        {c.direction === 'project_to_position'
+                          ? '岗位页「从项目知识沉淀」'
+                          : c.direction === 'position_to_project'
+                            ? '项目页补进项目知识（人工确认）'
+                            : '习惯建议处点「记住」'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Section>
+      )}
+
       {/* zx_20261107_1 B4: 注入 ROI——来源合计当面可核；每任务明细归团队版审计视图（锁定则如实说）。只读。 */}
       {roi && (
         <Section padded={false} className="p-3 mb-4">
@@ -504,7 +597,7 @@ export default function MemoriesPage() {
               {m.project_name ? <span className="text-xs text-ink-mute">{m.project_name}</span> : (!tomb && m.cross_project ? <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">跨项目经验</span> : null)}
               {!tomb&&<span className="text-xs text-ink-mute" title={m.source}>{m.source_label || '未知来源'}</span>}
               {/* 墓碑只在审计面出现：只留 时刻/缘由/指纹，不再显示来源、评分与各类信号（正文已清空，它们无所依附）。 */}
-              {!tomb&&<>{s.conflict&&<span className="text-micro px-1.5 py-0.5 rounded bg-bad-soft text-bad font-medium">冲突</span>}{s.deep&&<span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">深加工</span>}{s.verified&&<span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">已验证</span>}{s.volatile&&<span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">易变</span>}{s.sublated&&<span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">已扬弃</span>}{m.is_exemplar?<span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">★样例</span>:null}<span className={`text-micro ${valenceColor(m.valence)}`}>{valenceLabel(m.valence)}</span><div className="flex items-center gap-1"><Star className={`w-3 h-3 ${(m.importance||0)>MEM_IMPORTANCE_DEFAULT?'text-warn fill-warn':'text-ink-mute'}`}/><span className="text-xs text-ink-mute">{m.importance?.toFixed(1)}</span></div>{(m.injected_count||0)>0&&<span className="text-micro text-ink-mute">注入{m.injected_count}次</span>}{(m.use_count||0)>0&&<span className="text-micro text-ink-mute">引用{m.use_count}次</span>}{((m.success_count||0)+(m.failure_count||0))>0&&<span className="text-micro text-ink-mute">实践{m.success_count||0}成/{m.failure_count||0}败</span>}</>}
+              {!tomb&&<>{s.conflict&&<span className="text-micro px-1.5 py-0.5 rounded bg-bad-soft text-bad font-medium">冲突</span>}{s.deep&&<span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent">深加工</span>}{s.verified&&<span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">已验证</span>}{s.volatile&&<span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">易变</span>}{s.sublated&&<span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok">已扬弃</span>}{m.is_exemplar?<span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">★样例</span>:null}<span className={`text-micro ${valenceColor(m.valence)}`}>{valenceLabel(m.valence)}</span>{m.decay?<StrengthCell decay={m.decay}/>:null}<div className="flex items-center gap-1"><Star className={`w-3 h-3 ${(m.importance||0)>MEM_IMPORTANCE_DEFAULT?'text-warn fill-warn':'text-ink-mute'}`}/><span className="text-xs text-ink-mute">{m.importance?.toFixed(1)}</span></div>{(m.injected_count||0)>0&&<span className="text-micro text-ink-mute">注入{m.injected_count}次</span>}{(m.use_count||0)>0&&<span className="text-micro text-ink-mute">引用{m.use_count}次</span>}{((m.success_count||0)+(m.failure_count||0))>0&&<span className="text-micro text-ink-mute">实践{m.success_count||0}成/{m.failure_count||0}败</span>}</>}
             </div>
             <div className="flex gap-1 shrink-0">
               <button aria-label="详情（来源 / 注入历史 / 改账）" onClick={()=>void openDetail(m.id)} title="详情（来源 / 注入历史 / 改账）" className="p-1 hover:bg-accent-soft rounded"><FileText className="w-3.5 h-3.5 text-accent"/></button>
@@ -610,6 +703,46 @@ export default function MemoriesPage() {
                   <span>结局：完成 {detail.roi.completed} · 失败 {detail.roi.failed} · 待定 {detail.roi.pending}</span>
                   <span>引用 {detail.memory.use_count} 次 · 实践 {detail.memory.success_count} 成 / {detail.memory.failure_count} 败</span>
                 </div>
+
+                {/* zx_20261130_2 S1：强度 / 有效半衰期 / 最近使用 / 衰减态——四行读数全来自 main 侧 `decayView`。 */}
+                {detail.memory.decay ? (
+                  <div className="tnum flex flex-wrap gap-x-4 gap-y-1 text-mini">
+                    <span className="text-ink-mute">强度 <b className="text-ink">{detail.memory.decay.strength.toFixed(2)}</b></span>
+                    <span className="text-ink-mute">有效半衰期 <b className="text-ink">{detail.memory.decay.halfLifeDays.toFixed(1)}</b> 天</span>
+                    <span className="text-ink-mute">最近使用 <b className="text-ink">{detail.memory.decay.lastUsedAt ? formatDbTime(detail.memory.decay.lastUsedAt) : '（未记）'}</b></span>
+                    <span className="text-ink-mute">衰减态 <Pill tone={DECAY_TONE[detail.memory.decay.state]}>{DECAY_STATE_LABEL[detail.memory.decay.state]}</Pill></span>
+                  </div>
+                ) : (
+                  <p className="text-mini text-ink-mute">强度未知（衰减视图读取失败，不显示为 0）</p>
+                )}
+
+                {/* zx_20261130_2 S2（M3）「谁把我改了」：重构痕迹——仅 ≥1 次重构时显示，0 次不占版面。
+                    数据全来自 main 侧 `memoryDetail`（`reconsolidatedCount` / `reconsolidatedFrom`），渲染层不重算。 */}
+                {detail.reconsolidatedCount >= 1 && (
+                  <div>
+                    <p className="text-ink-mute mb-1">重构痕迹</p>
+                    <p className="text-mini text-ink">经 {detail.reconsolidatedCount} 次重构
+                      {detail.reconsolidatedFrom.length > 0 && (
+                        <> · 最近由 <span className="font-medium">#{detail.reconsolidatedFrom[detail.reconsolidatedFrom.length - 1]!.id}</span>
+                          {detail.reconsolidatedFrom[detail.reconsolidatedFrom.length - 1]!.contentPreview
+                            ? <>（{detail.reconsolidatedFrom[detail.reconsolidatedFrom.length - 1]!.contentPreview}…）</>
+                            : <span className="text-ink-mute">（源记忆已进墓碑）</span>} 改写</>
+                      )}
+                    </p>
+                    {detail.reconsolidatedFrom.length > 0 && (
+                      <ul className="mt-1 space-y-0.5">
+                        {detail.reconsolidatedFrom.map((src) => (
+                          <li key={src.id} className="text-micro text-ink-mute tnum">
+                            #{src.id}
+                            {src.tombstoned
+                              ? <span className="text-warn"> · 源记忆已进墓碑</span>
+                              : <> · {src.contentPreview}{src.at ? ` · ${formatDbTime(src.at)}` : ''}</>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <p className="text-ink-mute mb-1">正文</p>

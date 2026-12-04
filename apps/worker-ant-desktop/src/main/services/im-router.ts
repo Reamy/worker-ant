@@ -100,6 +100,14 @@ import {
   formatDeviceCandidates, formatQuestionCandidates, deviceActionRefusal,
   pendingDevices, pendingQuestions, shortCode, deviceDisplayName,
 } from '../core/im/approval-inbox.js';
+// zx_20261129_4 甲：高风险设备计划的 IM 二次确认（命令/文案一处；与设备授权台分命名空间）。
+import {
+  parseIntentApprovalCommand, formatIntentApprovalList,
+} from '../core/im/intent-approval.js';
+import {
+  approveIntentPlan, listAwaitingApprovals, reclaimExpiredApprovals,
+  rejectIntentPlan, resolveAwaitingApprovalByCode, INTENT_PLAN_TTL_SEC,
+} from '../core/intent-plans.js';
 import { setDeviceAuthorized } from '../core/device-registry.js';
 import { recordAudit } from '../core/audit-log.js';
 import { answerQuestion } from '../core/node-dispatcher.js';
@@ -109,7 +117,9 @@ import { teamFeatureRefusal } from '../core/team-gate.js';
 import { DEFAULT_TERMINAL_CAPABILITIES } from '../core/external-calls.js';
 import { refreshImUnread, hasPriorInbound } from '../core/im/im-unread.js';
 import { enqueueJob } from '../core/job-enqueuer.js';
-import type { ImMessageMeta } from './im-adapter.js';
+import { nonTextPlaceholder, type ImMessageMeta } from './im-adapter.js';
+// zx_20261201_3 C7：语音转写后先判短意图（可逆直接办、不可逆先确认）。
+import { classifyVoiceUtterance } from '../core/voice-intake.js';
 import { mediaReceiptText } from './im-media.js';
 // zx_20260921 M1: 「最近一件」暂存 + 一次性消费（"先发图、再说话"那截线）。
 import { attachPendingMediaToTask } from './pending-media.js';
@@ -156,6 +166,11 @@ interface ImContext {
    *   取不到（旧调用/夹具）⇒ 只是少记一条纠正，**绝不影响**这句话被投给哪个 run。
    */
   getMemory?: () => MemoryManager | undefined;
+  /**
+   * zx_20261201_3 C7：把语音件转成文本（生产＝ANS `audio` 模型 + ffmpeg；缺省 ⇒ 如实说转写不可用）。
+   * 只在 IM 语音件（voice/audio/'3'）分支调用；图片/文件/其它媒体行为逐字不变。
+   */
+  transcribeAudio?: (filePath: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }>;
 }
 
 // ====== 去重 / 风暴检测 ======
@@ -1084,6 +1099,67 @@ function handleTerminalPairReply(ctx: ImContext, fromUser: string, msgText: stri
 }
 
 /**
+ * zx_20261129_4 甲：高风险设备计划的 IM 二次确认。
+ *
+ * 位置纪律：与 `handleTerminalPairReply` 同理，排在**步骤 -1 之后、步骤 0 之前**——
+ *   否则「同意执行 <码>」可能先被 `handleAgentReply` 当自由回复吃掉。
+ *
+ * 四点：
+ *  ① 认不出就不认领（`parseIntentApprovalCommand` 返回 `null`）；
+ *  ② 只在 1:1 私聊受理；
+ *  ③ 码必须对得上（`approveIntentPlan` 内含 `bad_code` 判据）；过期如实说作废，不补执行；
+ *  ④ 知而不行只是未知：批准/拒绝都**真落库**并留审计。
+ */
+function handleIntentApprovalReply(ctx: ImContext, fromUser: string, msgText: string, chatType: string): boolean {
+  const parsed = parseIntentApprovalCommand(msgText);
+  if (!parsed) return false;
+  if (chatType !== 'direct') {
+    void ctx.sendReply(fromUser, '⚠️ 设备计划确认只在**与工蚁的 1:1 私聊**里受理：群聊里无法确认发言人就是本机主人。');
+    return true;
+  }
+  reclaimExpiredApprovals(ctx.db);
+  if (parsed.kind === 'list_intents') {
+    void ctx.sendReply(fromUser, formatIntentApprovalList(listAwaitingApprovals(ctx.db)));
+    return true;
+  }
+  const plan = resolveAwaitingApprovalByCode(ctx.db, parsed.code);
+  if (!plan) {
+    void ctx.sendReply(fromUser, `没有找到待确认的计划（码 ${parsed.code}）。回复「待确认计划」查看当前清单。`);
+    return true;
+  }
+  const r = parsed.kind === 'allow_intent'
+    ? approveIntentPlan(ctx.db, plan.id, parsed.code)
+    : rejectIntentPlan(ctx.db, plan.id, parsed.code);
+  if (!r.ok) {
+    const why = r.reason === 'approval_expired'
+      ? '已过确认时限，计划已作废（不会执行）。'
+      : r.reason === 'bad_code'
+        ? '确认码不对。'
+        : '该计划已不在待确认状态。';
+    void ctx.sendReply(fromUser, `⚠️ ${why}`);
+    return true;
+  }
+  recordAudit(ctx.db, {
+    actorKind: 'local', actorRef: fromUser,
+    action: parsed.kind === 'allow_intent' ? 'intent_plan.approve' : 'intent_plan.reject',
+    targetType: 'intent_plan', targetId: plan.id,
+    detail: { via: 'im', channel: ctx.channelType, approval_code: plan.approval_code, risk: intentRiskOfRow(plan) },
+  });
+  if (parsed.kind === 'allow_intent') {
+    void ctx.sendReply(fromUser, `✅ 已同意执行计划 ${plan.approval_code}。终端可在 ${INTENT_PLAN_TTL_SEC} 秒内执行它。`);
+  } else {
+    void ctx.sendReply(fromUser, `🚫 已拒绝计划 ${plan.approval_code}，不会执行。`);
+  }
+  console.log(`[IMRouter] 设备计划审批（IM）：${parsed.kind} ${plan.id.slice(0, 8)} code=${plan.approval_code}`);
+  return true;
+}
+
+/** 计划行的风险诉求（审计用；坏 JSON 如实空，不猜）。 */
+function intentRiskOfRow(plan: { risk_json?: string }): unknown {
+  try { return JSON.parse(String(plan.risk_json ?? '{}')); } catch { return {}; }
+}
+
+/**
  * zx_20261101_1 M1「授」（道德经·善闭无关楗而不可开 / 维特根斯坦·意义即使用）:
  * **IM 授权台**——设备授权与跨机问答的 IM 入口。纯逻辑（解析/短码/待办/文案）在
  * `core/im/approval-inbox.ts`，本函数只负责「认领 → 过闸 → 真落库 → 回话」。
@@ -1195,6 +1271,12 @@ function hasProjectMention(text: string): boolean {
 }
 
 // ====== 主入口 ======
+
+/** zx_20261201_3 C7：语音件的 kind 判定（voice / audio / 微信数字 3）。 */
+function isVoiceKind(kind: unknown): boolean {
+  const k = String(kind ?? '').toLowerCase();
+  return k === 'voice' || k === 'audio' || k === '3';
+}
 
 export async function routeImMessage(
   ctx: ImContext, fromUser: string, text: string, chatType: string, contextToken: string,
@@ -1311,6 +1393,40 @@ export async function routeImMessage(
   //   自由发挥：仍不进下方任何分支（R-3 反向钉锁死"非文本不进自由回复路"）。
   //   ⚠ 无取件动作的（无 mediaUrl，含其余四家）**行为一字不变**：只记一条、不回话。
   if (isNonText) {
+    // zx_20261201_3 C7：语音件先转写再判短意图——可逆直接走既有建单路；不可逆先确认；
+    //   转写失败如实说“没听清”，不假装“语音没内容”。图片/文件/其它媒体不进这一支。
+    if (meta?.savedPath && isVoiceKind(meta.kind)) {
+      const placeholder = nonTextPlaceholder(meta.kind ?? '', meta.fileName, meta.sizeBytes);
+      let voiceText = text && text.trim() && text.trim() !== placeholder ? text.trim() : '';
+      if (!voiceText) {
+        if (!ctx.transcribeAudio) {
+          void ctx.sendReply(fromUser, '收到语音，但本机没有可用的转写服务（未配置 audio 模型或 ffmpeg）。');
+          return;
+        }
+        const tr = await ctx.transcribeAudio(meta.savedPath);
+        if (!tr.ok) {
+          void ctx.sendReply(fromUser, `收到语音，但没听清（转写失败：${tr.error || 'transcribe_failed'}）。`);
+          return;
+        }
+        voiceText = tr.text.trim();
+      }
+      const route = classifyVoiceUtterance(voiceText);
+      if (route.kind === 'task') {
+        if (route.reversible) {
+          await handleCreateTask(ctx, fromUser, route.prompt, inboundId, `收到语音：${route.prompt}`);
+          return;
+        }
+        const pending = buildPendingIntent('create', route.prompt, Date.now());
+        pendingIntentConfirmations.set(confirmationKey(ctx.channelType, fromUser), pending);
+        void ctx.sendReply(fromUser, intentConfirmationPrompt('create', route.prompt));
+        return;
+      }
+      // 非任务短意图：按媒体落点回执（不假装办了）。
+      void ctx.sendReply(fromUser, mediaReceiptText({
+        kind: meta.kind ?? '', fileName: meta.fileName, sizeBytes: meta.sizeBytes, savedPath: meta.savedPath,
+      }));
+      return;
+    }
     if (meta?.savedPath || meta?.mediaError) {
       if (meta.mediaError) {
         // 行照落、账照记，但真因要留在**这一条**上（不新造列：`last_error` 既有）。
@@ -1388,6 +1504,11 @@ export async function routeImMessage(
     //     仍归步骤0 的任务审批——两路语义不混（反证标本见 rr P-2）。
     if (handleTerminalPairReply(ctx, fromUser, routeText, chatType)) {
       markInboundRoute(ctx.db, inboundId, 'terminal_pair', '命中「同意/拒绝接入」——按终端配对审批处理');
+      return;
+    }
+    // zx_20261129_4 甲：高风险设备计划的二次确认（「同意执行 <码>」/「拒绝执行 <码>」/「待确认计划」）。
+    if (handleIntentApprovalReply(ctx, fromUser, routeText, chatType)) {
+      markInboundRoute(ctx.db, inboundId, 'intent_approval', '命中「同意/拒绝执行」——按设备计划二次确认处理');
       return;
     }
 

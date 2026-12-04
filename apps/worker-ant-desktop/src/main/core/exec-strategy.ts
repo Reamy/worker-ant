@@ -71,22 +71,100 @@ export function isReadOnlyProbeCommand(args: unknown): boolean {
  * 纯函数、零 IO：文件/目录靠 basename 含 `.` 保守判定（无扩展名文件不豁免，宁可多计）。
  */
 export function isExplicitSingleFileRead(args: unknown): boolean {
-  const cmd = (args as { command?: string } | undefined)?.command?.trim() ?? '';
-  if (!cmd || /[|><;&`$()\n]/.test(cmd)) return false;
-  const words = cmd.split(/\s+/).filter(Boolean);
+  const raw = (args as { command?: string } | undefined)?.command?.trim() ?? '';
+  if (!raw) return false;
+  // zx_20261203_6 S2-A：只对**引号外**判 shell 元字符——引号里的 `|`/`;`/`$` 是 grep 模式或参数值，
+  //   不是管道/分隔符（真标本：`grep -n "a\|b" file` 曾被当成管道拒掉）。
+  if (/[|><;&`$()\n]/.test(maskQuotedSegments(raw))) return false;
+  // 按"引号内容算一个词"分词：`grep "a|b" f` ⇒ ['grep','a|b','f']。
+  const words = splitShellWords(raw);
   const head = (words[0] ?? '').split('/').pop() ?? '';
   // zx_20261127_4 B3-b：补上"产出后自检"用的四条元数据命令（`stat` 看大小/mtime、`file` 看类型、
   //   `shasum`/`md5sum` 看内容指纹）——它们同样是**单文件**、无递归、无通配，与 `wc` 同性质。
   if (!['cat', 'head', 'tail', 'wc', 'grep', 'stat', 'file', 'shasum', 'md5sum'].includes(head)) return false;
   if (head === 'grep' && words.slice(1).some((w) => /^(?:-r|-R|--include|--exclude|--recursive)/.test(w))) return false;
-  let operands = words.slice(1).filter((w) => !w.startsWith('-'));
-  if (head === 'head' || head === 'tail') operands = operands.filter((w) => !/^\d+$/.test(w));
-  const target = head === 'grep' ? (operands.length === 2 ? operands[1]! : '') : (operands.length === 1 ? operands[0]! : '');
-  if (!target || operands.length !== (head === 'grep' ? 2 : 1)) return false;
-  if (target.endsWith('/') || /[*?\[\]]/.test(target)) return false;
+  // zx_20261203_6 S2-A：带值选项（`-A 120` / `-e pat` / `head -n 50`）的值不是操作数；
+  //   否则 `grep -A 120 <单文件>` 会把 `120` 误当操作数 ⇒ 单文件被判成"多操作数"而计配额。
+  const valueOpts: Record<string, Set<string>> = {
+    head: new Set(['-n', '-c', '--lines', '--bytes']),
+    tail: new Set(['-n', '-c', '--lines', '--bytes']),
+    grep: new Set(['-A', '-B', '-C', '-m', '-e', '-f', '--max-count', '--after-context', '--before-context', '--context', '--regexp', '--file']),
+    stat: new Set(['-c', '--format']),
+    shasum: new Set(['-a', '--algorithm']),
+    md5sum: new Set(['-a', '--algorithm']),
+    cat: new Set<string>(),
+    wc: new Set<string>(),
+    file: new Set<string>(),
+  };
+  const takesValue = valueOpts[head] ?? new Set<string>();
+  const operands: string[] = [];
+  let patternViaOption = false;
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i]!;
+    if (w.startsWith('--') && w.includes('=')) {
+      if (/^--(?:regexp|file)=/.test(w)) patternViaOption = true;
+      continue;
+    }
+    if (takesValue.has(w)) {
+      if (w === '-e' || w === '--regexp' || w === '-f' || w === '--file') patternViaOption = true;
+      i++; // 吞掉选项值
+      continue;
+    }
+    if (w.startsWith('-') && w !== '-') continue; // 无值开关
+    operands.push(w);
+  }
+  const target = head === 'grep'
+    ? (patternViaOption ? (operands.length === 1 ? operands[0]! : '') : (operands.length === 2 ? operands[1]! : ''))
+    : (operands.length === 1 ? operands[0]! : '');
+  if (!target || target.endsWith('/') || /[*?\[\]]/.test(target)) return false;
   const base = target.split('/').pop() ?? '';
   if (!base || base === '.' || base === '..') return false;
   return base.includes('.');
+}
+
+/** 把引号内内容替换成空格，只留下引号外的字符——用于判"是不是真的管道/重定向"。 */
+function maskQuotedSegments(cmd: string): string {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  for (const ch of cmd) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** 简易 shell 分词：引号内容算一个词（去引号），空白分词。够用于单文件只读判据。 */
+function splitShellWords(cmd: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  for (const ch of cmd) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) { out.push(cur); cur = ''; }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
 }
 
 /**

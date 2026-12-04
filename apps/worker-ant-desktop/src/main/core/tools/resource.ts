@@ -31,6 +31,8 @@ import { mergeTaskContext } from '../context-merge.js';
 import { withAcceptanceSource } from '../task-decompose.js';
 // zx_20261120_3 M1「职·全」：辩论/蚁群子任务继承父岗位（与 create_task / spawn_subagent 同一把尺）。
 import { resolveDispatchPosition, positionContextFields, resolveTaskPosition } from '../positions.js';
+// zx_20261202_5 S1（A1）：子任务标题的唯一清洗入口——空标题不写库，`[Sub] ` 只在入库前加一次。
+import { cleanSubagentTitle } from '../task-title.js';
 /** zx_20261120_3 M4：当前任务**有效**岗位 id（停用/未绑定 ⇒ 空，不暴露岗位技能）。 */
 function currentTaskPositionId(db: unknown, taskId: string, projectId: string): string {
   try {
@@ -118,10 +120,15 @@ export function resourceTools(deps: ToolDeps) {
           dependsOn: { type: 'string', description: '前置任务ID（多个用逗号分隔，可选）。有前置时子Agent不立即派发，待全部前置完成后由调度器自动启动。注意：若某前置已 failed/归档或已暂停（暂停的前置不会自动解锁，因等子任务而暂停者除外），则不会自动启动，须人工处置' },
           acceptance_criteria: { type: 'string', description: '该子任务的验收标准（逐条写，可判定为准）；留空则收口时如实记为「未设验收标准」而非默认通过（可选）' },
           allow_duplicate: { type: 'boolean', description: '同一父任务下同题面终态副本已达上限时仍要再派，显式传 true（默认 false）。只解除终态副本上限；同题面在途一律复用、不重派（可选）' },
+          commit_policy: { type: 'string', enum: ['self', 'parent', 'forbid'], description: '提交策略：self=子任务自己路径限定提交；parent/forbid=由父任务统一提交、本任务不执行 git commit（可选）' },
         },
         required: ['prompt', 'taskTitle'],
       }),
-      execute: async (args: { prompt: string; taskTitle: string; agentType?: string; dependsOn?: string; acceptance_criteria?: string; allow_duplicate?: boolean }) => {
+      execute: async (args: { prompt: string; taskTitle: string; agentType?: string; dependsOn?: string; acceptance_criteria?: string; allow_duplicate?: boolean; commit_policy?: string }) => {
+        // zx_20261202_5 S1（A1）：**先校验标题**——空/仅 `[Sub] ` 一律拒，不写库、不落 undefined。
+        const cleanedTitle = cleanSubagentTitle(args.taskTitle);
+        if (!cleanedTitle.ok) return JSON.stringify({ error: cleanedTitle.reason });
+        const taskTitle = cleanedTitle.title;
         const parentRow = db.prepare('SELECT context_json, position_id FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null; position_id?: string | null } | undefined;
         const parentCtx = JSON.parse(parentRow?.context_json || '{}') as Record<string, unknown>;
         // zx_20261120_3 M1：与 create_task/辩论/蚁群同一派生（父岗位停用/未绑定 ⇒ none）。
@@ -148,6 +155,11 @@ export function resourceTools(deps: ToolDeps) {
         }
         // zx_20260911_3 M2a(知行合一): 子 agent 与 create_task 同一事实源——关联须上溯祖先链，否则同样丢 scheme_ref
         const subagentSr = resolveAncestorSchemeRef(db, taskId);
+        // zx_20261202_5 S1（A2）：显式 commit_policy 优先；否则继承父策略；非法值按缺省（不猜）。
+        const rawCommitPolicy = typeof args.commit_policy === 'string' && args.commit_policy.trim()
+          ? args.commit_policy.trim()
+          : (typeof parentCtx.commit_policy === 'string' ? parentCtx.commit_policy.trim() : '');
+        const commitPolicy = ['self', 'parent', 'forbid'].includes(rawCommitPolicy) ? rawCommitPolicy : '';
         const subagentCtx: Record<string, unknown> = withAcceptanceSource(
           {
             type: 'subagent', depth: childDepth, subagentType: args.agentType || null, maxSteps: subagentTypeCfg.maxSteps || null, systemPrompt: subagentTypeCfg.systemPrompt || null, allowTools: subagentTypeCfg.allowTools || null, denyTools: subagentTypeCfg.denyTools || null,
@@ -156,6 +168,8 @@ export function resourceTools(deps: ToolDeps) {
             ...inheritedConstraintContext(parentCtx),
             // zx_20261120_3 M1：来源与父 id（岗位写口仍是下面 INSERT 的 position_id）。
             ...positionContextFields(derivedPosition),
+            // zx_20261202_5 S1（A2）：提交策略随单落库；显式参数优先，否则继承父策略。
+            ...(commitPolicy ? { commit_policy: commitPolicy } : {}),
           },
           // zx_20261106_1 M3：判据来源 —— 模型给了标 model，留空标 missing（候选判据只是候选，不算已设）。
           (args.acceptance_criteria || '').trim() ? 'model' : 'missing',
@@ -165,7 +179,7 @@ export function resourceTools(deps: ToolDeps) {
         const depIds = parseDepIds(args.dependsOn);
         // zx_20261105_1 M8：查-建在同一事务内串行（并发双派只落一行）。
         //   reused 优先于上限判定：有在途同题面就复用它，不再造副本；终态同题面才计次。
-        const normalizedTitle = normalizeSubagentTitle(args.taskTitle);
+        const normalizedTitle = normalizeSubagentTitle(taskTitle);
         const decision = db.transaction((): {
           reusedId?: string; reusedStatus?: string; refused?: string; repeatIndex: number; created: boolean;
         } => {
@@ -187,7 +201,7 @@ export function resourceTools(deps: ToolDeps) {
             };
           }
           const repeatIndex = terminalCount + 1;
-          const title = repeatIndex > 1 ? `[Sub] ${args.taskTitle}（第 ${repeatIndex} 次）` : `[Sub] ${args.taskTitle}`;
+          const title = repeatIndex > 1 ? `[Sub] ${taskTitle}（第 ${repeatIndex} 次）` : `[Sub] ${taskTitle}`;
           const ctx = repeatIndex > 1 ? { ...subagentCtx, subagent_repeat_index: repeatIndex } : subagentCtx;
           db.prepare(
             "INSERT INTO wa_tasks (id, project_id, title, description, status, priority, context_json, parent_task_id, source, depends_on, acceptance_criteria, position_id) VALUES (?, ?, ?, ?, 'pending', 1, ?, ?, 'agent', ?, ?, ?)"
@@ -207,7 +221,7 @@ export function resourceTools(deps: ToolDeps) {
         }
         // zx_20261105_1 M7：无用户判据时登记候选（合并写，保留 subagentType/allowTools 等兄弟键）。
         const suggestedCriteria = (args.acceptance_criteria || '').trim()
-          ? [] : suggestCriteriaFromText(args.taskTitle, args.prompt);
+          ? [] : suggestCriteriaFromText(taskTitle, args.prompt);
         if (suggestedCriteria.length > 0) {
           mergeTaskContext(db, id, { [PROPOSED_ACCEPTANCE_KEY]: suggestedCriteria });
         }
