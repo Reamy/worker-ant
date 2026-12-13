@@ -31,15 +31,35 @@ export type SelfEvolveKind = (typeof SELF_EVOLVE_KINDS)[number];
  *
  * zx_20261204_4 S5：新增 `quarantined` 时**穷举了全部读点**——本数组、`PROPOSAL_DECISIONS`、
  * `decideProposal` 状态迁移、`proposalImpact`/`impactSummary` 的 `status IN (...)`、待办读模型两处过滤、
- * Dashboard 的状态观感表、以及 rr 对状态集的断言。新增第六态时请再扫一遍这条清单。
+ * Dashboard 的状态观感表、以及 rr 对状态集的断言。新增第七态时请再扫一遍这条清单。
+ *
+ * zx_20261208_1 S4：新增 `unverified`（**未验证**）——提案已生效，但**没有绑定校验命令**，
+ *   `verifyAppliedProposal` 跑不出「凭什么通过」。它与 `failed`（跑了、没过、已回滚）分属两件事：
+ *   **没跑过 ≠ 跑了没过**。语义落点（同一次穷举，四处）：
+ *     · 状态迁移：`decideProposal` 的 `rollback` 允许从 `unverified` 起（生效过就能回滚）；
+ *     · 隔离扫描：`self-evolve-quarantine.ts` 的候选集合含 `unverified`（生效过的都要能被自动停效）；
+ *     · 影响/计数：`self-evolve-impact.ts` 三处 `status IN (...)`、`self-evolve-digest.ts` 的 ProposalCounts；
+ *     · 界面：Dashboard `PROPOSAL_STATUS_META`（穷举 Record ⇒ 漏加即类型报错）。
  */
-export const SELF_EVOLVE_STATUSES = ['pending', 'approved', 'rejected', 'applied', 'quarantined', 'rolled_back'] as const;
+// zx_20261208_4 S4：新增第八态 `retired`（**退役**）——与 `rolled_back` 是**两条**终态路径：
+//   · `rolled_back` = 某次生效被判定"不能要"，恢复旧值、账上终结（一次动作的否定）；
+//   · `retired`    = 一条提案被反复证明"没用/变差"，**须人工确认**后**正式退役**，
+//                    不再进入候选池（不能被 approve / 不能被自动隔离扫描选中），
+//                    但台账行与证据（`retire_evidence`）**保留**，可复查、可恢复（→ `quarantined`）。
+//   它不由任何自动路径落定：判据与写口全在 `self-evolve-retire.ts`，写前要求 `confirmed === true`
+//   且写入人不是 `system*` / `auto*`（见该模块 `RETIRE_REASON_LABEL` 与人闸）。
+export const SELF_EVOLVE_STATUSES = ['pending', 'approved', 'rejected', 'applied', 'unverified', 'quarantined', 'rolled_back', 'retired'] as const;
+
+/** 退役终态的字面量（唯一真源；`self-evolve-retire.ts` 与界面都引它，不各写一份会漂的字符串）。 */
+export const RETIRED_STATUS = 'retired';
 
 /**
  * zx_20261128_2 B3：自产提案的**默认回归门**（RSI-3）。
  *
- * 此前所有生产者都不传 `verify_cmds` ⇒ `verifyAppliedProposal` 永远走「未绑命令 ⇒ 视为通过」，
- * 回归门等于不存在。只要有一条确定性 rr 脚本能覆盖自进化模块本身，就足以让门真正开合。
+ * **历史（zx_20261208_1 S4 已废止该兜底）**：此前所有生产者都不传 `verify_cmds` ⇒
+ * `verifyAppliedProposal` 走「未绑命令 ⇒ 视为通过」，回归门等于不存在。S4 起未绑命令改落显式
+ * `unverified`（可见、可筛、不计「已改进」），本常量仍作为自产提案的**默认**回归门命令。
+ * 只要有一条确定性 rr 脚本能覆盖自进化模块本身，就足以让门真正开合。
  */
 export const DEFAULT_SELF_EVOLVE_VERIFY_CMDS: readonly string[] = ['scripts/rr_zx_20261128_3.ts'];
 export type SelfEvolveStatus = (typeof SELF_EVOLVE_STATUSES)[number];
@@ -68,7 +88,14 @@ export const SELF_EVOLVE_DDL = `
     counter_evidence TEXT,
     counter_kind TEXT,
     -- S8：新提案 = 1（approve 前必须有合格反例）；旧库补列默认 0 ⇒ 历史行，不追溯、不伪造（裁定 Q5）。
-    counter_required INTEGER NOT NULL DEFAULT 0
+    counter_required INTEGER NOT NULL DEFAULT 0,
+    -- zx_20261208_4 S4：退役四件账（**证据保留**：退役不删行、不删证据，可复查、可恢复）。
+    --   旧库由 ensureSelfEvolveTable 逐列 ALTER 补上，补列后为 NULL（历史行）。
+    retire_at TEXT,
+    retire_by TEXT,
+    retire_reason TEXT,
+    -- 建议退役那一刻的**逐窗证据**（连续 N 个观察窗的判定快照，JSON）——退役后仍可复核"凭什么退"。
+    retire_evidence TEXT
   );
 `;
 
@@ -87,6 +114,10 @@ export function ensureSelfEvolveTable(db: Database.Database): void {
     try { db.exec(`ALTER TABLE wa_self_evolve_proposals ADD COLUMN ${col} TEXT`); } catch { /* 已存在 */ }
   }
   try { db.exec('ALTER TABLE wa_self_evolve_proposals ADD COLUMN counter_required INTEGER NOT NULL DEFAULT 0'); } catch { /* 已存在 */ }
+  // zx_20261208_4 S4：退役四列（同上，重复列按「已补过」忽略）。
+  for (const col of ['retire_at', 'retire_by', 'retire_reason', 'retire_evidence']) {
+    try { db.exec(`ALTER TABLE wa_self_evolve_proposals ADD COLUMN ${col} TEXT`); } catch { /* 已存在 */ }
+  }
 }
 
 /**
@@ -151,6 +182,15 @@ export interface SelfEvolveProposal {
   counter_kind?: string | null;
   /** S8：1 = 须带合格反例才可 approve（新提案）；0/null = 历史行，闸门不追溯（裁定 Q5）。 */
   counter_required?: number | null;
+  /**
+   * zx_20261208_4 S4：退役三件账 + 逐窗证据。
+   *   `retire_at` 有值即说明"这条提案已被人工确认退役"；`retire_evidence` 是当时的判定快照，
+   *   退役后仍可复查"凭什么退"（证据保留，不随状态变化被抹掉）。
+   */
+  retire_at?: string | null;
+  retire_by?: string | null;
+  retire_reason?: string | null;
+  retire_evidence?: string | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -247,12 +287,14 @@ export function counterGateOf(
 }
 
 /** 闭环缺件的原因码（唯一词表；界面与 rr 同读）。 */
-export type ClosureMissing = 'payload' | 'counter_evidence' | 'rollback_point' | 'verify_evidence';
+export type ClosureMissing = 'payload' | 'counter_evidence' | 'rollback_point' | 'verify_cmds' | 'verify_evidence';
 
 export const CLOSURE_MISSING_LABEL: Record<ClosureMissing, string> = {
   payload: '缺提案载荷',
   counter_evidence: '缺反例',
   rollback_point: '缺回滚点（或「无需回滚」标记）',
+  // zx_20261208_1 S4：没绑定命令（无可跑之物）与「有命令但没跑」是两件事，界面各说各的。
+  verify_cmds: '未绑校验命令 ⇒ 未验证（unverified）',
   verify_evidence: '缺回归门实跑证据',
 };
 
@@ -290,7 +332,9 @@ export function closureOf(row: SelfEvolveProposal): ClosureVerdict {
   if (!String(row.rollback_point ?? '').trim() && !noRollbackNeeded) missing.push('rollback_point');
   const verifyCmds = sanitizeVerifyCmds(payload.verify_cmds);
   const ranVerify = /回归门通过/.test(String(row.apply_result ?? ''));
-  if (verifyCmds.length === 0 || !ranVerify) missing.push('verify_evidence');
+  // S4：没命令 ⇒ 缺「可跑的判据」；有命令但没跑 ⇒ 缺「实跑证据」。两者界面文案不同（见 CLOSURE_MISSING_LABEL）。
+  if (verifyCmds.length === 0) missing.push('verify_cmds');
+  else if (!ranVerify) missing.push('verify_evidence');
   const state: ClosureVerdict['state'] = missing.length === 0 ? 'closed' : 'open';
   return {
     state,
@@ -542,7 +586,23 @@ function applySkillProposal(db: Database.Database, row: SelfEvolveProposal): Dec
   }
 }
 
+/**
+ * zx_20261208_4 S4：**候选池口径**（唯一真源）——哪些提案还有资格被 `applyProposal` 选中。
+ *
+ * 目前只有 `pending` 一种（其余状态要么已经生效过、要么已被否/被隔离/已回滚/已退役）。
+ * 特别地：`retired`（退役）**永远**不在候选池里——退役的含义就是"别再自动或半自动地把它拉回来生效"。
+ * 界面上的「批准」按钮、`decideProposal` 的 approve 分支、`applyProposal` 自身都读这一个判据，
+ * 三处不会各写一份会漂的条件。
+ */
+export function isApplyCandidate(row: { status?: unknown }): boolean {
+  return String(row?.status ?? '') === 'pending';
+}
+
 function applyProposal(db: Database.Database, row: SelfEvolveProposal): DecideResult & { rollbackPoint?: string } {
+  // 兜底（防御性）：即便调用点漏判，退役/已终结的提案也不会被应用器选中。
+  if (!isApplyCandidate(row)) {
+    return { ok: false, status: row.status as SelfEvolveStatus, reason: 'not_apply_candidate', detail: `已${row.status === RETIRED_STATUS ? '退役' : '终结'}的提案不再进入候选池，不会被应用` };
+  }
   if (row.kind === 'rule') return applyRuleProposal(db, row);
   if (row.kind === 'skill') return applySkillProposal(db, row);  // RSI-4
   if (row.kind !== 'threshold') {
@@ -572,7 +632,7 @@ function applyProposal(db: Database.Database, row: SelfEvolveProposal): DecideRe
  * 状态迁移（其余一律 `bad_state` **原样不动**——不许"点了没反应但状态变了"）：
  *   · `approve`  —— 仅 `pending` ⇒ `applied`（有应用器）/ `approved`（无应用器，如实）；
  *   · `reject`   —— 仅 `pending` ⇒ `rejected`；
- *   · `rollback` —— 仅 `applied` ⇒ `rolled_back`（恢复 `rollback_point` 里的旧值）。
+ *   · `rollback` —— 仅 `applied` / `unverified`（生效未验证）/ `quarantined` ⇒ `rolled_back`（恢复 `rollback_point` 里的旧值）。
  *
  * ⚠ **红线守卫在 `decide` 再判一次**（与建表写口两处同判据）：写口被绕过（直插 SQL）的源码目标
  *   提案，在这里同样**动不了**——留 `pending` 并回 `source_mutation_forbidden`，由人工显式 `reject`。
@@ -610,6 +670,8 @@ export function decideProposal(
 
   if (o.decision === 'approve') {
     if (row.status !== 'pending') return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
+    // zx_20261208_4 S4：候选池判据同源（退役/终结的提案即便状态栏被手改成 pending 也进不来）。
+    if (!isApplyCandidate(row)) return { ok: false, status: row.status as SelfEvolveStatus, reason: 'not_apply_candidate' };
     // S8 · **反例必填闸**（方案 §3.2 / 兵法「投之亡地然后存」）：不给「证伪条件」不得批准。
     //   ⚠ 只对 `counter_required = 1` 的新提案生效（历史行默认 0 ⇒ 不追溯，裁定 Q5）；
     //   批准时允许当场补写反例（`counterEvidence`），合规就与本条一并落库。
@@ -636,8 +698,9 @@ export function decideProposal(
     return { ok: true, status: 'applied', detail: r.detail };
   }
 
-  // rollback：真生效过（或曾被隔离）的才谈得上回滚
-  if (row.status !== 'applied' && row.status !== 'quarantined') {
+  // rollback：真生效过（或曾生效未验证 / 曾被隔离）的才谈得上回滚
+  // zx_20261208_1 S4：`unverified` 也是"已经生效过了"——它缺的是证据，不是效果；故同样可回滚。
+  if (row.status !== 'applied' && row.status !== 'unverified' && row.status !== 'quarantined') {
     return { ok: false, status: row.status as SelfEvolveStatus, reason: 'bad_state' };
   }
   const r = revertAppliedEffect(db, row);
@@ -790,8 +853,40 @@ function releaseQuarantined(db: Database.Database, row: SelfEvolveProposal): Eff
  *
  * `runVerify` 必须**注入**：rr 用假 runner 覆盖成功/失败两态（不真跑子进程），生产由 IPC 注入真 runner。
  * 失败时 `apply_result` 写明**失败的脚本名 + 输出尾**（判据要求的"含失败的 rr 脚本名"）。
+ *
+ * zx_20261208_1 S4：三条出口不再有"默认通过"——
+ *   · 有命令、跑过、ok   ⇒ `applied` + `apply_result` 追加「回归门通过：<命令>」（可复核凭据）；
+ *   · 有命令、跑过、不 ok ⇒ `rolled_back` + 失败原文；
+ *   · **没有命令**       ⇒ `unverified`（见 `markUnverifiedIfNoVerifyCmds`），绝不当作通过。
  */
 export interface VerifyRunResult { ok: boolean; failedCmd?: string; tail?: string; skipped?: string }
+
+/**
+ * zx_20261208_1 S4：**未绑校验命令 ⇒ 未验证**（`unverified`）——把"没东西可跑"落成账上的显式状态。
+ *
+ * 为什么单独一支：回归门开关（`engine.self_evolve_verify_on`）只管"跑不跑"，管不了"有没有东西可跑"。
+ *   开关关着时，载荷里根本没有 `verify_cmds` 的提案，若只留在 `applied`，界面就与"跑过且通过"混在一起
+ *   ——正是「未绑命令 ⇒ 视为通过」的旧病。故这里**不看开关**：没命令即 `unverified`。
+ * 语义：状态改为 `unverified`；`apply_result` **追加**一句人话（不覆盖既有应用留痕）。
+ * 返回落定后的状态；非 `applied`（已回滚/已隔离等）或仍有合法命令 ⇒ `null`（不动）。
+ */
+export function markUnverifiedIfNoVerifyCmds(db: Database.Database, id: string): SelfEvolveStatus | null {
+  let row: SelfEvolveProposal | undefined;
+  try {
+    row = db.prepare('SELECT id, status, payload_json FROM wa_self_evolve_proposals WHERE id = ?').get(id) as SelfEvolveProposal | undefined;
+  } catch { return null; }
+  if (!row || row.status !== 'applied') return null;
+  let cmds: string[] = [];
+  try {
+    cmds = sanitizeVerifyCmds((JSON.parse(row.payload_json || '{}') as { verify_cmds?: unknown }).verify_cmds);
+  } catch { cmds = []; }
+  if (cmds.length > 0) return null;  // 有可跑的命令 ⇒ 交由 verifyAppliedProposal 真跑（不在这里代判）
+  try {
+    db.prepare("UPDATE wa_self_evolve_proposals SET status = 'unverified', apply_result = COALESCE(apply_result,'') || ? WHERE id = ?")
+      .run(` · 未绑校验命令 ⇒ 未验证（unverified）：已生效但无可复核证据`, id);
+  } catch { /* 落账失败不改内存结论：仍如实回报 unverified 语义 */ }
+  return 'unverified';
+}
 
 export async function verifyAppliedProposal(
   db: Database.Database,
@@ -810,7 +905,12 @@ export async function verifyAppliedProposal(
   try {
     cmds = sanitizeVerifyCmds((JSON.parse(row.payload_json || '{}') as { verify_cmds?: unknown }).verify_cmds);
   } catch { cmds = []; }
-  if (cmds.length === 0) return { ok: true, status: 'applied' };  // 没绑回归门 ⇒ 视为通过（不制造假失败）
+  if (cmds.length === 0) {
+    // zx_20261208_1 S4（P1 不静默通过）：没有可跑的校验命令 ⇒ **不通过**，落显式 `unverified`。
+    //   与 `failed` 严格分开：这里压根没跑（没有可复核对象），`failed` 是跑了没过、已回滚。
+    const st = markUnverifiedIfNoVerifyCmds(db, id);
+    return { ok: false, status: st ?? (row.status as SelfEvolveStatus) };
+  }
 
   const r = await runVerify(cmds);
   if (r.ok) {

@@ -150,7 +150,7 @@ export default function DeliverablesPage() {
   const [selectedVersion, setSelectedVersion] = useState<{ content: string; version: number; created_at?: string; size?: number; changed_by?: string } | null>(null);
   const [diffView, setDiffView] = useState<Array<{ type: 'same' | 'add' | 'del'; line: string }> | null>(null);
   // 预览
-  const [preview, setPreview] = useState<{ id: string; name: string; type: string; content: string; version: number; filePath?: string; fileExists?: boolean; contentTruncated?: boolean; contentSource?: string } | null>(null);
+  const [preview, setPreview] = useState<{ id: string; name: string; type: string; content: string; version: number; filePath?: string; fileExists?: boolean; contentTruncated?: boolean; contentSource?: string; fileChanged?: boolean | null } | null>(null);
   // zx_20261125_1 批3「屏」：预览全屏状态。仅渲染层状态，不落库、不加 IPC。
   const [previewFull, setPreviewFull] = useState(false);
   // zx_20260930 M3-c(手工建成果上 GUI): 此前 `deliverables.create` 端口在 renderer **零调用点**——
@@ -458,7 +458,7 @@ export default function DeliverablesPage() {
       const filePath = pd.file_path as string | undefined;
       const fileExists = pd.file_exists === true;
       // zx_20260911_5 M3-4(夏克特·错误归属): 截断/回落来源随载荷抵达，界面据此如实标注
-      setPreview({ id: d.id, name: d.name, type: d.type, content, version, filePath, fileExists, contentTruncated: pd.content_truncated === true, contentSource: pd.content_source as string | undefined });
+      setPreview({ id: d.id, name: d.name, type: d.type, content, version, filePath, fileExists, contentTruncated: pd.content_truncated === true, contentSource: pd.content_source as string | undefined, fileChanged: pd.file_changed === true ? true : pd.file_changed === false ? false : null });
     } catch (e) { setPreviewErr(messageOf(e)); setPreviewErrDeliv(d); showToast(`预览失败：${messageOf(e)}`, 'error'); }
   };
 
@@ -768,7 +768,10 @@ export default function DeliverablesPage() {
             ? '当前筛选条件下没有结果——试试清空搜索 / 项目 / 类型 / 状态 / 时间 / 任务 / 主成果筛选'
             : retiredCount > 0
               ? <span className="tnum">全部 {retiredCount} 项产出物均已退休（重试后旧成果）。点击右上角「已退休 {retiredCount} 项」查看。</span>
-              : null}
+              : '任务跑完会在这里登记成果（文件 / 报告 / 代码）。'}
+          action={anyFilterActive
+            ? <Button variant="secondary" size="sm" onClick={() => { setKeyword(''); setAppliedKeyword(''); setFilterProj(''); setFilterType(''); setFilterStatus(''); setRecentDays(0); setFilterTask(''); setOnlyPrimary(false); }}>清除筛选</Button>
+            : <Button variant="secondary" size="sm" onClick={() => navigate('/tasks')}>去任务列表</Button>}
         />
         )
       ) : (
@@ -1219,6 +1222,12 @@ export default function DeliverablesPage() {
                 </div>
               )}
               {/* zx_20260911_5 M3-4(夏克特·错误归属): 截断/以描述代之——如实标注，不再静默冒充全文 */}
+              {preview.fileChanged === true && (
+                <div className="mb-3 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
+                  当前磁盘内容与最新版本快照不同——文件在收口后被外部改动过；上方展示的是当前文件，快照可在版本历史里对照。
+                  {preview.filePath && <span className="font-mono block mt-1 truncate">{preview.filePath}</span>}
+                </div>
+              )}
               {preview.contentTruncated && (
                 <div className="mb-3 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   文件较大——以下仅为开头 100KB 的内容，非全文。
@@ -1249,4 +1258,4 @@ export default function DeliverablesPage() {
   );
 }
 
-type PreviewData = { content_snapshot?: string; version?: number; description?: string; preview_url?: string; file_path?: string; content?: string; file_exists?: boolean; file_mode?: string; content_truncated?: boolean; content_source?: string };
+type PreviewData = { content_snapshot?: string; version?: number; description?: string; preview_url?: string; file_path?: string; content?: string; file_exists?: boolean; file_mode?: string; content_truncated?: boolean; content_source?: string; file_changed?: boolean | null };

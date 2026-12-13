@@ -37,6 +37,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   ARCHETYPE_NODE_CATEGORY, routeCategoryForArchetype, routeCategoryForTask,
 } from '../apps/worker-ant-desktop/src/main/core/task-routing.js';
@@ -1469,6 +1470,8 @@ async function main(): Promise<void> {
     ok(/autoDispatch:\s*\(\)/.test(rIpc) && /setAutoDispatch:\s*\(/.test(rIpc),
       'W-19 渲染层 IPC 出口齐（autoDispatch / setAutoDispatch）');
     const settingsPage = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    // zx_20261208_1：档位/席位已下沉 `components/settings/LicenseSection.tsx`，读整份设置面。
+    const settingsAll = readSettingsSource(root);
     ok(/nodesApi\.autoDispatch\(\)/.test(settingsPage) && /nodesApi\.setAutoDispatch\(/.test(settingsPage),
       'W-20 设置页开关真读真写（不是只摆一个 `useState`）');
     const peersPage = RD(`${A}/renderer/src/pages/PeersPage.tsx`);
@@ -1545,7 +1548,7 @@ async function main(): Promise<void> {
       'W-38 用户页真调用该词表（不在页面里内联格式化/满员判断）');
     ok(/disabled=\{seatsFull\(seats\)\}/.test(usersPage),
       'W-39 满员时添加/邀请按钮禁用（点不到，也有一行说明为什么）');
-    ok(/seatText\(lic\?\.seats\)/.test(settingsPage),
+    ok(/seatText\(p\.lic\?\.seats\)/.test(settingsAll),
       'W-40 设置页档位卡同源显示席位用量');
 
     // ── 批六：团队共享库的接线（ANS 写口 + 桌面出口 + 渲染面）──────────────────

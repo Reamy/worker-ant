@@ -58,6 +58,11 @@ function mkdb(): Database.Database {
   return db;
 }
 
+// zx_20261208_6 S3-4：自动修复缺省 proposal-only；需要"照建修复任务"的标本先显式开开关。
+function enableAutoFix(db: Database.Database): void {
+  db.prepare("INSERT OR REPLACE INTO wa_settings (key, value) VALUES ('verification_fix.auto', '1')").run();
+}
+
 function addTask(db: Database.Database, id: string, status: string, parent = '', ctx: Record<string, unknown> = {}): void {
   db.prepare("INSERT INTO wa_tasks (id, project_id, title, status, parent_task_id, context_json) VALUES (?, 'p', ?, ?, ?, ?)")
     .run(id, id, status, parent, JSON.stringify(ctx));
@@ -341,6 +346,7 @@ async function groupC(): Promise<void> {
 
   {
     const db = mkdb();
+    enableAutoFix(db);
     seedReport(db, 'c-report2', {
       id: 'c-plan2', status: 'paused',
       title: '实施任务', description: '按方案改代码',
@@ -354,6 +360,7 @@ async function groupC(): Promise<void> {
 
   {
     const db = mkdb();
+    enableAutoFix(db);
     seedReport(db, 'c-report3', {
       id: 'c-plan3', status: 'completed',
       title: '新后端对接易宝支付对接规划方案',
@@ -363,6 +370,19 @@ async function groupC(): Promise<void> {
     eq(out.status, 'finalized', 'C3 终态方案祖先下的报告照常收口');
     const fixes = (db.prepare("SELECT COUNT(*) c FROM wa_tasks WHERE depends_on = 'c-report3'").get() as { c: number }).c;
     eq(fixes, 1, 'C3 终态祖先不继承（本轮裁定）⇒ 修复任务仍可建');
+  }
+
+  {
+    // zx_20261208_6 S3-4：缺省 proposal-only——不自动立项，但在 checks 里如实登记待确认。
+    const db = mkdb();
+    seedReport(db, 'c-report4', {
+      id: 'c-plan4', status: 'paused',
+      title: '实施任务', description: '按方案改代码',
+    });
+    const out = await finalizeReport(db, 'c-report4');
+    const fixes = (db.prepare("SELECT COUNT(*) c FROM wa_tasks WHERE depends_on = 'c-report4'").get() as { c: number }).c;
+    eq(fixes, 0, 'C6 缺省 proposal-only ⇒ 不自动建修复任务（0）');
+    ok((out.checks ?? []).join('\n').includes('自动修复未立项'), 'C6 checks 如实登记待确认（未静默）');
   }
 
   {

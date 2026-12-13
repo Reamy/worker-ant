@@ -27,6 +27,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   SEED_OWNER_EMAIL, localOwnerState, type LocalOwnerDb,
 } from '../apps/worker-ant-desktop/src/main/core/local-owner.js';
@@ -206,10 +207,10 @@ async function main(): Promise<void> {
     ok(app.includes('res?.data?.accessToken'), 'C-2d 只在 main 给出 token 时放行（渲染层不自行决定）');
 
     const setup = STRIPPED(`${A}/renderer/src/pages/SetupPage.tsx`);
-    const settings = STRIPPED(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    const settings = stripKeepingLines(readSettingsSource(root)).join('\n');
     ok(setup.includes("components/LocalOwnerPasswordCard") && setup.includes('<LocalOwnerPasswordCard />'),
       'C-3a 向导页挂载设密码卡片');
-    ok(settings.includes("components/LocalOwnerPasswordCard") && settings.includes('<LocalOwnerPasswordCard />'),
+    ok(settings.includes("from '../LocalOwnerPasswordCard'") && settings.includes('<LocalOwnerPasswordCard />'),
       'C-3b 设置页同样挂载（软跳过向导后仍能设）');
 
     const card = STRIPPED(`${A}/renderer/src/components/LocalOwnerPasswordCard.tsx`);

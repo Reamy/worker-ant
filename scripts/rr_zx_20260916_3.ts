@@ -727,7 +727,7 @@ function main(): void {
     // zx_20261128_1 片6：finalize_checks 逐条渲染已搬到 TaskCloseMeta.tsx。
     // 2026-11-28 zx_20261128_1 片 13：会话历史逐条渲染已搬进 TaskConversationCard ⇒ 合计判
     const detailPage = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskCloseMeta.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskConversationCard.tsx`);
-    ok(detailPage.includes('finalizeChecks.map') && detailPage.includes('{convs.map('),
+    ok((detailPage.includes('finalizeChecks.map') || detailPage.includes('groupedChecks.current.map')) && detailPage.includes('{convs.map('),
       'B-5 ★ 两处告知在 renderer **真有着落**（`finalize_checks` 逐条渲染 + 会话历史逐条渲染）——不落在无人读的字段上');
   }
 

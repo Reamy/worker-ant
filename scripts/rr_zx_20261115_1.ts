@@ -17,6 +17,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, deriveBuildTag, stripKeepingLines } from './lib/rr-pins.js';
 import {
@@ -68,7 +70,11 @@ function eq(a: unknown, b: unknown, label: string): void {
 
 const root = path.join(__dirname, '..');
 const A = 'apps/worker-ant-desktop';
-const readSrc = (rel: string): string => fs.readFileSync(path.join(root, rel), 'utf-8');
+const readSrc = (rel: string): string => {
+  const txt = fs.readFileSync(path.join(root, rel), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return rel.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 const codeOf = (rel: string): string => stripKeepingLines(readSrc(rel)).join('\n');
 const selfRound = path.basename(__filename, '.ts').replace(/^rr_/, '');
 

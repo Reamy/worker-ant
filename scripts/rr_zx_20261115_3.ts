@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, deriveBuildTag } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { isProbePath, docNotProbe } from '../apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.js';
 import {
   ARTIFACT_BACKFILL_LIMIT,
@@ -380,7 +381,7 @@ function sectionG(): void {
     && /defaultPositionForProject\(ctx\.db as never,\s*projectId\)/.test(im),
     'G10 IM 两条建单路（编号选择 / 直建）都走同一默认');
   ok(BOOL_SETTING_KEYS.includes('position.default_from_project'), 'G11 开关在白名单（可被设置页渲染）');
-  const settings = readSrc(`${A}/renderer/src/pages/SettingsPage.tsx`);
+  const settings = readSettingsSource(root);
   ok(settings.includes("'position.default_from_project'"), 'G12 设置页有专属开关行（用户点得到）');
   const tasks = readSrc(`${A}/renderer/src/pages/TasksPage.tsx`);
   ok(/positionTouchedRef/.test(tasks) && tasks.includes('项目默认岗位') && /positionTouchedRef\.current\)/.test(tasks),

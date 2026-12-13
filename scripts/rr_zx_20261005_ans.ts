@@ -44,6 +44,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, type spawn } from 'node:child_process';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 // G-1：判据引用的生产符号**全部静态导入** ⇒ 被删/改名即**编译期失败**（而非"扫了个空、静默假绿"）。
 import { ANS_DEFAULT_HOST, ANS_DEFAULT_PORT, ANS_DEFAULT_BASE_URL } from '../packages/shared-types/src/ans-defaults.js';
 import {
@@ -64,6 +65,13 @@ const STAGE = (process.env.RR_STAGE || '').trim() as Batch | '';
 const required = (b: Batch): boolean => STAGE === '' || ORDER.indexOf(b) <= ORDER.indexOf(STAGE);
 
 let pass = 0; let fail = 0; let pending = 0;
+/**
+ * zx_20261208_5 收口：rr/CI 惯用 `WA_ANS_AUTOSTART=0` 防误拉真 ANS；本套件九个 `ensureAnsStarted` 状态
+ *   **全部注入 spawnImpl**（从不真起进程），外层急停只会把每个期望态压成 `disabled` ⇒ 假红。
+ *   故断言期间**临时移除**该变量（只改本进程内存，不下发任何子进程），收尾复原。
+ */
+const prevAutoStartEnv = process.env.WA_ANS_AUTOSTART;
+delete process.env.WA_ANS_AUTOSTART;
 
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }
@@ -207,8 +215,10 @@ async function main(): Promise<void> {
 
     // 消费方三：renderer（词表**第二落点**——不直引 shared-types，经 IPC 过桥）
     const SET = `${A}/renderer/src/pages/SettingsPage.tsx`;
+    // zx_20261208_1：设置页拆分为设置面合并源（实值走 `ans:defaults`，整串文案已下沉 ServiceSection）。
+    const SET_ALL = readSettingsSource(root);
     const AKP = `${A}/renderer/src/pages/ApiKeysPage.tsx`;
-    crit('M21', RD(SET).includes(ANS_DEFAULT_BASE_URL) && /ansApi\.defaults\(\)/.test(RD(SET)),
+    crit('M21', SET_ALL.includes(ANS_DEFAULT_BASE_URL) && /ansApi\.defaults\(\)/.test(SET_ALL),
       'M21-1h 消费方三·设置页：地址缺省走 `ans:defaults` IPC，且文案里的整串**与真源同值**（第二落点）');
     crit('M21', RD(AKP).includes(ANS_DEFAULT_BASE_URL) && /ansApi\.defaults\(\)/.test(RD(AKP)),
       'M21-1i 消费方三·密钥页：curl 示例同法取真源（不再手抄 `localhost:3001`）');
@@ -805,6 +815,9 @@ main().catch((e: unknown) => {
   console.error(`\n💥 rr_zx_20261005_ans 未捕获异常（复跑**未跑完**，不得读作通过）：`, e);
   fail++;
 }).finally(() => {
+  // 复原环境（本套件只在断言期间临时移除 `WA_ANS_AUTOSTART`，不改变调用方的环境语义）
+  if (prevAutoStartEnv === undefined) delete process.env.WA_ANS_AUTOSTART;
+  else process.env.WA_ANS_AUTOSTART = prevAutoStartEnv;
   console.log(`\n${fail === 0 ? '✅' : '❌'} rr_zx_20261005_ans: ${pass} 通过 / ${fail} 失败${pending ? ` / ${pending} 待实施(不计入)` : ''}\n`);
   process.exit(fail === 0 ? 0 : 1);
 });

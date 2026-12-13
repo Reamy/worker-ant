@@ -16,6 +16,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
@@ -43,7 +45,11 @@ function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  PASS ${label}${detail ? ` — ${detail}` : ''}`); }
   else { fail++; console.error(`  FAIL ${label}${detail ? ` — ${detail}` : ''}`); }
 }
-const rd = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+const rd = (rel: string) => {
+  const txt = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return rel.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 
 /* ═══ 夹具（生产列形；刻意**不带** dismissed_at/dismiss_reason ⇒ 走 ensureDismissColumns 的补列路径） ═══ */
 const SCHEMA = `

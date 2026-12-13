@@ -11,7 +11,10 @@ import type { EventStore } from './event-store.js';
 
 const logger = createLogger('event-bus');
 
-export type EventType = 'task.completed' | 'task.failed' | 'task.remote_redispatched' | 'task.status_changed' | 'task.awaiting_input' | 'task.answer_recorded' | 'task.acceptance_waived' | 'task.step_finished' | 'task.step_streaming' | 'task.memory_injected' | 'task.goal_identified' | 'task.goal_reused' | 'task.goal_deviation' | 'task.execution_signal' | 'task.estimated' | 'task.heartbeat'
+export type EventType = 'task.completed' | 'task.failed' | 'task.remote_redispatched' | 'task.status_changed' | 'task.updated' | 'task.awaiting_input' | 'task.answer_recorded' | 'task.acceptance_waived' | 'task.step_finished' | 'task.step_streaming' | 'task.memory_injected' | 'task.goal_identified' | 'task.goal_reused' | 'task.goal_deviation' | 'task.execution_signal' | 'task.estimated' | 'task.heartbeat'
+  // zx_20261209_1 S4「步级模型路由」：每步的模型选择与成本逐笔入不可变事件日志（低频——步粒度，
+  //   非 token 级，不属瞬态洪泛）。⚠ 只加 union 不加下方聚合映射 ⇒ 事件一行都不落库（静默），两处必须同步。
+  | 'task.step_model'
   // zx_20261110_2 B1/B2/B7：**中止四笔账**与"用户释放"——发（sent）与观测（observed）**分开记**，
   //   并与调度侧的键释放/重排同表可查。设计见 `core/exec-watchdog.ts`。
   | 'run.abort_sent' | 'run.abort_observed' | 'run.orphaned' | 'run.watchdog_fired'
@@ -28,7 +31,15 @@ export type EventType = 'task.completed' | 'task.failed' | 'task.remote_redispat
   // zx_20261121_3 M4「见·首」：知识待办的决定（经验/技能/领域包/提案）——瞬态，真相在四张真源表。
   | 'knowledge.changed'
   // zx_20261124_1「准·常」：模型配置建议变了（扫码/接受/忽略）——瞬态，真相在 `wa_model_advisories`。
-  | 'model.advisor.changed';
+  | 'model.advisor.changed'
+  // zx_20261209_1 S5「反馈回流管道」：每条用户反馈（打回/认可）摄取入反省记忆时留一行
+  //   （`feedback-ingest.ts` 的跳 1；低频——每次摄取批量才几条，不属瞬态洪泛）。
+  //   ⚠ 只加 union 不加下方聚合映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默），两处必须同步。
+  | 'feedback.ingested'
+  // zx_20261209_1 S6「评估维度与判据」：评估域四笔账（低频——维度变更一版本一条、双栏偏差
+  //   超阈值一轮一条、反馈触发的降权/退役候选一规则一条，均不属瞬态洪泛）。
+  //   ⚠ 只加 union 不加下方映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默），两处必须同步。
+  | 'self_evolve.dimensions_changed' | 'self_evolve.candidate' | 'self_evolve.feedback_demoted' | 'self_evolve.feedback_retire_candidate';
 
 export interface AppEvent {
   type: EventType;
@@ -47,10 +58,23 @@ interface WebhookConfig {
 const EVENT_AGGREGATE_MAP: Record<string, { aggregate_type: string; idField: string }> = {
   'task.completed': { aggregate_type: 'task', idField: 'taskId' },
   'task.failed': { aggregate_type: 'task', idField: 'taskId' },
+  // zx_20261209_1 S5：反馈摄取留痕（feedback-ingest.ts 跳 1）。聚合根 = 反馈条目自身（`feedbackId`，
+  // 非任务/项目）——`event-store.ts` 的 `AGGREGATE_TABLES` 无 'feedback' 表 ⇒ 只跳过版本管理、
+  // INSERT 照常落 `wa_event_log`：反馈是**不可变事实**，没有「版本」可言。
+  'feedback.ingested': { aggregate_type: 'feedback', idField: 'feedbackId' },
+  // zx_20261209_1 S6「评估维度与判据」：评估域四笔账。聚合根 = 评估域自身（`self_evolve`，
+  // `event-store.ts` 的 `AGGREGATE_TABLES` 无该表 ⇒ 只跳过版本管理、INSERT 照常落 `wa_event_log`
+  // ——评估域账是事实陈述，无「聚合版本」可言，同 feedback.ingested 的处置）。
+  'self_evolve.dimensions_changed': { aggregate_type: 'self_evolve', idField: 'dimensionsKey' },
+  'self_evolve.candidate': { aggregate_type: 'self_evolve', idField: 'candidateKey' },
+  'self_evolve.feedback_demoted': { aggregate_type: 'self_evolve', idField: 'proposalId' },
+  'self_evolve.feedback_retire_candidate': { aggregate_type: 'self_evolve', idField: 'proposalId' },
   // zx_20261101_2 M4：确认失败后被改派给另一台——任务史实的一环（谁替谁、第几次）。
   //   ⚠ 只加 union 不加本映射 ⇒ 事件一行都不落库（静默）。
   'task.remote_redispatched': { aggregate_type: 'task', idField: 'taskId' },
   'task.status_changed': { aggregate_type: 'task', idField: 'taskId' },
+  // zx_20261213_2 B1（F33）：基字段变更事件（只带字段名）——审计可查。
+  'task.updated': { aggregate_type: 'task', idField: 'taskId' },
   'task.awaiting_input': { aggregate_type: 'task', idField: 'taskId' },
   // zx_20260915 P0-5(a): 答有痕——提问有事件（上方）、答复此前无事件，故"用户已确认"无法从事件溯源自证。
   //   两张表都要有：只加 union 不加本映射 ⇒ emit() 走 `无聚合映射，跳过持久化`，事件**一行都不落库**（静默）。
@@ -59,6 +83,8 @@ const EVENT_AGGREGATE_MAP: Record<string, { aggregate_type: string; idField: str
   //   ⚠ 只加 union 不加本映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默）。
   'task.acceptance_waived': { aggregate_type: 'task', idField: 'taskId' },
   'task.step_finished': { aggregate_type: 'task', idField: 'taskId' },
+  // zx_20261209_1 S4：步级模型路由的逐笔账（与 context_json.step_models 同源同构）——聚合映射缺了就不落库。
+  'task.step_model': { aggregate_type: 'task', idField: 'taskId' },
   'task.memory_injected': { aggregate_type: 'task', idField: 'taskId' },
   'task.goal_identified': { aggregate_type: 'task', idField: 'taskId' },
   // zx_20261113_2 M11：复用缓存目标（不是每轮重识别）——与 identified 分开落账，复盘不误判成本。

@@ -291,6 +291,18 @@ export const DECOMPOSE_MODEL_REQUEST: Record<string, unknown> = auxModelRequest(
  *   而这条硬规则必须**仅在边界段存在时**追加（否则会凭空要求一个没被告知过的仓库清单）。
  *   空串/未传 ⇒ 本段一个字都不加——既有夹具的提示词逐字节不变。
  */
+/**
+ * zx_20261210_2 S2（I6）：从题面派生**方案轮次号**——`plans/(improve|project)/zx_YYYYMMDD_N.md`
+ * 优先（终稿路径是权威真源），否则取首个 `zx_YYYYMMDD(_N)`。取不到 ⇒ null（不猜、不回落当天日期）。
+ */
+export function deriveRoundTag(text: string | null | undefined): string | null {
+  const s = String(text ?? '');
+  const doc = /plans\/(?:improve|project)\/(zx_\d{8}(?:_\d+)?)\.md/.exec(s);
+  if (doc) return doc[1]!;
+  const any = /zx_\d{8}(?:_\d+)?/.exec(s);
+  return any?.[0] ?? null;
+}
+
 export function buildDecomposePrompt(taskDescription: string, decompositionPatterns?: string, milestoneHint?: string, parentAcceptance?: string, projectBriefText?: string, repoBoundaryText?: string, acceptanceFactsText?: string): string {
   const patternHint = decompositionPatterns
     ? `\n\n历史拆解模式参考（同类任务的典型子任务数，供参考而非强制）：\n${decompositionPatterns}`
@@ -327,9 +339,15 @@ export function buildDecomposePrompt(taskDescription: string, decompositionPatte
   //   上一轮遗留的 `zx_20261126_*` 起名（当天是 11-27），四个子任务的产出路径全部落在**昨天**的编号段，
   //   与本仓既有轮次文档撞名。提示词里此前**没有任何日期基准**。
   //   ⚠ 只在点名命名规则时才追加：未点名的任务提示词**逐字节不变**（保既有夹具）。
-  const dateRule = /命名规则|命名规范|命名格式|zx_\d{8}/.test(taskDescription)
-    ? `\n\n**日期基准**：今天是 ${localDateStamp()}（本地时区）。产出文件名若按日期编号，必须用这个日期；且**不得与已有文件重名**（同名即覆盖别人的文档）。`
-    : '';
+  // zx_20261210_2 S2（I6）：题面若已点名**方案自身编号**（如 `plans/improve/zx_20261209_1.md`），
+  //   必须优先用该编号，**不得再用当天日期**——否则父方案是 zx_20261209_1，子任务题面却被起成
+  //   zx_20261210_1（真标本：S_final 自动拆解子任务）。
+  const planTag = deriveRoundTag(taskDescription);
+  const dateRule = planTag
+    ? `\n\n**方案编号基准**：本任务属方案 ${planTag}。子任务标题/描述/产出路径若需要方案编号，必须使用 ${planTag}，**不得使用当天日期**（避免与既有轮次文档撞名）。`
+    : (/命名规则|命名规范|命名格式|zx_\d{8}/.test(taskDescription)
+      ? `\n\n**日期基准**：今天是 ${localDateStamp()}（本地时区）。产出文件名若按日期编号，必须用这个日期；且**不得与已有文件重名**（同名即覆盖别人的文档）。`
+      : '');
   // zx_20261204_9 S4「规」：题面点名方案落点/命名规则时才追加——未命中返回空串，
   //   任务描述后**一个字节也不加**（与上面各条件段同形，保既有夹具）。
   const planDocRule = planDocRuleOf(taskDescription);
@@ -780,7 +798,69 @@ export function renameOccupiedOutputsBatch<T extends { title: string; descriptio
     const r = path.isAbsolute(abs) ? (path.relative(workingDir, abs) || abs) : abs;
     return r.replace(/\\/g, '/');
   };
-  const allRefs = templates.map(OCCUPIED_PATH_REFS);
+  // zx_20261206_4 S1「同号」：同一 `zx_YYYYMMDD_N` stem 的终稿（`_N.md`）与中间稿（`_N/**`）
+  //   必须**一起**改名。旧实现只看盘上已存在的 `plans/*.md`；最终稿 `_1.md` 被占 ⇒ 改成 `_2.md`，
+  //   而当时还不存在的 `_1/research.md` 等中间稿路径没被改 ⇒ 同一轮方案被拆成 `_1/` + `_2.md`。
+  //   这里先按 stem 分组：终稿或目录任一被占 ⇒ 整组顺延到同一个新 N；再跑原有的逐文件避让。
+  const stemGroups = new Map<string, { dir: string; stem: string; occupied: boolean }>();
+  for (const refs of templates.map(OCCUPIED_PATH_REFS)) {
+    for (const ref of refs) {
+      const abs = absOf(ref);
+      const m = /^(.*\/)(zx_\d{8}_\d+)(?=\.md$|\/)/.exec(abs);
+      if (!m) continue;
+      const dir = m[1]!;
+      const stem = m[2]!;
+      const key = dir + stem;
+      let g = stemGroups.get(key);
+      if (!g) { g = { dir, stem, occupied: false }; stemGroups.set(key, g); }
+      if (exists(abs) || exists(path.join(dir, `${stem}.md`)) || exists(path.join(dir, stem))) g.occupied = true;
+    }
+  }
+  const requestedStems = new Set([...stemGroups.values()].map((g) => path.join(g.dir, g.stem)));
+  const allocatedStems = new Set<string>();
+  const stemMap = new Map<string, string>();
+  const todayStemRe = new RegExp(`^zx_${opts.today}_(\\d+)(?:\\.md)?$`);
+  for (const g of stemGroups.values()) {
+    if (!g.occupied) continue;
+    const oldStemAbs = path.join(g.dir, g.stem);
+    let maxN = 0;
+    for (const n of listNames(g.dir)) { const mm = todayStemRe.exec(n); if (mm) maxN = Math.max(maxN, Number(mm[1])); }
+    let n = maxN + 1;
+    const freeStem = (x: string): boolean =>
+      !exists(x) && !exists(`${x}.md`) && !requestedStems.has(x) && !allocatedStems.has(x);
+    let cand = path.join(g.dir, `zx_${opts.today}_${n}`);
+    while (!freeStem(cand)) { n++; cand = path.join(g.dir, `zx_${opts.today}_${n}`); }
+    allocatedStems.add(cand);
+    stemMap.set(oldStemAbs, cand);
+  }
+  const stemRenames: Array<{ index: number; renames: PathRename[] }> = [];
+  const workTemplates = templates.map((t, i) => {
+    const myRefs = OCCUPIED_PATH_REFS(t);
+    const list: PathRename[] = [];
+    const replStem = (s: string | undefined): string => {
+      let out = String(s ?? '');
+      for (const [oldAbs, newAbs] of stemMap) {
+        const oldBase = path.basename(oldAbs);
+        if (!out.includes(oldBase)) continue;
+        out = out.split(oldBase).join(path.basename(newAbs));
+      }
+      return out;
+    };
+    // 改名账逐**引用**记（终稿 `_N.md` 与中间稿 `_N/**` 各一条），保住旧 `from/to` 必须是完整文件路径的形状。
+    for (const ref of myRefs) {
+      const abs = absOf(ref);
+      for (const [oldAbs, newAbs] of stemMap) {
+        if (!abs.startsWith(oldAbs + '.md') && !abs.startsWith(oldAbs + '/')) continue;
+        list.push({ from: relOf(abs), to: relOf(abs.replace(oldAbs, newAbs)) });
+      }
+    }
+    if (list.length > 0) stemRenames.push({ index: i + 1, renames: list });
+    const d = replStem(t.description);
+    const a = t.acceptance_criteria !== undefined ? replStem(t.acceptance_criteria) : undefined;
+    if (d === t.description && a === t.acceptance_criteria) return t;
+    return { ...t, description: d, ...(a !== undefined ? { acceptance_criteria: a } : {}) };
+  });
+  const allRefs = workTemplates.map(OCCUPIED_PATH_REFS);
   // 本批请求、且盘上还不存在的名字：改名时必须绕开（否则会把两个子任务挤到同一个新名字上）。
   const requestedFree = new Set<string>();
   for (const refs of allRefs) for (const r of refs) { const a = absOf(r); if (!exists(a)) requestedFree.add(a); }
@@ -793,7 +873,7 @@ export function renameOccupiedOutputsBatch<T extends { title: string; descriptio
    * 那份文件不存在、也没人会创建它。同一份文件在同一批里必须只有一个新名字。
    */
   const map = new Map<string, string>();
-  templates.forEach((_, i) => {
+  workTemplates.forEach((_, i) => {
     for (const ref of allRefs[i]!) {
       const abs = absOf(ref);
       if (!exists(abs)) { used.add(abs); continue; }
@@ -806,7 +886,7 @@ export function renameOccupiedOutputsBatch<T extends { title: string; descriptio
   const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const out: T[] = [];
   const renames: Array<{ index: number; renames: PathRename[] }> = [];
-  templates.forEach((t, i) => {
+  workTemplates.forEach((t, i) => {
     // 逐模板收集要替换的映射：**含全路径** 或 **含裸文件名** 两种写法都算（真标本里汇总只写裸名）。
     const text = `${t.title}\n${t.description}\n${t.acceptance_criteria ?? ''}`;
     const list: PathRename[] = [];
@@ -840,7 +920,11 @@ export function renameOccupiedOutputsBatch<T extends { title: string; descriptio
     });
     renames.push({ index: i + 1, renames: list });
   });
-  return { templates: out, renames };
+  // 把 stem 级改名与逐文件改名合并（同一模板两条都命中时并列给出）。
+  const merged = new Map<number, PathRename[]>();
+  for (const r of stemRenames) merged.set(r.index, [...(merged.get(r.index) ?? []), ...r.renames]);
+  for (const r of renames) merged.set(r.index, [...(merged.get(r.index) ?? []), ...r.renames]);
+  return { templates: out, renames: [...merged.entries()].map(([index, list]) => ({ index, renames: list })) };
 }
 
 /** 被占用的绝对路径 ⇒ 一个空位（`zx_YYYYMMDD_N` 走当日编号；其它走 `-2`/`-3` 后缀）。 */

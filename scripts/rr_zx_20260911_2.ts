@@ -15,6 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins } from './lib/rr-pins.js';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import { engineSrc } from './lib/rr-engine-src.js';
 import { eventBus } from '../apps/worker-ant-desktop/src/main/core/event-bus.js';
 import { formatOptions, parseOptions, formatAwaitingInputMessage } from '../apps/worker-ant-desktop/src/main/core/im/options.js';
@@ -36,7 +38,11 @@ function ok(cond: boolean, label: string, detail?: string): void {
 const eq = (a: unknown, b: unknown, l: string) => ok(JSON.stringify(a) === JSON.stringify(b), l, `${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
 
 const A = 'apps/worker-ant-desktop';
-const rd = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf-8');
+const rd = (f: string) => {
+  const txt = fs.readFileSync(path.join(__dirname, '..', f), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return f.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 const app = (rel: string) => rd(`${A}/${rel}`);
 
@@ -400,17 +406,31 @@ function statics(): void {
   // zx_20261110_2 B5：完成播报的两处直呼（首跑完成 + 恢复完成）收敛进**同一个**后置作业
   //   `scheduler.register(POSTLUDE_JOB_TYPE, …)` 体内 ⇒ 6→4→**3**。同样是**减点**（两处完成出口变成
   //   一处共享点），D2「不新增播报点」的意图只更强；余下 3 点逐类可点名：账号级故障暂停 ×2 + 完成后置账 ×1。
-  const notifySites = (ai.match(/ctx\.sendImNotification\(/g) || []).length;
-  ok(notifySites === 3, 'ai-task 直呼 IM 推送点 6→4→3（两处失败播报收敛为共享点 + 两处完成播报收敛为 task-postlude 单点，皆减点非新增）', String(notifySites));
+  // zx_20261208_4 S3 重定向：完成后置账那处不再裸调 `ctx.sendImNotification(`，而是**包进** `pushTaskProgress`
+  //   的发送回调（`ctx.sendImNotification?.(…)`，多了可选链）——语义仍是"这一条完成推送"，只是走了阶段判据。
+  //   故计数改为「直呼 2（账号级故障暂停 ×2）+ 包装回调 1（完成后置账）」= 3，仍是减点非新增；
+  //   两个数都钉死，防"包装那处被悄悄删掉"被总数掩盖。
+  const notifyDirect = (ai.match(/ctx\.sendImNotification\(/g) || []).length;
+  const notifyWrapped = (ai.match(/ctx\.sendImNotification\?\.\(/g) || []).length;
+  ok(notifyDirect === 2 && notifyWrapped === 1, 'ai-task IM 推送点 6→4→3（账号级故障暂停 ×2 直呼 + 完成后置账 ×1 经 pushTaskProgress 包装，皆减点非新增）', `${notifyDirect}+${notifyWrapped}`);
   // zx_20261012_2 批五 M5 重定向：失败播报的出口由 `ai-task` 的 `hooks.notify` 注入**移交给唯一写手**
   //   `task-terminal.markTaskFailed`（六处写点共用一处发）。判据随之订到**更强的载体**（数量不降）：
   //   ① 旧注入点清零（留一处即"一次事实两个出口"，改造后同一次失败发两遍）；
   //   ② 新出口在册且带因由（`reason` 取自既有真源，非空话）；③ 失败路确实把因由交出去。
   ok((ai.match(/notify: ctx\.sendImNotification,/g) || []).length === 0, 'ai-task 不再注入失败播报钩子（出口已收敛为一处，无第二处）', String((ai.match(/notify: ctx\.sendImNotification,/g) || []).length));
   const term = stripComments(app('src/main/core/task-terminal.ts'));
-  ok(/void pushImNotify\(db, taskId, message, 'task_failed'\)/.test(term), '失败播报唯一出口在册：markTaskFailed ⇒ pushImNotify(kind=task_failed)');
+  // zx_20261208_4 S3 重定向：唯一出口仍是 `notifyFailure`，但发信改经 `pushTaskProgress` 判据，
+  //   `kind` 由判据按 stage 定（'failed' ⇒ 'task_failed'）。钉住新形状：pushTaskProgress + 'failed' + 唯一 pushImNotify 调用。
+  ok(/pushTaskProgress\([\s\S]{0,160}'failed'/.test(term)
+    && (term.match(/pushImNotify\(db, tid, msg, kind\)/g) || []).length === 1,
+    '失败播报唯一出口在册：markTaskFailed ⇒ pushTaskProgress(stage=failed) ⇒ pushImNotify');
   ok(/markTaskFailed\(db, taskId, \{ reason: msg \}\)/.test(ai), 'ai-task 失败路把**真错因**作 reason 交唯一写手（带因，非空话）');
-  ok((stripComments(app('src/main/core/im/im-notify.ts')).match(/void pushImNotify\(db,/g) || []).length === 1, 'im-notify 暂停推送仍 1 处');
+  // zx_20261208_4 S3 重定向：暂停推送仍恰一处，但发信改经 `pushTaskProgress` 判据（stage='need_confirm'；
+  //   `kind` 仍判成 pause_needed，既有门控与聚并照旧）。钉住新形状，防"判据接上了但暂停那条被绕开"。
+  const imNotifySrc = stripComments(app('src/main/core/im/im-notify.ts'));
+  ok(/pushTaskProgress\([\s\S]{0,160}'need_confirm'/.test(imNotifySrc)
+    && (imNotifySrc.match(/pushImNotify\(db, tid, msg, kind\)/g) || []).length === 1,
+    'im-notify 暂停推送仍 1 处（经 pushTaskProgress 判据，kind 仍 pause_needed）');
   ok((idx.match(/void pushImCompletion\(p\.taskId/g) || []).length === 1, 'index 超长进度推送仍 1 处');
 
   console.log('\n[S14 build 已刷新（派生一致性，非字面量）]');

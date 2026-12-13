@@ -24,6 +24,15 @@ import { initNodesIpc } from './ipc/nodes.ipc.js';
 import { initDevicesIpc } from './ipc/devices.ipc.js';
 // zx_20261104_3 M3「联」: 授权台一屏（待接入终端 / 待授权设备 / 待答跨机问题；只读）。
 import { initApprovalIpc } from './ipc/approval.ipc.js';
+// zx_20261209_1 S5「反馈回流管道」：反馈摄取的**事件发射器**（feedback.ingested 落 wa_event_log 的跳 1）。
+import { setFeedbackEventEmitter } from './core/feedback-ingest.js';
+// zx_20261209_1 S6「评估维度与判据」：评估域事件发射器 + 维度基线事件（写侧真源 self-evolve-eval.ts）。
+import { ensureDimensionsBaseline, setEvalEventEmitter } from './core/self-evolve-eval.js';
+// S2（zx_20261208_4 §5）「可计数即计数，不造数」：导航徽标四数的**唯一计数真源**。
+//   ⚠ 本文件只用「算一次 / 注入显示端 / 合并刷新」三个口；不要在别处再算一份（第二落点即第二把尺）。
+import { setNavBadgesSink, scheduleNavBadgesRefresh } from './core/nav-badges.js';
+// S2：徽标的初值自取出口（`nav:badges`）——启动首推可能早于 renderer 订阅。
+import { initNavBadgesIpc } from './ipc/nav.ipc.js';
 // zx_20261023_5 批三: 设备凭据加密后端（safeStorage 薄壳）与迁移/解密真源（零 electron）。
 import { initDeviceSecrets } from './core/device-secrets.js';
 import { electronSecretCipher } from './core/device-secrets-electron.js';
@@ -48,7 +57,7 @@ import { createPairingPort, buildPairNotice, type PairingPort } from './core/ext
 // zx_20261106_1 M1: 通知/发送/补发账三处**静态**引入（全在 core、不依赖 electron）。
 //   此前这里动态 import `./core/im/im-notify.js` / `./ipc/im.ipc.js` + 裸 catch——tsup `clean`
 //   重建后旧 chunk 名失效，通知整段静默（2026-11-05 三本账同时为零的机理）。
-import { pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables } from './core/im/im-notify.js';
+import { pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables, resolveImNotifyTargets } from './core/im/im-notify.js';
 import { sendImText } from './core/im/im-send.js';
 import { recordNotifyIntent } from './core/im/im-notify-log.js';
 import { enqueueImOutbox, outboxStats, retryImOutbox } from './core/im/im-outbox.js';
@@ -407,7 +416,8 @@ app.whenReady().then(async () => {
   initAuthIpc(db);
   // A1 (2026-08-31): memory 声明提前，供 initProjectIpc 语义模板匹配懒加载
   let memory: MemoryManager | undefined;
-  initProjectIpc(db, dataDir, () => memory);
+  // A_20261205_5 B：人工「标记完成」补跑验收需要与执行体同一个 ANS 客户端（懒建缓存同源）。
+  initProjectIpc(db, dataDir, () => memory, () => getAnsClient());
   // zx_20261112_1 B1「岗」: 岗位列表/详情/增改启停删/项目绑定/经验确认。
   initPositionsIpc(db);
   initImprovementIpc(db);
@@ -521,6 +531,8 @@ app.whenReady().then(async () => {
   } catch (e) { console.warn('[工蚁] 设备联动启动失败:', (e as Error).message); }
   // zx_20261104_3 M3: 授权台只读出口（`approval:inbox`）——与 IM「授权待办」同一份 `buildApprovalInbox`。
   initApprovalIpc(db);
+  // S2（zx_20261208_4 §5）：导航徽标初值自取（`nav:badges`）——只回 `core/nav-badges.ts` 算出的四数。
+  initNavBadgesIpc(db);
   // zx_20261014_4 批三（管子·度量衡 / 道德经·善闭无关楗而不可开 / 罗尔斯·无知之幕）: 「门」的
   //   **起停控制面**——启动那一跳（`teamGate.unlocked` 之后）与用户开关那一跳（`external:setInbound`）
   //   **共用这一条路**（`applyInboundDoor`），不各写一份起停次序。
@@ -904,6 +916,14 @@ app.whenReady().then(async () => {
   // A1 事件溯源：持久化事件到 wa_event_log + 状态投影
   eventBus.setEventStore(new EventStore(db));
   registerProjectors(db, eventBus);
+  // zx_20261209_1 S5：反馈摄取留痕——发射器与 EventStore 同点装配（EventStore 未挂时 emit 照常
+  //   走内存通知但不落库；挂了才真落）。未注入 ⇒ 摄取照写记忆但 emitterMissing=true（如实上告）。
+  setFeedbackEventEmitter((type, data) => eventBus.emit(type, data));
+  // zx_20261209_1 S6「评估维度与判据」：评估域事件发射器（维度变更 / 双栏偏差候选 / 反馈触发
+  //   降权与退役候选）与 EventStore 同点装配；并落一次维度基线事件（幂等——同版本只落一条，
+  //   评估体系演进史可回放）。失败不阻断启动（评估域是旁路账，不是启动前置）。
+  setEvalEventEmitter((type, data) => eventBus.emit(type, data));
+  try { ensureDimensionsBaseline(db); } catch { /* 基线事件失败不阻断启动 */ }
 
   // 任务调度器：启动 Job 消费 + Cron + 超时检测
   const scheduler = new TaskScheduler(db);
@@ -1074,7 +1094,10 @@ app.whenReady().then(async () => {
         recordNotifyIntent(db, { projectId: String(row.project_id ?? _projectId ?? ''), taskId, kind: 'notification', outcome: 'skipped', detail: 'routine_no_success_push' });
         return;
       }
-      await pushImNotify(db, taskId, message);
+      // zx_20261210_1 S1：完成/进度共用的本函数，完成路统一落 kind=`task_completed`（可归因/可查漏）。
+      //   进度提示（超长在场）仍用默认 `notification`，避免把两种事实混成一类。
+      const kind = /已完成|完成（自评/.test(message) ? 'task_completed' : 'notification';
+      await pushImNotify(db, taskId, message, kind);
     } catch (err) {
       // zx_20261106_1 M1: 不阻断，但不静默——按天日志留一行（正文不入日志）。
       log.error({ taskId: taskId.slice(0, 8), error: (err as Error).message || String(err) }, '完成/进度 IM 通知异常');
@@ -1108,38 +1131,44 @@ app.whenReady().then(async () => {
     sendImAskUser: async ({ channel, toUser, question, taskId, options }: { channel: string; toUser: string; question: string; taskId: string; options?: string[] }) => {
       if (!db) return;
       try {
-        // 查找启用中的渠道。M2-1: 优先"该任务自身渠道 + 该用户确在此渠道有过会话"的那一个，
-        // 无则回落旧行为(按类型 LIMIT 1)——同类型多渠道路由到别人那条时，问谁、补发去哪都跟着错。
-        // M6：口径＝「启用中」（同 core/im/im-channel-status.ts）——旧谓词只认健康态，
-        // degraded/error/pending 渠道会被整条排除，问询**连 outbox 都不落**（静默丢）。
-        const ch = (db.prepare(
-          `SELECT c.id FROM wa_im_channels c WHERE c.channel_type = ? AND ${imChannelEnabledSql('c')} AND EXISTS (SELECT 1 FROM wa_im_conversations v WHERE v.channel_id = c.id AND v.external_user_id = ?) LIMIT 1`
-        ).get(channel, toUser) ?? db.prepare(`SELECT id FROM wa_im_channels WHERE channel_type = ? AND ${imChannelEnabledSql()} LIMIT 1`).get(channel)) as { id: string } | undefined;
-        if (!ch) return;
+        // zx_20261210_1 S1「通知可达」：GUI/自动拆解任务没有 ctx.channel/externalUser——
+        //   旧实现在这里**直接不发**（I7）。现统一走 `resolveImNotifyTargets`（GUI 任务回落
+        //   「最近一条 1:1 私聊」），且无论成功/跳过/失败都落一行意图账，不静默。
+        let channelType = String(channel ?? '').trim();
+        let to = String(toUser ?? '').trim();
+        let chId = '';
+        if (channelType && to) {
+          const ch = (db.prepare(
+            `SELECT c.id FROM wa_im_channels c WHERE c.channel_type = ? AND ${imChannelEnabledSql('c')} AND EXISTS (SELECT 1 FROM wa_im_conversations v WHERE v.channel_id = c.id AND v.external_user_id = ?) LIMIT 1`
+          ).get(channelType, to) ?? db.prepare(`SELECT id FROM wa_im_channels WHERE channel_type = ? AND ${imChannelEnabledSql()} LIMIT 1`).get(channelType)) as { id: string } | undefined;
+          chId = ch?.id || '';
+        }
+        if (!chId) {
+          const t = resolveImNotifyTargets(db, taskId, true)[0];
+          if (t) { channelType = t.channelType; to = t.externalUserId; chId = t.channelId; }
+        }
+        if (!chId || !to) {
+          recordNotifyIntent(db, { taskId, kind: 'ask_user', outcome: 'skipped', detail: 'no_target' });
+          log.warn({ taskId: taskId.slice(0, 8), kind: 'ask_user', outcome: 'skipped' }, 'IM 问询无目标可投');
+          return;
+        }
         // zx_20260911_2 M1(维特根斯坦·语言游戏 / 王阳明·知行合一): 登记审批队列——此前只发消息不登记，
         // 运行中队列恒空 ⇒ 用户回「是」/选项时无审批可命中(病根①)。登记在前、发送在后，避免快回复先到。
-        // 选项登记取自**结构化 options**（调用方的真源），不从展示文案反推：question 入参是发出去的 IM 文案
-        // （`[待回复] …\n选项: A / B`，无方括号），parseOptions 只会把前言与首选项熔成一段 ⇒ 选项匹配失效。
         const pid = (db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(taskId) as { project_id: string } | undefined)?.project_id || '';
-        registerPendingApproval(channel, toUser, {
+        registerPendingApproval(channelType, to, {
           taskId, projectId: pid, question,
           options: options && options.length ? formatOptions(options) : undefined,
           createdAt: Date.now(),
         });
-        // M2-1(海德格尔·上手状态 / 王阳明·知行合一): 接住发送结果——此前返回值被丢弃，
-        // 发送失败时会同时留下「审批已登记」与「问句没到」(用户永远等不到、也无处可查)。
-        // 失败即落**既有** outbox 补发账(kind='ask_user')，接进 A3 短窗补发这条老路。
-        // zx_20261106_1 M1: `sendImText`/`enqueueImOutbox` 均**静态**导入（core，无 electron），
-        //   不再动态 import `ipc/im.ipc.js`。
-        const r = await sendImText(ch.id, toUser, taskId, question);
+        const r = await sendImText(chId, to, taskId, question);
         if (!r.ok) {
-          // M3: 真原因一并入账（无适配器 / 适配器抛错各自的真实原因）
-          enqueueImOutbox(db, { channelId: ch.id, externalUserId: toUser, taskId, kind: 'ask_user', message: question }, r.error);
+          enqueueImOutbox(db, { channelId: chId, externalUserId: to, taskId, kind: 'ask_user', message: question }, r.error);
+          recordNotifyIntent(db, { taskId, kind: 'ask_user', outcome: 'error', detail: `targets=0/1; ${r.error || '未送达'}` });
+        } else {
+          recordNotifyIntent(db, { taskId, kind: 'ask_user', outcome: 'sent', detail: 'targets=1' });
         }
       } catch (err) {
-        // zx_20261106_1 M1: 不阻断问询，但**留痕**——意图账一行 `error`（能写就写，写不了只记日志）+ 按天日志。
         const why = (err as Error).message || String(err);
-        // projectId 不在此另查（catch 里再查库可能二次抛；记 taskId 已足够定位）。
         recordNotifyIntent(db, { taskId, kind: 'ask_user', outcome: 'error', detail: why });
         log.error({ taskId: taskId.slice(0, 8), kind: 'ask_user', error: why }, 'IM 问询发送异常');
       }
@@ -1376,6 +1405,10 @@ app.whenReady().then(async () => {
   const longRunNotified = new Map<string, number>();
   trackShutdownTimer(setInterval(() => {
     if (!db) return;
+    // S2（zx_20261208_4 §5）：搭这一跳既有 20s 扫描对账一次导航徽标——
+    //   漏事件（设备待授权、终端待接入等不经过 renderer 转发的事件）最多 20s 后自愈，
+    //   **不新开定时器**（守住「不新增轮询」这条非目标）；值没变则不推（见 nav-badges 的「跃迁才说」）。
+    scheduleNavBadgesRefresh(db);
     try {
       const running = db.prepare("SELECT payload, started_at FROM wa_jobs WHERE status = 'running' AND type IN ('ai-task','resume-ai-task')").all() as Array<{ payload: string; started_at: string | null }>;
       const now = Date.now();
@@ -1667,6 +1700,9 @@ app.whenReady().then(async () => {
   const forwardToRenderer = (channel: string, data: Record<string, unknown>) => {
     const taskTitle = data.taskTitle ?? (STREAMING_CHANNELS.has(channel) ? undefined : taskTitleOf(data.taskId ?? data.task_id));
     appEventForwarder.forward(channel, { type: channel, ...data, ...(taskTitle ? { taskTitle } : {}) });
+    // S2（zx_20261208_4 §5）：任务/项目/知识一有变化，导航徽标的四数就可能变——按同一批事件合并重算一次。
+    //   流式/心跳不算（高频且不改变「有几件等你管」）；合并窗口在 `core/nav-badges.ts` 内，**不新增轮询**。
+    if (db && !STREAMING_CHANNELS.has(channel)) scheduleNavBadgesRefresh(db);
   };
   eventBus.on('task.completed', async (e) => { forwardToRenderer('task.completed', e.data as Record<string, unknown>); });
   eventBus.on('task.failed', async (e) => { forwardToRenderer('task.failed', e.data as Record<string, unknown>); });
@@ -1917,8 +1953,17 @@ app.whenReady().then(async () => {
       updateTrayImUnread(n, onOpenIm);
       // S6：走统一转发器（白名单里 `im.*` 归 `node.presence` 在场类），不再直接 send 旧通道。
       appEventForwarder.forward('im.unread', { type: 'im.unread', unread: n });
+      // S2（zx_20261208_4 §5）：未读变了 ⇒ 导航徽标里的 `im` 数也变了（四数一次算、一次推，不各算一遍）。
+      if (db) scheduleNavBadgesRefresh(db);
     });
     if (db) refreshImUnread(db);
+    // S2（zx_20261208_4 §5）「可计数即计数，不造数」：四个口径（`/tasks` 需你管 · `/inbox` 待审 ·
+    //   `/` 自进化待批 · `/im` 未读）只在 main 算（`core/nav-badges.ts`），经**同一条出口**推给 renderer；
+    //   renderer 只 `setState`，绝不自算（P1/P2）。启动首推用 0ms 合并窗口：不阻塞启动路径。
+    setNavBadgesSink((b) => {
+      appEventForwarder.forward('nav.badges', { type: 'nav.badges', badges: b });
+    });
+    if (db) scheduleNavBadgesRefresh(db, 0);
     // zx_20260912 M3: 启动先对一次出站 dead 账(与 20s tick 同源同尺)——
     //  应用重启后「未送达」不丢，用户开屏即见。
     reconcileOutboxDead();

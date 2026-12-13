@@ -386,7 +386,8 @@ console.log('\n【S6】M0.5-3 自暂停须告知（父等子而暂停，此前�
   // zx_20261012_2 批五 M5 重定向：`note` 之外新增一条**自带因由**的兜底（`policy_paused`），
   //   故判据的那一跳由 `if (note)` 变为 `if (effectiveNote)`。窗口相应略放宽（仍**只**用以证"UPDATE 在前、
   //   告知在后"这一条序——本文件 `markPauseNeeded(` 无第二处，窗口大小不是判据的松紧所在）。
-  ok(/UPDATE wa_tasks SET status = 'paused'[\s\S]{0,800}?markPauseNeeded\(db, taskId, effectiveNote\)/.test(pauseWriter),
+  // A_20261205_6：通知只认 `notifNote`（note/策略自带），`extraContext.pause_note` 只进事件/$.pause_note、不发通知。
+  ok(/UPDATE wa_tasks SET status = 'paused'[\s\S]{0,800}?markPauseNeeded\(db, taskId, notifNote\)/.test(pauseWriter),
     '写口内部同序：先 UPDATE 落库、后 markPauseNeeded（调用方不可能写反这个序）');
 
   // 与那 6 个介入暂停同尺：走同一条通告通道（不新造第二条），且不吞掉暂停主流程。
@@ -739,7 +740,9 @@ console.log('\n【S14】IPC 契约与门控读点（M4-4 端到端对齐复核�
     { expr: 'im.send(', min: 1, what: 'M1-1 手工回话入口' },
     { expr: 'deliverables.previewImage(', min: 1, what: 'M2-2 图片就地预览' },
     { expr: 'deliverables.accept(', min: 2, what: 'M2-4 手动标验收（D2 裁定=列表行 + 抽屉，故下界 2）' },
-    { expr: 'im.unread(', min: 1, what: 'M1-3 导航红点取初值' },
+    // zx_20261208_4 S2 重定向：导航红点的**初值**不再经 `im.unread(` 单独取，改由 `nav.badges()` 一次取
+    //   四数（AppLayout 自取一次，之后收 `nav.badges` 事件）。消费点仍是导航布局，语义更强（单源四数）。
+    { expr: 'nav.badges(', min: 1, what: 'M1-3 导航红点取初值（S2 起经 nav.badges 单源）' },
     // 度量是**消费文件数**（不是调用点个数）：同一文件内的两处调用（如任务详情的首载 + 刷新）
     // 只算一个消费面——把调用点个数当判据会让"同文件再调一次"这种无害改动变红（狼来了）。
     { expr: 'tasks.get(', min: 1, what: '任务详情取数' },

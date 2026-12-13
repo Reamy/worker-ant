@@ -19,6 +19,15 @@ import { parseDbTime } from '../../../../../packages/shared-types/src/db-time.js
  * 只用于**来自库**的时间列；本来就是 ISO（带 `Z`/偏移）的照原样按本地展示。
  * 空值与非法值返回 `''`（"没有这个时间"不伪造成某个时刻）。
  */
+/** zx_20261205_2：步骤账的回退读取——旧任务没有 `steps_ledger` 时用 `execution_metrics.stepsUsed`。 */
+export interface StepsLedgerView { used?: number; estimate?: number; grants?: number }
+export function stepsLedgerOf(ctx: unknown): StepsLedgerView | null {
+  const c = ctx as { steps_ledger?: StepsLedgerView; execution_metrics?: { stepsUsed?: number } } | null | undefined;
+  if (c?.steps_ledger) return c.steps_ledger;
+  const n = Number(c?.execution_metrics?.stepsUsed);
+  return Number.isFinite(n) && n > 0 ? { used: n } : null;
+}
+
 export function formatDbTime(s?: string | null, opts?: { dateOnly?: boolean; timeOnly?: boolean }): string {
   const d = parseDbTime(s);
   if (!d) return '';

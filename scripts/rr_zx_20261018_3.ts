@@ -33,6 +33,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 // zx_20261112_1 B2「任」: task:list 行带 `position_name`（JOIN `wa_positions` 现取）⇒ 夹具须有岗位表。
 //   引生产同一份 DDL（`core/positions.ts` 是单一真源），不自抄一份。
 import { POSITIONS_DDL } from '../apps/worker-ant-desktop/src/main/core/positions.js';
@@ -394,6 +395,7 @@ CREATE TABLE wa_tasks (id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL
   depends_on TEXT DEFAULT '', parent_task_id TEXT DEFAULT '', source TEXT DEFAULT 'user',
   acceptance_criteria TEXT DEFAULT '',
   position_id TEXT NOT NULL DEFAULT '',
+  permission_scope TEXT,
   created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
   aggregate_version INTEGER DEFAULT 0, quality_score REAL);
 CREATE TABLE wa_memories (id TEXT PRIMARY KEY, project_id TEXT, task_id TEXT, content TEXT NOT NULL,
@@ -1605,7 +1607,8 @@ CREATE TABLE wa_audit_events (
 
     // ── ⑥ GUI：设置页数字输入真写入 `machine_max_concurrency` ─────────────
     {
-      const sp = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+      // zx_20261208_1：并发数字输入已下沉 ServiceSection，读整份设置面（键导入仍在页内）。
+      const sp = readSettingsSource(root);
       ok(sp.includes("from '../../../src/main/core/settings-keys.js'"),
         'D′-6a 设置页引**同一处**设置键（不手抄字面量）');
       ok(/type="number"/.test(sp) && sp.includes('machineMaxConcurrency'),
@@ -2130,7 +2133,10 @@ CREATE TABLE wa_audit_events (
     //    暂停态的主操作就是「恢复」，结构上不可能在同一坐标再点出「暂停」 ──
     const actionsLib = noComment(`${A}/renderer/src/lib/task-actions.ts`);
     const barStart = page.indexOf('data-task-action-bar');
-    const barEnd = page.indexOf('{showInject && (task.status', barStart);
+    // zx_20261208_4 S1 重定向：紧随动作栏之后的「追加输入内联框」条件由逐状态比较式
+    //   `task.status === 'executing' || 'running' ...` 改为同一份呈现模块的 `statusView.flags`。
+    //   它仍是动作栏的**下界锚点**（动作栏 div 收尾后第一处同级块）——只换锚点，判据强度不变。
+    const barEnd = page.indexOf('{showInject && (statusView.flags.isRunningNow', barStart);
     ok(barStart >= 0 && barEnd > barStart, 'H-5 动作栏区域取自生产源码（不是手写片段）');
     const bar = barStart >= 0 && barEnd > barStart ? page.slice(barStart, barEnd) : '';
     ok(/else if \(s === 'paused'\) primary = 'resume';/.test(actionsLib)
@@ -2266,12 +2272,13 @@ CREATE TABLE wa_audit_events (
   {
     // 病根：`{lic?.expiresAt && …}` 让**永久许可**（载荷 `expiresAt: null`）整行消失，
     //   用户无从分辨"永久"与"漏显"。判据钉的是**三种许可形态各自有话说**，不是某个像素。
-    const sp = noComment(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    // zx_20261208_1：许可到期三态卡已下沉 `components/settings/LicenseSection.tsx`；仍按去注释读整份设置面。
+    const sp = stripKeepingLines(readSettingsSource(root)).join('\n');
     ok(!sp.includes('{lic?.expiresAt &&'),
       'K-1 ★「到期」一行不再以 expiresAt 非空为渲染条件（永久许可也要有话说）');
     ok(sp.includes("'永久（许可未设到期时间）'"),
       'K-2 已激活且载荷无到期时刻 ⇒ 明写「永久」（不是留白）');
-    ok(sp.includes('`试用期内（剩 ${lic.trialDaysLeft} 天）`') && sp.includes("'试用期内'"),
+    ok(sp.includes('`试用期内（剩 ${p.lic.trialDaysLeft} 天）`') && sp.includes("'试用期内'"),
       'K-3 试用态 ⇒ 报剩余天数（天数未知也不留白）');
     ok(sp.includes("'不适用（未激活）'"),
       'K-4 未激活/社区 ⇒ 明写「不适用」，不冒充永久');
@@ -2290,9 +2297,9 @@ CREATE TABLE wa_audit_events (
       ok(false, 'K-6 renderer 产物含 SettingsPage 独立 chunk（须先跑 renderer build）', schunks.join(',') || '缺失');
     }
     // D14: 载荷是带 `Z` 的 ISO，直接印出来不是给人读的 ⇒ 与全站同一把尺转本地时区。
-    ok(sp.includes('formatDbTime(lic.expiresAt) || lic.expiresAt'),
+    ok(sp.includes('formatDbTime(p.lic.expiresAt) || p.lic.expiresAt'),
       'K-7 ★到期时刻转本地可读格式（解析不出才原样回退，不伪造成空白）');
-    ok(sp.includes("import { formatDbTime } from '../lib/deliverable-view';"),
+    ok(sp.includes("import { formatDbTime } from '../../lib/deliverable-view';"),
       'K-8 时间格式化取全站同一把尺（formatDbTime，不另写一套）');
   }
 

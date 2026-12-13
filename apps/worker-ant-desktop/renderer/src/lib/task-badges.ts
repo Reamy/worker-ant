@@ -11,8 +11,11 @@
 // zx_20261118_2 M7「标」：分数来路的判据在零依赖的 main 模块一处（通知/列表/详情同引）。
 // zx_20261204_9 S3：`qualityLabel` 同源转出——成果页/交付单/完成摘要统一“自评 / 质量”文案，
 //   页面不另写 `via === 'finalize_task'`（renderer 仍不直接 import main 链的其它模块）。
-import { isSelfAssessedQualityVia, qualityLabel } from '../../../src/main/core/quality-label.js';
-export { qualityLabel };
+// zx_20261208_5 S1「双栏」：自评 / 引擎复算两把尺并排——口径在 `core/quality-recompute.ts`、
+//   措辞在 `core/quality-label.ts`，本层同样**只取不写**（不自己判 `via`、不自己算差值）。
+import { isSelfAssessedQualityVia, qualityLabel, qualityPairLabel } from '../../../src/main/core/quality-label.js';
+import { deriveQualityPair } from '../../../src/main/core/quality-recompute.js';
+export { qualityLabel, qualityPairLabel, deriveQualityPair };
 
 export interface TaskBadgeView {
   status: string;
@@ -95,4 +98,19 @@ export function accountBadgeTask(t: TaskBadgeView): BadgeSpec | null {
 export function isSelfAssessedQuality(t: TaskBadgeView): boolean {
   const q = ctxOf(t).completion_quality as { score?: number; via?: string } | undefined;
   return q?.score != null && isSelfAssessedQualityVia(q?.via);
+}
+
+/**
+ * 列表徽标的**双栏文案**（zx_20261208_5 S1-4）：`自评 95/100 / 复算 72/100 · 差 23（引擎低）`。
+ *
+ * 数据通路说明（S1-1 落点清单的如实后果）：列表行只带 `context_digest`（账上那一格），
+ * **没有事件表**，所以复算侧除"账本身就是引擎所写（`run_close` 等非自评来路）"外一律缺 ⇒
+ * 文案写「复算未采集」。**这是要点，不是缺陷**：缺就是缺，页面不猜、不自算差值、不补 0。
+ *
+ * 没有 `completion_quality`（未完成/老库）⇒ `null`，调用方照旧不贴徽标。
+ */
+export function qualityPairTextOf(t: TaskBadgeView): string | null {
+  const q = ctxOf(t).completion_quality as { score?: number; via?: string } | undefined;
+  if (!q || q.score == null) return null;
+  return qualityPairLabel(deriveQualityPair(q));
 }

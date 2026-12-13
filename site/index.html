@@ -6,7 +6,7 @@
     <title>工蚁 Worker Ant —— 跑在你机器上、用手机就能指挥的私有 AI 打工队</title>
     <meta
       name="description"
-      content="工蚁是一支跑在你自己机器上的私有 AI 打工队：对着手机说一句或发条微信就能派活，它在本机改文件、跑命令、提交 git，产出登记成可交付资产；团队包把工作流装进项目，跨机成果物校验后落库。执行在你机器上，代码不经过我们的服务器。开源 · AGPL-3.0。"
+      content="工蚁是一支跑在你自己机器上的私有 AI 打工队：对着手机说一句或发条微信就能派活，它在本机改文件、跑命令、提交 git，产出登记成可交付资产；更新断了能续，token / 费用按真实累计；团队包把工作流装进项目，跨机成果物校验后落库。执行在你机器上，代码不经过我们的服务器。开源 · AGPL-3.0。"
     />
     <meta name="theme-color" content="#faf8f5" />
     <meta property="og:type" content="website" />
@@ -21,7 +21,7 @@
     <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="stylesheet" href="/styles.css?v=0.11.0" />
+    <link rel="stylesheet" href="/styles.css?v=0.12.0" />
   </head>
   <body>
     <header class="nav">
@@ -59,7 +59,7 @@
           <div class="cta-row">
             <a
               class="btn btn-primary"
-              href="https://github.com/Reamy/worker-ant/releases/download/v0.11.0/worker-ant-0.11.0-mac-arm64.dmg"
+              href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-mac-arm64.dmg"
               rel="noopener"
               >下载 macOS 版</a
             >
@@ -70,7 +70,7 @@
 
           <p class="trust">
             开源（AGPL-3.0）· 引擎跑在你本机 · BYO Key，我们不碰你的模型账单 · macOS / Windows / Linux 安装包均已发布 ·
-            v0.10.0 起自动更新
+            v0.12.0 起更新可断点续传
           </p>
 
           <figure class="hero-demo">
@@ -85,32 +85,35 @@
         </div>
       </section>
 
-      <!-- ============ 0.5 新能力（v0.11.0） ============ -->
+      <!-- ============ 0.5 新能力（v0.12.0） ============ -->
       <section id="new" class="band band-alt">
         <div class="wrap">
-          <h2>这一版新增的三件事</h2>
+          <h2>这一版补的三件事</h2>
           <div class="cards-3">
             <article class="card">
-              <h3>一句话就能派活</h3>
-              <p>对着手机说一句（或发条微信），<strong>语音直接变任务</strong>；手机能审批、看进度、收成果。</p>
+              <h3>更新断了能续</h3>
               <p>
-                同一任务在手机 / 桌面 / IM 是<strong>同一份状态</strong>。复杂长语音与方言未验证，转写失败如实回退文本。
+                下载中断后从
+                <strong>.part 断点接着下</strong>，指数退避重试；<strong>杀进程、重启应用也接着下</strong>。
+              </p>
+              <p>下完先本地校 sha512 再交给更新器。源不可达时仍会失败——续传不是万能，不承诺弱网必成。</p>
+            </article>
+            <article class="card">
+              <h3>账是真账：预算暂停一步抬</h3>
+              <p>token / 费用按<strong>真实累计</strong>展示，标「累计（N 次调用 / M 次重跑）」。</p>
+              <p>
+                预算暂停时首屏<strong>「抬到建议值并恢复」</strong>一步按钮。真实硬闸缺省关，先迁移宽限，可在设置页开启。
               </p>
             </article>
             <article class="card">
-              <h3>团队包：把一套工作流装进项目</h3>
-              <p>声明式团队包 = 工作流模板 + 角色位；装完<strong>逐岗位显式启用</strong>。</p>
-              <p><strong>导入 ≠ 启用</strong>：角色缺失如实回落「继承 / 自动」，任务详情可见，不假装已派。</p>
-            </article>
-            <article class="card">
-              <h3>跨机成果物：件真的落到你库里</h3>
-              <p>远端完成随单回传，落地做 <strong>sha1 / 字节校验</strong>、路径围栏、同名同哈希幂等。</p>
-              <p>
-                缺件说清（2/3 件、超限件名）；<strong>缺件不等于全完成</strong>。文本 / 代码 ≤5 件、单件 ≤256 KiB、合计
-                ≤512 KiB。
-              </p>
+              <h3>执行更稳、一屏看清</h3>
+              <p>看门狗随上下文体量放大；端点挂起<strong>避让 10 分钟</strong>、成功即清；暂停后不再被自动拉起。</p>
+              <p>任务详情首屏三问；<strong>当前模型</strong>用人话名并随执行刷新。thinking 主模型不再混档 400。</p>
             </article>
           </div>
+          <p class="band-foot">
+            上一版（v0.11.0）的<strong>一句话派活 / 团队包 / 跨机成果物</strong>仍在；本版不重复占位。
+          </p>
         </div>
       </section>
 
@@ -256,33 +259,30 @@
                 版本暂未提供。
               </p>
               <p class="muted">
-                <strong>v0.11.0 新增</strong>：一句话派活（语音 / 手机 / IM 同一任务，手机审批与成果）；
+                <strong>v0.12.0 新增</strong>：自动更新断点续传（跨重启、下完校 sha512；源不可达时仍失败）；
+                真实用量账（累计 N 次调用 / M 次重跑）+ 预算暂停一步抬到建议值并恢复；看门狗随体量放大、 端点避让 10
+                分钟、暂停不自启、thinking 混档 400 根治；任务详情首屏三问 + 当前模型 chip。<br />
+                <strong>v0.11.0 起已有</strong>：一句话派活（语音 / 手机 / IM 同一任务，手机审批与成果）；
                 团队包（工作流模板 + 角色位，导入 ≠ 启用）；跨机成果物（sha1 / 字节校验、缺件说得清）；
                 工具输出折叠与上下文压缩账（shadow，不吹省 X%）。<br />
-                <strong>v0.10.2 修复</strong>：自动更新下载进度显示在设置页（macOS Dock 同步）<br />
-                <strong>v0.10.1 修复</strong>：打包版读推荐目录回退 <code>dist/data</code>，打开「AI 模型管理」不再报
-                <code>500</code>。<br />
-                v0.10.0
-                新增：<strong>受控浏览器代发</strong>——在你已登录的浏览器里代点发布，三闸默认关、每次发布单独确认、
-                验证码 / 实名停手；<strong>自动更新通道</strong>——v0.10.0 起可自动检查（v0.9.0 及更早需手动覆盖一次）；
-                <strong>知识随任务走</strong>（Team）——派单带 ≤5 张 / ≤150 token 知识卡，远端教训回原项目待批；
-                <strong>模型目录对齐 2026-11</strong> 与只产建议的配置顾问；<strong>岗位全生命周期</strong>——建议 / 沉淀
-                / 晋升 / 退休都有据。 v0.9.0 已交付：模型实绩、自省提案、暗色主题、知识待办四组。v0.8.0
-                起已有：项目经验有主 / 有数 / 可用、
-                外部终端授权边界、设备联动规则、岗位例行、跨机只读代码、按效上下文预算、运维一页看清。v0.7.0 起已有：
-                岗位能力卡与补派/改派、<code>项目#名称</code>、首启三步、产出物两本账、中继树有界、岗位知识进团队库。
+                <strong>v0.10.0 起已有</strong>：受控浏览器代发（三闸默认关、每次发布单独确认、验证码 / 实名停手）；
+                自动更新通道（v0.9.0 及更早需手动覆盖一次）；知识随任务走（Team）；模型目录对齐 2026-11
+                与只产建议的配置顾问； 岗位全生命周期。v0.9.0 已交付：模型实绩、自省提案、暗色主题、知识待办四组。v0.8.0
+                起已有： 项目经验有主 / 有数 /
+                可用、外部终端授权边界、设备联动规则、岗位例行、跨机只读代码、按效上下文预算、运维一页看清。 v0.7.0
+                起已有：岗位能力卡与补派/改派、<code>项目#名称</code>、首启三步、产出物两本账、中继树有界、岗位知识进团队库。
               </p>
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.11.0/worker-ant-0.11.0-mac-arm64.dmg"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-mac-arm64.dmg"
                   rel="noopener"
                   >macOS dmg →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.11.0/worker-ant-0.11.0-mac-arm64.zip"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-mac-arm64.zip"
                   rel="noopener"
                   >macOS zip</a
                 >
@@ -290,27 +290,27 @@
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.11.0/worker-ant-0.11.0-win-x64.exe"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-win-x64.exe"
                   rel="noopener"
                   >Windows 安装包 →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.11.0/worker-ant-0.11.0-linux-x86_64.AppImage"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-linux-x86_64.AppImage"
                   rel="noopener"
                   >Linux AppImage</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.11.0/worker-ant-0.11.0-linux-amd64.deb"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-linux-amd64.deb"
                   rel="noopener"
                   >Linux deb</a
                 >
               </p>
               <p>
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.11.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.12.0" rel="noopener"
                   >校验值（SHA-256）与发布说明</a
                 >
               </p>
@@ -442,7 +442,7 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             <strong>授权与安装包都已就绪</strong>：Pro、早鸟终身与 Team 授权包已在
             <a class="link" href="https://mbd.pub/o/author-bW2ZlHFtZg==/work" rel="noopener">面包多店铺</a>
             开售，企业版暂不售卖；macOS 版已完成 Developer ID 签名与 Apple 公证，Windows 与 Linux 版未签名但可正常安装，
-            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.11.0" rel="noopener"
+            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.12.0" rel="noopener"
               >三平台安装包均已在 GitHub Releases 发布</a
             >。桌面端自带 <strong>14 天团队版试用</strong>。
           </p>
@@ -525,8 +525,9 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             <details>
               <summary>旧版本会自己更新吗？</summary>
               <p>
-                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.11.0 覆盖安装一次； 从 v0.10.0
-                起可在应用内检查更新。自动更新只在正式 Release 上生效。
+                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.12.0 覆盖安装一次； 从 v0.10.0
+                起可在应用内检查更新。v0.12.0 起下载断了会从断点续传，杀进程 /
+                重启应用也能接着下；但源本身不可达时仍会失败，不承诺弱网必成。
               </p>
             </details>
             <details>
@@ -552,7 +553,7 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
                   开售</strong
                 >；企业版暂不售卖。<strong>安装包已发布</strong>——macOS 版（Apple Silicon）已完成 Developer ID 签名与
                 Apple 公证；Windows 10/11 与 Linux x86_64 版未做代码签名，首次运行可能被系统提示。均可从
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.11.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.12.0" rel="noopener"
                   >GitHub Releases</a
                 >
                 下载。Intel Mac 版本暂未提供。桌面端自带 14 天团队版试用，可以先试再买。

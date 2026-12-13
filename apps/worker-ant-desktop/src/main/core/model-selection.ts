@@ -33,6 +33,12 @@ export interface ModelSelection {
   model: string;
   endpoint: string;
   capabilityMatch: string;
+  /** zx_20261212_2 B9（F26）：ANS 模型行 UUID——记账按它归因，避免同名跨 provider 串行。 */
+  modelId?: string;
+  /** zx_20261212_2 B10（F19）：供应商标识（如 `bytedance`）——首屏「当前模型」用它说清是哪家。 */
+  providerId?: string;
+  /** zx_20261213_4 B2（F1）：供应商**人话名**（ANS 目录 `providers[].name`，如「字节跳动豆包」）；缺省 ⇒ 回落 providerId。 */
+  providerName?: string;
   /** 人话行体（**不含** `[选型] ` 前缀）——与落账文本逐字相同。 */
   reason: string;
   /** 每 1k tokens 输入价；未知 ⇒ `null`（不补 0）。 */
@@ -74,6 +80,37 @@ function sanitizePinned(raw: unknown): ModelSelectionPinned | null {
  * 洗形：五要素必须都是**非空字符串**（缺一格就说不全这次选型）；`reason` 取存档原文（那是当时说的话），
  *   缺席则按现格式重算；价格/币种取不到即 `null`；`pinned` 坏掉只丢该项（"没指定"是合法状态）。
  */
+/**
+ * zx_20261209_2 S2「显」：指定模型**未被采用**（降档）时的首屏可见视图（纯函数，零 IO）。
+ *
+ * 病根（zx_20261209_1 F2）：`pinned.applied=false` 已如实记录，但界面只在
+ *   `TaskCloseMeta` 的折叠 `<details>` 里显示——用户首屏看不到"我要的模型没跑成"。
+ * 口径：只有「确实指定了 ∧ 确实没采用 ∧ requested≠actual」才算降档；其余一律 null
+ *   （不拿空对象冒充"已记录"，也不把正常指定说成降档）。
+ */
+export interface ModelDowngradeView {
+  label: string;
+  title: string;
+  requested: string;
+  actual: string;
+}
+
+export function modelDowngradeView(sel: ModelSelection | null | undefined): ModelDowngradeView | null {
+  if (!sel || !sel.pinned || sel.pinned.applied) return null;
+  const requested = sel.pinned.requested;
+  const actual = sel.model;
+  if (!requested || !actual || requested === actual) return null;
+  const source = PIN_SOURCE_LABEL[sel.pinned.source] ?? sel.pinned.source;
+  // zx_20261212_2 B10（F20）：只陈述「指定模型未采用」这一事实，不预设降档——实际可能更强
+  //   （例如默认 deepseek-flash → 实际 deepseek-v4-pro）。只有能证明更弱时才可另说「降档」。
+  return {
+    label: '指定模型未采用',
+    title: `${source}指定模型 ${requested} 未采用，本次实际使用 ${actual}${sel.endpoint ? `（${sel.endpoint}）` : ''}`,
+    requested,
+    actual,
+  };
+}
+
 export function sanitizeModelSelection(raw: unknown): ModelSelection | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
@@ -93,9 +130,43 @@ export function sanitizeModelSelection(raw: unknown): ModelSelection | null {
   return {
     ...base,
     reason,
+    modelId: typeof o.modelId === 'string' ? o.modelId : '',
+    providerId: typeof o.providerId === 'string' ? o.providerId : '',
+    // zx_20261213_4 B2（F1）：旧账无此键 ⇒ 空串（渲染层回落 providerId，不编名字）。
+    providerName: typeof o.providerName === 'string' ? o.providerName : '',
     inputPricePer1k: finiteOrNull(o.inputPricePer1k),
     outputPricePer1k: finiteOrNull(o.outputPricePer1k),
     currency,
     pinned: o.pinned === null || o.pinned === undefined ? null : sanitizePinned(o.pinned),
   };
+}
+
+/**
+ * zx_20261213_4 B2（F1/F2）：首屏「当前模型」chip 的**唯一成文处**（渲染层只摆，不另拼一份）。
+ *
+ * - 文案：`模型：<模型> · <供应商>`；供应商优先人话名，缺名回落 id，两样都没有就只写模型
+ *   ——不拿空串占位，也不把「云端」当供应商。
+ * - 标题：端点 / 策略（含来源）/ 能力匹配 / 为什么选它，一次给全（hover 可读，不藏卖点）。
+ *
+ * 纯函数、零依赖：rr 直跑真实现，渲染层与测试同源。
+ */
+export function modelChipText(sel: ModelSelection | null | undefined): string | null {
+  if (!sel || !sel.model) return null;
+  const provider = String(sel.providerName || sel.providerId || '').trim();
+  return `模型：${sel.model}${provider ? ` · ${provider}` : ''}`;
+}
+
+export function modelChipTitle(sel: ModelSelection | null | undefined): string {
+  if (!sel) return '';
+  const src = PIN_SOURCE_LABEL[sel.pinned?.source as keyof typeof PIN_SOURCE_LABEL] ?? sel.strategySource;
+  const lines = [
+    `端点：${sel.endpoint || '未采集'} · 策略：${sel.strategy || '未采集'}（${src || '未知来源'}） · 能力匹配：${sel.capabilityMatch || '未采集'}`,
+  ];
+  if (sel.reason) lines.push(`为什么选它：${sel.reason}`);
+  if (sel.pinned) {
+    lines.push(sel.pinned.applied
+      ? `${PIN_SOURCE_LABEL[sel.pinned.source] ?? sel.pinned.source}指定模型 ${sel.pinned.requested} 已采用`
+      : `${PIN_SOURCE_LABEL[sel.pinned.source] ?? sel.pinned.source}指定模型 ${sel.pinned.requested} 未采用，本次实际使用 ${sel.model}`);
+  }
+  return lines.join('\n');
 }

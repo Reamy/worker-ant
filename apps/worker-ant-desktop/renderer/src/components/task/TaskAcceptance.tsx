@@ -15,11 +15,14 @@ export interface TaskAcceptanceProps {
   waiver: { acceptanceWaivedCount: number; waiverByCriterion: any; setWaiveTarget: (v: any) => void; setWaiveReason: (v: any) => void };
   draft: { criteriaDraft: string; setCriteriaDraft: (v: any) => void; suggestedCriteria: any; handleSaveCriteria: (...a: any[]) => any };
   flags: { task: { id: string; status?: string }; actionLocked: boolean };
+  /** zx_20261208_6 S1-4：未判成项的「重新判卷」（completed/paused/failed 可用）。 */
+  rejudge: { onRejudge: () => void; busy: boolean };
 }
 
 export function TaskAcceptance(props: TaskAcceptanceProps): ReactNode {
   const { acceptanceCheck, acceptanceVisible, acceptanceFromSnapshot } = props.check;
   const { acceptanceWaivedCount, waiverByCriterion, setWaiveTarget, setWaiveReason } = props.waiver;
+  const { onRejudge, busy } = props.rejudge;
   const { criteriaDraft, setCriteriaDraft, suggestedCriteria, handleSaveCriteria } = props.draft;
   const { task, actionLocked } = props.flags;
   return (
@@ -91,11 +94,16 @@ export function TaskAcceptance(props: TaskAcceptanceProps): ReactNode {
                         //   原话即名实不符（真库标本 `a290ae2b` 走的正是这一支）。
                         <div className="border-l-2 border-warn/30 bg-warn-soft/50 pl-3 py-2 text-xs text-warn">
                           <p className="font-medium">本次未取得核对结论（{ACCEPTANCE_REASON_LABEL[(acceptanceCheck.reason ?? '') as keyof typeof ACCEPTANCE_REASON_LABEL] ?? acceptanceCheck.reason ?? '原因未知'}）</p>
-                          <p className="mt-0.5 text-warn"><b>未核验不等于通过</b>——本任务有验收判据却没判成，故<b>未标完成</b>，已暂停待人工。请核验产出后"恢复继续"（模型恢复即会重新判卷）或"标记完成"。</p>
+                          <p className="mt-0.5 text-warn"><b>未核验不等于通过</b>——本任务有验收判据却没判成，故<b>未标完成</b>，已暂停待人工。请核验产出后点「重新判卷」（恢复本身不会重判），或逐条豁免后「标记完成」。</p>
                           {/* zx_20261109_1 B5：判据回显缺失的可统计事实——计数与明细对不上，不许按"全过"记账。 */}
                           {acceptanceCheck.reason === 'criteria_echo_missing' && (acceptanceCheck.criteria_echo_missing ?? 0) > 0 && (
                             <p className="mt-0.5 text-warn">有 {acceptanceCheck.criteria_echo_missing} 条判据无法与模型回话一一对应（判据回显缺失）。</p>
                           )}
+                          {/* zx_20261208_6 S1-4：把"恢复继续/标记完成"之外的第三条路摆出来——用当前判据重判。 */}
+                          <div className="mt-2 flex items-center gap-2">
+                            <button type="button" onClick={onRejudge} disabled={busy} className="px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">重新判卷</button>
+                            <span className="text-warn/80">会调用模型并可能产生费用</span>
+                          </div>
                         </div>
                       ) : (
                       <div className="border-l-2 border-warn/30 bg-warn-soft/50 pl-3 py-2 text-xs text-warn">
@@ -106,14 +114,21 @@ export function TaskAcceptance(props: TaskAcceptanceProps): ReactNode {
                     ) : (
                       <div className="space-y-1.5">
                         {/* zx_20261109_1 B5：逐条显示证据引用（仅展示，不重排）；旧账无引用 ⇒ 如实说"无引用记录"，不补造。 */}
+                        {/* zx_20261208_3「映」：通过项优先显示**所执行命令 + 退出码**（收口当屏即时复现，不留待翻找）；
+                            无绑定命令的纯文档判据（如"报告含三节"）才回落显示引用清单。 */}
                         {(acceptanceCheck.passed ?? []).map((c: any, i: any) => {
-                          const refs = acceptanceCheck.items?.find((it: any) => it.criterion === c)?.evidence_refs ?? [];
+                          const it = acceptanceCheck.items?.find((x: any) => x.criterion === c);
+                          const refs = it?.evidence_refs ?? [];
+                          const cmd = typeof it?.command === 'string' && it.command.trim() ? it.command : '';
+                          const exitTxt = it?.exit_code == null ? '-' : String(it.exit_code);
                           return (
                             <div key={`ap${i}`} className="border-l-2 border-ok/30 bg-ok-soft/50 pl-3 py-1 text-xs text-ink-soft">
                               <span className="text-ok mr-1.5">✓ 已达成</span>{c}
-                              {refs.length > 0
-                                ? <p className="text-xs text-ink-mute mt-0.5">引用：{refs.join('、')}</p>
-                                : Array.isArray(acceptanceCheck.items) ? <p className="text-xs text-ink-mute mt-0.5">引用：无引用记录</p> : null}
+                              {cmd
+                                ? <p className="text-xs text-ink-mute mt-0.5">命令：<span className="font-mono break-all">{cmd}</span> · 退出码：<span className="font-mono">{exitTxt}</span></p>
+                                : refs.length > 0
+                                  ? <p className="text-xs text-ink-mute mt-0.5">引用：{refs.join('、')}</p>
+                                  : Array.isArray(acceptanceCheck.items) ? <p className="text-xs text-ink-mute mt-0.5">引用：无引用记录</p> : null}
                             </div>
                           );
                         })}
@@ -129,6 +144,9 @@ export function TaskAcceptance(props: TaskAcceptanceProps): ReactNode {
                                 )}
                               </div>
                               {f.reason && <p className="text-xs text-ink-mute mt-0.5">原因：{f.reason}</p>}
+                              {/* zx_20261208_3「映」：未通过项 → 绑定命令的命令与退出码 + 该命令**失败原文逐字保留**（不截断、不改写）。 */}
+                              {f.command && <p className="text-xs text-ink-mute mt-0.5">命令：<span className="font-mono break-all">{f.command}</span> · 退出码：<span className="font-mono">{f.exit_code == null ? '-' : String(f.exit_code)}</span></p>}
+                              {f.output_tail && <p className="text-xs text-ink-mute mt-0.5 whitespace-pre-wrap break-words">输出（原文）：{f.output_tail}</p>}
                               {waiveOn && <p className="text-xs text-warn mt-0.5">豁免理由：{wv?.reason || '（理由未随归档快照保留）'}</p>}
                               {(f.evidence_refs?.length ?? 0) > 0
                                 ? <p className="text-xs text-ink-mute mt-0.5">引用：{(f.evidence_refs ?? []).join('、')}</p>
@@ -136,6 +154,14 @@ export function TaskAcceptance(props: TaskAcceptanceProps): ReactNode {
                             </div>
                           );
                         })}
+                        {/* zx_20261212_2 B3（F17）：失败项也要有「重新判卷」入口——旧实现只在“未判成”分支渲染，
+                            判了但未达时用户只能豁免或人工完成。 */}
+                        {(acceptanceCheck.failed ?? []).some((f: any) => (f as { waived?: boolean }).waived !== true) && (
+                          <div className="mt-1 flex items-center gap-2">
+                            <button type="button" onClick={onRejudge} disabled={busy} className="px-2 py-0.5 bg-accent text-paper rounded text-xs hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">重新判卷</button>
+                            <span className="text-micro text-ink-mute">会调用模型并可能产生费用</span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

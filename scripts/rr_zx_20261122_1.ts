@@ -339,7 +339,14 @@ function runG(): void {
   ok(theme.includes("classList.toggle('wa-dark'"), '应用时切 wa-dark 类（token 生效点）');
   ok(read('renderer/src/main.tsx').includes('initTheme()'), '挂载前初始化');
 
-  const settings = read('renderer/src/pages/SettingsPage.tsx');
+  // zx_20261208_1 S1 起设置页分区化：主题块搬进 `components/settings/InterfaceSection.tsx`
+  //   ⇒ 本组判据按「页面 + 分区组件」合计判（与下文产出物验证行同一口径），否则会假红。
+  const settingsPageSrc = read('renderer/src/pages/SettingsPage.tsx');
+  const settingsSections = fs.readdirSync(path.join(root, A, 'renderer/src/components/settings'))
+    .filter((f) => f.endsWith('.tsx'))
+    .map((f) => read(`renderer/src/components/settings/${f}`))
+    .join('\n');
+  const settings = settingsPageSrc + '\n' + settingsSections;
   ok(settings.includes('界面 · 主题') && settings.includes('setTheme('), '设置页可切换主题');
   ok(settings.includes('跟随系统'), '设置页有 system 选项');
 

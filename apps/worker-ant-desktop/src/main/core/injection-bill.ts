@@ -26,10 +26,14 @@
  * 并在账单里用 `estimate` 字段如实标注"这是估算值，不是 provider 真值"。
  */
 import type Database from 'better-sqlite3';
-import { MEMORY_CENTERS, isMemoryCenter, type MemoryCenter } from '@worker-ant/shared-types';
+// zx_20261206_1 S13：三心→槽位 / 来源→槽位两张表拆到零依赖的 `injection-vocab.ts`
+//   （渲染层要直引它们分组，而本文件的值依赖链含 `node:crypto`）。此处原样重导出，既有路径不变。
+import { CENTER_SLOT, SOURCE_KIND_SLOT, isKnownCenter } from './injection-vocab.js';
 import { estimateTokensFromChars, TOKEN_CHARS_PER_UNIT } from './token-estimate.js';
 // zx_20261204_8 S7「账」：句柄前缀只认真源（`ctx:` 不在此文件另写一份字面量）。
 import { CONTEXT_PAYLOAD_HANDLE_PREFIX, normalizeContextPayloadHandle } from './context-payloads.js';
+
+export { CENTER_SLOT, SOURCE_KIND_SLOT, isKnownCenter };
 
 // ══════════════════════════════════════════════════════════════════
 // 一、预算器（方案 §4.1.3「预算公式」）
@@ -118,42 +122,8 @@ export function allocateSlots(budget: number): SlotBudgets {
 // 二、候选与槽位归属（三心词表只认 S1）
 // ══════════════════════════════════════════════════════════════════
 
-/**
- * 三心 → 槽位的归属（**只做归属，不重定义中心**）。
- *
- * 用 `Record<MemoryCenter, BillSlot>` 而不是 `Record<string, BillSlot>`：S1 的 `MemoryCenter`
- * 一旦增删中心，这里编译期就会报缺键/多键——这是"唯一真源"的编译期兑现方式。
- */
-export const CENTER_SLOT: Record<MemoryCenter, BillSlot> = {
-  project: 'profile',
-  position: 'position',
-  user: 'user',
-};
-
-/** 来源类型 → 槽位（来源名沿用 `injection-sources.ts` 的既有词表；未列出的走中心/证据兜底）。 */
-export const SOURCE_KIND_SLOT: Record<string, BillSlot> = {
-  contract: 'contract',
-  acceptance: 'contract',
-  project_profile: 'profile',
-  knowledge: 'profile',
-  knowledge_card: 'profile',
-  domain_pack: 'profile',
-  project_experience: 'profile',
-  position: 'position',
-  position_skill: 'position',
-  user_preference: 'user',
-  user: 'user',
-  memory: 'evidence',
-  evidence: 'evidence',
-  file: 'evidence',
-  tool_result: 'evidence',
-  memory_section: 'evidence',
-};
-
-/** 中心是否属于 S1 的词表（先过 `isMemoryCenter`，再用 `MEMORY_CENTERS` 复核一次——词表只有一处）。 */
-export function isKnownCenter(raw: unknown): raw is MemoryCenter {
-  return isMemoryCenter(raw) && (MEMORY_CENTERS as readonly unknown[]).includes(raw);
-}
+// `CENTER_SLOT` / `SOURCE_KIND_SLOT` / `isKnownCenter` 定义已移至 `injection-vocab.ts`
+// （同一份定义，本文件重导出；见顶部 import）。
 
 /**
  * 一条注入候选（检索四步的输入）。

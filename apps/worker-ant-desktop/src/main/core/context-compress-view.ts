@@ -13,6 +13,10 @@
 export const CONTEXT_COMPRESS_MODES = ['off', 'shadow', 'on'] as const;
 export type ContextCompressModeView = (typeof CONTEXT_COMPRESS_MODES)[number];
 
+/** 为什么这一轮没跑确定性压缩（zx_20261205_3 C1：不让 0/0/0 冒充「已压但没省」）。 */
+export const CONTEXT_COMPRESS_SKIP_REASONS = ['empty_history', 'summary_only', 'below_min_chars', 'store_disabled'] as const;
+export type ContextCompressSkipReason = (typeof CONTEXT_COMPRESS_SKIP_REASONS)[number];
+
 /** 压缩账的形状（与 `context-compress-wire.ts` 写入的形状同源；本文件是唯一类型落点）。 */
 export interface ContextCompressStatsView {
   mode: ContextCompressModeView;
@@ -28,6 +32,10 @@ export interface ContextCompressStatsView {
   rawChars: number;
   /** 可折消息的折叠后字符合计（`shadow` 下是「若开启」的假定值） */
   foldedChars: number;
+  /** zx_20261205_3 C1：本轮由 LLM 摘要接管（确定性压缩被跳过）。 */
+  summaryOnly?: boolean;
+  /** zx_20261205_3 C1：本轮没跑确定性压缩的原因。 */
+  skippedReason?: ContextCompressSkipReason;
 }
 
 function nonNegInt(v: unknown): number | null {
@@ -52,7 +60,11 @@ export function sanitizeContextCompressStats(raw: unknown): ContextCompressStats
   if (messages === null || attempted === null || compressed === null || applied === null || rawChars === null || foldedChars === null) {
     return null;
   }
-  return { mode, messages, attempted, compressed, applied, rawChars, foldedChars };
+  const out: ContextCompressStatsView = { mode, messages, attempted, compressed, applied, rawChars, foldedChars };
+  if (o.summaryOnly === true) out.summaryOnly = true;
+  const skip = typeof o.skippedReason === 'string' ? o.skippedReason : '';
+  if ((CONTEXT_COMPRESS_SKIP_REASONS as readonly string[]).includes(skip)) out.skippedReason = skip as ContextCompressSkipReason;
+  return out;
 }
 
 /** 真的更小时才返回正数；否则 0（不把「折完更大」说成省了）。 */
@@ -74,6 +86,19 @@ export function contextCompressSummary(s: ContextCompressStatsView): ContextComp
   const modeLabel = s.mode === 'on' ? '已生效' : s.mode === 'shadow' ? '只记账' : '关闭';
   const tone: ContextCompressSummary['tone'] = s.mode === 'on' ? 'ok' : 'muted';
   if (s.mode === 'off') return { text: '压缩层（关闭）：本轮未处理历史尾部。', tone };
+  // zx_20261205_3 C1：把「为什么没跑」说清——首跑无历史 / 摘要接管 / 没有超阈值文本 / 原文副本停用。
+  if (s.skippedReason === 'empty_history') {
+    return { text: `压缩层（${modeLabel}）：首跑没有历史尾部，确定性压缩不会生效（只作用于续跑的历史回放）。`, tone };
+  }
+  if (s.summaryOnly || s.skippedReason === 'summary_only') {
+    return { text: `压缩层（${modeLabel}）：本轮历史较长，由 LLM 摘要接管；确定性压缩未跑。`, tone };
+  }
+  if (s.skippedReason === 'store_disabled') {
+    return { text: `压缩层（${modeLabel}）：原文副本存储已停用，按原文照旧（不替换）。`, tone };
+  }
+  if (s.skippedReason === 'below_min_chars') {
+    return { text: `压缩层（${modeLabel}）：历史尾部没有超过 2000 字的大段终端 / diff / 日志。`, tone };
+  }
   if (s.attempted === 0) {
     return { text: `压缩层（${modeLabel}）：历史尾部没有可压缩的大段终端 / diff / 日志。`, tone };
   }

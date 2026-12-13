@@ -19,7 +19,7 @@
  */
 import type Database from 'better-sqlite3';
 import crypto from 'node:crypto';
-import { buildModelRequest, compareModelCapabilities, deriveMinContextWindow, deriveModelCapabilities, matchFailureSummary, readMaxCostPer1k, taskHasMedia, attachmentsNeedVision, assessCapabilityGate, capabilityGateMessage, fallbackCapabilityShortfall, hardCapabilityDegradeNote } from './model-request.js';
+import { buildModelRequest, compareModelCapabilities, isCheaperFullMatch, deriveMinContextWindow, deriveModelCapabilities, matchFailureSummary, readMaxCostPer1k, taskHasMedia, attachmentsNeedVision, assessCapabilityGate, capabilityGateMessage, fallbackCapabilityShortfall, hardCapabilityDegradeNote } from './model-request.js';
 // zx_20261003 M3: 选型期判族的**嗅探口**——与装配层（`attachment-inline.ts` 的 `defaultIo.readHead`）
 //   共用同一实现，两处对同一件东西必得同族（详见 `file-head.ts` 头注释）。
 import { readHeadFromFile } from './file-head.js';
@@ -36,6 +36,7 @@ import type { TaskArchetype } from './task-archetype.js';
 // zx_20261107_1 B6：选型五要素的**结构化载体**（行体由它派生，落 `context_json.model_selection`）。
 import { formatModelSelectionReason, type ModelSelection, type ModelSelectionPinned } from './model-selection.js';
 import { resolvePinnedModel } from './model-preference.js';
+import { readModelAvoid } from './model-avoid.js';
 import { createLogger } from './logger.js';
 
 const logger = createLogger('exec-model-select');
@@ -220,7 +221,20 @@ export async function selectModelForTask(o: {
       logger.info({ taskId: taskId.slice(0, 8), taskChars: Number(taskChars), minContextWindow: derived.minContextWindow }, '任务体量派生的上下文门槛撞上限→封顶');
     }
   }
+  // zx_20261213_2 B3（F9）：带上次挂起端点的冷却避让（未过期的才带；过期条目 readModelAvoid 会滤掉）。
+  try {
+    const prev = JSON.parse(taskCtxJson || '{}') as Record<string, unknown>;
+    const avoid = readModelAvoid(prev, Date.now());
+    if (avoid.length > 0) (modelReq as Record<string, unknown>).excludeUrls = avoid;
+  } catch { /* 坏 ctx 不带避让 */ }
   const modelResult = await ansClient.getOptimalModel(modelReq as Parameters<typeof ansClient.getOptimalModel>[0]) as Record<string, unknown>;
+  // zx_20261213_4 B3（F4）：换路会就地改写 `modelResult`，先留主选的模型名——降级通知据此判断
+  //   「是不是换成了同名模型」，否则用户只看到"已切换至 <同一个名字>"，信息量为零。
+  const primaryModelName = String(modelResult.model_name ?? '未知');
+  // zx_20261212_2 B12（F9/F32）：辅助路排除 reasoning 后零命中，ANS 会放宽回退；如实留 WARN。
+  if (modelResult.capabilityFallback === 'exclude') {
+    logger.warn({ taskId: taskId.slice(0, 8), model: String(modelResult.model_name ?? '') }, '辅助选型：排除 reasoning 后零命中，已回退到 reasoning 模型（capabilityFallback=exclude）');
+  }
 
   /**
    * 把模型**换成**这一跳，并把账一起带走。
@@ -268,6 +282,25 @@ export async function selectModelForTask(o: {
       if (hop[k] !== undefined) modelResult[k] = hop[k];
     }
   };
+
+  // zx_20261211_2 ③ 同能力成本护栏：主选非 cost-optimal 时，再按「同能力 + 最便宜」问一次；
+  //   仅当候选**完全满足**本任务能力（missing=[]）且更便宜才换用。fail-open，绝不降能力（用户原则：正确优先）。
+  if (modelStrategy !== 'cost-optimal') {
+    try {
+      const cheaper = await ansClient.getOptimalModel({ ...modelReq, strategy: 'cost-optimal' } as Parameters<typeof ansClient.getOptimalModel>[0]) as Record<string, unknown>;
+      if (String(cheaper?.model_name) !== String(modelResult.model_name)
+        && isCheaperFullMatch({ demandCaps: modelCaps, primaryInputPrice: modelResult.input_price_per_1k as number, candidate: cheaper })) {
+        applySwap({
+          url: String(cheaper.url), model_name: String(cheaper.model_name), api_key: cheaper.api_key as string | undefined,
+          capabilities: cheaper.capabilities, input_price_per_1k: cheaper.input_price_per_1k, output_price_per_1k: cheaper.output_price_per_1k,
+          provider_id: cheaper.provider_id, provider_currency: cheaper.provider_currency,
+        }, 'reuse');
+        // zx_20261212_2 B9（F26）：换到更便宜的模型时，模型行 id 也要跟着换。
+        if (cheaper.model_id) modelResult.model_id = cheaper.model_id;
+        logger.info({ taskId: taskId.slice(0, 8), from: String(modelResult.model_name), to: String(cheaper.model_name), strategy: modelStrategy }, '选型成本护栏：同能力更便宜的模型被采用');
+      }
+    } catch { /* fail-open：护栏失败不影响主选 */ }
+  }
 
   // zx_20260924 M6-a（毛选·实事求是）: **回验 ANS 给的模型到底带不带本任务要的能力**。
   //   ⚠ 比对点必须在**换路之前**（下方 sdk_fallback 会把它换成另一家 provider 的模型）——
@@ -509,8 +542,18 @@ export async function selectModelForTask(o: {
   //   ① 真换了端点 —— 「主模型不可用，已切换至 X」；
   //   ② 探活没过又无处可换 —— 仍在**原**端点跑，故不许说"已切换"，也不许把"探活没通过"说成"模型不可用"。
   if (swapped || noSwapReason) {
+    // zx_20261213_4 B3（F4）：换了**同名模型**（不同供应商/端点）时，旧文案「已切换至 <同名>」
+    //   用户读不出发生了什么。说清"同模型、换了哪家/哪个端点"；换了不同名的模型则补供应商与端点主机。
+    const hostOf = (u: unknown): string => {
+      try { return new URL(String(u || '')).host || ''; } catch { return ''; }
+    };
+    const providerLabel = String(modelResult.provider_name || modelResult.provider_id || '').trim();
+    const where = [providerLabel, hostOf(modelResult.url)].filter(Boolean).join(' · ');
+    const sameModelSwap = swapped && String(modelResult.model_name ?? '') === primaryModelName;
     const line = swapped
-      ? `[降级通知] 主模型不可用，已切换至 ${modelResult.model_name}`
+      ? (sameModelSwap
+        ? `[降级通知] 主模型端点不可用，已切换到同一模型的其他供应商/端点（${String(modelResult.model_name ?? '未知')}${where ? ` · ${where}` : ''}）`
+        : `[降级通知] 主模型不可用，已切换至 ${modelResult.model_name}${where ? `（${where}）` : ''}`)
       : `[降级通知] ${noSwapReason}（探活打的是 ${String(mr.url || '')}/models，未通过不等同于端点已死），仍按 ${modelResult.model_name} 继续`;
     db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
       .run(crypto.randomUUID(), taskId, line);
@@ -569,6 +612,12 @@ export async function selectModelForTask(o: {
     strategy: modelStrategy,
     model: String(modelResult.model_name ?? '未知'),
     endpoint: endpointScope(String(mr.url || '')),
+    // zx_20261212_2 B9（F26）：带上 ANS 模型行 UUID，记账按行归因（不再按模型名）。
+    modelId: String(modelResult.model_id ?? ''),
+    // zx_20261212_2 B10（F19）：供应商标识，首屏「当前模型」显示「哪家 / 哪个」。
+    providerId: String(modelResult.provider_id ?? ''),
+    // zx_20261213_4 B2（F1）：供应商人话名（ANS 目录派生；旧 ANS 无此键 ⇒ 空串，渲染层回落 id）。
+    providerName: String(modelResult.provider_name ?? ''),
     capabilityMatch: capabilityMatchLabel(modelResult, finalCaps),
     reason: '',
     inputPricePer1k: typeof modelResult.input_price_per_1k === 'number' && Number.isFinite(modelResult.input_price_per_1k)

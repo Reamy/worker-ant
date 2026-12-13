@@ -28,6 +28,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import { checkBuildPins, buildNotOlderThan, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { initDatabase } from '../apps/worker-ant-desktop/src/main/database.js';
 import {
   periodKeyOf, routineFireDecision, routineBindingVerdict, suggestRoutineCandidates, createRoutine, routineBoard,
@@ -537,7 +538,7 @@ let iTestDone: Promise<void> = Promise.resolve();
     eq(readRoiBudgetSwitch(db), false, 'H3 非法值按关');
     const sb = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/settings-bool.ts'), 'utf-8')).join('\n');
     ok(/context\.roi_budget/.test(sb), 'H3 进布尔白名单（设置页可点）');
-    const settings = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/SettingsPage.tsx'), 'utf-8')).join('\n');
+    const settings = stripKeepingLines(readSettingsSource(root)).join('\n');
     ok(/ADVANCED_DEFAULT_OFF_KEYS/.test(settings) && /context\.roi_budget/.test(settings), 'H3 设置页按缺省关渲染');
     db.close();
   }

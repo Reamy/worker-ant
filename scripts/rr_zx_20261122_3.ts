@@ -53,8 +53,10 @@ const NOW = Date.parse('2026-11-22T00:00:00Z');
 
 /** 试用态＝团队能力（`license.ts` 的 `kind==='trial'`）；固定时刻，不随墙钟漂。 */
 function enableTrial(db: Database.Database): void {
+  // zx_20261206_1 回归修：试用起点必须相对**真实当前时刻**。旧写法用固定 NOW（2026-11-22），
+  //   14 天试用在 2026-12-06 已过期 ⇒ `toggle.carryable` 假红（真标本：同一套件在 11-22 绿、12-06 红）。
   db.prepare('INSERT OR REPLACE INTO wa_settings (key, value) VALUES (?, ?)')
-    .run('license.trial_started_at', new Date(NOW).toISOString());
+    .run('license.trial_started_at', new Date().toISOString());
 }
 
 function seedProject(db: Database.Database, id: string, travel = 0, workingDir = ''): void {

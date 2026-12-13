@@ -81,7 +81,11 @@ function groupPure(): void {
   ok(!!brief, 'A11 简报构造成功');
   ok(brief!.title.startsWith('S0 '), 'A12 任务标题以里程碑号开头', brief!.title);
   ok(brief!.planTitle === '怡寿里财务优化方案' && !brief!.description.includes('怡寿里财务优化方案') && brief!.description.includes('按所属方案任务的 S0 实施') && brief!.description.includes('plans/finance-optimization-plan.md'), 'A13 方案名不进描述正文（只留 planTitle），描述含所属方案任务与文档相对路径');
-  ok(brief!.description.includes('§5 S0') && brief!.description.includes('P12'), 'A14 描述含 §5 S0 与章节');
+  // zx_20261212_2 B5（F3）：章节号不再写死 §5——不同方案的里程碑章节不同。
+  //   重定向为更强形状：描述含「文档相对路径（S0）」且**不含**错误的 §5 锚点。
+  ok(brief!.description.includes('plans/finance-optimization-plan.md（S0）')
+    && !brief!.description.includes('§5 S0') && brief!.description.includes('P12'),
+    'A14 描述含文档路径与里程碑号、不写死 §5、章节正文仍在');
   ok(brief!.acceptance.includes('P12 回归'), 'A15 验收随简报带出');
 
   const fb = buildPlanMilestoneFallback('怡寿里财务优化方案', 'S9', 'plans/x.md');
@@ -109,13 +113,17 @@ function groupWiring(): void {
   const read = (p: string): string => fs.readFileSync(path.join(root, p), 'utf-8');
   const admin = read('apps/worker-ant-desktop/src/main/ipc/admin.ipc.ts');
   ok(admin.includes("ipcMain.handle('plan:milestoneBrief'"), 'B1 主进程注册 plan:milestoneBrief');
-  ok(/buildPlanMilestoneBrief\(/.test(admin) && /resolvePlanDocRows\(db, planTaskId\)/.test(admin), 'B2 真读方案 doc 并抽简报');
+  // zx_20261207_5 S1：建单简报须读「自有+后代」方案文档（方案终稿常在子任务名下）；钉更强的新形状。
+  ok(/buildPlanMilestoneBrief\(/.test(admin) && /resolvePlanDocRows\(db, planTaskId, \{ includeDescendants: true \}\)/.test(admin), 'B2 真读方案 doc（自有+后代）并抽简报');
   ok(/buildPlanMilestoneFallback\(/.test(admin), 'B3 抽不到时走兜底（不编标题）');
 
   const hook = read('apps/worker-ant-desktop/renderer/src/hooks/useMilestoneBoard.ts');
-  ok(/invoke<\{ title: string; description: string; acceptance\?: string \}>\('plan:milestoneBrief'/.test(hook), 'B4 hook 调简报 IPC');
+  // A_20261205_5 A：简报类型新增 dependsOn（一键建单继承依赖）；钉更强形状，不退回旧类型。
+  ok(/invoke<\{[^}]*title: string;[^}]*description: string;[^}]*acceptance\?: string;[^}]*dependsOn\?: string\[\][^}]*\}>\('plan:milestoneBrief'/.test(hook), 'B4 hook 调简报 IPC（含 dependsOn）');
   ok(/tasks\.create\(/.test(hook) && /newClientRequestId\(\)/.test(hook), 'B5 创建走既有 task:create（幂等键）');
-  ok(/status: 'doing', implementedByTaskId: newId/.test(hook), 'B6 创建后置 doing + 绑定实施任务');
+  // zx_20261208_6 S2-4：建单只登 pending，实际开跑由 exec-claim 置 doing——钉新真源，不退回"建单即进行中"。
+  ok(/status: 'pending', implementedByTaskId: newId/.test(hook)
+    && /status: 'pending', implemented_by_task_id: r\.id/.test(hook), 'B6 创建后置 pending + 绑定实施任务（开跑由 exec-claim 置 doing）');
   ok(/createImplTask: \(m: string\) => Promise<boolean>/.test(hook), 'B7 hook 暴露 createImplTask');
 
   const component = read('apps/worker-ant-desktop/renderer/src/components/task/TaskMilestones.tsx');
@@ -123,7 +131,10 @@ function groupWiring(): void {
   ok(/createImplTask\(x\.milestone\)/.test(component), 'B9 按钮真调 hook 动作');
 
   const page = read('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
-  ok(/actions=\{\{ setMilestone, bindLanding, createImplTask, createMsg \}\}/.test(page), 'B10 页面把动作与建单回执一起传进方案板组件');
+  // zx_20261206_1 S18：动作对象中间插入了批量入口/进度；按「首尾仍在 + startAll 在册」的新形状断言。
+  // zx_20261209_2 F6：回执语气（createMsgTone）也须接线——否则“0 建出”的 warn 横幅退化成折叠区小灰字。
+  ok(/actions=\{\{\s*setMilestone,\s*bindLanding,\s*createImplTask,[^}]*createMsg[^}]*createMsgTone[^}]*\}\}/.test(page)
+    && page.includes('startAllImplTasks'), 'B10 页面把动作、建单回执（含语气）与批量入口一起传进方案板组件');
 }
 
 function main(): void {

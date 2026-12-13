@@ -58,6 +58,7 @@ import { runShellCommand } from '../apps/worker-ant-desktop/src/main/core/shell-
 import { taskSourceLabel } from '../apps/worker-ant-desktop/renderer/src/lib/task-source.js';
 import { accountBadgeTask, isAwaitingReplyTask, isSelfAssessedQuality } from '../apps/worker-ant-desktop/renderer/src/lib/task-badges.js';
 import { ROUND_RE, checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 // zx_20261112_1 B2: task:list JOIN `wa_positions` 取岗位名 ⇒ 夹具引生产同一份 DDL。
 import { POSITIONS_DDL } from '../apps/worker-ant-desktop/src/main/core/positions.js';
 
@@ -100,6 +101,7 @@ function freshTasksDb(): DatabaseSync {
       priority INTEGER DEFAULT 0, depends_on TEXT DEFAULT '', parent_task_id TEXT DEFAULT '',
       source TEXT DEFAULT 'user', acceptance_criteria TEXT DEFAULT '', aggregate_version INTEGER DEFAULT 0,
       position_id TEXT NOT NULL DEFAULT '',
+      permission_scope TEXT,
       quality_score REAL, context_json TEXT, created_at TEXT, updated_at TEXT
     );
     ${POSITIONS_DDL}
@@ -474,7 +476,7 @@ async function sectionD(): Promise<void> {
   const tasksPage = readCode('apps/worker-ant-desktop/renderer/src/pages/TasksPage.tsx');
   ok(tasksPage.includes("from '../lib/task-badges'") && tasksPage.includes('accountBadge(') && tasksPage.includes('isSelfAssessedQuality(t)'),
     'D-14 列表页引同一份判据（渲染层不另抄一份）');
-  const settingsSrc = readCode('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+  const settingsSrc = stripKeepingLines(readSettingsSource(ROOT)).join('\n');
   ok(settingsSrc.includes("'engine.kill_background_on_exit'") && settingsSrc.includes('退出时带走后台进程'),
     'D-15 退出带走的开关有 GUI 读写口（承诺的开关必须点得到）');
   const boolSrc = readCode(`${MAIN}/settings-bool.ts`);

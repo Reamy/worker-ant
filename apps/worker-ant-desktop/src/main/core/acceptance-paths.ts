@@ -46,6 +46,21 @@ const TOKEN_RE = /[A-Za-z0-9_./~@-]+/g;
 const URLISH_RE = /\b(?:https?|ftp):\/\/\S+/gi;
 
 /**
+ * zx_20261208_1 D10（维特根斯坦「意义即用法」）：条件/否定判据里的路径是**可选**的，
+ * 缺失不该把整单记成 `criteria_path_missing`（真标本：格力"不做逆向"本就不建 `gree-cloud.ts`）。
+ *
+ * 只按**行**判语义（确定性、不猜）：命中条件/否定词的行整行不取路径引用。`则` 只在句首/逗号后
+ * 才算条件（避免把「规则」这类词当条件）；其余词按原词匹配。fail-open —— 宁可少拦一条，
+ * 也不把"本应缺席"判成"交付缺陷"。
+ */
+const OPTIONAL_PATH_HINT_RE = /若|如果|倘若|假如|一旦|否则|不存在|没有|无需|不必|不需|不应|不得|跳过|可选|可缺省|或缺|不建|不创建|(?:^|[，,；;])\s*则/;
+
+/** 该行是否带条件/否定语义（其中的路径引用视为可选，缺失不计 missing）。 */
+export function isOptionalPathLine(line: string): boolean {
+  return OPTIONAL_PATH_HINT_RE.test(String(line ?? ''));
+}
+
+/**
  * 判据文本 → **可能指向工作目录内文件**的相对引用（去重、保首次出现顺序）。
  *
  * 样本（rr 逐条钉住）：`src/pages/a.vue` ⇒ 命中；`src/a.ts:12` ⇒ 归一为 `src/a.ts`（行号剥掉）；
@@ -54,15 +69,19 @@ const URLISH_RE = /\b(?:https?|ftp):\/\/\S+/gi;
  */
 export function criteriaPathRefs(criteria: string): string[] {
   if (!criteria) return [];
-  const text = String(criteria).replace(URLISH_RE, ' ');
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const raw of text.match(TOKEN_RE) ?? []) {
-    const token = normalizePathToken(raw);
-    if (!token || seen.has(token)) continue;
-    if (!looksLikeRelativePath(token)) continue;
-    seen.add(token);
-    out.push(token);
+  // zx_20261208_1 D10(b)：逐行判——条件/否定行里的可选路径不进 missing（仍由判卷模型定）。
+  for (const rawLine of String(criteria).split(/\r?\n/)) {
+    if (isOptionalPathLine(rawLine)) continue;
+    const text = rawLine.replace(URLISH_RE, ' ');
+    for (const raw of text.match(TOKEN_RE) ?? []) {
+      const token = normalizePathToken(raw);
+      if (!token || seen.has(token)) continue;
+      if (!looksLikeRelativePath(token)) continue;
+      seen.add(token);
+      out.push(token);
+    }
   }
   return out;
 }
@@ -83,6 +102,85 @@ function looksLikeRelativePath(token: string): boolean {
   const dot = base.lastIndexOf('.');
   if (dot <= 0 || dot === base.length - 1) return false;
   return COMMON_PATH_EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
+}
+
+// ─────────────── zx_20261208_1 D10：路径 typo 的邻近/同名容错 ───────────────
+
+type ExistsProbe = (abs: string) => boolean;
+type ListDirProbe = (abs: string) => string[] | null;
+
+/** 同名文件的常见扩展名 typo（`.ts` ↔ `.tsx`、`.js` ↔ `.jsx`）。 */
+const EXT_SWAPS: Record<string, readonly string[]> = {
+  ts: ['tsx'], tsx: ['ts'], js: ['jsx'], jsx: ['js'],
+};
+
+/**
+ * zx_20261208_1 D10(a)：给定相对引用，给出**有序**的容错候选改写——
+ * 扩展名互换、basename 前补 `components/`（真标本 `renderer/src/AppLayout.tsx` →
+ * `renderer/src/components/AppLayout.tsx`）。**只在精确命中失败后才试**，精确口径不变。
+ */
+export function tolerantPathVariants(ref: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (r: string): void => { if (r && !seen.has(r)) { seen.add(r); out.push(r); } };
+  const norm = String(ref ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  push(norm);
+  const dot = norm.lastIndexOf('.');
+  const slash = norm.lastIndexOf('/');
+  if (dot > slash + 1) {
+    const ext = norm.slice(dot + 1).toLowerCase();
+    for (const e of EXT_SWAPS[ext] ?? []) push(`${norm.slice(0, dot)}.${e}`);
+  }
+  // 已生成的每个候选（含扩展名换后的）再各补一份 `components/` 插入形。
+  for (const r of [...out]) {
+    const s = r.lastIndexOf('/');
+    if (s <= 0) continue;
+    const dir = r.slice(0, s);
+    const base = r.slice(s + 1);
+    if (!dir.split('/').includes('components')) push(`${dir}/components/${base}`);
+  }
+  return out;
+}
+
+function probeExists(exists: ExistsProbe, abs: string): boolean {
+  try { return !!exists(abs); } catch { return false; }
+}
+function probeListDir(listDir: ListDirProbe, abs: string): string[] | null {
+  try { return listDir(abs); } catch { return null; }
+}
+
+/** 逐段大小写不敏感解析（大小写 typo）：先精确子项，再在该目录列举中找同名（忽略大小写）。 */
+function resolveCaseInsensitive(base: string, rel: string, exists: ExistsProbe, listDir: ListDirProbe): string | null {
+  const segs = rel.split('/').filter(Boolean);
+  if (segs.length === 0 || segs.length > 24) return null;
+  let cur = base;
+  for (const seg of segs) {
+    const exact = path.join(cur, seg);
+    if (probeExists(exists, exact)) { cur = exact; continue; }
+    const entries = probeListDir(listDir, cur);
+    if (!entries) return null;
+    const lower = seg.toLowerCase();
+    const hit = entries.find((e) => e.toLowerCase() === lower);
+    if (!hit) return null;
+    cur = path.join(cur, hit);
+  }
+  return probeExists(exists, cur) ? cur : null;
+}
+
+/**
+ * zx_20261208_1 D10(a) 邻近/同名容错解析：精确 → 候选改写（扩展名 / `components/`）→ 大小写不敏感。
+ * 返回盘上真实文件的绝对路径；都不中返回 `null`（**不猜**，仍记 missing）。
+ */
+export function resolvePathWithTolerance(
+  base: string, ref: string, exists: ExistsProbe, listDir: ListDirProbe,
+): string | null {
+  for (const cand of tolerantPathVariants(ref)) {
+    const abs = path.join(base, cand);
+    if (probeExists(exists, abs)) return abs;
+    const ci = resolveCaseInsensitive(base, cand, exists, listDir);
+    if (ci) return ci;
+  }
+  return null;
 }
 
 /**
@@ -186,6 +284,11 @@ export interface ResolveCriteriaPathsInput {
   snapshotPaths?: readonly string[];
   /** 存在性探针（生产为 `fs.existsSync`；本模块零 FS 依赖） */
   exists: (abs: string) => boolean;
+  /**
+   * zx_20261208_1 D10(a)：目录列举探针——大小写不敏感容错用。缺省为 `fs.readdirSync`；
+   * 受控回归可注入虚拟盘面，从而在大小写不敏感的文件系统上也能确定性地测到这条容错。
+   */
+  listDir?: (abs: string) => string[] | null;
 }
 
 export interface ResolveCriteriaPathsResult {
@@ -224,6 +327,9 @@ export function resolveCriteriaPaths(input: ResolveCriteriaPathsInput): ResolveC
   const norm = (p: string): string => String(p ?? '').replace(/\\/g, '/');
   const wd = String(input.bases[0] ?? '').trim();
   const absOf = (p: string): string => (path.isAbsolute(p) ? p : (wd ? path.join(wd, p) : p));
+  // zx_20261208_1 D10(a)：目录列举探针（缺省 fs；回归可注入虚拟盘面）。
+  const listDir: ListDirProbe = input.listDir
+    ?? ((abs) => { try { return fs.readdirSync(abs); } catch { return null; } });
   const uniqByAbs = (rows: Array<{ abs: string; taskId: string }>): Array<{ abs: string; taskId: string }> => {
     const seen = new Map<string, { abs: string; taskId: string }>();
     for (const r of rows) if (!seen.has(r.abs)) seen.set(r.abs, r);
@@ -264,19 +370,17 @@ export function resolveCriteriaPaths(input: ResolveCriteriaPathsInput): ResolveC
       results.push({ ref, resolved: false, ambiguous: own.map((x) => x.abs) });
       continue;
     }
-    // ② 工作目录基底（复用 `missingPathRefs` 的口径：任一基底存在即算存在）
+    // ② 工作目录基底（任一基底存在即算存在）；zx_20261208_1 D10(a)：精确不中时再试邻近/同名容错。
     if (!input.basesTruncated && input.bases.length > 0) {
-      const present = missingPathRefs([ref], input.bases, input.exists).length === 0;
-      if (present) {
-        const hits = uniqByAbs(input.bases
-          .map((b) => path.join(b, ref))
-          .filter((abs) => { try { return !!input.exists(abs); } catch { return false; } })
-          .map((abs) => ({ abs, taskId: '' })));
-        if (hits.length >= 1) {
-          // 多个基底同时存在同一个相对路径（多仓/多包工作区）不是"歧义"，取第一个基底（工作目录本身优先）。
-          results.push({ ref, resolved: true, resolved_as: hits[0]!.abs, resolved_from: 'working_dir' });
-          continue;
-        }
+      let hit: string | null = null;
+      for (const b of input.bases) {
+        // 多个基底同时存在同一个相对路径（多仓/多包工作区）不是"歧义"，取第一个基底（工作目录本身优先）。
+        hit = resolvePathWithTolerance(b, ref, input.exists, listDir);
+        if (hit) break;
+      }
+      if (hit) {
+        results.push({ ref, resolved: true, resolved_as: hit, resolved_from: 'working_dir' });
+        continue;
       }
     }
     // ③ 同项目其他任务已登记产出物

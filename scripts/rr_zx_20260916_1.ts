@@ -363,7 +363,10 @@ async function main(): Promise<void> {
     // 故改以徽标自身的**着色表达式**定位——同一 span、判据同为"徽标在此"，且不钉词表名（不早于本轮）。
     // zx_20261107_1 B9：着色表达式进一步收敛到共享 `taskStatusPill(task.status)`（`lib/status-view.ts`），
     //   锚点随真源前移；"徽标在此且位于提示之前"的判据不变。
-    const statusIdx = tdpSrc.indexOf('taskStatusPill(task.status)');
+    // zx_20261208_4 S1 重定向：状态徽标的着色不再由 `taskStatusPill(task.status)` 现算，而是读状态呈现唯一真源
+    //   `presentTaskStatus`（`statusView.tone` / `statusView.label`）。改钉状态徽标自身稳定的 data 锚点
+    //   `data-first-screen-badge="status"`（全页恰 1 处），「徽标在此且位于提示之前」的判据不变、更强（不依赖词表名）。
+    const statusIdx = tdpSrc.indexOf('data-first-screen-badge="status"');
     ok(statusIdx > 0 && statusIdx < badgeIdx, '静态：提示**紧邻状态徽标之后**（同一行、同一 flex 容器）');
     ok(/acceptanceFailed &&/.test(tdpSrc), '静态：提示由**同一个判据**派生（`acceptanceFailed`，非本处另判一遍）');
     // zx_20261118_2 M5「豁」：判据随 main 侧一起前移——"有未达项"现在专指**未被用户豁免**的未达项
@@ -683,7 +686,10 @@ async function main(): Promise<void> {
     // zx_20261130_4 S5 就地重定向（钉更强的新真源）：剩余工作不再取整段 goal，而取**进度**。
     const progress = stepCapRemainingText({ goal: '把 M0–M6 全部落地', workingMemory: 'M0–M4 已完成；M5–M6 待验证' });
     const capNote = buildStepCapNote(72, progress);
-    ok(capNote.includes('未完成'), 'M4-3 告知文案含「未完成」（用户能读出"没做完"，而非以为做完了）');
+    // A_20261205_5 F：不再断言终局「任务未完成」（与收口 completed 打架），改钉更强的两条：
+    //   ① 明确本轮被截断；② 明确本轮产出不是完整交付。用户仍能读出"没做完"。
+    ok(capNote.includes('截断') && capNote.includes('本轮产出不视为完整交付'),
+      'M4-3 告知文案含「截断」+「本轮产出不视为完整交付」（用户能读出"没做完"，而非以为做完了）');
     ok(capNote.includes('72'), 'M4-3 且含**步数上限字面量**（读者可据此判断截在何处）');
     ok(capNote.includes('M0–M4 已完成'), 'M4-3 带上**进度**里的剩余工作（供人接手），不是一句空警告');
     ok(!progress.includes('把 M0–M6 全部落地'), '★ M4-3 反证：不把整段 goal 当"剩余工作"（M1 真标本的病根）');

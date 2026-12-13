@@ -48,7 +48,8 @@ function sectionA(): void {
   const buggy = `> **里程碑编号**：S1–S9\n${sections}\n`;
   eq(parseMilestoneScheme(buggy), null, 'A1 `> **里程碑编号**：S1–S9` 真解析器返回 null');
   ok(hasCode(lintPlanDoc(buggy), 'milestone_declaration'), 'A2 该形态必须报 milestone_declaration（不靠“含字样”宽松判据）');
-  eq([...collectMilestones(buggy)].sort(), [], 'A3 真取号口对 buggy 文本取到 0 枚');
+  // A_20261205_7：声明行损坏时**从标题推断**同号段（仍由 A2 lint 报声明损坏，不静默丢号）。
+  eq([...collectMilestones(buggy)].sort(), ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9'], 'A3 真取号口对 buggy 文本从标题推断 S1–S9（声明损坏不静默丢号）');
 
   // 去掉 `**` ⇒ 声明可解析，lint 该条消失；collectMilestones 0 → S1–S9。
   const fixed = buggy.replace('**里程碑编号**', '里程碑编号');
@@ -139,7 +140,9 @@ function sectionE(): void {
   const td = readSrc('core/task-decompose.ts');
   const pl = readSrc('core/plan-doc-lint.ts');
   ok(cf.includes('isPlanDocTaskText(planDesc)'), 'E1 收口按方案任务判据进入 lint');
-  ok(cf.includes('resolvePlanDocRows(db, taskId)'), 'E2 取文档口复用 resolvePlanDocRows（不另写“找文档”）');
+  // zx_20261206_3 S1：文档口复用不变，但**只认顶层终稿**（中间稿在子目录，不参与登板取号）。
+  //   旧断言钉的是 `resolvePlanDocRows(db, taskId)` 的字面串；此处重定向到更强的新形状，不放宽。
+  ok(cf.includes('resolvePlanDocRows(db, taskId, { topLevelOnly: true })'), 'E2 取文档口复用 resolvePlanDocRows 且只认顶层终稿（不另写“找文档”）');
   ok(cf.includes('lintPlanDoc(docTexts.join'), 'E3 收口调用统一 lint 实现');
   ok(cf.includes('checks.push(`[WARN] ${issue.message}`)'), 'E4 只以 [WARN] 入账（不阻断、不改分）');
   ok(td.includes('planDocRuleOf(taskDescription)') && td.includes('${planDocRule}'), 'E5 拆解提示词走 planDocRuleOf 条件追加');

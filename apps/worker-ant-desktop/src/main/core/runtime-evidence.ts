@@ -186,11 +186,32 @@ const oneLine = (s: string, max: number): string => s.replace(/\s+/g, ' ').trim(
  * 固定格式、可反证：`[运行证据 run:<id>] tool=… ok=… exit=… timedOut=… cmd=… tail=…`，
  * 被守卫拒绝者以 `deny=<原因>` 代替退出码/输出。判卷提示词引用 `run:<id>` 即引这一段。
  */
-export function renderRuntimeEvidence(rows: readonly RuntimeEvidenceRow[] | null | undefined): string {
+/** A_20261205_5 D：测试/编译类命令（只有这类才做「编辑后未复测」判定）。 */
+const TEST_COMMAND_RE = /(?:^|[\s;&|])(?:python3?\s+)?(?:[^\s]*\/)?(?:test_[^\s]+\.py|pytest|py_compile|tsc|vitest|npm\s+test|pnpm[^\n]*\btest\b)/;
+
+function _epochOf(isoish: string | null | undefined): number {
+  const s = String(isoish || '').trim();
+  if (!s) return NaN;
+  // SQLite 的 `created_at` 是 UTC `YYYY-MM-DD HH:MM:SS`（无时区）；补 `T`/`Z` 再解析，
+  // 不能直接 Date.parse（会被当本地时区，陈旧判定整体偏移 8 小时）。
+  const t = Date.parse(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');
+  return Number.isFinite(t) ? t : NaN;
+}
+
+export function renderRuntimeEvidence(
+  rows: readonly RuntimeEvidenceRow[] | null | undefined,
+  opts?: { staleBefore?: string },
+): string {
+  const staleMs = _epochOf(opts?.staleBefore);
   return (rows ?? []).map((r) => {
     const head = `[运行证据 ${evidenceIdOf(r)}] tool=${r.tool} ok=${r.ok ? 1 : 0}`;
-    if (r.deny_reason) return `${head} deny=${oneLine(r.deny_reason, 300)} cmd=${oneLine(r.command ?? '', 300)}`;
+    const at = r.created_at ? ` at=${r.created_at}` : '';
+    // A_20261205_5 D：编辑后未复测的绿测不能替本轮作证（真标本 S2：08:23 绿、08:24 又改）。
+    const stale = Number.isFinite(staleMs) && TEST_COMMAND_RE.test(r.command ?? '')
+      && _epochOf(r.created_at) < staleMs;
+    const staleTag = stale ? ' [陈旧：早于最后交付修改，不能作为本轮通过证据]' : '';
+    if (r.deny_reason) return `${head}${at} deny=${oneLine(r.deny_reason, 300)} cmd=${oneLine(r.command ?? '', 300)}${staleTag}`;
     const exit = r.exit_code == null ? '-' : String(r.exit_code);
-    return `${head} exit=${exit} timedOut=${r.timed_out ? 1 : 0} cmd=${oneLine(r.command ?? '', 300)} tail=${oneLine(r.output_tail ?? '', TAIL_LIMIT)}`;
+    return `${head}${at} exit=${exit} timedOut=${r.timed_out ? 1 : 0} cmd=${oneLine(r.command ?? '', 300)} tail=${oneLine(r.output_tail ?? '', TAIL_LIMIT)}${staleTag}`;
   }).join('\n');
 }

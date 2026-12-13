@@ -57,7 +57,9 @@ function groupTokens(): void {
 
 function groupBaseline(): void {
   // 旧基线（S5 C9 实测）：结构标签上带 border 的**源出现数**；如实留档，不把它当“已逐屏 ≤3”。
-  const baseline = { Dashboard: 15, TaskDetail: 24, Peers: 31, Deliverables: 10, Inbox: 5 };
+  // zx_20261206_1 S20：Deliverables 10→11——成果预览新增「文件已被外部改动」提示块（1 个结构边框源）。
+  //   不是无意识增长：新增块对应 S20 的外部改动可见判据；其余页面基线不动。
+  const baseline = { Dashboard: 15, TaskDetail: 24, Peers: 31, Deliverables: 11, Inbox: 5 };
   const files: Record<string, string> = {
     Dashboard: `${A}/renderer/src/pages/DashboardPage.tsx`,
     TaskDetail: `${A}/renderer/src/pages/TaskDetailPage.tsx`,

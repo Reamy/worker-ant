@@ -22,9 +22,72 @@ import type Database from 'better-sqlite3';
 import { eventBus } from './event-bus.js';
 import { markPauseNeeded } from './im/im-notify.js';
 import type { PauseReason } from './pause-reason.js';
-import { PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_POLICY_PAUSED, pauseReasonLabel, pauseSettlesParent } from './pause-reason.js';
+import { PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_POLICY_PAUSED, PAUSE_REASON_AI_SDK_UNAVAILABLE, pauseReasonLabel, pauseSettlesParent } from './pause-reason.js';
 import { isTerminalStatus } from './task-jobs.js';
 import { markGoalNotAchieved } from './task-outcome.js';
+
+/**
+ * zx_20260910_1 M2: 持久化「当前悬置的等待输入」到 ctxJson.awaiting_input —— 桌面任务详情页横幅的唯一真源。
+ * ask_user 与门禁两条暂停路径共用（两条路径的真源必须同形，此前门禁只写会话标记、不写此字段，刷新后即丢）。
+ * 每次**整体覆盖**不做字段合并，故 asked_at 恒为该次暂停的时间戳（M4 重复提交判据依赖此语义）；
+ * 恢复时由 task:resume / task:respond 清除。
+ *
+ * zx_20260915 P0-5(d): 返回值 = 它写下的 `asked_at`（异常时 `null`）。姊妹事件 `task.awaiting_input`
+ * 的 payload 从此**不自造时间戳**——自造就与库里的值分家，而 P0-5 的溯源判据正是
+ * "事件的 asked_at **等于** ctx.awaiting_input.asked_at（同源，不重算）"。
+ * 返回值是**纯增量**：既有调用方此前全部忽略返回值，零破坏。
+ *
+ * zx_20261209_1 S4 收口：从 `agent-executor.ts` 抽出（执行体有 R-75a 行数棘轮；
+ * 本函数同属暂停域，与 `pauseTask` 同居一模块，语义上更近）。
+ */
+export function persistAwaitingInput(
+  db: Database.Database,
+  taskId: string,
+  payload: { question: string; options: string[]; decision_type: string; recommendation?: string },
+): string | null {
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined;
+    const actx = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
+    const askedAt = new Date().toISOString();
+    actx.awaiting_input = { ...payload, asked_at: askedAt };
+    db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(actx), taskId);
+    return askedAt;
+  } catch { /* 持久化失败不阻断暂停 */ return null; }
+}
+
+/**
+ * zx_20261210_1 S4（I12）：watchdog 判“中止未被观测（孤儿）”时按超时**落暂停**。
+ *
+ * 旧实现只注销 run 句柄、不改状态 ⇒ 任务卡在 `executing`，10 分钟后才被自愈以 `exec_timeout`
+ * 收掉；用户看到的“执行超时无心跳”并非真实原因。本函数只在该任务仍处于执行态时落暂停，
+ * 真实因由 `ai_sdk_unavailable` + 如实附注；重复调用无副作用（终态/已暂停不再写）。
+ */
+/**
+ * zx_20261210_2 S1：SDK 连续失败暂停的**诊断附注**——疑似配额/端点无响应 + 上次成功模型与用量。
+ * 只做只读派生；任何异常回空串（不阻断暂停）。
+ */
+export function buildSdkFailureHint(db: Database.Database, taskId: string, errMsg: string): string {
+  try {
+    const diag = db.prepare("SELECT json_extract(context_json, '$.last_model') AS m, json_extract(context_json, '$.tokens_used') AS t FROM wa_tasks WHERE id = ?").get(taskId) as { m?: string | null; t?: number | null } | undefined;
+    const parts: string[] = [];
+    if (/statusCode\s*[=:]\s*0|no response|无响应|timed out|fetch failed/i.test(errMsg)) parts.push('端点无响应或疑似上游配额耗尽');
+    if (diag?.m) parts.push(`上次成功模型 ${diag.m}${typeof diag.t === 'number' ? ` / ${diag.t} tokens` : ''}`);
+    return parts.length > 0 ? `（${parts.join('；')}）` : '';
+  } catch { return ''; }
+}
+
+export function pauseForWatchdogOrphan(db: Database.Database, taskId: string, idleMs: unknown): void {
+  try {
+    const st = db.prepare('SELECT status FROM wa_tasks WHERE id = ?').get(taskId) as { status?: string } | undefined;
+    if (st?.status && ['executing', 'running', 'preparing'].includes(String(st.status))) {
+      pauseTask(db, {
+        taskId,
+        reason: PAUSE_REASON_AI_SDK_UNAVAILABLE,
+        note: `AI 引擎无响应：看门狗中止发出后 30s 未被观测（idle ${Math.round(Number(idleMs) || 0) / 1000}s）；已按超时暂停，可恢复续跑。`,
+      });
+    }
+  } catch { /* 落暂停失败不阻断调用方 */ }
+}
 
 export interface PauseTaskOptions {
   taskId: string;
@@ -74,11 +137,26 @@ export function pauseTask(db: Database.Database, opts: PauseTaskOptions): PauseT
     return { changed: false, skipped: 'terminal' };
   }
 
+  // 批五 M5: `policy_paused`（熔断器喊停）**自带一句因由**——它是本系统自己做的决定，最该让人知道，
+  //   却恰恰是唯一从不传 `note` 的调用点 ⇒ 那一跳恒不触发、策略暂停静默无通知（见 `PauseTaskOptions.note`）。
+  //   其余因由维持"传即告知"（逐字不变）。
+  const explicitCtxNote = typeof (extraContext as { pause_note?: unknown } | undefined)?.pause_note === 'string'
+    ? String((extraContext as { pause_note?: string }).pause_note)
+    : undefined;
+  const notifNote = note ?? (reason === PAUSE_REASON_POLICY_PAUSED ? pauseReasonLabel(reason) : undefined);
+  const effectiveNote = note ?? explicitCtxNote ?? (reason === PAUSE_REASON_POLICY_PAUSED ? pauseReasonLabel(reason) : undefined);
   let ctxJson: string;
   try {
     const ctx = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
     ctx.pause_reason = reason;
     if (extraContext) Object.assign(ctx, extraContext);
+    // A_20261205_6：`note` 落 `$.pause_note`——渲染层 `recordedPauseNote` 的唯一读点；
+    //   否则暂停横幅只能显示通用句（S5 实测「只显示暂停了」）。显式 extraContext.pause_note 优先。
+    const hasExplicitNote = !!(extraContext && Object.prototype.hasOwnProperty.call(extraContext, 'pause_note'));
+    if (!hasExplicitNote) {
+      if (effectiveNote) ctx.pause_note = effectiveNote;
+      else delete ctx.pause_note;
+    }
     // zx_20261023_2 批三（「知止」）：**暂停即目标未达成**，两处账同置 false。
     //   病根：收尾段先按分数写 `goal_achieved=true`，之后才因「子未完成 / 验收未判」暂停——
     //   暂停不回改账，于是同一行里「已达成」与「paused」并存。收在这里（唯一暂停写入口）一次盖住
@@ -88,11 +166,13 @@ export function pauseTask(db: Database.Database, opts: PauseTaskOptions): PauseT
   } catch {
     // 账不是合法 JSON：**不因"写不进账"而放弃"落停"**——状态留在 executing 比丢一份坏账严重得多。
     // 退化为最小账（坏账本就解析不出来，保不住）；下一位写者会把它覆盖回正常形态。
-    ctxJson = JSON.stringify({ pause_reason: reason });
+    ctxJson = JSON.stringify({ pause_reason: reason, ...(effectiveNote ? { pause_note: effectiveNote } : {}) });
   }
   db.prepare("UPDATE wa_tasks SET status = 'paused', updated_at = datetime('now'), context_json = ? WHERE id = ?")
     .run(ctxJson, taskId);
 
+  // A_20261205_6：`note` 一并进事件载荷——暂停横幅要在**不刷新**的情况下显示真实原因/作业摘要；
+  //   此前只发 `reason`，横幅只能等下一次 loadProject 才能读到 ctx（用户实测「只显示暂停了」）。
   eventBus
     .emit('task.status_changed', {
       taskId,
@@ -101,14 +181,13 @@ export function pauseTask(db: Database.Database, opts: PauseTaskOptions): PauseT
       newStatus: 'paused',
       new_status: 'paused',
       reason,
+      ...(effectiveNote ? { note: effectiveNote } : {}),
     })
     .catch(() => {});
 
-  // 批五 M5: `policy_paused`（熔断器喊停）**自带一句因由**——它是本系统自己做的决定，最该让人知道，
-  //   却恰恰是唯一从不传 `note` 的调用点 ⇒ 那一跳恒不触发、策略暂停静默无通知（见 `PauseTaskOptions.note`）。
-  //   其余因由维持"传即告知"（逐字不变）。
-  const effectiveNote = note ?? (reason === PAUSE_REASON_POLICY_PAUSED ? pauseReasonLabel(reason) : undefined);
-  if (effectiveNote) markPauseNeeded(db, taskId, effectiveNote);
+  // 通知仍只认 `note`/策略自带因由——`control.ts` 的 `extraContext.pause_note` 按既有口径**不发通知**，
+  //   只进事件/$.pause_note（本轮的“可见”不动“告”的裁定）。
+  if (notifNote) markPauseNeeded(db, taskId, notifNote);
 
   // zx_20261022_3 批十二（信·名实）：**暂停 = 已停**，编排层必须知情。
   //   · 引擎判定的定局暂停（验收未过/低于标准/工具循环…）⇒ 唤醒父任务复核子结局；

@@ -57,3 +57,25 @@ export function closeSdkIncident(ctx: Record<string, unknown> | null | undefined
   delete ctx[SDK_INCIDENT_AT_KEY];
   return had;
 }
+
+/**
+ * zx_20261213_4 B3（F5）：自动重试的**人话**——按真因成文，不再一律说「AI SDK 调用失败」。
+ *
+ * 病根（2026-12-13 真标本）：看门狗 idle 超时中止执行后，用户看到「上次 **AI SDK 调用失败**，
+ * 已自动重试」——SDK 并没有失败，是模型长时间无输出被看门狗中止；且步号回退到 1 也无解释。
+ * 事故账里已有 `sdk_failed_reason`（`agent-executor` 开事故时写入），此处只做措辞派生：
+ *   · 看门狗/空闲超时 ⇒ 说清"不是错误、是长时间无输出" + "本轮从第 1 步重来、上一轮用量照常计入"；
+ *   · 其余 ⇒ 保留原文案（逐字不改，旧断言与用户习惯都不动）。
+ */
+export const SDK_INCIDENT_REASON_KEY = 'sdk_failed_reason' as const;
+
+/** 默认回队文案（真源一处；看门狗空闲超时走另一句，见 `sdkRetryResumeMessage`）。 */
+export const SDK_RETRY_RESUME_MSG = '[系统] 上次 AI SDK 调用失败，已自动重试。请继续执行未完成的工作。';
+
+export function sdkRetryResumeMessage(ctx: Record<string, unknown> | null | undefined): string {
+  const reason = typeof ctx?.[SDK_INCIDENT_REASON_KEY] === 'string' ? String(ctx[SDK_INCIDENT_REASON_KEY]) : '';
+  if (/watchdog_idle_timeout|watchdog|无进展|空闲/.test(reason)) {
+    return '[系统] 上次执行因模型长时间无输出被看门狗中止（不是模型报错）。已自动重试：本轮从第 1 步重新执行，上一轮已产生的用量照常计入任务总量。请继续执行未完成的工作。';
+  }
+  return SDK_RETRY_RESUME_MSG;
+}

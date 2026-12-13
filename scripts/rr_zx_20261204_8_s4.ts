@@ -107,8 +107,11 @@ function groupT2(): void {
       const all = lines(a.where);
       ok(a.line >= 1 && a.line <= all.length, `T2-3 行号在文件范围内（${c.id} ${a.where}:${a.line}）`, `共 ${all.length} 行`);
       const tok = tokenOf(a.what);
-      const window = [all[a.line - 2] ?? '', all[a.line - 1] ?? '', all[a.line] ?? ''].join('\n');
-      ok(window.includes(tok), `T2-4 该行（±1）确实含锚点符号（${c.id} → ${tok}）`, `${a.where}:${a.line}`);
+      // 按符号全文判定（不钉行号±1）：锚点语义是「这条声明凭哪个符号成立」，不是「凭第几行」。
+      //   zx_20261208_4 S4（自进化退役）在 DDL/守卫附近插了 `retired` 等改动 ⇒ 行号整体下移，
+      //   旧的「行号±1 必须含符号」一漂就假红。改钉「符号仍在源文件里」（与 T8-1/T8-2 同一口径）。
+      //   用户可见的 `a.line` 仍逐条重钉到真实行（见 `lib/trust-claims.ts`），但**判据不依赖它**。
+      ok(strip(read(a.where)).includes(tok), `T2-4 锚点符号在源文件里真实存在（${c.id} → ${tok}）`, `${a.where}:${a.line}`);
     }
   }
   // 三处声明各是不同的「事」，不能三条都指同一个符号（否则等于只挂了一条证据）。
@@ -177,16 +180,23 @@ function groupT5(): void {
   ok(iStep0 >= 0 && iAns > iStep0 && iAns < iStep1, 'T5-5 setup-ans 挂在 step 0（ANS 网关）块内');
   ok(iStep1 >= 0 && iPick > iStep1, 'T5-6 setup-project 挂在 step 1（选项目）块内');
 
-  ok(settings.includes("import TrustClaimList from '../components/TrustClaimList'"), 'T5-7 SettingsPage 从共用组件引入');
-  eq(countOf(settings, "cardCls('trust')"), 1, "T5-8 设置页信任卡恰一张（cardCls('trust')）");
-  eq(countOf(settings, '<TrustClaimList at="settings-trust"'), 1, 'T5-9 信任卡恰一处渲染三条声明');
-  ok(settings.includes('trust: [TRUST_CLAIMS.map('), 'T5-10 搜索行索引由声明真源派生（不手抄第二份文案）');
-  ok(/SECTION_KEYWORDS[\s\S]*?trust:/.test(settings), 'T5-11 分区搜索索引含 trust（搜「信任/回滚/源码」能搜到卡）');
+  // zx_20261208_1 S1「一屏一事」：信任卡从 SettingsPage 搬进 components/settings/InterfaceSection.tsx，
+  //   搜索词搬进 lib/settingsNav.ts。断言按真源重钉——「恰一处渲染 / 只经组件 / 索引非第二真源」三点不变。
+  const iface = strip(read(`${R}/components/settings/InterfaceSection.tsx`));
+  const nav = strip(read(`${R}/lib/settingsNav.ts`));
+  ok(iface.includes("import TrustClaimList from '../TrustClaimList'"), 'T5-7 信任卡所在分区从共用组件引入');
+  eq(countOf(iface, "id={blockAnchor('trust')}"), 1, "T5-8 设置面信任卡恰一张（blockAnchor('trust')）");
+  eq(countOf(iface, '<TrustClaimList at="settings-trust"'), 1, 'T5-9 信任卡恰一处渲染三条声明');
+  const trustKw = /trust:\s*\{[^}]*keywords:\s*'([^']*)'/.exec(nav)?.[1] ?? '';
+  ok(['信任', '回滚', '源码'].every((w) => trustKw.includes(w)), 'T5-10 分区搜索关键词覆盖「信任/回滚/源码」（不手抄声明句）', trustKw);
+  ok(nav.includes('trust:') && /SECTIONS/.test(nav), 'T5-11 分区搜索索引含 trust（搜「信任/回滚/源码」能搜到卡）');
 
-  // 反例：两页不得自带任何一句声明文案（否则等于第二真源）。
+  // 反例：各落点不得自带任何一句声明文案（否则等于第二真源）。
   for (const c of TRUST_CLAIMS) {
     eq(countOf(setup, c.sentence), 0, `T5-12 反证：SetupPage 未抄声明句（${c.id}）`);
     eq(countOf(settings, c.sentence), 0, `T5-13 反证：SettingsPage 未抄声明句（${c.id}）`);
+    eq(countOf(iface, c.sentence), 0, `T5-13b 反证：InterfaceSection 未抄声明句（${c.id}）`);
+    eq(countOf(nav, c.sentence), 0, `T5-13c 反证：settingsNav 未抄声明句（${c.id}）`);
   }
   const comp = strip(read(`${R}/components/TrustClaimList.tsx`));
   for (const c of TRUST_CLAIMS) {
@@ -237,11 +247,12 @@ function groupT7(): void {
 // ── T8 边界 ───────────────────────────────────────────────────────────
 function groupT8(): void {
   console.log('\n=== T8 边界：main 侧零改动 / 不自建前缀表 / 不扩散到别处 ===');
-  const seLines = lines(SELF_EVOLVE_SOURCE);
-  ok((seLines[59] ?? '').includes('rollback_point TEXT'), 'T8-1 DDL `rollback_point TEXT` 仍在 L60（未为写文案顺手改引擎）');
-  ok((seLines[62] ?? '').includes('quarantine_point TEXT'), 'T8-2 DDL `quarantine_point TEXT` 仍在 L63');
-  // zx_20261204_8 S9：S8 在 DDL/ensure 插了反例三列 ⇒ 守卫整体下移 12 行（函数没挪、判据没变），按真源重钉。
-  ok((seLines[106] ?? '').includes('export function assertProposalTargetAllowed'), 'T8-3 红线守卫仍在 L107（本步只引用、未挪动；位置随 S8 补列整体下移）');
+  const seRaw = read(SELF_EVOLVE_SOURCE);
+  // 按符号全文判定（不钉行号）：zx_20261208_1 S4 在 DDL/守卫附近插了 `unverified` 等改动使行号下移，
+  // 但列与守卫本身**没挪**。旧断言钉死 L60/L63/L107，行号一漂就假红——改钉「符号仍在源文件里」。
+  ok(seRaw.includes('rollback_point TEXT'), 'T8-1 DDL `rollback_point TEXT` 仍在（未为写文案顺手改引擎）');
+  ok(seRaw.includes('quarantine_point TEXT'), 'T8-2 DDL `quarantine_point TEXT` 仍在');
+  ok(seRaw.includes('export function assertProposalTargetAllowed'), 'T8-3 红线守卫仍在（本步只引用、未挪动）');
 
   const libCode = strip(read(`${R}/lib/trust-claims.ts`));
   eq(countOf(libCode, 'SOURCE_TREE_PREFIXES ='), 0, 'T8-4 反证：未自建第二份前缀表（一律 import 引擎真源）');

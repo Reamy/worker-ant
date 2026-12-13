@@ -89,7 +89,7 @@ function pushHit(out: SecretHit[], line: number, kind: SecretKind, value: string
  * 扫一段文本（配置/脚本/证据）。只返回命中，不做 IO。
  * 行号按 `\n` 切分后的 1 起行号。
  */
-export function scanForSecrets(text: string): SecretHit[] {
+export function scanForSecrets(text: string, opts?: { kinds?: readonly SecretKind[] }): SecretHit[] {
   const out: SecretHit[] = [];
   const lines = String(text ?? '').split('\n');
   for (let i = 0; i < lines.length; i++) {
@@ -118,36 +118,72 @@ export function scanForSecrets(text: string): SecretHit[] {
       if (hasUpper && hasLower && hasDigit && hasSymbol) pushHit(out, ln, 'high_entropy', token);
     }
   }
-  return out;
+  // zx_20261212_2 B2（F13）：可只取某一类命中——diff 扫描对「整行重写」只把**新增片段**交给
+  //   high_entropy，而 password/private/cloud key 仍扫整行（真凭据不为误报让路）。
+  return opts?.kinds ? out.filter((h) => opts.kinds!.includes(h.kind)) : out;
 }
 
-/** 解析 `git diff -U0` 的新增行；文件行号按 `@@ +newStart` 推进。 */
+/** 真凭据规则：修改行即使「整行重写」也照扫整行；只有 high_entropy 走新增片段。 */
+const NON_ENTROPY_KINDS = ['password_arg', 'password_key', 'private_key', 'cloud_key'] as const;
+
+/**
+ * 解析 `git diff -U0` 的新增行；文件行号按 `@@ +newStart` 推进。
+ *
+ * zx_20261212_2 B2（F13）：修改一行会在 diff 里表现为 `-旧行` + `+新行`。旧实现对 `+` 行**整行**
+ *   跑 high_entropy ⇒ 删掉行首 `<h3>` 就让整条 4KB JSX 旧内容被当「新内容」误报。
+ *   现在同一 hunk 内按序配对 `-`/`+`：真凭据仍扫整行；high_entropy 只报**旧行没有的片段**。
+ */
 export function scanUnifiedDiff(diff: string): FileSecretHit[] {
   const out: FileSecretHit[] = [];
   let file = '';
   let newLine = 0;
+  let minus: string[] = [];
+  let plus: Array<{ line: number; text: string }> = [];
+  const flush = (): void => {
+    if (file) {
+      plus.forEach((p, i) => {
+        const old = minus[i];
+        if (old === undefined) {
+          for (const h of scanForSecrets(p.text)) out.push({ ...h, line: p.line, file });
+          return;
+        }
+        for (const h of scanForSecrets(p.text, { kinds: NON_ENTROPY_KINDS })) out.push({ ...h, line: p.line, file });
+        // high_entropy：同一 hunk 内旧行已有的同样片段不算「新增」。这样「删掉行首 <h3> 导致整行重写」
+        //   不会把 4KB 旧 JSX 全当新内容；真正新加的高熵串（旧行没有）仍会命中。
+        const plusEntropy = scanForSecrets(p.text, { kinds: ['high_entropy'] });
+        if (plusEntropy.length > 0) {
+          const oldTokens = new Set(scanForSecrets(old, { kinds: ['high_entropy'] }).map((h) => h.redacted));
+          for (const h of plusEntropy) if (!oldTokens.has(h.redacted)) out.push({ ...h, line: p.line, file });
+        }
+      });
+    }
+    minus = [];
+    plus = [];
+  };
   for (const raw of String(diff ?? '').split('\n')) {
     if (raw.startsWith('+++ ')) {
+      flush();
       const p = raw.slice(4).replace(/\t.*$/, '').trim().replace(/^"(.*)"$/, '$1');
       file = p === '/dev/null' ? '' : p.replace(/^b\//, '');
       newLine = 0;
       continue;
     }
     if (raw.startsWith('@@ ')) {
+      flush();
       const m = /\+(\d+)/.exec(raw);
       newLine = m ? Number(m[1]) : 0;
       continue;
     }
     if (!file) continue;
     if (raw.startsWith('+') && !raw.startsWith('+++')) {
-      const text = raw.slice(1);
-      for (const h of scanForSecrets(text)) out.push({ ...h, line: newLine, file });
+      plus.push({ line: newLine, text: raw.slice(1) });
       newLine++;
       continue;
     }
-    if (raw.startsWith('-') && !raw.startsWith('---')) continue;
-    if (raw.startsWith(' ')) newLine++;
+    if (raw.startsWith('-') && !raw.startsWith('---')) { minus.push(raw.slice(1)); continue; }
+    if (raw.startsWith(' ')) { flush(); newLine++; }
   }
+  flush();
   return out;
 }
 
@@ -367,7 +403,7 @@ export function secretGateForCommand(
   workingDir: string,
 ): { blocked: boolean; payload?: Record<string, unknown> } {
   const cwd = resolveGitCwd(command, workingDir);
-  const hint = '请改用环境变量（如 WA_DEV_DB_PASSWORD）或 ask_user 让用户处理；不要把明文口令写进脚本/配置。';
+  const hint = '请改用环境变量（如 WA_DEV_DB_PASSWORD），或由人工在引擎外提交/改写该行；run_privileged 同样先过本闸，不能绕过。';
   // zx_20261125_3 B1（P0）：组合命令先拒——执行前的 staged diff 扫不到同命令里尚未执行的 `git add`。
   if (hasGitAddBeforeCommitOrPush(command)) {
     return {

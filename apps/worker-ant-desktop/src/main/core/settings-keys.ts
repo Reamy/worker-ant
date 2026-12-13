@@ -24,3 +24,32 @@ export const RUN_TIMEOUT_DEFAULT_MS = 600_000;
 export const RUN_TIMEOUT_MIN_MS = 60_000;
 /** 可配置上限：6 小时。 */
 export const RUN_TIMEOUT_MAX_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * zx_20261210_2 S5：预算硬闸倍数（相对任务 token/费用预算，取严；0 = 关闭）。
+ * 缺省 2.0（200%）：既有 band 4/5 只禁工具，不真正暂停；本闸在超 2 倍时落 `policy_paused`。
+ */
+export const BUDGET_HARD_PAUSE_RATIO_KEY = 'engine.budget_hard_pause_ratio';
+export const BUDGET_HARD_PAUSE_RATIO_DEFAULT = 2;
+export const BUDGET_HARD_PAUSE_RATIO_MAX = 10;
+
+/**
+ * zx_20261212_1 P0「度」：AI 辅助调用（验收核对 / 目标偏离检查）的超时设置键与口径常量。
+ *
+ * 病根：验收核对写死 `AbortSignal.timeout(60_000)`——慢端点/大证据体 60s 不够，超时会被如实落成
+ *   `verified:false/reason:'error'`（真通过被判 error），并进一步让 finalize 判 `ai_provider_failed` 暂停。
+ * 真值读口：`settings-number.readNumberSetting`。缺省 180s，可 30s–30min 调整（0 非法、回落缺省）。
+ */
+export const ACCEPTANCE_TIMEOUT_SETTING_KEY = 'engine.acceptance_timeout_ms';
+export const ACCEPTANCE_TIMEOUT_DEFAULT_MS = 180_000;
+export const ACCEPTANCE_TIMEOUT_MIN_MS = 30_000;
+export const ACCEPTANCE_TIMEOUT_MAX_MS = 30 * 60_000;
+
+/**
+ * zx_20261212_1 P2（A-F18）：撞顶**续额次数上限**可配（缺省 3；0 = 不自动续额，最多 9）。
+ *   值在 run 初由 `step-budget.recordMaxSteps` 写进任务 ctx 顶层 `step_cap_grant_limit`，
+ *   供 grant / autoResume 纯函数读取（保持零 DB 依赖）。UI 经 autoResumeView 的 grants/limit 已可见。
+ */
+export const STEP_CAP_GRANT_LIMIT_SETTING_KEY = 'engine.step_cap_grant_limit';
+export const STEP_CAP_GRANT_LIMIT_MIN = 0;
+export const STEP_CAP_GRANT_LIMIT_MAX = 9;

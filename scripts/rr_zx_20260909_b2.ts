@@ -12,6 +12,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 // zx_20260914 M2-3③: 验收派生**已收敛为生产唯一实现**——本脚本真调它，不再复刻一份
 import { annotateAcceptance } from '../apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.js';
+// zx_20261208_1 S1「一屏一事」：deliverable.* 开关词表下沉 `lib/settings-options.ts`，读整份设置面（断言本身不变）。
+import { readSettingsSource } from './lib/settings-src.js';
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: new (p?: string) => any };
 
@@ -36,7 +38,7 @@ const dbts = rd('apps/worker-ant-desktop/src/main/database.ts');
 const eb = rd('apps/worker-ant-desktop/src/main/core/event-bus.ts');
 const adm = rd('apps/worker-ant-desktop/src/main/ipc/admin.ipc.ts');
 const idx = rd('apps/worker-ant-desktop/src/main/index.ts');
-const settings = rd('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+const settings = readSettingsSource(ROOT);
 
 console.log('X1 preview 溯源载荷语义(main, 复刻 project.ipc 谓词)');
 const dbm = new DatabaseSync(':memory:') as any;

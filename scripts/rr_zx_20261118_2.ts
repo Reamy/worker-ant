@@ -100,7 +100,9 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
 {
   const code = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/agent-executor.ts'), 'utf-8')).join('\n');
   ok(code.includes('const normalized = normalizeOptionItems(options ?? []);'), 'A2 pauseForDecision 落库前规范化');
-  ok(/persistAwaitingInput\(db, taskId, \{ question, options: normalized, decision_type: decisionType \}\)/.test(code), 'A2 落库用同一份 normalized');
+  // zx_20261208_1 D7：载荷新增可选 recommendation，对象由单行变多行——按符号重定向、仍钉
+  //   「同一份 normalized」：三个既有键都在同一个 `persistAwaitingInput(db, taskId, { … })` 对象里。
+  ok(/persistAwaitingInput\(db, taskId, \{[^}]*question[^}]*options: normalized[^}]*decision_type: decisionType/s.test(code), 'A2 落库用同一份 normalized');
   ok(/eventBus\.emit\('task\.awaiting_input',[^\n]*options: normalized/.test(code), 'A2 事件用同一份 normalized');
 }
 
@@ -116,7 +118,8 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
   // zx_20261202_5 补：渲染前先经 `buildAwaitingOptionsView` 合并裸标号与正文列表，再逐项 li+button。
   ok(/buildAwaitingOptionsView\(/.test(page) && /awaitDisplayOpts\.map\(\(o, i\) => \(<li key=\{i\}><button/.test(page),
     'A3 候选答案逐项独占一行（li+button），且经裸标号/正文列表合并');
-  ok(/text-sm leading-relaxed text-warn whitespace-pre-wrap break-words/.test(page), 'A3 问题全文按原样换行、不截断');
+  // zx_20261207_1 S5：S2 token 归一后 `text-sm → text-lead`；换行/不截断的实质判据（pre-wrap/break-words）不变。
+  ok(/text-lead leading-relaxed text-warn whitespace-pre-wrap break-words/.test(page), 'A3 问题全文按原样换行、不截断');
 }
 
 // ── B 组「问」 ───────────────────────────────────────────────────────────────
@@ -411,7 +414,7 @@ const W = (criterion: string, reason = '环境上不可能满足'): { criterion:
 // G2 接线：通知/列表/详情三处都走同一份文案，且不再各写一份
 {
   const notice = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/task-notice.ts'), 'utf-8')).join('\n');
-  ok(notice.includes('qualityLabel(score, via)'), 'G2 通知用 qualityLabel');
+  ok(notice.includes('qualityPairLabel(pair)'), 'G2 通知用质量双栏 qualityPairLabel（S1 后不再直调单栏 qualityLabel）');
   ok(!notice.includes('（质量 ${score}/100）'), 'G2 通知不再手写「质量 N/100」');
 
   const detail = stripKeepingLines((fs.readFileSync(path.join(root, A, 'renderer/src/pages/TaskDetailPage.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskAcceptance.tsx'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, A, 'renderer/src/components/task/TaskMilestones.tsx'), 'utf-8'))).join('\n');

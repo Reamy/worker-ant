@@ -32,6 +32,8 @@ import {
   ensurePositionSkillDraftsFromLessons,
   listPositionSkills,
 } from '../core/position-skills.js';
+// zx_20261209_1 S5「同管道双喂」：技能统计同源（skillFeedbackStats 唯一定义处）。
+import { skillFeedbackStats } from '../core/feedback-ingest.js';
 // zx_20261120_3 M5「积·桥」：项目知识 → 岗位候选（只写 pending，人工采纳）。
 import { captureProjectKnowledgeCandidate } from '../core/position-capture.js';
 import { proFeatureRefusal } from '../core/pro-gate.js';
@@ -548,7 +550,10 @@ export function initPositionsIpc(db: Database.Database): void {
       const positionId = typeof input?.positionId === 'string' ? input.positionId.trim() : '';
       if (!positionId) return { error: { code: 'INVALID_REQUEST', message: '缺少岗位 id' } } satisfies IpcFailure;
       const status = input?.status === 'draft' || input?.status === 'approved' || input?.status === 'rejected' ? input.status : undefined;
-      return { data: { skills: listPositionSkills(db, positionId, status) } };
+      // zx_20261209_1 S5「同管道双喂」：技能统计**同源于 feedback-ingest 一条管道**——
+      //   技能页统计（本调用处）与 self-evolve-scan 的技能提案证据同调 `skillFeedbackStats`，
+      //   不建两套统计口径（赫布：同病灶同治）。增量字段，既有 skills 形状一字不动。
+      return { data: { skills: listPositionSkills(db, positionId, status), feedbackStats: skillFeedbackStats(db) } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
     }

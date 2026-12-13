@@ -1,3 +1,4 @@
+import { defaultModelHealth } from '../lib/model-default-health';
 import { PageHeader } from '../components/ui';
 // zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
 import { Section } from '../components/ui/Card';
@@ -469,6 +470,19 @@ export default function ModelsPage() {
             {defaultModel && <button onClick={() => setDefaultModelTo(null)} className="ml-2 text-accent hover:underline">取消默认</button>}
             {perf && <span className="text-ink-mute"> · 近 {perf.windowDays} 天 <span className="tnum">{perf.samples.tasks}</span> 单有模型实绩</span>}
           </p>
+          {(() => {
+            const h = defaultModelHealth(defaultModel, models);
+            if (!h.unhealthy) return null;
+            return (
+              <div className="mt-2 flex items-start gap-2 rounded-control border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn">
+                <span className="font-medium">默认模型不可用：</span>
+                <span className="flex-1">{h.reason}。每单会静默回落其它模型（指定模型未采用）。</span>
+                {h.suggestion && (
+                  <button type="button" onClick={() => void setDefaultModelTo(h.suggestion)} className="shrink-0 rounded border border-warn/40 px-2 py-0.5 hover:bg-warn-soft">改指可用项：{h.suggestion}</button>
+                )}
+              </div>
+            );
+          })()}
         </div>
         <div className="flex items-center gap-2">
           {tab === 'models' && (
@@ -888,7 +902,15 @@ export default function ModelsPage() {
                         {/* C5: 端点数量角标 */}
                         <span className={`text-micro px-1.5 py-0.5 rounded-full ${(m.endpoint_count ?? 0) > 0 ? 'bg-ok-soft text-ok border border-ok/30' : 'bg-paper text-ink-mute'}`} title="端点数量">{m.endpoint_count ?? 0} 端点</span>
                       </div>
-                      <p className="text-xs text-ink-mute">{m.provider_name || m.provider_id || '—'} · {caps.length > 0 ? caps.map(c => <span key={c} className="inline-block text-micro px-1 py-0.5 bg-line rounded mr-0.5">{c}</span>) : '—'} · <span title={caps.length === 1 && caps[0] === 'embedding' ? '嵌入模型：上下文/最大输出不参与对话选型，以模型实际能力为准' : undefined}>{formatContext(m.context_window)}</span></p>
+                      {/* zx_20261210_1 S3（I1）：能力 chips 改 flex-wrap + gap，避免 inline-block 在多行时行高相撞/叠字。 */}
+                      <p className="text-xs text-ink-mute flex flex-wrap items-center gap-1">
+                        <span>{m.provider_name || m.provider_id || '—'} ·</span>
+                        {caps.length > 0
+                          ? caps.map(c => <span key={c} className="text-micro px-1 py-0.5 bg-line rounded leading-none">{c}</span>)
+                          : <span>—</span>}
+                        <span>·</span>
+                        <span title={caps.length === 1 && caps[0] === 'embedding' ? '嵌入模型：上下文/最大输出不参与对话选型，以模型实际能力为准' : undefined}>{formatContext(m.context_window)}</span>
+                      </p>
                       {/* C1/C2: 使用统计 + 质量分（源自真实 quality_logs/billing_records 聚合） */}
                       <div className="flex items-center gap-2 flex-wrap mt-1">
                         {(() => { const q = qualityBadge(m.quality_score); return q ? <span className={`text-micro px-1.5 py-0.5 rounded-full ${q.cls}`} title="综合成功率/延迟/token效率的质量分">{q.label}</span> : null; })()}

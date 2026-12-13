@@ -100,3 +100,16 @@ export function providerCurrencyOf(config: RecommendedConfig, providerId: string
   const cur = config.provider_currency?.[providerId];
   return typeof cur === 'string' && cur.trim() ? cur : null;
 }
+
+/**
+ * zx_20261213_4 B2（F1）：供应商**人话名**的唯一派生处（目录 `providers[].name`，如
+ * `bytedance` → 「字节跳动豆包（ByteDance / 火山方舟）」）。查不到 ⇒ `null`（不拿 id 冒充名字）。
+ *
+ * 口径与 `providerCurrencyOf` 同：只认目录里有的，用户自建 provider 的 UUID 不在目录 ⇒ 不臆造。
+ */
+export function providerNameOf(config: RecommendedConfig, providerId: string | null | undefined): string | null {
+  if (!providerId) return null;
+  const p = (config.providers ?? []).find((x) => x.id === providerId);
+  const name = p?.name;
+  return typeof name === 'string' && name.trim() ? name : null;
+}

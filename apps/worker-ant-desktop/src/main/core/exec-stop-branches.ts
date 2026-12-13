@@ -28,6 +28,29 @@ export interface PendingBackgroundYield {
   label?: string;
 }
 
+/** A_20261205_6：让出/超时也是"本轮已用"——暂停前把已知累计写回，别让页面读到旧值/0。
+ *  只写 `tokens_used`（必写）与 `cost_used`（有才写）；坏 JSON 退化为最小账，不抛。 */
+function persistPauseUsage(
+  db: Database.Database,
+  taskId: string,
+  usage?: { tokensUsed?: number; costUsed?: number },
+): void {
+  if (!usage) return;
+  const tok = Number(usage.tokensUsed);
+  if (!Number.isFinite(tok) || tok < 0) return;
+  try {
+    db.prepare(
+      "UPDATE wa_tasks SET context_json = json_set(CASE WHEN json_valid(COALESCE(context_json, '{}')) THEN COALESCE(context_json, '{}') ELSE '{}' END, '$.tokens_used', ?) WHERE id = ?",
+    ).run(Math.round(tok), taskId);
+    const cost = Number(usage.costUsed);
+    if (Number.isFinite(cost) && cost >= 0) {
+      db.prepare(
+        "UPDATE wa_tasks SET context_json = json_set(CASE WHEN json_valid(COALESCE(context_json, '{}')) THEN COALESCE(context_json, '{}') ELSE '{}' END, '$.cost_used', ?) WHERE id = ?",
+      ).run(cost, taskId);
+    }
+  } catch { /* 落账失败不阻断暂停 */ }
+}
+
 /** 本 run 的单轮时限（毫秒）：简单任务仍 120s；其余可配，code 形态 ×3。 */
 
 export function runTimeoutMsOf(
@@ -52,10 +75,12 @@ export function finishRunTimeout(
   runTimeoutMs: number | null,
   stepCount: number,
   logger: Log,
+  usage?: { tokensUsed?: number; costUsed?: number },
 ): { content: ''; steps: number; runTimedOut: true } {
   const note = runTimeoutMs != null
     ? `单轮执行时长上限 ${Math.round(runTimeoutMs / 1000)}s 已到，已保留本轮进度。恢复后按原目标继续；若反复到点，请拆成更小任务或调大 ${RUN_TIMEOUT_SETTING_KEY}（code 形态 ×3）。`
     : `单轮执行时长上限已到，已保留本轮进度。恢复后按原目标继续；若反复到点，请拆成更小任务或调大 ${RUN_TIMEOUT_SETTING_KEY}（code 形态 ×3）。`;
+  persistPauseUsage(db, taskId, usage);
   pauseTask(db, { taskId, reason: PAUSE_REASON_RUN_TIMEOUT, note });
   db.prepare(
     "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",
@@ -71,10 +96,12 @@ export function finishBackgroundYield(
   stepCount: number,
   pending: PendingBackgroundYield | null,
   logger: Log,
+  usage?: { tokensUsed?: number; costUsed?: number },
 ): { content: ''; steps: number; backgroundYield: true } {
   const jobId = pending?.jobId ?? '';
   const label = pending?.label ?? '';
   const note = `等待后台作业${label ? `「${label}」` : ''} ${jobId} 退出；退出后自动恢复，无需手动点恢复。`;
+  persistPauseUsage(db, taskId, usage);
   pauseTask(db, { taskId, reason: PAUSE_REASON_WAITING_BACKGROUND_JOB, note });
   db.prepare(
     "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",

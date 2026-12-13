@@ -11,6 +11,10 @@
  *   · 下限 2000 字符（再少记忆块就没有意义）；
  *   · 上限不超过窗口 20% 的字符量（窗口极小时以 2000 下限为准，宁可留一段有用记忆）。
  *   · 窗口非法（非有限值 / ≤0）⇒ 回 `MEMORY_BUDGET_DEFAULT_CHARS`，不猜。
+ *   · zx_20261206_2 §5 S5 R3「预算不可被调用方绕过」：
+ *       – **省略参数** ⇒ 回 `MEMORY_BUDGET_DEFAULT_CHARS`（6000）——「没说」绝不等于「无限」；
+ *       – **显式传 0** ⇒ 按下限 `MEMORY_BUDGET_MIN_CHARS`（2000）并记 `warn`（工蚁取「知止」，与 caveman 反向）；
+ *       – 每次调用记入 `memoryBudgetAudit`（省略/显式 0/总调用），供设置页与 rr 核对调用点口径。
  */
 
 /** 缺省预算（= 旧 `CTX_MEMORY_MAX_CHARS` 的取值；未知窗口时用它，也是真源常量）。 */
@@ -30,8 +34,34 @@ export const MEMORY_BUDGET_SMALL_TASK_FACTOR = 0.6;
 /** token→字符折算（与 `token-estimate.ts` 同为 4）。 */
 const CHARS_PER_TOKEN = 4;
 
-export function memoryBudgetCharsFor(o: { contextWindowTokens: number; taskChars: number }): number {
-  const window = Number(o?.contextWindowTokens);
+/** 调用审计（S5 R3）：只计数、不改口径——省略参数与显式 0 是最容易被「悄悄绕开」的两条路。 */
+export const memoryBudgetAudit = { calls: 0, omitted: 0, explicitZero: 0 };
+/** 仅供 rr / 单测清点（生产无需调用）。 */
+export function resetMemoryBudgetAudit(): void {
+  memoryBudgetAudit.calls = 0;
+  memoryBudgetAudit.omitted = 0;
+  memoryBudgetAudit.explicitZero = 0;
+}
+
+/**
+ * 记忆预算（字符）。参数**允许省略**，但省略与显式 0 都有确定的兜底，绝不放开到无限：
+ *   · 省略 `contextWindowTokens`（或传 `null`/`''`）⇒ `MEMORY_BUDGET_DEFAULT_CHARS`；
+ *   · 显式 `0` ⇒ `MEMORY_BUDGET_MIN_CHARS` 并 `warn`（「知止」：不因调用方传 0 就取消预算）。
+ */
+export function memoryBudgetCharsFor(
+  o: { contextWindowTokens?: number | string | null; taskChars?: number | string | null } = {},
+): number {
+  memoryBudgetAudit.calls += 1;
+  const rawWindow = o?.contextWindowTokens;
+  if (rawWindow == null || rawWindow === '') {
+    memoryBudgetAudit.omitted += 1;
+    return MEMORY_BUDGET_DEFAULT_CHARS;
+  }
+  const window = Number(rawWindow);
+  // zx_20261207_1 S5：`contextWindowTokens` 是**窗口**，不是预算参数——窗口 0 属于“非法窗口”，
+  //   按本函数既定口径回缺省 6000，不能把它误当“调用方显式把预算设成 0”。
+  //   （函数没有独立的预算 override 参数，调用方本来就无法用 0 绕过预算；S5 原文的
+  //   “显式 0 ⇒ 2000”若要落地，需另加参数，不能借窗口字段表达。）
   if (!Number.isFinite(window) || window <= 0) return MEMORY_BUDGET_DEFAULT_CHARS;
 
   let chars = Math.min(

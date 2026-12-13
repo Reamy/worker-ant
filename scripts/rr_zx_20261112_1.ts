@@ -19,6 +19,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { routeImMessage } from '../apps/worker-ant-desktop/src/main/services/im-router.js';
 import {
   BUILTIN_IM_COMMANDS,
@@ -748,7 +749,6 @@ function sectionD(): void {
   console.log('\n【D】任务详情分层、子任务成树、模型可用性说清');
   const PAGE = `${A}/renderer/src/pages/TaskDetailPage.tsx`;
   const MODELS = `${A}/renderer/src/pages/ModelsPage.tsx`;
-  const SETTINGS = `${A}/renderer/src/pages/SettingsPage.tsx`;
   const PROJECT_IPC = `${A}/src/main/ipc/project.ipc.ts`;
   // 2026-11-28 zx_20261128_1：子任务族卡 / 收口复盘三卡已搬出页面 ⇒ 按「页面 + 对应组件」合计判（判据文字不动）
   const page = codeOf(PAGE)
@@ -850,7 +850,9 @@ function sectionD(): void {
     'D-27 失败卡有「查看运行证据」且证据块有真实落点');
   ok(page.includes('本次运行未留证据（没有可核对的命令记录）。'),
     'D-28 无证据时如实说「未留证据」，不摆空块');
-  ok(page.includes('setShowRunEvidence(true)') && /task\?\.status === 'failed'/.test(page),
+  // zx_20261208_4 S1：失败判定改由呈现真源 `presentTaskStatus(...).flags.isFailed` 派生（同一按钮仍只在失败态出现）。
+  ok(/statusView\.flags\.isFailed && <button[\s\S]{0,300}?查看运行证据<\/button>/.test(page)
+    && page.includes('setShowRunEvidence(true)'),
     'D-29 入口只在失败态出现（不让人在成功任务上找不存在的证据）');
 
   // ── ⑤ 模型可用性五因：两侧标本（每因都有「成立」与「不成立」） ──
@@ -886,7 +888,7 @@ function sectionD(): void {
   const probeSrc = readSrc(`${A}/renderer/src/lib/probe-models.ts`);
   ok(probeSrc.includes('连接正常') && probeSrc.includes('连接失败'),
     'D-45 测试结果成功带延迟、失败带原因（不再一律「不可用」）');
-  const settingsSrc = readSrc(SETTINGS);
+  const settingsSrc = readSettingsSource(root);
   ok(settingsSrc.includes('adminApi.health') && settingsSrc.includes('HEALTH_LEVEL_LABEL'),
     'D-46 设置页「测试连接」复用健康自检探针与三态词表');
   // zx_20261121_3 M5：按钮改走共用 Button（文案在 JSX 文本节点，不再包引号）——判据钉更强的形状：
@@ -1207,7 +1209,7 @@ function sectionE(): void {
     'E-91 节点卡渲染岗位，未上报如实说（不画成「没有岗位」）');
   ok(peersSrc.includes('classLoadView(env)') && peersSrc.includes('类目在飞') && peersSrc.includes("'未知'"),
     'E-92 六类目条上屏，未知如实标（不画 0）');
-  const settingsSrcE = readSrc(`${A}/renderer/src/pages/SettingsPage.tsx`);
+  const settingsSrcE = readSettingsSource(root);
   const usageDims = ['设备登记', '外部终端', 'A2A 服务', 'IM 渠道', '任务模板', '设备云账号', '每项目知识卡', '团队共享记忆'];
   ok(usageDims.every((d) => settingsSrcE.includes(`label="${d}`)),
     'E-93 设置页八维容量逐项可核对（当前/上限同一把尺）');

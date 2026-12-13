@@ -57,6 +57,8 @@ export interface ToolDeps {
     question: string,
     options: string[] | null,
     context: Record<string, unknown>,
+    /** zx_20261208_1 D7：推荐选项 + 一句理由（`ask_user` 专用；其它暂停路径可省）。 */
+    recommendation?: string | null,
   ) => string;
   /**
    * zx_20261030_2 M3（「止」）：`await_subagents` 的**置停**入口。工具层不直接 import 暂停模块——
@@ -121,6 +123,7 @@ export interface ToolDeps {
   realOutputEvidence: typeof AE.realOutputEvidence;
   fileSig: typeof AE.fileSig;
   addSideTokens: typeof AE.addSideTokens;
+  addSideUsage: typeof AE.addSideUsage;
   checkMCPRegistrationIntegrity: typeof AE.checkMCPRegistrationIntegrity;
   expectedOutputMiss: typeof AE.expectedOutputMiss;
   docValidationTargets: typeof AE.docValidationTargets;

@@ -22,7 +22,7 @@ import {
   type EndpointRow,
   type MatchStrategy,
 } from '../services/resource-matcher.js';
-import { getRecommendedConfig, providerCurrencyOf } from '../services/recommended-config.js';
+import { getRecommendedConfig, providerCurrencyOf, providerNameOf } from '../services/recommended-config.js';
 import { decryptApiKey } from '../utils/security.js';
 
 /** 请求体（与路由的 `t.Object` 校验同形；此处只管类型，不重复校验）。 */
@@ -32,6 +32,10 @@ export interface OptimalModelBody {
   maxCostPer1k?: number;
   preferredProvider?: string;
   excludeCapabilities?: string[];
+  /** zx_20261213_2 B3（F9）：端点避让 URL。 */
+  excludeUrls?: string[];
+  /** zx_20261212_2 B12（F9/F32）：排除能力零命中时允许放宽回退（缺省 true）。 */
+  allowExcludeFallback?: boolean;
   /** zx_20261018_3 批四「度」: 请求侧最小上下文窗口（tokens）；与能力下限取严，未给则不设此闸。 */
   minContextWindow?: number;
   /** zx_20261111_1 B2: 远端优先；未传 ⇒ 排序与改动前逐字一致。 */
@@ -67,6 +71,8 @@ export interface OptimalModelEndpoint {
    */
   provider_id?: string;
   provider_currency?: string | null;
+  /** zx_20261213_4 B2（F1）：供应商人话名（纯追加；目录查不到 ⇒ null）。 */
+  provider_name?: string | null;
 }
 
 /** 出不来模型时的如实回话。`diagnostics` 为**纯追加**（zx_20260921_1 M2）。 */
@@ -98,9 +104,15 @@ export interface OptimalModelSuccess {
    * ⚠ 旧 ANS 不带本键 ⇒ 读到 `undefined`，按 `'full'` 语义（与改动前一致）处理。
    */
   capabilityMatch: 'full' | 'partial';
+  /** zx_20261212_2 B12（F9/F32）：`'exclude'` = 排除能力零命中后放宽回退选中的模型（纯追加）。 */
+  capabilityFallback?: 'exclude';
+  /** zx_20261213_2 B3（F9）：`true` = 端点避让把候选筛空后放宽避让选中的模型。 */
+  urlFallback?: boolean;
   /** zx_20261107_1 B6: **纯追加**——主模型所属供应商 id 与币种（同上，取不到为 `null`）。 */
   provider_id?: string;
   provider_currency?: string | null;
+  /** zx_20261213_4 B2（F1）：供应商人话名（同上，取不到为 `null`）。 */
+  provider_name?: string | null;
   sameProviderFallback: OptimalModelEndpoint | null;
   crossProviderFallback: OptimalModelEndpoint | null;
   /** @deprecated 保留兼容，等同 `crossProviderFallback` */
@@ -130,6 +142,8 @@ function decryptEndpoint(e: EndpointRow | null): OptimalModelEndpoint | null {
       // zx_20261107_1 B6：随跳带出供应商身份与币种（调用方换到备用后费用不再按首选价归因）。
       provider_id: e.provider_id,
       provider_currency: providerCurrencyOf(getRecommendedConfig(), e.provider_id),
+      // zx_20261213_4 B2（F1）：供应商人话名（纯追加；目录查不到 ⇒ null，不拿 id 冒充名字）。
+      provider_name: providerNameOf(getRecommendedConfig(), e.provider_id),
     };
   } catch {
     return null;
@@ -153,6 +167,8 @@ export function resolveOptimalModel(
       maxCostPer1k: body.maxCostPer1k,
       preferredProvider: body.preferredProvider,
       excludeCapabilities: body.excludeCapabilities,
+      excludeUrls: body.excludeUrls,
+      allowExcludeFallback: body.allowExcludeFallback,
       minContextWindow: body.minContextWindow,
       preferRemote: body.preferRemote,
     },
@@ -176,8 +192,12 @@ export function resolveOptimalModel(
       capabilities: parseModelCapabilities(result.primary.capabilities),
       // zx_20261002 M14: 主模型的满足度（`'partial'` = 降级选型）。主模型在场则该项必在场。
       capabilityMatch: result.capabilityMatch ?? 'full',
+      ...(result.capabilityFallback ? { capabilityFallback: result.capabilityFallback } : {}),
+      ...(result.urlFallback ? { urlFallback: true } : {}),
       provider_id: result.primary.provider_id,
       provider_currency: providerCurrencyOf(getRecommendedConfig(), result.primary.provider_id),
+      // zx_20261213_4 B2（F1）：供应商人话名（纯追加；旧客户端不读不受影响）。
+      provider_name: providerNameOf(getRecommendedConfig(), result.primary.provider_id),
       // 8.4: 三级降级链
       sameProviderFallback: decryptEndpoint(result.sameProviderFallback),
       crossProviderFallback: decryptEndpoint(result.crossProviderFallback),

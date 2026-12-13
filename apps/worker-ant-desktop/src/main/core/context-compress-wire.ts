@@ -3,8 +3,8 @@
  *
  * 边界（方案 §7 S6）：
  *   · 只处理**历史尾部**里内容超阈值的消息；
- *   · 默认 `shadow`：只计算并记账，**消息逐字不变**；
- *   · `on`：先经 `storeContextPayload` 落盘原文拿句柄，再把消息换成折叠文本 + `ctx:<handle>`；
+ *   · 缺省 `on`（zx_20261206_2 §5 S5）：先落盘原文拿句柄，再把消息换成折叠文本 + `ctx:<handle>`；
+ *   · `shadow`（设置脏值 / 一键回退）：只计算并记账，**消息逐字不变**；
  *   · `off`：完全不看；
  *   · fail-open：认不出 / 压完不更小 / 落盘失败 ⇒ 原文照旧（`safeCompress` 已兜底，这里再兜落盘失败）。
  *
@@ -13,7 +13,7 @@
 import type { ContextPayloadDb } from './context-payloads.js';
 import { CONTEXT_PAYLOAD_HANDLE_PREFIX, contextPayloadStoreEnabled, storeContextPayload } from './context-payloads.js';
 import { safeCompress } from './context-compress.js';
-import type { ContextCompressStatsView } from './context-compress-view.js';
+import type { ContextCompressSkipReason, ContextCompressStatsView } from './context-compress-view.js';
 
 /** 账的形状只定义一次（零依赖读侧 `context-compress-view.ts`）；此处沿用旧名并 re-export。 */
 export type ContextCompressStats = ContextCompressStatsView;
@@ -44,14 +44,19 @@ export interface ContextHandleSeed {
   dropped?: number;
 }
 
-/** 读三态设置：缺省/脏值一律 `shadow`（只记账，不改模型输入）。 */
+/**
+ * 读三态设置：**缺省 `on`**（真替换才兑现「界面说压了、模型就真看到折叠本」）；
+ * 脏值（有行但落在词表外）与读失败仍回落到只记账态——不认识的写法不做真替换。
+ */
 export function readContextCompressMode(db: ContextPayloadDb): ContextCompressMode {
   try {
     const row = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(CONTEXT_COMPRESS_WIRE_KEY) as { value?: unknown } | undefined;
     const v = String(row?.value ?? '').trim();
-    return v === 'off' || v === 'on' || v === 'shadow' ? v : 'shadow';
+    if (v === 'off' || v === 'on' || v === 'shadow') return v;
+    // 空串 / 缺行 = 从未设置 ⇒ 缺省 on；有行但落在词表外 = 脏值 ⇒ 回落只记账态（可排查）。
+    return v === '' ? 'on' : 'shadow';
   } catch {
-    return 'shadow';
+    return 'on';
   }
 }
 
@@ -95,7 +100,26 @@ export function compressKeptHistory(
     // 不把 `r.folded`（行数）写进 `dropped`（历史路径的“条数”）——单位不同，宁可缺也不混。
     handlesSink.push({ handle: stored.handle, chars: content.length, bytes: stored.bytes });
   }
+  // zx_20261205_3 C1：把「为什么没跑」落进账，不让 UI 把 0/0/0 读成「已压但没省」。
+  if (stats.attempted === 0) {
+    stats.skippedReason = out.length === 0 ? 'empty_history' : 'below_min_chars';
+  } else if (mode === 'on' && stats.compressed > 0 && stats.applied === 0) {
+    try { if (!contextPayloadStoreEnabled(db)) stats.skippedReason = 'store_disabled'; } catch { /* 读不到不编造 */ }
+  }
   return { kept: out, stats };
+}
+
+/** zx_20261205_3 C1：没跑确定性压缩时的如实账（摘要接管 / 首跑无历史等）。 */
+export function skippedCompressStats(
+  mode: ContextCompressMode,
+  reason: ContextCompressSkipReason,
+  summaryOnly = false,
+): ContextCompressStats {
+  const stats: ContextCompressStats = {
+    mode, messages: 0, attempted: 0, compressed: 0, applied: 0, rawChars: 0, foldedChars: 0, skippedReason: reason,
+  };
+  if (summaryOnly) stats.summaryOnly = true;
+  return stats;
 }
 
 /** 把压缩账合并进 `context_json.context_compress`（读改写，保留兄弟键；永不抛）。 */

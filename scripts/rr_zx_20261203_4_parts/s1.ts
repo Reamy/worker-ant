@@ -72,6 +72,9 @@ export function runS1(h: RrHarness): void {
     h.ok(/createMsg: string/.test(component) && /\{createMsg &&/.test(component), 'S1-b3 方案板显示回执提示');
 
     const page = readSrc('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
-    h.ok(/const \{[^}]*createMsg[^}]*\} = useMilestoneBoard/.test(page) && /actions=\{\{ setMilestone, bindLanding, createImplTask, createMsg \}\}/.test(page), 'S1-b4 页面透传 createMsg');
+    // zx_20261206_1 S18：动作对象中间插入批量入口/进度；按新形状断言（首尾仍在 + startAll 在册）。
+    h.ok(/const \{[^}]*createMsg[^}]*\} = useMilestoneBoard/.test(page)
+      && /actions=\{\{\s*setMilestone,\s*bindLanding,\s*createImplTask,[^}]*createMsg[^}]*createMsgTone[^}]*\}\}/.test(page)
+      && page.includes('startAllImplTasks'), 'S1-b4 页面透传 createMsg 与批量入口');
   }
 }

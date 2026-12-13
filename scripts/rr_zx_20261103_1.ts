@@ -124,15 +124,17 @@ function main(): void {
       'C1 completed 态有「追加输入」主操作（条件真源 task-actions）');
     ok(actions.includes('追加输入（任务重新打开并带此输入继续）'),
       'C2 已完成任务的按钮如实说明「重新打开并继续」');
-    ok(page.includes("showInject && (task.status==='executing'||task.status==='running'||task.status==='completed')"),
+    // zx_20261208_4 S1 重定向：逐状态比较式收进状态呈现唯一真源 `presentTaskStatus`（页面读 `statusView.flags.*`）。
+    //   C3/C4/C7 三处的语义（已完成可见输入框 / 走 task:resume 续跑 / 占位文案按状态区分）一字未变，只换承载符号。
+    ok(page.includes("showInject && (statusView.flags.isRunningNow||statusView.flags.isCompleted)"),
       'C3 内联输入框在已完成态可见');
-    ok(page.includes("if (status === 'completed')") && page.includes('await tasks.resume(taskId, text);'),
+    ok(page.includes('if (presentTaskStatus(status).flags.isCompleted)') && page.includes('await tasks.resume(taskId, text);'),
       'C4 completed 分支走 task:resume（保留对话继续）');
     ok(page.includes('await tasks.inject(taskId, text);'),
       'C5 反证：执行中分支仍走 task:inject（注入路线未被一起改掉）');
     ok(page.includes('handleInject(task.id, task.status)'),
       'C6 提交时把当前状态交给选路器（不在 handler 里凭旧闭包猜）');
-    ok(page.includes("placeholder={task.status==='completed' ? '输入要追加的内容"),
+    ok(page.includes("placeholder={statusView.flags.isCompleted ? '输入要追加的内容"),
       'C7 占位文案按状态区分，不把两种语义说成一种');
   }
 

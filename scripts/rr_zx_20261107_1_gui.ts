@@ -127,15 +127,19 @@ function sectionD(): void {
   //   ⇒ 按「页面 + 组件」合计判（判据文字与阈值一律不动，只是跟着代码换家）
   const src = R('pages/TaskDetailPage.tsx') + R('components/task/TaskAcceptance.tsx') + R('components/task/TaskMilestones.tsx') + R('components/task/TaskGoalCard.tsx') + R('components/task/TaskCloseMeta.tsx')
     + R('components/task/TaskChildrenCard.tsx') + R('components/task/TaskValidationCard.tsx') + R('components/task/TaskDepsCard.tsx') + R('components/task/TaskReviewCards.tsx')
-    + R('components/task/TaskCompletionReport.tsx');
+    + R('components/task/TaskCompletionReport.tsx')
+    // zx_20261206_2 §5 S2：结论段档案块（需求理解卡/建议下一步/子任务目的）收进**单一** TaskArchiveFold
+    //   折叠组 ⇒ 该组承载一枚 `FOLD_DETAILS_CLASS` 折叠壳，须一并计入「低频块」真源（否则把「收进一组」
+    //   误判成「少了一组」）。只把该组件加进拼接，不放松其它任何判据。
+    + R('components/task/TaskArchiveFold.tsx');
 
   const wrapped: Array<[string, string]> = [
-    ['子任务目的', '子任务目的'],
     ['执行健康度', '执行健康度 ({signalStream.length})'],
     ['产出物验证', '产出物验证 ({outputValidations.length})'],
     ['扬弃小结', '/>本次扬弃小结</FoldHead>'],
     ['任务复盘', '/>任务复盘</FoldHead>'],
-    ['方案里程碑', '/>方案里程碑</FoldHead>'],
+    // S_final（zx_20261211_5）：S3 把「方案里程碑」从结论段的折叠卡抬成**首屏独立段**（`stage-milestones`），
+    //   折叠契约随之上移一层（段头由 TaskStageSection 折叠）；故此卡不再进本表，改用下面单独一条判据。
     ['关联方案', '/>关联方案(规划)</FoldHead>'],
     ['任务依赖关系', '/>任务依赖关系</FoldHead>'],
     ['相似任务', '相似任务 ({similarTasks.length})'],
@@ -145,6 +149,33 @@ function sectionD(): void {
     const near = i > 0 ? src.slice(Math.max(0, i - 500), i) : '';
     ok(i > 0 && near.includes('<details'),
       `D-折叠 ${name}：默认折叠（标题常显，展开看内容）`, i > 0 ? undefined : '锚点未找到');
+  }
+
+  // S_final（zx_20261211_5）：「方案里程碑」不再是结论段里的一张折叠卡（S3 拍平为首屏独立段）。
+  //   折叠契约上移到**段**这一层：页面用 `stage-milestones` 锚点挂 `<TaskMilestones`，段头由
+  //   `TaskStageSection` 折叠（`defaultOpen={stageOpenFor(...)}`）；卡片自身保留 FoldHead（arrow=false，
+  //   不摆假箭头）。三条一起钉，才算"拍平后仍能收放"。
+  {
+    const pageSrc = R('pages/TaskDetailPage.tsx');
+    const msSrc = R('components/task/TaskMilestones.tsx');
+    ok(/id="stage-milestones"[\s\S]{0,200}?<TaskMilestones/.test(pageSrc),
+      'D-折叠 方案里程碑：已抬为首屏独立段（stage-milestones 锚点 + 导航「里程碑」直达），不再藏进结论段的折叠卡');
+    ok(/<FoldHead arrow=\{false\}><Flag[^>]*\/>方案里程碑<\/FoldHead>/.test(msSrc),
+      'D-折叠 方案里程碑卡：标题常显、不摆假箭头（arrow={false}——已不折叠就不画折叠箭头）');
+  }
+
+  // zx_20261206_2 §5 S2：子任务目的（及需求理解卡/建议下一步）不再各自包 `<details>`，
+  //   而是整组收进**单一** TaskArchiveFold（其内部有 FOLD_DETAILS_CLASS 折叠壳）。判据随之改为：
+  //   「子任务目的」在 conclusionArchive 常量内、该常量被 `<TaskArchiveFold>` 包裹、且折叠壳由该组件承载。
+  {
+    const pageSrc = R('pages/TaskDetailPage.tsx');
+    const archiveSrc = R('components/task/TaskArchiveFold.tsx');
+    const archiveInPage = pageSrc.includes('const conclusionArchive =')
+      && /const conclusionArchive = \([\s\S]*?子任务目的[\s\S]*?^\s*\);$/m.test(pageSrc);
+    ok(archiveInPage && /<TaskArchiveFold\b[^>]*>\{conclusionArchive\}<\/TaskArchiveFold>/.test(pageSrc)
+      && archiveSrc.includes('<details className={FOLD_DETAILS_CLASS}>'),
+      'D-折叠 子任务目的：默认折叠（整组收进单一 TaskArchiveFold 折叠组）',
+      archiveInPage ? undefined : 'conclusionArchive 常量未找到或未含「子任务目的」');
   }
 
   // 从「条件锚点」向后量到「标题锚点」：中间必须已有常显容器且**没有** `<details>` 折叠壳。

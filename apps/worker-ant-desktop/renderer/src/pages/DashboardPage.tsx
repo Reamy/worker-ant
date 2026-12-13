@@ -87,9 +87,16 @@ const PROPOSAL_STATUS_META: Record<(typeof SELF_EVOLVE_STATUSES)[number], Propos
   pending: { label: '待批', cls: 'bg-paper text-ink-soft' },
   approved: { label: '已批准（未生效）', cls: 'bg-accent-soft text-accent' },
   applied: { label: '已生效', cls: 'bg-ok-soft text-ok' },
+  // zx_20261208_1 S4：新增第七态——生效了但**没有**可复核的校验命令。既不是绿（未证实），
+  //   也不是红（没跑过 ≠ 跑了没过），用琥珀：与「已隔离」同色系，但文案点明缺的是证据。
+  unverified: { label: '未验证（未绑校验命令）', cls: 'bg-warn-soft text-warn' },
   quarantined: { label: '已隔离（可解除）', cls: 'bg-warn-soft text-warn' },
   rejected: { label: '已拒绝', cls: 'bg-bad-soft text-bad' },
   rolled_back: { label: '已回滚', cls: 'bg-warn-soft text-warn' },
+  // zx_20261208_4 S4：新增第八态——**已退役**（人工确认后不再进入候选池；台账与证据保留）。
+  //   与「已回滚」是两条终态路径：回滚是"这次改动被否"，退役是"这条提案被判死"。
+  //   用中性灰（墨淡）：它是**安静的终态**，不该比"需要人管"的琥珀更跳。
+  retired: { label: '已退役', cls: 'bg-line text-ink-mute' },
 };
 /** 库里真出了词表外的状态 ⇒ **如实显示原文** + 中性色（不假装它属于某一态，也不藏起来）。 */
 function proposalStatusMeta(status: string): ProposalStatusMeta {
@@ -930,7 +937,7 @@ export default function DashboardPage() {
                           <button onClick={() => handleProposalDecide(p.id, 'approve', '批准', counterDrafts[p.id])} className="text-xs px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">批准</button>
                           <button onClick={() => handleProposalDecide(p.id, 'reject', '拒绝')} className="text-xs px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">拒绝</button>
                         </>)}
-                        {p.status === 'applied' && (
+                        {(p.status === 'applied' || p.status === 'unverified') && (
                           <button onClick={() => handleProposalDecide(p.id, 'rollback', '回滚')} disabled={!p.rollback_point}
                             title={p.rollback_point ? '按账上回滚点恢复原值' : '未记录回滚点，回滚会无依据'}
                             className="text-xs px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50 disabled:cursor-not-allowed">回滚</button>
@@ -948,6 +955,10 @@ export default function DashboardPage() {
                         </p>
                         <p><span className="font-medium">合 · 回滚点</span>：{p.rollback_point || '未记录回滚点（回滚按钮已禁用）'}{verifyCmds.length > 0 ? ` · 回归门 ${verifyCmds.join(' / ')}` : ''}</p>
                         <p className={closure.state === 'closed' ? 'text-ok' : 'text-warn'}>{closure.text}</p>
+                        {/* zx_20261208_1 S4（P1 不静默通过）：未验证态说清「凭什么没通过」——缺的是命令，不是效果。 */}
+                        {p.status === 'unverified' && (
+                          <p className="text-warn">未绑校验命令 ⇒ 未验证（unverified）：提案已生效，但账上没有可复核的回归门证据。补齐 verify_cmds 后重跑，或直接回滚。</p>
+                        )}
                         {/* zx_20261204_11 C「闭」：有回归门命令、却无实跑证据时，把「为什么开环」说到开关上——
                             缺省关是刻意的（无 A/B 不切闸），但不该让人猜。 */}
                         {verifyCmds.length > 0 && !String(p.apply_result ?? '').includes('回归门通过') && (

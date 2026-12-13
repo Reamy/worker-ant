@@ -147,13 +147,32 @@ function groupC5(): void {
     'C5-6 切换按钮 title 与 aria-label 同文');
   ok(src.includes('title={sidebarItemName(group.label, label)}') && src.includes('aria-label={sidebarItemName(group.label, label)}'),
     'C5-7 每个条目的 title 与 aria-label =「组名 · 条目名」');
-  ok(src.includes('{group.items.map(({ to, icon: Icon, label }) => ('), 'C5-8 条目仍按 NAV_GROUPS 逐项渲染（无预过滤）');
+  // zx_20261208_4 S2 重定向：条目解构多了 `badge`（徽标键与量词由 navConfig 声明），
+  //   「逐项渲染、无预过滤」这一事实不变 ⇒ 钉新形状（仍要求整条 map 在 group.items 上）。
+  // zx_20261209_1 S2 组级折叠：条目整条 map 前多了 `showItems &&`（折叠态不渲染条目，但真源仍是
+  //   `group.items` 全量；过滤由下一行的 filter/slice 反证守着）⇒ 钉新形状（不以 `{` 紧邻为必要条件）。
+  ok(src.includes('group.items.map(({ to, icon: Icon, label, badge }) => ('), 'C5-8 条目仍按 NAV_GROUPS 逐项渲染（无预过滤）');
   ok(!/group\.items\.(filter|slice)\(/.test(src), 'C5-9 反证：未在渲染前过滤条目（收起态不靠删条目变窄）');
   ok(src.includes('{!sidebarCollapsed && <span className="truncate">{label}</span>}'),
     'C5-10 收起态只隐藏文字节点（<span>{label}</span> 才是条件项）');
   ok(src.includes('<Icon className="w-4 h-4 shrink-0" />'), 'C5-11 图标在两种状态下都渲染（图标不随态消失）');
-  ok(src.includes('w-1.5 h-1.5 rounded-full bg-cinnabar'), 'C5-12 IM 角标收起态改圆点（bg-cinnabar 小圆点）');
-  ok(src.includes('条未读消息') && src.includes('件授权待办'), 'C5-13 角标 title 保留真值文案（未读/待办各一处以上）');
+  // zx_20261208_4 S2 重定向：圆点由「一处画法、四处数据」生成——几何类名不变，`bg-cinnabar`
+  //   只在 `accent`（badge.key === 'im'）这一支；其余徽标走中性色。三件同在才算圆点语义未破。
+  ok(src.includes('w-1.5 h-1.5 rounded-full')
+    && src.includes("const accent = badge.key === 'im';")
+    && src.includes("accent ? 'bg-cinnabar' : 'bg-sidebar-ink/50'"),
+    'C5-12 IM 角标收起态改圆点（bg-cinnabar 小圆点；仅 IM 走 accent，其余中性色）');
+  // zx_20261208_4 S2 重定向：真值文案不再硬写在 AppLayout——量词/落点由 navConfig 的 `badge.label`
+  //   声明，AppLayout 以 `${n} ${badge.label}` 合成 title（圆点与数字两态都带）。扫面因此是两处。
+  const navSrc = strip(read(`${R}/lib/navConfig.ts`));
+  const allItems = NAV_GROUPS.flatMap((g) => g.items);
+  const imItem = allItems.find((i) => i.to === '/im');
+  const inboxItem = allItems.find((i) => i.to === '/inbox');
+  ok(imItem?.badge?.label === '条未读消息' && (inboxItem?.badge?.label ?? '').startsWith('件授权待办'),
+    'C5-13 角标 title 保留真值文案（未读/待办由 navConfig 的 badge.label 声明）');
+  ok(src.includes('const truth = `${n} ${badge.label}`') && (src.match(/title=\{truth\}/g) ?? []).length >= 2
+    && navSrc.includes('badge?: { key: NavBadgeKey; label: string }'),
+    'C5-13b AppLayout 以「数字 + 量词」合成 title，圆点/数字两态各带一处（不再硬写文案）');
   ok(!/innerWidth/.test(src), 'C5-14 反证：不按 window.innerWidth 自适应（方案 §1.3 明确不做）');
   ok(!/useState[^;]*collapsed/i.test(src), 'C5-15 反证：两态不用 useState 自持（真源在 settingsStore）');
   ok(src.includes('setSidebarCollapsed(!sidebarCollapsed)'), 'C5-16 切换动作写回 settingsStore（不是只改本地）');

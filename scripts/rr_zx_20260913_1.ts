@@ -28,6 +28,8 @@ import {
   buildConversationsQuery, listConversations, CONV_PAGE_SIZE,
 } from '../apps/worker-ant-desktop/src/main/core/im/im-conversations-query.js';
 import { checkBuildPins } from './lib/rr-pins.js';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 // zx_20260920 M3: 会话气泡的送达态判定已移入 renderer 侧纯函数 —— 直调**真实现**，不在测试里照抄一遍 if-else。
 import { convDeliveryOf } from '../apps/worker-ant-desktop/renderer/src/lib/convDelivery.js';
 // zx_20260929 M7: 期望值由**唯一时间源**派生（见下方送达态判据的订正说明）——判据自己不持有"库内是 UTC"这条知识。
@@ -43,7 +45,7 @@ const eq = (a: unknown, b: unknown, l: string) => ok(JSON.stringify(a) === JSON.
 const A = 'apps/worker-ant-desktop';
 const RD = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf-8');
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-const page = () => stripComments(RD(`${A}/renderer/src/pages/IMPage.tsx`));
+const page = () => stripComments(withImSubareas(RD(`${A}/renderer/src/pages/IMPage.tsx`)));
 const mainIpc = () => stripComments(RD(`${A}/src/main/ipc/im.ipc.ts`));
 
 // node:sqlite 无 better-sqlite3 的 .transaction()——补最小等价 shim（同步、无嵌套）
@@ -272,7 +274,7 @@ function m1_5(): void {
   ok(/value=\{convQ\}/.test(p) && /placeholder="搜索消息内容/.test(p), '对话面板有搜索框（绑 convQ）');
   ok(/value=\{convDirection\}/.test(p) && /<option value="inbound">仅收到<\/option>/.test(p) && /<option value="outbound">仅发送<\/option>/.test(p),
     '对话面板有方向筛选（全部/仅收到/仅发送）');
-  ok(/setTimeout\(\(\)\s*=>\s*\{\s*void showConvs\(convChannel\);\s*\},\s*300\)/.test(p), '筛选变更 300ms 防抖后重取第一页（不每键一打 IPC）');
+  ok(/setTimeout\(\(\)\s*=>\s*\{\s*void showConvs\(channelId\);\s*\},\s*300\)/.test(p), '筛选变更 300ms 防抖后重取第一页（不每键一打 IPC）');
   ok(/const t = setTimeout|clearTimeout\(t\)/.test(p), '防抖句柄随 effect 清理（无遗留定时器）');
   ok(/dayLabel\(c\.created_at\)/.test(p) && /groups\.map\(\(\[label,\s*items\]\)/.test(p), '对话按自然日分组渲染（分组不改条数，只加小标题）');
 }
@@ -369,7 +371,10 @@ function m1_6(): void {
   ok(/document\.addEventListener\('visibilitychange', selfHeal\)/.test(p), '转回可见时立刻补一次（复用同一个 selfHeal，不另抄一份条件）');
   ok(/document\.removeEventListener\('visibilitychange', selfHeal\)/.test(p) && !/setInterval\(/.test(p),
     '卸载时清理监听（S6：定时器已删，监听仍要清——无泄漏）');
-  ok(/const cid = convChannelRef\.current;[\s\S]{0,80}?if \(cid\) void prependNewConvs\(cid\)/.test(p),
+  // S_final（zx_20261211_5）：会话区拆进 `ConversationPanel`（S7）后，自愈的**那一半（对话）**也随之下沉到
+  //   子区：判据改为「子区把 `prependNewConvs(正在看的渠道)` 登记进全局 60s 兜底，且仍带可见性闸」——
+  //   与拆分前同一条不变量（自愈面覆盖正在看的那一屏），只是换了落点文件。
+  ok(/useAppEventRefresher\(\(\) => \{[\s\S]{0,200}?const cid = convChannelRef\.current;[\s\S]{0,120}?if \(document\.visibilityState === 'visible' && cid\) void prependNewConvs\(cid\)/.test(p),
     'zx_20260920 M3-a: 自愈**覆盖正在看的对话**——只刷渠道列表时，用户盯着的那一屏（"打开着等一条回复"）事件一丢就永远等不到');
 }
 

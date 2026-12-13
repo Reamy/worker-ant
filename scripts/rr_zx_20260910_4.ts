@@ -51,7 +51,8 @@ console.log('S2 计费真源仍在（"向 ¥ 看齐"的据）');
   ok(/USD_TO_CNY_RATE\s*=\s*[\d.]+/.test(exe), 'USD→CNY 汇率常量在位');
   ok(/function cnyFactor\(/.test(exe) && /USD_TO_CNY_RATE\s*:\s*1/.test(exe), 'cnyFactor 折算函数在位（USD 计价模型折 CNY，境内模型原值）');
   const n = (exe.match(/currency:\s*'CNY'/g) || []).length;
-  ok(n >= 3, `计费落库统一标记 currency:'CNY'（≥3 处：步进/收口/终态）`, `${n} 处`);
+  // zx_20261205_2：收口两路合流到 `exec-usage-persist.ts` 的同一出口 ⇒ 步进 1 + 出口 1 = 2 处。
+  ok(n >= 2, `计费落库统一标记 currency:'CNY'（≥2 处：步进 / 统一落账出口）`, `${n} 处`);
 }
 
 console.log('S3 GUI 六处费用展示仍为 ¥（防反向漂移）');
@@ -62,6 +63,9 @@ console.log('S3 GUI 六处费用展示仍为 ¥（防反向漂移）');
   // zx_20261107_1 B9：费用卡由 TaskDetailPage 按关节抽进 `TaskCost`——本组的「任务详情」落点
   //   随之重定向到该组件（钉的仍是"同几个 ¥ 标记在位"，只是跟着代码走，不是放宽）。
   const tc = stripComments(rd('apps/worker-ant-desktop/renderer/src/components/task/TaskCost.tsx'));
+  // zx_20261211_5 S3：费用/Token 预算**编辑表单**从 TaskCost 搬到首屏 `TaskBudgetSeat`（只搬不改）——
+  //   预算标签的落点随之重定向到该组件（钉的仍是"编辑器上写着 ¥ 人民币/任务"，不是放宽）。
+  const seat = stripComments(rd('apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSeat.tsx'));
 
   ok(pd.includes('费用上限(¥)/任务'), '项目详情·展示行标签为 (¥)/任务');
   // zx_20261107_1 B6：项目页数值改由共享 `formatMoney` 出（币种单源，CNY ⇒ ¥），不再内联 `¥{…}`。
@@ -70,7 +74,7 @@ console.log('S3 GUI 六处费用展示仍为 ¥（防反向漂移）');
   // zx_20260910_5 订正：断言改为钉「币种标记」而非逐字文案——zx_20260910_5 把成本卡改名为
   // 「费用（¥ 人民币）· 已用/上限」（新增费用水位），逐字断言会「每轮必误报」。护栏意图（必须是 ¥，不许漂 $）不变。
   ok(/（¥ 人民币）/.test(tc), '任务详情·费用明标（¥ 人民币）');
-  ok(tc.includes('费用预算（¥ 人民币/任务）'), '任务详情·费用预算明标（¥ 人民币/任务）');
+  ok(seat.includes('费用预算（¥ 人民币/任务'), '任务详情·费用预算明标（¥ 人民币/任务；S3 后编辑器在 TaskBudgetSeat）');
   ok(/¥\$\{ctxForm\.max_cost_usd_per_task\}/.test(tc), '任务详情·上限行以 ¥ 呈现');
 
   // 反向漂移护栏：两处渲染色必须紧随 ¥ 之后。

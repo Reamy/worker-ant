@@ -73,9 +73,12 @@ export default function TaskArtifacts({
   onOpenDrawer: (id: string) => void;
   onNavigateTask: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  // zx_20261211_5 S3（治 T9）：有产出时默认展开——目录树本就没有二级折叠，展开即全显，不新增折叠。
+  const [open, setOpen] = useState(true);
   const claims = claimed ?? [];
   const claimable = claims.some((c) => !c.deliverableId);
+  // 主要成果条数（is_primary=1）：区头显式写「主要成果 M 条」，不让星标图标自身替代计数。
+  const primaryCount = items.filter((d) => d.is_primary === 1).length;
   // 0 条归属 + 0 条贡献 + 无解释 ⇒ 整块不出现；有任何一项都出（"写了文件却 0 产出"正是本轮要治的沉默）。
   if (items.length === 0 && claims.length === 0 && !note) return null;
 
@@ -135,6 +138,9 @@ export default function TaskArtifacts({
         <PackageIcon className="w-4 h-4 text-accent shrink-0" />产出物
         {/* 计数取服务端全量口径（`total`）——印 `items.length` 会把"这一批"说成"一共就这些"，与「加载更多」自相矛盾。 */}
         <span className="text-micro font-normal text-ink-mute">本任务（含子任务）{total} 条</span>
+        {primaryCount > 0 && (
+          <span className="text-micro font-normal text-accent">主要成果 {primaryCount} 条</span>
+        )}
         {claims.length > 0 && (
           <span title="本任务树写过、但登记不在本任务树内的文件（归属不被后写者夺，见「参与产出」）"
             className="text-micro font-normal px-1.5 py-0.5 rounded-full bg-accent-soft text-accent border border-accent/30">参与产出 {claims.length}</span>

@@ -4,6 +4,10 @@
  */
 import type { ReactNode } from 'react';
 import { formatTimeOrRaw, formatTokens } from '../../lib/format';
+// zx_20261205_4 B1：拆分建议（只读提示，不自动建单）。
+import TaskSplitHint from './TaskSplitHint';
+// zx_20261205_4 D2：生效预算读数（策略 vs 任务预算，real/legacy）。
+import TaskBudgetHint from './TaskBudgetHint';
 
 export interface TaskMetaStripProps {
   meta: {
@@ -53,7 +57,23 @@ export function TaskMetaStrip(props: TaskMetaStripProps): ReactNode {
                       {matchedInfo && <p className="text-mini text-accent mb-1 flex items-center gap-1.5 flex-wrap"><span className="font-medium">🧩 模板拆解</span><span className="text-ink-mute">模板 {matchedInfo.tpl}</span>{matchedInfo.method === 'semantic' ? <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent">语义匹配{matchedInfo.sim != null ? ` 相似度 ${matchedInfo.sim}` : ''}</span> : <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent">关键词匹配</span>}{matchedInfo.field ? <span className="px-1.5 py-0.5 rounded-full bg-paper text-ink-soft">命中{matchedInfo.field === 'title' ? '标题' : '描述'}</span> : null}{matchedInfo.kw.length > 0 && <span className="text-ink-mute">命中: {matchedInfo.kw.join('、')}</span>}</p>}
                       {/* zx_20261002 M7: 引擎路拆解溯源——无模板者由"引擎自动拆解"补上，不再恒隐藏（依据见会话流 [智能拆解]） */}
                       {engineDecomposed && <p className="text-mini text-accent mb-1 flex items-center gap-1.5 flex-wrap"><span className="font-medium">🧩 引擎自动拆解</span><span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent">无匹配模板 · 按任务复杂度自动拆分</span><span className="text-ink-mute">共 {engineDecomposed.count} 个子任务，拆解依据见会话流 [智能拆解] 记录</span></p>}
-                      {task.description && <p className="text-sm text-ink-mute">{task.description}</p>}
+                      {task.description && <details className="mt-1"><summary className="cursor-pointer text-mini text-ink-mute">任务描述（{task.description.length} 字，点击展开）</summary><p className="text-sm text-ink-mute whitespace-pre-wrap max-h-64 overflow-auto mt-1">{task.description}</p></details>}
+                      <TaskSplitHint task={task} />
+                      <TaskBudgetHint task={task} />
+                      {/* A_20261205_5 G：真实口径已超预算但门值仍 legacy（闸未开）——头部可见，不只在 checks 里。 */}
+                      {(() => {
+                        let realOver: any = null;
+                        try { realOver = JSON.parse(String(task?.context_json || '{}')).budget_real_over; } catch { realOver = null; }
+                        if (!realOver) return null;
+                        const pct = Math.round(Number(realOver.tokenRatio || realOver.costRatio || 0) * 100);
+                        const tok = realOver.maxTokens ? `Token ${formatTokens(realOver.tokens)}/${formatTokens(realOver.maxTokens)}` : '';
+                        const cost = realOver.maxCost ? `费用 ¥${Number(realOver.cost || 0).toFixed(2)}/¥${Number(realOver.maxCost).toFixed(2)}` : '';
+                        return (
+                          <p className="text-mini text-warn mt-1" title="context_json.budget_real_over：真实累计已超项目预算，但 engine.token_gate_on_real_usage=false，当前按 legacy 口径放行。">
+                            真实预算 {pct}%（闸未开）：{[tok, cost].filter(Boolean).join(' · ')}；请在「设置 → 高级 → 引擎行为」复核预算后开启真实闸。
+                          </p>
+                        );
+                      })()}
   {completionQuality?.feedback && <p className="text-xs text-ink-mute mt-1">{completionQuality.feedback}</p>}
                       {/* zx_20261204_10 S2：没写验收标准 ⇒ 完成也判不了对错，任务头必须如实说，不留给用户猜。 */}
                       {acceptance?.reason === 'no_user_criteria' && (
@@ -73,7 +93,7 @@ export function TaskMetaStrip(props: TaskMetaStripProps): ReactNode {
                         </p>
                       )}
                       {/* zx_20261018_1 批七「账」: 七源分账与裁剪数上屏（中文标签，renderer 是词表第二落点） */}
-                      {tokenBreakdown && <p className="text-mini text-ink-mute mt-1 flex items-center gap-1.5 flex-wrap" title="本次执行上下文按来源拆分（字符÷4 估算 token）；超预算时按 知识→记忆→历史 顺序裁剪，用户请求/验收标准/系统骨架不裁">
+                      {tokenBreakdown && <p className="text-mini text-ink-mute mt-1 flex items-center gap-1.5 flex-wrap" title="开局上下文快照按来源拆分（字符÷4 估算 token）；超裁剪线时按 知识→记忆→历史 顺序裁剪，用户请求/验收标准/系统骨架不裁。这是快照，不是累计消耗">
                         <span className="font-medium text-ink-soft">Token 分账</span>
                         <span className="px-1.5 py-0.5 rounded-full bg-paper">系统 {formatTokens(tokenBreakdown.system)}</span>
                         <span className="px-1.5 py-0.5 rounded-full bg-warn-soft text-warn">记忆 {formatTokens(tokenBreakdown.memory)}</span>
@@ -82,8 +102,8 @@ export function TaskMetaStrip(props: TaskMetaStripProps): ReactNode {
                         <span className="px-1.5 py-0.5 rounded-full bg-paper">工具 {formatTokens(tokenBreakdown.tools)}</span>
                         <span className="px-1.5 py-0.5 rounded-full bg-ok-soft text-ok">用户 {formatTokens(tokenBreakdown.user)}</span>
                         <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent">产出 {formatTokens(tokenBreakdown.output)}</span>
-                        <span className="font-medium text-ink-soft">合计 {formatTokens(tokenBreakdown.total)}</span>
-                        {tokenBreakdown.budget > 0 && <span>预算 {formatTokens(tokenBreakdown.budget)}</span>}
+                        <span className="font-medium text-ink-soft">初始上下文+产出 {formatTokens(tokenBreakdown.total)}（快照）</span>
+                        {tokenBreakdown.budget > 0 && <span>裁剪线 {formatTokens(tokenBreakdown.budget)}</span>}
                         <span>{tokenBreakdown.trimmedTotal > 0 ? `已裁剪 ${tokenBreakdown.trimmedTotal} 字符` : '未裁剪'}</span>
                         {tokenBreakdown.overBudget && <span className="text-bad font-medium">裁剪后仍超预算</span>}
                       </p>}

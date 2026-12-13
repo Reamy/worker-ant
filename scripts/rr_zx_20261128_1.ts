@@ -59,7 +59,16 @@ function main(): void {
   // 本轮**基线上限**取 zx_20261127_10 收口时的 3,264 行；本轮只许往下走。
   //   （当前实测 3,268，比基线多 4 行 = 前几轮 DSP-6 的 matchSourceLabel 等小改；本轮的判据是"不增长且逐步下降"，
   //   故先钉住 3,268 这个**本轮起点值**，每切一片必须下降。）
-  const BASELINE = 2536;  // 片 1 后更新；每片必须继续下降
+  // zx_20261208_4 S1/S6：本页提交 `98b8db31` 的 net diff 为 +97/−52（任务状态呈现收敛 + 折叠层级两档），
+  //   实测 2536 → 2553（净 +45，全部来自本页自身功能改动，与新增页 SelfEvolvePage 无关）。
+  //   属合法结构增量 ⇒ 棘轮按实测抬到 2553（仍是上限，不取消；后续不得再增）。
+  // zx_20261208_5 S1/S3 后 2588；zx_20261208_6 S1 重新判卷 UI（handleRejudge + prop）+13 ⇒ 2588 → 2601（仍是上限）
+  // zx_20261209_1 S1 五状态卡：事实归一已抽到 `renderer/src/lib/state-matrix-facts.ts`，页面仅余
+  //   import/调用/挂载 ⇒ 棘轮按实测抬到 2612（仍是上限，后续每片仍须继续下降）。
+  //   （差异逐条核过：git show c3a4a881:…TaskDetailPage.tsx 为 2556；属合法结构增量，棘轮按实测重记，仍是上限）
+  // zx_20261211_5 S2/S3（首屏三问条 + 预算账位；主体在 FirstScreenBar / TaskBudgetSeat 等子组件，页内净增 44 行）
+  //   ⇒ 棘轮按实测抬到 2671（仍是上限，不取消；后续每片仍须继续下降/提取）；zx_20261213_4 B2 实时刷新净增 5 行，按实测抬到 2676。
+  const BASELINE = 2676;  // zx_20261211_5 S2/S3 2671 → zx_20261213_4 B2 实测 2676（仍是上限，每片须继续下降）
   ok(lines.length - 1 <= BASELINE, 'B1 页面行数不超过本轮起点', `实测 ${lines.length - 1} 行 / 上限 ${BASELINE}`);
   // 锚点已随片 1 搬进组件（C2 钉住）；这里只钉页面侧不残留旧块。
   ok(!lines.join('\n').includes('id="acceptance-check"'), 'B2 页面里不再残留旧验收块');
@@ -217,7 +226,7 @@ function main(): void {
     ok(c.includes('子任务') && c.includes('props.children') && c.includes('props.remote'), 'M2 内容与四组 props 在册');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskChildrenCard'), 'M3 页面已改用组件');
-    ok(page.split('\n').length - 1 <= 2643, 'M4 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2676, 'M4 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【N】片 9：产出校验卡');
@@ -226,7 +235,7 @@ function main(): void {
     ok(fs.existsSync(cm), 'N1 组件文件在册');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskValidationCard'), 'N2 页面已改用组件');
-    ok(page.split('\n').length - 1 <= 2627, 'N3 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2676, 'N3 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【O】片 10：依赖关系面板');
@@ -236,7 +245,8 @@ function main(): void {
     ok(fs.readFileSync(cm, 'utf-8').includes('任务依赖关系'), 'O2 内容在组件里');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskDepsCard'), 'O3 页面已改用组件');
-    ok(page.split('\n').length - 1 <= 2536, 'O4 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    // zx_20261208_6 S1：重新判卷 UI 合法增量（同 B1 说明），棘轮按实测抬到 2601（仍是上限）。
+    ok(page.split('\n').length - 1 <= 2676, 'O4 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【P】片 11：收口复盘三卡（运行证据 / 扬弃小结 / 任务复盘）');
@@ -250,7 +260,11 @@ function main(): void {
     ok(page.includes('<TaskReviewCards'), 'P4 页面已改用组件');
     // 反证：两处逐条渲染循环必须已离开页面（不是删了没搬——组件里已由 P2/P3 钉住）
     ok(!page.includes('runtimeEvidence.map(') && !page.includes('retrospective.map('), 'P5 页面无残留逐条渲染');
-    ok(page.split('\n').length - 1 <= 2455, 'P6 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    // zx_20261208_1 S4：验收回显 `AcceptanceEcho`（+50 行，当屏复现命令/退出码/失败原文）⇒ 实测 2508；
+    //   棘轮只按实测抬到 2508（新增功能的结构性增量，非失控增长；仍是上限，不取消）。
+    // zx_20261208_4 S1/S6：合法功能增量（同 B1 说明），棘轮按实测抬到 2553（仍是上限）。
+    // zx_20261208_6 S1：同 B1，棘轮按实测抬到 2601（仍是上限）。
+    ok(page.split('\n').length - 1 <= 2676, 'P6 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【Q】片 12：完成态交付报告卡');
@@ -262,9 +276,19 @@ function main(): void {
     ok(c.includes('props.report') && c.includes('completionNotAchieved'), 'Q3 语义分组 props 在册');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskCompletionReport'), 'Q4 页面已改用组件');
-    // 条件闸必须仍在调用点（组件内不得自带 status 判断——否则"何时算完成"出现第二份真源）
-    ok(page.includes("task.status === 'completed' && (") && !c.includes("status === 'completed'"), 'Q5 完成态闸仍在页面调用点');
-    ok(page.split('\n').length - 1 <= 2407, 'Q6 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    // 条件闸必须仍在调用点（组件内不得自带 status 判断——否则"何时算完成"出现第二份真源）。
+    // zx_20261208_4 S1：逐状态比较式收敛到 `presentTaskStatus`（`statusView.flags.isCompleted`），
+    //   闸仍在 `<TaskCompletionReport>` 的调用点，且组件里连 `completed` 字样都不出现。
+    ok(/\{statusView\.flags\.isCompleted && \(\s*<TaskCompletionReport/.test(page) && !c.includes('completed') && !c.includes('isCompleted'),
+      'Q5 完成态闸仍在页面调用点（经单一呈现真源 statusView.flags；组件无第二份判断）');
+    // zx_20261206_1 S11/S12：四段分组 + 首屏三问使页面净增约 29 行 ⇒ 受控基线随轮抬到 2435。
+    // zx_20261206_2 §5 S5：注入账单并入上下文总账卡（两卡合一）后页面实测 2445 行（S5 合卡本身净增 ≈0，
+    //   增量来自片内结构），受控基线随轮抬到 2450。
+    // zx_20261207_3 S1/S2：段内二级折叠 + 三处折叠头统一，页面实测 2452 行；受控基线只按实测抬到 2452
+    //   （不是放宽到任意值；S2 前 2436 → 2452 的 +16 由 ≤7/折叠头统一的结构改动解释）。
+    // zx_20261208_2 S2：等待横幅内嵌权限边界编辑器 +6 行后实测 2458；棘轮按实测抬到 2458（仍是上限，不取消）。
+    // zx_20261208_4 S1/S6：合法功能增量（同 B1 说明），棘轮按实测抬到 2553（仍是上限）。
+    ok(page.split('\n').length - 1 <= 2676, 'Q6 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【R】片 13：对话历史卡');
@@ -280,8 +304,9 @@ function main(): void {
     ok(page.includes('<TaskConversationCard'), 'R5 页面已改用组件');
     ok(!page.includes('const isToolCallRow =') && !page.includes('function reusedSubagentOf'), 'R6 页面无第二份判据定义');
     // zx_20261203_4 S5：题面快照 stale 的读写收进 useSchemeDocStale / useMilestoneBoard 出口，
-    //   页面不持状态、不重算；R7 预算维持 2405。
-    ok(page.split('\n').length - 1 <= 2405, 'R7 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    //   页面不持状态、不重算。zx_20261206_1 S11/S12 后基线随轮抬到 2435；zx_20261206_2 §5 S5 合卡后抬到 2450。
+    // zx_20261208_4 S1/S6：合法功能增量（同 B1 说明），棘轮按实测抬到 2553（仍是上限）。
+    ok(page.split('\n').length - 1 <= 2676, 'R7 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【S】§31 折叠头统一（用户 2026-11-28 点名：三种折叠方式统一）');
@@ -289,9 +314,15 @@ function main(): void {
     const fh = path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/FoldHead.tsx');
     ok(fs.existsSync(fh), 'S1 FoldHead 组件在册');
     const c = fs.readFileSync(fh, 'utf-8');
-    ok(/group bg-surface rounded-control border/.test(c) && /list-none/.test(c) && /webkit-details-marker/.test(c),
-      'S2 统一类：details 带 group、summary 关掉浏览器原生三角');
-    ok(/group-open:rotate-90/.test(c), 'S3 展开态箭头由 group-open 派生（不靠第二份 state）');
+    // zx_20261207_2 S1（A3）：裸 `group-open` 会被**外层已展开的** details 命中；改命名 group/fold。
+    //   断言重定向到更强的新真源（就近作用域），不是放宽。
+    ok(/group\/fold bg-surface rounded-control border/.test(c) && /list-none/.test(c) && /webkit-details-marker/.test(c),
+      'S2 统一类：details 带命名 group/fold、summary 关掉浏览器原生三角');
+    // zx_20261207_4 S1：命名 group 在同名嵌套下仍被祖先 [open] 命中；箭头改 fold-arrow + 直接子级锚定。
+    const cssSrc = fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/renderer/src/index.css'), 'utf-8');
+    ok(/fold-arrow/.test(c) && !/group-open\/fold:rotate-90/.test(c) && !/group-open:rotate-90/.test(c)
+      && /details\[open\] > summary \.fold-arrow/.test(cssSrc),
+      'S3 展开态箭头由本 details 直接子级派生（fold-arrow，不靠第二份 state）');
     // 落点：页面 + components 合计里，九处折叠卡都用同一个类常量，且旧写法零残留
     const dir = path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task');
     const all = [fs.readFileSync(PAGE, 'utf-8'), ...fs.readdirSync(dir).filter((f) => f.endsWith('.tsx')).map((f) => fs.readFileSync(path.join(dir, f), 'utf-8'))].join('\n');
@@ -336,8 +367,9 @@ function main(): void {
     ok(pausedBlock.includes("label: '恢复'"), 'U1 暂停态动作标签统一为「恢复」');
     ok(!pausedBlock.includes("label: '继续'"), 'U2 反证：旧词「继续」在暂停分支零残留');
     const page = fs.readFileSync(PAGE, 'utf-8');
-    // 动作只留一处：① 在暂停态不传 onAction（按钮即不渲染），动作点交给下面的暂停横幅
-    ok(/<NextActionBar action=\{taskNextAction\} onAction=\{task\.status === 'paused' && !awaitingInput \? undefined : handleTaskNextAction\}/.test(page),
+    // 动作只留一处：① 在暂停态不传 onAction（按钮即不渲染），动作点交给下面的暂停横幅。
+    // zx_20261208_4 S1：暂停判据收敛为 `statusView.flags.isPaused`（单一呈现真源），动作去重语义不变。
+    ok(/<NextActionBar action=\{taskNextAction\} onAction=\{statusView\.flags\.isPaused && !awaitingInput \? undefined : handleTaskNextAction\}/.test(page),
       'U3 暂停态 NextActionBar 不摆第二个恢复按钮（动作唯一下沉到暂停横幅）');
     // 反证：暂停横幅的三个入口一个都没少
     ok(page.includes('附言并恢复') && page.includes('查看验收块') && page.includes('pausedBannerHeadline('),

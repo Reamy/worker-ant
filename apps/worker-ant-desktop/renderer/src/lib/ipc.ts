@@ -30,6 +30,8 @@ import type { DeviceRule, RulePreview, RuleRunRow } from '../../../src/main/core
 export type { DeviceRule, RulePreview, RuleRunRow };
 // zx_20261018_1 批五: 意图演练的计划形状同取 main 侧真源（步骤/略过件——不另写一份）。
 import type { IntentSkip, IntentStep } from '../../../src/main/core/intent-plans.js';
+// S2（zx_20261208_4 §5）：导航徽标四数的形状取 main 侧真源（仅类型，打包期擦除）。
+import type { NavBadges } from '../../../src/main/core/nav-badges.js';
 // zx_20261013_1 批五: MQTT 配置上屏形状取自 main 侧零依赖适配层真源 `device-mqtt.ts`（仅类型，打包期擦除）。
 import type { MqttStatusPayload } from '../../../src/main/core/device-mqtt.js';
 // zx_20261023_5 批三: 设备渠道目录的形状取 main 侧零依赖真源 `device-channel.ts`（仅类型，打包期擦除）。
@@ -38,6 +40,8 @@ import type { ChannelAuthorize, DeviceChannel } from '../../../src/main/core/dev
 import type { DeviceTestResult, DeviceTestTarget } from '../../../src/main/core/device-diagnostics.js';
 // zx_20261204_3 S4「器」：厂商词表/凭据字段取 main 侧描述符（仅类型，打包期擦除），不在渲染层手抄。
 import type { ProviderDescriptor, ProviderId } from '../../../src/main/core/providers/provider-descriptors.js';
+// zx_20261208_1 S6「口径上屏」：厂商**目录条目**形状取 main 侧唯一真源（仅类型，打包期擦除）。
+import type { ProviderCatalogEntry } from '../../../src/main/core/providers/provider-catalog.js';
 // zx_20261004 M13: 调用记录的返回形状取 main 侧真源（`node-call-log.ts`），不手抄镜像。仅类型引用。
 import type { NodeCallRecord } from '../../../src/main/core/node-call-log.js';
 // zx_20261011 M4 出站台账/派发结局的形状取自 main 侧真源（`node-dispatch-log.ts` / `node-dispatcher.ts`），不手抄镜像。
@@ -601,8 +605,15 @@ export const positions = {
   captureProjectKnowledge: (input: { projectId: string; positionId: string; section: string; content: string; sourceRef?: string }) =>
     ipcCall<{ ok: boolean; created: boolean; lessonId: string }>('positions:captureProjectKnowledge', input),
   // zx_20261120_3 M4/M6：可调用岗位技能。
+  // zx_20261210_1 S2：技能执行侧反馈统计与技能账**同管道**返回（此前只返回 skills，UI 未收）。
   skills: (positionId: string, status?: 'draft' | 'approved' | 'rejected') =>
-    ipcCall<{ skills: PositionSkill[] }>('positions:skills', { positionId, status }),
+    ipcCall<{
+      skills: PositionSkill[];
+      feedbackStats?: Array<{
+        name: string; scope: 'position' | 'project'; status: string;
+        useCount: number; lastUsedAt: string; feedbackCount: number; lastFeedbackAt: string;
+      }>;
+    }>('positions:skills', { positionId, status }),
   skillCreate: (input: { positionId: string; name: string; description?: string; steps: string[]; sourceLessonId?: string }) =>
     ipcCall<{ skill: PositionSkill }>('positions:skillCreate', input),
   skillDecide: (id: string, decision: 'approved' | 'rejected') =>
@@ -659,6 +670,10 @@ export const tasks = {
     }
     return all;
   },
+
+  // zx_20261213_4 B2（F1）：只读选型记录（执行期首屏 chip 实时刷新口；不整页重拉）。
+  modelSelection: (id: string) =>
+    ipcCall<{ modelSelection: ModelSelection | null }>('task:modelSelection', { id }),
 
   // zx_20260930 M4-2: 对话与成果各自分页。`*Total` 是**服务端全量口径**（与当页明细同集合、同范围真源），
   //   页面据此写"已加载 K / 共 M"并决定是否出「加载更多」——不得用当页长度冒充总数。
@@ -737,6 +752,10 @@ export const tasks = {
   waiveAcceptance: (id: string, criteria: string[], reason: string) =>
     ipcCall<{ id: string; waived: string[]; waivedTotal: number; at: string }>('task:waiveAcceptance', { id, criteria, reason }),
 
+  // zx_20261208_6 S1-3：对 completed/paused/failed 任务重新判卷（用当前判据重跑同一判卷器）。
+  rejudge: (id: string) =>
+    ipcCall<{ id: string; verified: boolean; criteria_total: number; passed_total: number; reason: string | null }>('task:rejudge', { id }),
+
   // zx_20261012_2 批二: 归档（放弃）——独立动作（弃 ≠ 败）。main 侧走唯一写手 `archiveTask`。
   archive: (id: string, reason?: string) =>
     ipcCall<{ id: string; status: string }>('task:archive', { id, reason }),
@@ -755,7 +774,7 @@ export const tasks = {
   // zx_20261027_2: 删除返回的是整棵子树（含根），`deletedIds` 为实际删净的任务 id。
   delete: (id: string) => ipcCall<{ id: string; deleted: boolean; deletedIds?: string[] }>('task:delete', { id }),
 
-  update: (id: string, body: { title?: string; description?: string; priority?: number; acceptance_criteria?: string; depends_on?: string; positionId?: string }) =>
+  update: (id: string, body: { title?: string; description?: string; priority?: number; acceptance_criteria?: string; depends_on?: string; positionId?: string; permission_scope?: string }) =>
     ipcCall<Record<string, unknown>>('task:update', { id, ...body }),
 
   context: (id: string, context?: Record<string, unknown>) =>
@@ -837,6 +856,16 @@ export const im = {
   deleteChannel: (id: string) => ipcCall<{ id: string; deleted: boolean }>('im:deleteChannel', { id }),
 };
 
+// ===== 导航徽标（S2 / zx_20261208_4 §5）=====
+/**
+ * 导航徽标四数——**只取不自算**：真值只在 main 的 `core/nav-badges.ts`（唯一计数真源）；
+ * 本处是「初值自取」那一眼（启动首推可能早于本进程订阅，那时窗口还没建好）。
+ * 之后的变化一律经 `nav.badges` 事件推来，`AppLayout` 只 `setState`。
+ */
+export const nav = {
+  badges: () => ipcCall<NavBadges>('nav:badges'),
+};
+
 // ===== Admin =====
 export const admin = {
   health: () => ipcCall<Record<string, unknown>>('admin:health'),
@@ -904,7 +933,145 @@ export const admin = {
 
   // 决策动作词表**取自 main 侧真源**（不在此手抄一份会漂的镜像；`self-evolve.ts` 为零运行期 import 模块）。
   selfEvolveDecisions: PROPOSAL_DECISIONS,
+
+  /**
+   * zx_20261208_4 S4「效能上屏」：自进化台账 + 效能判定 + 退役建议（**只读**，一次取全）。
+   *
+   * 口径：`impact` 原样是 `proposalImpact()` 的结果（不改判定、不重算）；`insufficient` 带 `reason`，
+   * 界面必须显示「证据不足」而不是 0 / "—"。`retire` 仅「已隔离 / 已退役」行有值，是**建议**
+   * （`eligible` 为真才可在界面点确认；点了之后走 `selfEvolveRetire` 这道人闸）。
+   */
+  selfEvolveImpact: (limit?: number) =>
+    ipcCall<{
+      items: SelfEvolveImpactRow[];
+      summary: SelfEvolveImpactSummary | null;
+      summaryError: string;
+      retireScan: { scanned: number; candidates: number; error: string };
+    }>('selfEvolve:impact', { limit }),
+
+  /**
+   * zx_20261208_4 S4「退役终态」的**人闸**：`confirm` 必须显式为 `true`（界面先弹一次确认）。
+   * 不带确认 ⇒ 主进程拒（`needs_human_confirm` / `not_eligible:<因由>`），状态原样不动。
+   */
+  selfEvolveRetire: (id: string, confirm: boolean, reason?: string, by?: string) =>
+    ipcCall<{ id: string; status: string; detail: string }>('selfEvolve:retire', { id, confirm, reason, by }),
+
+  /** 撤回退役：`retired` → `quarantined`（仍停效；要重新生效走 release）。同样须人工确认。 */
+  selfEvolveUnretire: (id: string, confirm: boolean, by?: string) =>
+    ipcCall<{ id: string; status: string; detail: string }>('selfEvolve:unretire', { id, confirm, by }),
 };
+
+/**
+ * 自进化台账的一行（`selfEvolve:impact` 的返回项）。
+ *
+ * `impact === null` = 这一行**没有前后可言**（未生效 / 不是三类之一）——不是"0 次"；
+ * `impact.verdict === 'insufficient'` = 算过了但**证据不足**（`impact.reason` 说明因由）。
+ * 两者在界面上的说法必须不同（方案 P5/P6）。
+ */
+export interface SelfEvolveImpactRow {
+  id: string;
+  kind: string;
+  target: string;
+  status: string;
+  note: string;
+  createdAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  quarantineAt: string | null;
+  quarantineReason: string | null;
+  retireAt: string | null;
+  retireBy: string | null;
+  retireReason: string | null;
+  retireEvidence: string | null;
+  retired: boolean;
+  impact: SelfEvolveImpactReport | null;
+  retire: SelfEvolveRetireVerdict | null;
+}
+
+/** `proposalImpact()` 的报告（渲染层只读它的字段，不重算任何阈值）。 */
+export interface SelfEvolveImpactReport {
+  kind: string;
+  target: string;
+  signalKey: string;
+  metricLabel: string;
+  windowDays: number;
+  before: number | null;
+  beforePerDay: number | null;
+  after: number | null;
+  afterPerDay: number | null;
+  daysSince: number;
+  verdict: 'better' | 'worse' | 'flat' | 'insufficient';
+  reason?: 'no_signal_source' | 'bad_payload' | 'too_early' | 'no_before_sample';
+}
+
+/** 退役判定的结论（`scanRetireCandidates()` 的逐条结果）。 */
+export interface SelfEvolveRetireVerdict {
+  id: string;
+  eligible: boolean;
+  reason:
+    | 'eligible'
+    | 'already_retired'
+    | 'not_quarantined'
+    | 'no_quarantine_time'
+    | 'quarantine_too_early'
+    | 'insufficient_evidence'
+    | 'streak_broken'
+    | 'no_impact';
+  detail: string;
+  quarantineDays: number | null;
+  streak: number;
+  thresholds: { worseWindows: number; windowDays: number; quarantineDays: number };
+  evaluatedAt: string;
+  windows: Array<{
+    windowEnd: string;
+    verdict: 'better' | 'worse' | 'flat' | 'insufficient';
+    daysSince: number;
+    after: number | null;
+    afterPerDay: number | null;
+    reason?: string;
+  }>;
+}
+
+/** 可靠性维度（与能力维度同表；字段口径由 main 的 `self-evolve-impact.ts` 一处给出）。 */
+export interface SelfEvolveReliabilityDim {
+  failureTrend: {
+    windowDays: number;
+    before: { failed: number; finished: number; rate: number | null };
+    after: { failed: number; finished: number; rate: number | null };
+    deltaPct: number | null;
+    verdict: 'down' | 'up' | 'flat' | 'insufficient';
+  };
+  retryCost: {
+    windowDays: number;
+    retrySteps: number;
+    costTotal: number | null;
+    costUnknownSteps: number;
+    beforeRetrySteps: number;
+    verdict: 'up' | 'down' | 'flat' | 'insufficient';
+  };
+  reworkRate: {
+    windowDays: number;
+    total: number;
+    rework: number;
+    rate: number | null;
+    beforeTotal: number;
+    beforeRework: number;
+    beforeRate: number | null;
+    verdict: 'up' | 'down' | 'flat' | 'insufficient';
+  };
+  version: number;
+}
+
+/** 改进账（三类提案的四态分布 + 可靠性维度）。 */
+export interface SelfEvolveImpactSummary {
+  better: number;
+  flat: number;
+  worse: number;
+  insufficient: number;
+  total: number;
+  byKind: Record<string, { better: number; flat: number; worse: number; insufficient: number; total: number }>;
+  reliability?: SelfEvolveReliabilityDim;
+}
 
 // ===== Skill (记忆衍生技能草稿审批 + 项目归属) =====
 export interface SkillDraftRow {
@@ -1441,7 +1608,31 @@ export interface CloudAccountsPayload {
   gate: ProGate;
   /** 已适配厂商的公开描述（无凭据）——按钮/表单由它派生。 */
   providers?: ProviderDescriptor[];
+  /**
+   * zx_20261208_1 S6「口径上屏」：**全量厂商目录**（已适配在前、未适配登记在后；
+   * `status` + `note` 里的 `[需真账号验证]` 是界面三态的**唯一判据**——渲染层不另抄名单）。
+   */
+  catalog?: ProviderCatalogEntry[];
 }
+
+/**
+ * zx_20261208_1 S6：一条「申请适配」待办（形状取 main 侧 `core/provider-requests.ts`）。
+ * `note` 是厂商目录原文或 `unsupportedProviderResult().result`——界面**原样上屏，不重写**。
+ */
+export interface ProviderRequestView {
+  id: string;
+  providerId: string;
+  providerLabel: string;
+  note: string;
+  /** 机器可读错误码：恒为 `E_PROVIDER_UNSUPPORTED`（与 main 同一常量）。 */
+  code: string;
+  createdAt: string;
+}
+
+/** 待办读口回包（与 main 的 `ProviderRequestGroup` 同形；读不到如实 `error`，不回落成 0）。 */
+export type ProviderRequestsPayload =
+  | { status: 'ok'; count: number; items: ProviderRequestView[] }
+  | { status: 'error'; error: string };
 
 export interface CloudAccountSaveInput {
   id?: string;
@@ -1548,6 +1739,12 @@ export const devices = {
   cloudAccountTest: (id: string) => ipcCall<DeviceTestResult>('devices:cloud_account_test', { id }),
   cloudAccountSync: (id: string) =>
     ipcCall<{ added: number; updated: number; skipped: number; total: number }>('devices:cloud_account_sync', { id }),
+  // zx_20261208_1 S6「口径上屏」：申请适配——**落成待办**（不是 toast）。
+  //   `providerId` 可以是登记表里的 id，也可以是用户自由输入的厂商名（main 端走 unsupportedProviderResult）。
+  providerRequests: (limit?: number) => ipcCall<ProviderRequestsPayload>('devices:provider_requests', { limit }),
+  providerRequest: (providerId: string, note?: string) =>
+    ipcCall<{ request: ProviderRequestView; created: boolean }>('devices:provider_request', { providerId, note }),
+  providerRequestDelete: (id: string) => ipcCall<{ id: string }>('devices:provider_request_delete', { id }),
   // zx_20261022_3 批三: 测试连接——用户显式动作；`ok:false` 也是结果（带 `detail` 说清答了什么）。
   test: (target: DeviceTestTarget, deviceId?: string) =>
     ipcCall<DeviceTestResult>('devices:test', { target, deviceId }),

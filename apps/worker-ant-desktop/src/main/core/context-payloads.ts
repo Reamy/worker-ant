@@ -290,7 +290,7 @@ export function retrieveContextPayload(
 
     const recorded = String(row.sha256 ?? '');
     if (Number(row.evicted) === 1 || !row.text) {
-      return { ok: false, handle: h, text: '', sha256: recorded, evicted: true, reason: '原文副本已因容量上限被驱逐（句柄仍在，正文已删）' };
+      return { ok: false, handle: h, text: '', sha256: recorded, evicted: true, reason: '原文副本已因容量上限被驱逐（句柄仍在，正文已删），不可取回' };
     }
 
     const text = String(row.text);

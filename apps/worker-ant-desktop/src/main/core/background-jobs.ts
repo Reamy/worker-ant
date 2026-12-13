@@ -185,6 +185,20 @@ function viewRow(raw: Record<string, unknown>): BackgroundJobRow {
 }
 
 /** 登记一行（命令**启动前**调用：id 先定，spawn 成功后再补 pid/pgid）。 */
+/**
+ * zx_20261213_1 F29：同一任务 + 同一命令的**在跑/leftover** 后台作业——起新作业前先复用。
+ *   真标本：S_final 为取证据连起两个 `rr:all`，24 个并发作业抢资源、结果发毛。
+ *   已 exited/stopped 的历史行不复用（那是旧账）。
+ */
+export function findLiveBackgroundJob(db: BackgroundDb, taskId: string, command: string): BackgroundJobRow | null {
+  try {
+    const raw = db.prepare(
+      "SELECT * FROM wa_background_jobs WHERE task_id = ? AND command = ? AND status IN ('running','leftover') ORDER BY started_at DESC LIMIT 1",
+    ).get(taskId, command) as Record<string, unknown> | undefined;
+    return raw ? viewRow(raw) : null;
+  } catch { return null; }
+}
+
 export function registerBackgroundJob(
   db: BackgroundDb,
   job: {
@@ -449,14 +463,24 @@ export async function waitBackgroundJob(
   db: BackgroundDb,
   id: string,
   timeoutMs: number,
-  deps: { sleep?: (ms: number) => Promise<void> } = {},
+  deps: { sleep?: (ms: number) => Promise<void>; isAlive?: (pgid: number) => boolean; platform?: NodeJS.Platform; waitGroupExit?: boolean } = {},
 ): Promise<BackgroundJobRow | null> {
   const sleep = deps.sleep ?? realSleep;
   const deadline = Date.now() + Math.max(0, timeoutMs);
   for (;;) {
     const row = getBackgroundJob(db, id);
     if (!row) return null;
-    if (BACKGROUND_TERMINAL.has(row.status)) return row;
+    // zx_20261208_6 S3-1：`leftover`（命令已返回、进程组仍活）在 `waitGroupExit` 下**不是终态**——
+    //   先探活把"组已散"如实改 exited；仍活则继续等，直到超时后把 leftover 交回去（调用方据此
+    //   每轮保持活动，不被看门狗误判 idle）。缺省 false：既有调用方逐字不变。
+    if (row.status === 'leftover' && deps.waitGroupExit) {
+      probeLeftovers(db, { isAlive: deps.isAlive, platform: deps.platform });
+      const next = getBackgroundJob(db, id);
+      if (!next) return null;
+      if (next.status !== 'leftover') return next;
+    } else if (BACKGROUND_TERMINAL.has(row.status)) {
+      return row;
+    }
     if (Date.now() >= deadline) return row;
     await sleep(250);
   }
@@ -469,6 +493,33 @@ export async function waitBackgroundJob(
  *   leftover ∧ 组已散 ⇒ exited（`leftover_probe_at` 保留——它曾遗留过，这是账上的事实）。
  * 返回状态发生变化的行数（计数器类断言据此判 0→N，不只看"不抛"）。
  */
+/**
+ * zx_20261212_2 B7（F31）：探针把 `leftover/running` 收敛为 `exited` 时，**刷新已写证据**。
+ *
+ * 病根：后台作业先落 `leftover` 证据（ok=false / exit_code=null），随后进程组散掉由探针改成
+ *   `exited`，但证据行**从未更新** ⇒ 验收只看到一条“失败/未知”的执行 run，即使日志已 0 失败。
+ * 只认**明确的成功标记**（rr:all 汇总「0 失败」/ 通用 `RR_ALL_OK`）；没有标记就不臆造成功。
+ */
+function refreshEvidenceAfterProbeExit(db: BackgroundDb, row: BackgroundJobRow): void {
+  // zx_20261212_2 B8 订正：运行证据是**追加式账本**（既有写口只有按任务级联删，禁止 UPDATE）。
+  //   退出时另写一条终态证据，并把作业的 run_id 指过去；旧 leftover 行保留为历史。
+  try {
+    const tail = row.log_path ? readBackgroundLogTail(row.log_path) : '';
+    const success = /RR_ALL_OK|结果：\d+ 通过 \/ 0 失败|0 failed\b/i.test(tail);
+    if (!success) return;
+    const id = recordRuntimeEvidence(db as unknown as Parameters<typeof recordRuntimeEvidence>[0], {
+      taskId: row.task_id,
+      tool: row.tool,
+      command: row.command,
+      ok: true,
+      exitCode: row.exit_code,
+      ...(row.log_path ? { outputPath: row.log_path } : {}),
+      ...(tail ? { outputTail: tail } : {}),
+    });
+    if (id) db.prepare('UPDATE wa_background_jobs SET run_id = ? WHERE id = ?').run(id, row.id);
+  } catch { /* 证据追加失败不阻断探针 */ }
+}
+
 export function probeLeftovers(db: BackgroundDb, deps: GroupAliveDeps = {}): number {
   if ((deps.platform ?? process.platform) === 'win32') return 0;
   const rows = db.prepare(
@@ -487,9 +538,11 @@ export function probeLeftovers(db: BackgroundDb, deps: GroupAliveDeps = {}): num
       changed++;
     } else if (!alive && row.status === 'running') {
       db.prepare(`UPDATE wa_background_jobs SET status = 'exited' WHERE id = ?`).run(row.id);
+      refreshEvidenceAfterProbeExit(db, row);
       changed++;
     } else if (!alive && row.status === 'leftover') {
       db.prepare(`UPDATE wa_background_jobs SET status = 'exited' WHERE id = ?`).run(row.id);
+      refreshEvidenceAfterProbeExit(db, row);
       changed++;
     }
   }

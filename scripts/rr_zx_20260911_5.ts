@@ -20,6 +20,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins } from './lib/rr-pins.js';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import {
   listOutbox, outboxStats, retryOutboxEntry, enqueueImOutbox,
   OUTBOX_MAX_ATTEMPTS,
@@ -45,7 +47,11 @@ function ok(cond: boolean, label: string, detail?: string): void {
 const eq = (a: unknown, b: unknown, l: string) => ok(JSON.stringify(a) === JSON.stringify(b), l, `${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
 
 const A = 'apps/worker-ant-desktop';
-const rd = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf-8');
+const rd = (f: string) => {
+  const txt = fs.readFileSync(path.join(__dirname, '..', f), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return f.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 // node:sqlite 无 better-sqlite3 的 .transaction()——补最小等价 shim（同步执行，无嵌套）

@@ -712,8 +712,8 @@ async function main(): Promise<void> {
     const CTRL = stripKeepingLines(RD(`${A}/src/main/core/tools/control.ts`)).join('\n');
     ok(/import\s*\{\s*noInteractionAskRefusal\s*\}\s*from\s*'\.\.\/no-interaction\.js'/.test(CTRL) &&
        /noInteractionAskRefusal\(/.test(CTRL) &&
-       CTRL.indexOf('noInteractionAskRefusal(') < CTRL.indexOf('pauseForDecision(args.header'),
-      'M11-7 ★静态接线：`ask_user` **先**判可否问（调真源）、**再**调 `pauseForDecision`（次序即判据；防"抽了函数没人叫"）');
+       CTRL.indexOf('noInteractionAskRefusal(') < CTRL.indexOf('pauseForDecision(') && /pauseForDecision\([\s\S]*?args\.recommendation/.test(CTRL),
+      'M11-7 ★静态接线：`ask_user` **先**判可否问（调真源）、**再**调 `pauseForDecision`（次序即判据；D7 起第 5 参传 recommendation）');
     const CLAIM = stripKeepingLines(RD(`${A}/src/main/core/exec-claim.ts`)).join('\n');
     ok(/import\s*\{\s*isNoInteraction\s*\}\s*from\s*'\.\/no-interaction\.js'/.test(CLAIM) && /if\s*\(\s*isNoInteraction\(gateJson\)\s*\)\s*return null;/.test(CLAIM),
       'M11-8 ★静态接线：执行前门禁读**同一真源**判法并放行（不暂停）——同语义两读点不手抄');

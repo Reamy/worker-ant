@@ -106,6 +106,10 @@ export interface TaskContribution {
   summary: string;
   source?: string;
   at?: string;
+  /** A_20261205_6：`at` 之后本任务又写过文件 ⇒ 声明不是最终状态（只读派生，不替换 summary）。 */
+  stale?: boolean;
+  /** `at` 之后新写入/更新的文件数（`wa_task_files.last_at > at`）。 */
+  after_files?: number;
 }
 
 /**
@@ -126,6 +130,30 @@ export function recordContribution(db: AttributionDb, taskId: string, summary: s
   } catch { /* best-effort：贡献说明写不成不阻断收口 */ }
 }
 
+/**
+ * A_20261205_6：finalize 之后任务又继续跑（S4 真标本：10:20 finalize 声明「未完成」，
+ *   10:24 又补了 DCF 辅助、10:27 pytest 11 passed）——贡献声明必须**标明不是最终态**，
+ *   否则它在任务详情/验收证据里会被读成"最终结论"。
+ * 只认 `wa_task_files.last_at > contribution.at` 的新写入；没有新写入不标（不制造噪声）。
+ */
+export function markContributionStale(db: AttributionDb, taskId: string): void {
+  try {
+    const c = readContribution(db, taskId);
+    if (!c || !c.at) return;
+    const row = db.prepare(
+      // `contribution.at` 是 ISO(`T`/`Z`)，`wa_task_files.last_at` 是 SQLite 空格形；
+      //   必须 `datetime(?)` 归一到同一形再比，否则同日的 T/空格字符串比较会恒 false（S4 实测）。
+      'SELECT COUNT(*) AS c FROM wa_task_files WHERE task_id = ? AND last_at > datetime(?)',
+    ).get(taskId, c.at) as { c?: unknown } | undefined;
+    const after = Number(row?.c) || 0;
+    if (after <= 0) return;
+    const next: TaskContribution = { ...c, stale: true, after_files: after };
+    db.prepare(
+      "UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.contribution', json(?)) WHERE id = ?",
+    ).run(JSON.stringify(next), taskId);
+  } catch { /* best-effort：标记失败不阻断收口 */ }
+}
+
 /** 读回贡献说明；缺键/坏 JSON ⇒ null（不编）。 */
 export function readContribution(db: AttributionDb, taskId: string): TaskContribution | null {
   try {
@@ -137,6 +165,8 @@ export function readContribution(db: AttributionDb, taskId: string): TaskContrib
       summary: typeof c.summary === 'string' ? c.summary : '',
       source: typeof c.source === 'string' ? c.source : undefined,
       at: typeof c.at === 'string' ? c.at : undefined,
+      ...(c.stale === true ? { stale: true } : {}),
+      ...(Number(c.after_files) > 0 ? { after_files: Number(c.after_files) } : {}),
     };
   } catch {
     return null;

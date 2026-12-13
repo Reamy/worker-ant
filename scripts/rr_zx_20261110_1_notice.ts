@@ -136,7 +136,7 @@ function sectionB(): void {
     const n = buildTaskNotice(d as never, 'b-done-1234', 'completed', {
       detail: '## 主要成果\n- 修好登录页\n- 补了回归\n\n```js\nconsole.log(1)\n```',
     });
-    ok(n.body.includes('任务「示例任务」已完成（质量 92/100）。'), 'B-1 结论行带质量分', n.body);
+    ok(n.body.includes('任务「示例任务」已完成（质量 92/100 / 复算 92/100 · 一致）。'), 'B-1 结论行带质量分（S1 双栏：质量/复算并排）', n.body);
     ok(n.body.includes('做了什么：') && n.body.includes('- 修好登录页') && n.body.includes('- 补了回归'),
       'B-2 做了什么：列表项净化后逐条列出', n.body);
     ok(!n.body.includes('console.log') && !n.body.includes('```'), 'B-3 完成推送内无代码围栏残留', n.body);

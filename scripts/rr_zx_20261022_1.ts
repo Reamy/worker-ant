@@ -274,8 +274,10 @@ async function groupE(): Promise<void> {
     const tools = writeTools(deps);
 
     const wr = JSON.parse(String(await tools.write_file.execute({ filePath: 'plans/shared.md', content: '# 子任务写入\n' })));
-    eq([wr.ok, wr.ownerTaskId], [true, 'owner'], 'E-5 write_file 跨任务命中 ⇒ 回话带 ownerTaskId');
-    ok(/已登记在任务 owner 名下/.test(String(wr.note ?? '')), 'E-6 write_file 明说"工程级查重，不夺归属"', wr.note);
+    // zx_20261206_1 S20：跨任务同名成果**写入口拒绝**（不再是 ok+note 的软提示）。
+    //   断言按更强的新契约重定向：明确拒绝 + 带 ownerTaskId；E-7 仍证归属未被改写。
+    ok(wr.cross_task_deliverable === true && wr.ownerTaskId === 'owner', 'E-5 write_file 跨任务命中 ⇒ 明确拒绝并带 ownerTaskId', JSON.stringify(wr));
+    ok(/跨任务覆盖已被拒绝/.test(String(wr.error ?? '')), 'E-6 write_file 明说跨任务覆盖拒绝', wr.error);
     eq((db.prepare("SELECT task_id t FROM wa_deliverables WHERE id = 'w-shared'").get() as { t: string }).t, 'owner',
       'E-7 反证：write_file 未改行归属');
 

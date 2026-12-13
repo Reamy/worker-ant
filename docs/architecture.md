@@ -1,6 +1,6 @@
 # 工蚁系统架构文档
 
-> **现行形态（2026-12-04，v0.11.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
+> **现行形态（2026-12-13，v0.12.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
 > 2026-08-08 之前的「浏览器三服务（:9410 Web / :9411 Server / :3001 ANS）」已归档到 `apps/_archive/`，**勿改勿跑**，本文不再描述。
 > 以源码为准。
 
@@ -88,6 +88,19 @@
 | `core/self-healing-monitor.ts` / `self-evolve-*.ts`           | 自修与自省：证据去重、方案可开工读模型、提案带反例；仍只产 pending                           |
 | `core/sense-ingest.ts` / `services/sense-adopt.ts`            | 感知上行原始捕获与采用：只清 `data/sense/`，采用时复制进 `attachments/`                      |
 
+### v0.12.0 变更（按职责）
+
+| 模块                                                           | 职责                                                                           |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `core/update-download*.ts` / `auto-updater.ts`                 | 自动更新断点续传：`.part` + `Range`、指数退避、跨重启、下完校 sha512；差分关闭 |
+| `core/exec-metrics.ts`                                         | 真实用量账：`callsTotal` / `runsTotal`，界面标「累计 N 次调用 / M 次重跑」     |
+| `core/effective-budget.ts` / `budget-gate.ts`                  | 生效预算三级真源（任务 > 项目 > 全局策略）+ 预算暂停建议值；真实硬闸缺省关     |
+| `core/model-avoid.ts` / `exec-model-select.ts`                 | 端点避让：看门狗中止后冷却 10 分钟、成功即清、全避让回落；选型带 `excludeUrls` |
+| `core/exec-watchdog.ts`                                        | 看门狗随上下文体量放大（20K tokens≈80K chars 起算，有界 3×）                   |
+| `core/task-first-screen.ts` / `components/task/FirstScreenBar` | 任务详情首屏三问 + 当前模型 chip（人话名、执行期刷新）                         |
+| `core/im/outbound-envelope.ts`                                 | IM 出站信封：任务名 / 阶段 / 可回复项三件套，每条消息一屏可答                  |
+| `core/task-id-suggest.ts` / `core/plan-doc-lint.ts`            | 任务 ID 近似提示；方案文档 lint 与验收词表同源                                 |
+
 ## 技术栈
 
 | 层            | 技术                                        |
@@ -145,6 +158,14 @@ main 进程 → ans-client（HMAC 签名）→ ANS 匹配最优端点（能力/�
 IM 适配器收消息 → 媒体落盘 data/attachments/<YYYYMMDD UTC>/<件名>
 （同名追加 -2/-3，不覆盖）→ 任务上下文引用附件 → 回执确认
 ```
+
+### Token / 费用记账口径（zx_20261205_2）
+
+- 主循环按 **provider 每步 usage 直接累加**；收口用 `result.usage`（SDK 官方"所有步之和"）对账，不一致以官方值为准并留 WARN。
+- `context_json.usage_breakdown` 四源：`main` / `side`（验收/内容校验/目标偏离）/ `prelude`（预读）/ `bg_review`（后台复盘，估算）；`cost_estimate` 仍为主循环账，`all_in_*` 为全口径。
+- 上下文水位看**最后一步 `promptTokens`**，不再用"开局快照 + 累计 token"。
+- **2026-12-05 之前的账单按旧差分口径**（累计输入被压成最后一步 prompt，少报 10–30 倍），与新账单**不可直接对比**。
+- 迁移开关：`engine.usage_accounting_v2`（缺省开；关 = 回旧差分口径）、`engine.token_gate_on_real_usage`（缺省关；闸先按旧口径，真实比例只上屏 + WARN）。
 
 ## 安全
 

@@ -1,6 +1,4 @@
-import { useState, useEffect } from 'react';
-// zx_20261128_3 P2（UI-3）：卡片/分段统一走共用原语。
-import { Section } from '../components/ui/Card';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { invoke } from '../lib/ipc';
 // zx_20261005 M8: 许可读写走专用通道（激活须验签落库，不经通用 settings:set）；`LicenseState` 取 main 侧真源。
@@ -10,24 +8,47 @@ import { ans as ansApi, admin as adminApi } from '../lib/ipc';
 // zx_20261112_1 B4「诊」：ANS「测试连接」复用 `admin:health` 的真探针（受保护请求 + 三态 + 一句依据），
 //   词表与仪表盘同源（`HEALTH_LEVEL_LABEL`），本页不另造"连不上/连得上"的二值说法。
 import { HEALTH_LEVEL_LABEL, isHealthLevel, type HealthReport } from '../../../src/main/core/health-check.js';
+// zx_20261208_1 S1：分区化后**本页只做编排**（状态、写口、派生），呈现交给 `components/settings/*`。
+// zx_20261208_1 S1：设置页分区的**唯一真源**——左栏目录 / 右侧单区 / 深链（`#settings-<id>`）全部由它派生。
+import {
+  SETTINGS_SECTIONS,
+  SETTINGS_BLOCKS,
+  defaultSectionId,
+  findSection,
+  sectionOfBlock,
+  parseSettingsHash,
+  blockAnchor,
+  sectionMatches,
+  blockMatches,
+} from '../lib/settingsNav';
+import SettingsSidebar, { type SidebarEntry } from '../components/settings/SettingsSidebar';
+// zx_20261208_4 S6「设置可直达」：搜索的判据（key + 中文名过滤、空态文案、命中锚点）收进纯函数模块，
+//   本页只消费结果并负责「滚过去 + 高亮」。**不改设置存储格式**：这里只做前端过滤。
+import { searchSettings, SETTINGS_NO_MATCH_TEXT } from '../lib/settings-search';
+import SectionShell from '../components/settings/SectionShell';
+import ServiceSection, { type ServiceSectionProps } from '../components/settings/ServiceSection';
+import NotifySection, { type NotifySectionProps } from '../components/settings/NotifySection';
+import EngineSection, { type EngineSectionProps } from '../components/settings/EngineSection';
+import ContextSection, { type ContextSectionProps } from '../components/settings/ContextSection';
+import InterfaceSection, { type InterfaceSectionProps } from '../components/settings/InterfaceSection';
+import LicenseSection, { type LicenseSectionProps } from '../components/settings/LicenseSection';
+import type { PayloadUsageView, ToolFoldAbView } from '../components/settings/types';
+// zx_20261208_1 S1：选项/文案词表下沉到 `lib/settings-options.ts`（页面与六个分区组件同引一份，避免循环依赖与第二份词表）。
+import { DELIV_OPTS, IM_OPTS, ADVANCED_BOOL_KEYS, ADVANCED_BOOL_LABELS, ADVANCED_DEFAULT_OFF_KEYS } from '../lib/settings-options';
 import type { LicenseStatus, FounderModeState } from '../lib/ipc';
 // zx_20261023_5 批五: 云端权益上屏形状同引 main IPC 真源（仅类型，打包期擦除）。
 import type { CloudEntitlementPayload } from '../../../src/main/ipc/license.ipc.js';
-import { seatText } from '../lib/seat-view';
-import { formatDbTime } from '../lib/deliverable-view';
+// zx_20261208_1 S1：`seatText` / `formatDbTime` 只服务许可卡，随许可卡搬进 `components/settings/LicenseSection.tsx`。
 // zx_20261005 M11: 定价与权益同引 main 侧**唯一真源**（`core/pricing.ts`）——渲染层不自带价格字面量。
 import type { PricingPayload } from '../../../src/main/core/pricing.js';
 // zx_20261018_2 批五: 档位对照形状取 main 侧真源（`core/tier-catalog.ts`），不手抄镜像。
 import type { TierCatalogPayload } from '../../../src/main/core/tier-catalog.js';
 // zx_20261022_3 批九: 用量形状同引 main 侧真源（`core/tier-usage.ts`）；本页只上屏，不自行数库/猜上限。
 import type { TierUsagePayload } from '../../../src/main/core/tier-usage.js';
-import { Monitor, Cpu, HardDrive, RefreshCw, Lock, Check, Globe, Save, Bell, Package, GitBranch, Shield, ShieldCheck, ListTree, Terminal, BookOpen, Compass, Timer, Scissors } from 'lucide-react';
+// zx_20261208_1 S1：图标随各自的分区卡搬走——本页不再直接画卡，故不再引 lucide。
 // zx_20261111_3「显」：第一行的唯一真源在 main 纯模块（设置页只说"还差什么"，不自己排优先级）。
 import NextActionBar from '../components/NextActionBar';
-// S4（方案 zx_20261204_8 §1.4 / A8）：信任卡的三条声明唯一真源在 `lib/trust-claims.ts`，组件只渲染不造词。
-import TrustClaimList from '../components/TrustClaimList';
-// S4：搜索行索引按声明句派生（`ROW_KEYWORDS.trust`），故连文案真源一并引——不在页面里抄第二份。
-import { TRUST_CLAIMS } from '../lib/trust-claims';
+// zx_20261208_1 S1：信任卡与「本机密码卡」随「界面与账号」分区搬进 `components/settings/InterfaceSection.tsx`。
 import { nextActionForSettings, type NextActionId } from '../../../src/main/core/next-action.js';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——读写同一口径，防"写 '0' 而读只认 'false'"
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
@@ -38,14 +59,13 @@ import { BOOL_SETTING_KEYS } from '../../../src/main/core/settings-bool.js';
 // zx_20260924 M6-c: 成本上限的**键名**同样不手抄——读端（`readMaxCostPer1k`）在哪，键就在哪
 import { MAX_COST_PER_1K_KEY } from '../../../src/main/core/model-request.js';
 // zx_20261018_3 批四「度」: 机器并发上限设置键（零依赖真源；引擎读口 `task-accounting` 引同一份）。
-import { MACHINE_CONCURRENCY_SETTING_KEY, RUN_TIMEOUT_DEFAULT_MS, RUN_TIMEOUT_SETTING_KEY } from '../../../src/main/core/settings-keys.js';
+import { MACHINE_CONCURRENCY_SETTING_KEY, RUN_TIMEOUT_DEFAULT_MS, RUN_TIMEOUT_SETTING_KEY, BUDGET_HARD_PAUSE_RATIO_KEY, BUDGET_HARD_PAUSE_RATIO_DEFAULT, BUDGET_HARD_PAUSE_RATIO_MAX } from '../../../src/main/core/settings-keys.js';
 // zx_20261012_2 批一（策略可配）: 五个 policy.* 数值键的**名单**与主进程共用同一份零依赖模块
 //   （`policy-config` 经 `policy-engine → logger(pino)` 带 node 依赖，渲染层不可引；故键名独立成 `policy-keys`）。
 import { POLICY_OVERRIDES } from '../../../src/main/core/policy-keys.js';
-// zx_20261023_4: 首启设密码卡片也在设置页挂一次——用户软跳过向导后仍可设自己的密码。
-import LocalOwnerPasswordCard from '../components/LocalOwnerPasswordCard';
+// zx_20261208_1 S1：首启设密码卡片仍在本页挂一次（软跳过向导的用户也要能设密码），但呈现随「界面与账号」分区走。
 // zx_20261121_3 M5：页头 / 主按钮 / 三态收进共用原语（只换呈现，判据与请求原样）
-import { PageHeader, Button, EmptyState, SkeletonText } from '../components/ui';
+import { PageHeader, Button, EmptyState } from '../components/ui';
 // zx_20261108_1 B5：动作路径的**可见结果**——写失败不再静默吞掉（本地显示回滚 + 红条说明原因）。
 import { ActionFeedback, useActionFeedback } from '../lib/action-feedback';
 // zx_20261204_11 D「清」：清理原文副本是不可撤销动作，必须走确认框（与其它危险动作同口径）。
@@ -58,262 +78,29 @@ import { parseTriState } from '../../../src/main/core/settings-bool.js';
 // 购买入口与各档定价由 main 侧 `core/pricing.ts` 一处供（经 `license:pricing` 过桥）——
 // 渲染层**不再**自带价格字面量或 URL（改价只改真源一处；承 M21「第二落点」纪律）。
 
-/**
- * zx_20261022_3 批九: 一条用量条。`limit === 0` = 不限（不画进度，避免"0 上限"的误读）。
- * 颜色只在**达到上限**时转红——不到上限就只是"用了多少"，不是告警。
- */
-/** zx_20261204_4 S4：折叠 A/B 的只读摘要（main 侧 `core/tool-fold-ab-summary.ts` 的形状）。 */
-type ToolFoldAbView = {
-  found: boolean;
-  reason?: string;
-  tasks?: number;
-  pairs?: number;
-  medianDeltaPct?: number;
-  qualityOk?: boolean;
-  acceptanceOk?: boolean;
-  decision?: 'can_flip' | 'keep_shadow';
-  note?: string;
-  at?: string;
-};
+// zx_20261208_1 S1：`ToolFoldAbView` / `PayloadUsageView` 两个只读视图类型搬到 `components/settings/types.ts`（上面的 import）；
+//   `fmtBytes` 与 `UsageBar` 随各自的分区卡搬走（上下文省账卡 / 许可用量条）。
+//   本页只剩**编排**：读状态、写口、派生目录与深链。
 
-/**
- * zx_20261204_8 S7「留」：本机原文副本的容量口径（`context:payloadUsage`，S6 已在 preload 暴露）。
- * 只读三项：上限 / 已用 / 句柄与已驱逐行数——**不显示"节省"**（省账在任务侧按真实裁剪算，不在这里凑数）。
- */
-type PayloadUsageView = {
-  /** zx_20261204_10 S7：false ⇒ 界面必须说「读不到」，不得把降级全零显示成 0 条。 */
-  ok?: boolean;
-  error?: string;
-  rows: number;
-  liveRows: number;
-  evictedRows: number;
-  usedBytes: number;
-  usedChars: number;
-  capBytes: number;
-};
+// zx_20261208_1 S1「一屏一事」：选项词表（`DELIV_OPTS` / `IM_OPTS` / `THEME_OPTIONS` / 布尔三张名单 /
+//   高级区中文名）已下沉到 `lib/settings-options.ts`——页面与六个分区组件**同引一份**。
+//   为什么不留在本页：分区组件要用这些表，而「页面 import 分区、分区又 import 页面」是循环依赖；
+//   各自抄一份则是第二份词表（P8 易简）。搬迁只搬家不改字：键名、中文名、说明句、白名单派生逻辑逐字保留。
 
-/** zx_20261204_10 S7：字节 → 人能读的 MB（只用于容量展示，不参与任何判据）。 */
-function fmtBytes(n: number): string {
-  const v = Number(n);
-  if (!Number.isFinite(v) || v < 0) return '—';
-  if (v < 1024 * 1024) return `${Math.round(v / 102.4) / 10} KB`;
-  return `${Math.round(v / (1024 * 1024) * 10) / 10} MB`;
-}
+// 三张布尔名单（EXPOSED / ELSEWHERE / ADVANCED）与「缺省关」集合也已随上一条搬进 `lib/settings-options.ts`；
+// 派生逻辑（由 main `BOOL_SETTING_KEYS` 白名单反推高级区）一字未改，只是换了住处。
 
-function UsageBar({ label, used, limit }: { label: string; used: number; limit: number }) {
-  const unlimited = limit === 0;
-  const reached = !unlimited && used >= limit;
-  const pct = unlimited ? 0 : Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
-  return (
-    <div>
-      <div className="flex justify-between text-xs">
-        <span className="text-ink-mute">{label}</span>
-        <span className={`tnum ${reached ? 'font-medium text-bad' : 'text-ink-soft'}`}>
-          {unlimited ? `${used}（不限）` : `${used}/${limit}`}
-        </span>
-      </div>
-      {!unlimited && (
-        <div className="h-1.5 bg-paper rounded mt-1 overflow-hidden">
-          <div className={`h-full rounded ${reached ? 'bg-bad' : 'bg-accent'}`} style={{ width: `${pct}%` }} />
-        </div>
-      )}
-    </div>
-  );
-}
 
-// ═══ zx_20261107_1 B8「实·通·信」：布尔开关三张名单，与 main `BOOL_SETTING_KEYS` 同一把尺 ═══
-//   ① EXPOSED：本页有专属开关行（每行有自己的标题与说明，用户点得到）；
-//   ② ELSEWHERE：在他页有专属入口（设备页 / 协同页）——此处**不再摆第二个开关**，
-//      否则同一键两个入口，规则当场分家；`node.external_inbound` 还须走 `external:setInbound`
-//      真起真停（通用 `settings:set` 只写库，写了不真起 = 本轮要治的名实不符）；
-//   ③ ADVANCED：其余全部，收进「高级设置」区（键名 + 中文名 + 开关，一个不少）。
-//   三者并集必须**恰等于**白名单——不满足即意味着新增了一个无处可点的开关。
-//   断言在 `scripts/rr_zx_20261107_1_settings.ts`：名单由白名单派生，新增键自动进高级区，不会掉队。
-const DELIV_OPTS: Array<{ key: string; label: string; desc: string; mainConsumed?: boolean }> = [
-  { key: 'show_delivery_digest', label: '本阶段成果交付单', desc: '项目详情顶部成果交付单卡（里程碑/主要成果/已验收/高质）。' },
-  { key: 'digest_window_switch', label: '交付单时间窗切换', desc: '交付单 全部/近30/近7 切换条（false=回 all-time）。' },
-  { key: 'primary_marker', label: '★主要成果标记', desc: '产出物页/抽屉/交付单的 ★ 置主与展示。' },
-  { key: 'primary_auto', label: 'finalize 自动置 primary', desc: '验收全过后自动把最新 doc 置主要成果（人工仍可撤）。主进程消费，下一任务收口生效。', mainConsumed: true },
-  { key: 'show_acceptance', label: '验收徽标(✓已验收)', desc: '产出物列表/交付单/抽屉的验收证据透出；false 时两入口(list/digest/preview)一致隐藏。' },
-  { key: 'per_doc_acceptance', label: '验收按产出物逐条显示', desc: '同一任务多 doc 各显各的 ✓（验收后才补的 doc 不显）；关=回落整任务扇出。主进程消费，下一收口生效。', mainConsumed: true },
-  { key: 'task_achievement_summary', label: '任务列表成果摘要', desc: '任务列表行「成果N·✓验收p/t·★主」chip。' },
-  { key: 'doc_drawer', label: '就地成果详情抽屉', desc: '交付单/最近产出物/任务详情/命令面板点 doc 就地展开版本流·验收·溯源。' },
-];
+// ELSEWHERE / ADVANCED_BOOL_KEYS / ADVANCED_DEFAULT_OFF_KEYS / ADVANCED_GROUPS / advancedGroupOf
+//   均在 `lib/settings-options.ts`（上面已 import 前三项；分组与命名留给「高级设置」卡自己引）。
 
-const IM_OPTS: Array<{ key: string; label: string; desc: string }> = [
-  { key: 'notify_to_creator', label: '关键通知只发给任务创建人', desc: '完成/失败通知投给任务创建人（无 IM 来源的任务回落最近 1:1 私聊）。关=回落旧「全渠道广播」（多渠道部署会把通知发给非创建人）。' },
-  { key: 'notify_pause_needed', label: '需人工介入暂停时通知', desc: 'agent 判定需人介入的暂停（硬暂停/无进展/内容不充分/partial 悬置）推 ⚠️ 给创建人；用户主动暂停（GUI/托盘）不推。' },
-];
 
-// zx_20261122_1 M5：主题三选一（默认跟随系统；只影响本机界面，不改任何配置与数据）。
-const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; desc: string }> = [
-  { value: 'system', label: '跟随系统', desc: '随系统的浅色/深色设置自动切换' },
-  { value: 'light', label: '浅色', desc: '墨与纸（浅）' },
-  { value: 'dark', label: '深色', desc: '夜·度（暗）' },
-];
+// ADVANCED_BOOL_LABELS（高级区布尔键中文名）同样在 `lib/settings-options.ts`——「高级设置」卡自己引。
 
-const EXPOSED_BOOL_KEYS: readonly string[] = [
-  ...DELIV_OPTS.map((o) => `deliverable.${o.key}`),
-  ...IM_OPTS.map((o) => `im.${o.key}`),
-  'engine.policy_check',
-  'sched.critical_path',
-  'engine.model_capability_gate',
-  'engine.capability_strict_fallback',
-  'engine.plan_auto_decompose',
-  'engine.shell_multi_segment',
-  'engine.kill_background_on_exit',
-  // zx_20261113_4 B1「成」：项目画像首次自动成型（缺省即开；关 ⇒ 回「首次由用户点」旧行为）
-  'profile_auto_bootstrap',
-  // zx_20261115_4 M2「岗」：`position.default_from_project` 曾只列在本表里 ⇒ 被排除出高级区、
-  //   却没有任何专属控件 ⇒ **用户点不到**（承「承诺开关须有 GUI 读写口」）。
-  //   今同族两枚一并落到高级区「岗位」组（有名字、有写口），本表不再收录。
 
-];
+// 搜索词表：分区/区块的中文名与「用户会打的词」全部在 `lib/settingsNav.ts` 的 `SETTINGS_BLOCKS`——
+//   左栏目录与搜索同引一份（此前这里是第二份 `SECTION_KEYWORDS`，S1 起并入唯一真源）。
 
-const ELSEWHERE_BOOL_KEYS: readonly string[] = [
-  'device.intent_model_fallback', // 设备页「意图模型兜底」
-  'node.external_inbound',        // 协同页「外部终端入站」——真起真停走 external:setInbound，不能只写库
-];
-
-const ADVANCED_BOOL_KEYS: readonly string[] = BOOL_SETTING_KEYS.filter(
-  (k) => !EXPOSED_BOOL_KEYS.includes(k) && !ELSEWHERE_BOOL_KEYS.includes(k),
-);
-
-/**
- * zx_20261120_1 M7：高级区里**缺省关**的键——读口必须与引擎同一把 `parseTriState`，
- * 不能用 `boolSetting`（缺省会显示成开）。目前只有上下文按效预算。
- */
-const ADVANCED_DEFAULT_OFF_KEYS = new Set([
-  'context.roi_budget',
-  // zx_20261201_3 C4-b：桌面口播缺省关（不让“任务完成”突然开始出声）。
-  'presence.speak_desktop',
-  // zx_20261201_3 C5：端接活缺省关。
-  'end.dispatch',
-  'engine.background_wait_on',
-  // zx_20261127_1「代」：浏览器代发三闸缺省全关（readBoolSettingDefaultOff 语义）。
-  'publish.browser_enabled',
-  'publish.browser_act',
-  'publish.browser_publish',
-  // zx_20261128_2 B3：RSI 模型候选作业与回归门均缺省关（readBoolSettingDefaultOff 语义）。
-  'engine.self_evolve_propose_on',
-  'engine.self_evolve_verify_on',
-  // zx_20261204_9 S8：任务级写作用域强制缺省关（影子期先记录不拒绝）。
-  'engine.task_scope_enforce',
-]);
-
-const ADVANCED_GROUPS: Array<{ label: string; prefix: string }> = [
-  { label: '交付与展示', prefix: 'deliverable.' },
-  { label: '引擎行为', prefix: 'engine.' },
-  { label: '记忆', prefix: 'memory.' },
-  { label: 'IM 通知', prefix: 'im.' },
-  { label: '岗位', prefix: 'position.' },
-  { label: '项目经验', prefix: 'project.' },
-  { label: '浏览器代发', prefix: 'publish.' },
-  { label: '在场与回执', prefix: 'presence.' },
-  { label: '端接活', prefix: 'end.' },
-  { label: '界面与常驻', prefix: 'ui.' },
-  { label: '其它', prefix: '' },
-];
-const advancedGroupOf = (key: string): string =>
-  ADVANCED_GROUPS.find((g) => !!g.prefix && key.startsWith(g.prefix))?.label ?? '其它';
-
-// 高级区布尔键的中文名——用户可见文案落在 renderer（词表第二落点）；缺名即由断言弄红。
-const ADVANCED_BOOL_LABELS: Record<string, string> = {
-  // zx_20261127_1「代」：浏览器代发三闸（缺省全关；开 = 用户显式授权）。
-  'publish.browser_enabled': '浏览器代发：允许读取/打开页面（缺省关）',
-  'publish.browser_act': '浏览器代发：允许点击/填写（缺省关）',
-  'publish.browser_publish': '浏览器代发：允许点发布/提交（缺省关；只在你要我代发时打开）',
-  // zx_20261124_1「准·常」：模型配置建议每日复盘（缺省即开）。
-  'model.advisor_on': '模型配置建议每日复盘（缺省开）',
-  'position.default_from_project': '项目只有唯一岗位时建单默认指派它',
-  'position.ask_when_multiple': '项目有多个岗位时，IM 建单先问一次派给谁',
-  'position.suggest_on': '建单无岗位时按任务内容推荐岗位（只建议，不自动指派）',
-  'position.auto_match_on': '拆解子任务时按内容自动匹配岗位（高置信才配，缺省开）',
-  // zx_20261127_10 DSP-1：建议与采纳分离——本键只决定"要不要照建议写岗位"，缺省关（只给建议）。
-  'position.auto_apply_top': '直接把高置信的岗位建议写进任务（缺省关：只给建议、不改世界）',
-  'project.experience_inject': '项目经验开工注入（≤120 token，缺省开）',
-  'device.automation_on': '设备联动规则运行时（缺省开，团队版）',
-  // zx_20261201_3 C4-b：任务完成回执的在场投递（端回执缺省开；桌面口播缺省关）。
-  'presence.route': '任务完成回执走在场路由（端优先 → 桌面兜底；缺省开）',
-  'presence.speak_desktop': '任务完成时在桌面念一句（缺省关；开才出声）',
-  'end.dispatch': '把「记一下/查一下/确认一下」派给最近的端（缺省关；60s 不接即回落桌面）',
-  'deliverable.acceptance_on_close': '收口时自动验收',
-  'deliverable.probe_disposition': '探针文件处置',
-  'deliverable.primary_prefer_created': '优先「已创建」置主',
-  'deliverable.first_write_v1': '首次写入 v1 口径',
-  'engine.completion_gate_no_output': '无产出不得算完成',
-  'engine.failed_with_reason': '失败必须带原因',
-  'engine.children_failed_pause': '子任务失败即暂停',
-  'engine.answer_provenance': '回答标注出处',
-  'engine.deviation_full_input': '偏离判据完整输入',
-  'engine.shell_advice_honest': 'Shell 拒绝文案如实化',
-  'engine.milestone_subject_check': '里程碑主体校验',
-  'engine.background_wait_on': '长命令后台等待（缺省关；开后可后台跑测试并让出本轮）',
-  'engine.self_evolve_propose_on': '模型候选改进方案（缺省关；开后每 24h 只产待批提案，不自动应用）',
-  'engine.self_evolve_verify_on': '提案应用后跑回归门（缺省关；只跑 scripts/rr_*.ts，失败即回滚）',
-  'engine.self_evolve_quarantine_on': '影响复盘判坏时自动隔离（缺省开；只停效、可解除，回滚仍由人点）',
-  // zx_20261204_9 S8/S2：写作用域强制（缺省关，先影子）+ 运行证据折叠展示（缺省开）。
-  'engine.task_scope_enforce': '任务级写作用域强制（缺省关：只记影子；开后仅读/仅方案任务的写形命令被拒）',
-  'engine.runtime_evidence_collapse': '运行证据去重折叠展示（缺省开；只影响展示，不删历史证据）',
-  'memory.outcome_exemplar': '按结局取范式',
-  'memory.receipt_dedup': '回执去重',
-  'memory.exemplar_effect_rank': '范式按实效排序',
-  'memory.consolidation_idle_skip': '空闲跳过巩固',
-  'memory.schema_recall': '图式重构召回',
-  'im.completion_summary': '完成摘要',
-  'im.busy_ack': '忙时回执',
-  'im.notice_single_source': '通知单一来源',
-  'ui.presence_bar': '常驻状态条',
-  'ui.presence_minimize': '状态条最小化',
-  'ui.tray_presence_menu': '托盘状态菜单',
-  'ui.stale_running_hint': '卡死任务提示',
-  'plan.link_at_create': '新建任务时可关联方案',
-  'notification.pause_and_deviation': '暂停/偏离通知',
-  'ans_auto_start': '自动托管本机 ANS',
-  // zx_20261119_2 M6「序」：同仓构建互斥（缺省即开；高级区 engine 组）
-  'engine.repo_build_lock': '同仓构建互斥（只锁全仓 clean/build）',
-  'engine.explore_quota_file_reads': '明确单文件只读不计探索配额（缺省开；目录枚举仍计）',
-  'context.roi_budget': '上下文按效预算（仅负收益来源降上限；缺省影子）',
-  // zx_20261204_8 S6「简·留」：被压缩/被裁掉的**原文副本**是否落本机 SQLite（缺省即开）。
-  //   关 ⇒ 以后不再落盘；**表与既有副本保留不删**（停用是"以后不记"，不是"把账烧了"）。
-  'context.payload_store': '被压缩的原文副本落本机（缺省开；关＝以后不再记，已存副本保留不删）',
-  'node.remote_readonly_code': '跨机只读代码分析（研究类 + 项目有 origin）',
-};
-
-// 搜索：分区关键词（卡片级过滤）——中文分词做不到，就按"用户会打的词"列在这里。
-const SECTION_KEYWORDS: Record<string, string> = {
-  theme: '界面 主题 深色 暗色 浅色 暗夜 夜间 跟随系统 显示',
-  // S4（方案 zx_20261204_8 §1.4 / A8）：信任卡——三条声明各挂一条真实证据，文案唯一真源在 `lib/trust-claims.ts`。
-  trust: '信任 本机 数据不出本机 回滚 回滚点 源码 不自动改源码 安全 证据',
-  'local-owner': '本机密码 所有者 账号',
-  tour: '新手引导 导览 重看 第一次',
-  password: '修改密码 账号 登录',
-  ans: 'ANS 服务 地址 API Key 密钥 资源',
-  notify: '桌面通知 免打扰 安静时段 系统通知 横幅 toast',
-  sound: '提示音 声音',
-  deliverable: '成果展示 交付单 产出物 验收 主要成果 抽屉',
-  model: '模型选型 成本 单价 上限 美元 价格',
-  concurrency: '机器并发 并发上限 CPU 核数',
-  'run-timeout': '执行时限 单轮超时 run_timeout AI 引擎 恢复 长任务',
-  sched: '调度顺序 关键路径 优先级 启动',
-  decompose: '任务拆解 计划 自动拆解 子任务 模板',
-  'tool-fold': '工具输出 折叠 token 省 上下文 回取 retrieve_tool_output',
-  // zx_20261204_10 S6/S7：上下文确定性压缩 + 原文副本容量。
-  'context-compress': '上下文 压缩 终端 diff 日志 折叠 shadow 开启 引擎 context_compress_wire',
-  'context-payload': '原文 副本 留存 容量 上限 已用 驱逐 evicted context_payload 句柄',
-  knowledge: '项目业务知识 画像 领域包 自动成型 知识',
-  shell: '命令执行 多段 后台进程 退出 sudo',
-  policy: '策略引擎 熔断 失败数 预算 Token 阈值',
-  capability: '模型能力 把关 严格备用 降级 选型失败 硬需',
-  orchestrate: '多机协同 编排 外派 建单即派 节点 团队',
-  im: 'IM 通知 创建人 暂停 补发 回执 摘要 渠道',
-  license: '许可 激活 档位 用量 定价 权益 云端 指纹 升级 容量 试用 席位',
-  sample: '示例项目 演示',
-  sysinfo: '系统信息 版本 平台 数据库 开源许可',
-  update: '自动更新 检查更新',
-  stack: '技术栈 框架 组件',
-};
-const ADVANCED_KEYWORDS = '高级设置 开关 布尔 白名单';
 
 export default function SettingsPage() {
   const navigate = useNavigate();
@@ -483,6 +270,14 @@ export default function SettingsPage() {
   // zx_20261023_5 批一：就绪排序「关键路径优先」（缺省即开；关 ⇒ 回 priority DESC, created_at ASC 旧序）
   const [criticalPath, setCriticalPath] = useState(true);
   const [policyNums, setPolicyNums] = useState<Record<string, string>>({});
+  // zx_20261213_1 F22：探索硬上限（`engine.exploration_hard_cap`；0 = 派生）。
+  const [explorationHardCap, setExplorationHardCap] = useState('');
+  const commitExplorationHardCap = async (raw: string): Promise<void> => {
+    const n = Math.max(0, Math.min(999, Math.floor(Number(raw) || 0)));
+    const prev = explorationHardCap;
+    setExplorationHardCap(String(n));
+    await saveSetting('探索硬上限', 'engine.exploration_hard_cap', String(n), () => setExplorationHardCap(prev));
+  };
   // zx_20261013_1 批一（称器于事）: 能力硬需把关开关（缺省即开）。开 ⇒ 最终在用模型缺本任务**硬需**能力
   //   （vision/chat/function-calling）则如实拒；关 ⇒ 逐字回"只记不拦"旧行为（一键回退）。真源 `core/settings-bool.ts`。
   const [capGate, setCapGate] = useState(true);
@@ -500,7 +295,9 @@ export default function SettingsPage() {
   const [toolFoldAb, setToolFoldAb] = useState<ToolFoldAbView | null>(null);
   const [toolFoldAbErr, setToolFoldAbErr] = useState('');
   // zx_20261204_10 S6「接」：确定性压缩层三态（缺省 shadow——只记账、不改模型输入）。
-  const [contextCompressMode, setContextCompressMode] = useState<'off' | 'shadow' | 'on'>('shadow');
+  const [contextCompressMode, setContextCompressMode] = useState<'off' | 'shadow' | 'on'>('on');
+  // zx_20261205_4 A3「省」：run 内历史压缩三态（缺省 off——旧单次 streamText 逐字不变）。
+  const [runCompactMode, setRunCompactMode] = useState<'off' | 'shadow' | 'on'>('off');
   // zx_20261204_10 S7「见」：原文副本容量（只读；读不到如实说，不补 0）。
   const [payloadUsage, setPayloadUsage] = useState<PayloadUsageView | null>(null);
   const [payloadUsageErr, setPayloadUsageErr] = useState('');
@@ -523,6 +320,8 @@ export default function SettingsPage() {
   const [machineMaxConcurrency, setMachineMaxConcurrency] = useState('');
   // zx_20261125_2 B1「时」：单轮执行时限（分钟，落库为毫秒；code 形态引擎侧 ×3）
   const [runTimeoutMin, setRunTimeoutMin] = useState('10');
+  // zx_20261210_2 S5：预算硬闸倍数（0=关；缺省 2）。
+  const [budgetHardRatio, setBudgetHardRatio] = useState(String(BUDGET_HARD_PAUSE_RATIO_DEFAULT));
   // zx_20261005 M8: 许可状态 / 输入 / 结果提示 + 应用版本（版本取 `app.getVersion()`，不再手写字面量）。
   const [lic, setLic] = useState<LicenseStatus | null>(null);
   const [licInput, setLicInput] = useState('');
@@ -659,6 +458,7 @@ export default function SettingsPage() {
           const st = await invoke<Record<string, boolean>>('settings:secretStatus').catch(() => ({} as Record<string, boolean>));
           setAnsSecretSet({ apiKey: st?.ans_api_key === true, secretKey: st?.ans_secret_key === true });
         }
+        setExplorationHardCap(all['engine.exploration_hard_cap'] ?? '');
         setSysNotif((all.ui_system_notifications ?? '1') !== '0');
         setDnd(all.ui_dnd === '1');
         setQuietStart(all.notify_quiet_start || '');
@@ -697,10 +497,15 @@ export default function SettingsPage() {
           const v = all['engine.tool_result_fold'];
           setToolFoldMode(v === 'off' || v === 'on' || v === 'shadow' ? v : 'shadow');
         }
-        // zx_20261204_10 S6：上下文确定性压缩三态（缺省/脏值 ⇒ shadow，与 main 读口同口径）。
+        // zx_20261206_2 §5 S5：上下文确定性压缩三态——缺省 `on`（脏值回落只记账），与 main 读口同口径。
         {
           const v = all['engine.context_compress_wire'];
-          setContextCompressMode(v === 'off' || v === 'on' || v === 'shadow' ? v : 'shadow');
+          setContextCompressMode(v === 'off' || v === 'on' || v === 'shadow' ? v : 'on');
+        }
+        // zx_20261205_4 A3：run 内历史压缩三态（缺省/脏值 ⇒ off，与 main 读口同口径）。
+        {
+          const v = all['engine.run_compact'];
+          setRunCompactMode(v === 'off' || v === 'on' || v === 'shadow' ? v : 'off');
         }
         // zx_20261113_4 B1「成」：项目画像首次自动成型（同一把 `boolSetting` 尺；缺省即开）
         setProfileAutoBootstrap(boolSetting(all['profile_auto_bootstrap']));
@@ -721,6 +526,12 @@ export default function SettingsPage() {
           setRunTimeoutMin(Number.isFinite(rt) && rt > 0
             ? String(Math.max(1, Math.round(rt / 60_000)))
             : String(RUN_TIMEOUT_DEFAULT_MS / 60_000));
+        }
+        // zx_20261210_2 S5：预算硬闸（空/非法显示缺省；0 合法=关闭）。
+        {
+          const bh = String(all[BUDGET_HARD_PAUSE_RATIO_KEY] ?? '').trim();
+          const n = Number(bh);
+          setBudgetHardRatio(bh !== '' && Number.isFinite(n) && n >= 0 && n <= BUDGET_HARD_PAUSE_RATIO_MAX ? String(n) : String(BUDGET_HARD_PAUSE_RATIO_DEFAULT));
         }
         // zx_20261011_4 M4: 编排模式（词表随读回传；取不到就留空态，不下发假模式）
         nodesApi.orchestrateMode().then((r) => { setOrchMode(r.mode); setOrchModes(Array.isArray(r.modes) ? r.modes : []); }).catch(() => { /* 浏览器态无此通道 */ });
@@ -832,6 +643,12 @@ export default function SettingsPage() {
     setContextCompressMode(mode);
     await saveSetting('上下文确定性压缩', 'engine.context_compress_wire', mode, () => setContextCompressMode(prev));
   };
+  // zx_20261205_4 A3：run 内历史压缩三态写口（off/shadow/on，不翻译成布尔）。
+  const changeRunCompactMode = async (mode: 'off' | 'shadow' | 'on') => {
+    const prev = runCompactMode;
+    setRunCompactMode(mode);
+    await saveSetting('Run 内历史压缩', 'engine.run_compact', mode, () => setRunCompactMode(prev));
+  };
   // zx_20261107_1 B8：高级区开关——全部由白名单枚举而来，写 'true'/'false' 与消费端 `boolSetting` 同口径。
   //   刻意**不含** `node.external_inbound`（缺省关 + 须真起真停，走协同页 `external:setInbound`）。
   const toggleAdvancedBool = async (key: string, on: boolean) => {
@@ -906,6 +723,16 @@ export default function SettingsPage() {
       : String(RUN_TIMEOUT_DEFAULT_MS / 60_000);
     setRunTimeoutMin(v);
     await saveSetting('单轮执行时限', RUN_TIMEOUT_SETTING_KEY, String(Number(v) * 60_000), () => setRunTimeoutMin(prev));
+  };
+  /** zx_20261210_2 S5：预算硬闸提交口（0=关；0–10 倍，允许 0.5 步进；空/非法回缺省 2）。 */
+  const commitBudgetHardRatio = async (raw: string) => {
+    const prev = budgetHardRatio;
+    const n = Number(raw);
+    const v = Number.isFinite(n) && n >= 0
+      ? String(Math.max(0, Math.min(BUDGET_HARD_PAUSE_RATIO_MAX, n)))
+      : String(BUDGET_HARD_PAUSE_RATIO_DEFAULT);
+    setBudgetHardRatio(v);
+    await saveSetting('预算硬闸', BUDGET_HARD_PAUSE_RATIO_KEY, v, () => setBudgetHardRatio(prev));
   };
   const Switch = ({ on, onToggle }: { on: boolean; onToggle: (v: boolean) => void }) => (
     <button type="button" role="switch" aria-checked={on} onClick={() => onToggle(!on)} className={`relative w-9 h-5 shrink-0 rounded-full transition-colors ${on ? 'bg-accent' : 'bg-line-strong'}`}>
@@ -1008,58 +835,92 @@ export default function SettingsPage() {
           ? `无生效权益（${cloud.sourceLabel ?? '未签发'}）`
           : '尚未同步';
 
-  // zx_20261107_1 B8: 搜索与「高级设置」派生——分区关键词做卡片级过滤；高级区键全部来自白名单。
-  // zx_20261110_1 B5（G17）：只搜分区名会把"用户明明看得见的行"说成不存在——补**行级**索引
-  //   （label + description + 键名）：映射表驱动的行由表自身派生，手写行在此列其标题/键名。
-  //   命中一行即展开所在节（节本就全展开，这里只决定显隐）。
-  const q = settingsQuery.trim().toLowerCase();
-  const ROW_KEYWORDS: Record<string, string[]> = {
-    theme: ['界面 主题 深色 暗色 浅色 夜间 跟随系统 ui.theme 显示'],
-    // S4：行级索引——按声明句/证据词也能搜到信任卡（否则「搜索说不存在」= 谎）。
-    //   声明句**由唯一真源派生**（不在此手抄第二份文案），与「高级键由白名单派生」同一条纪律。
-    trust: [TRUST_CLAIMS.map((c) => `${c.sentence} ${c.hint}`).join(' ')],
-    deliverable: DELIV_OPTS.map((o) => `${o.label} ${o.desc} deliverable.${o.key}`),
-    im: IM_OPTS.map((o) => `${o.label} ${o.desc} im.${o.key}`),
-    policy: POLICY_OVERRIDES.map((o) => `${o.key} ${POLICY_NUM_LABELS[o.key]?.label ?? ''} ${POLICY_NUM_LABELS[o.key]?.desc ?? ''}`),
-    advanced: ADVANCED_BOOL_KEYS.map((k) => `${k} ${ADVANCED_BOOL_LABELS[k] ?? ''}`),
-    'local-owner': ['本机所有者密码 首次登录自动进入'],
-    password: ['当前密码 新密码 修改密码'],
-    ans: ['ANS 地址 服务地址 API Key 密钥 连接测试'],
-    notify: ['免打扰总开关', '关键事态原生系统通知', '免打扰时段', '安静时段内也静音失败/需输入'],
-    sound: ['提示音总开关', '按事件类静音 任务完成 任务失败 等待你输入'],
-    model: ['模型单价上限 max_cost_per_1k'],
-    concurrency: ['机器并发上限'],
-    sched: ['关键路径优先'],
-    decompose: ['计划自动拆解'],
-    'tool-fold': ['工具输出 折叠 token 省 上下文 回取 retrieve_tool_output'],
-    shell: ['多段命令逐段校验', '退出时带走后台进程'],
-    capability: ['启用能力把关', '严格备用 缺硬需即拒'],
-    orchestrate: ['外派策略', '建单即派'],
-    license: ['激活码 档位 用量 配额 云端权益 设备指纹 升级'],
+  // ═══ zx_20261208_1 S1「一屏一事」：分区导航（左栏目录 ↔ 右区单区 ↔ 深链）═══════
+  //   分区表与区块词表在 `lib/settingsNav.ts`（唯一真源）；这里只做三件事：
+  //   ① 选当前分区（缺省第一个；地址栏 `#settings-<id>` 可直达，刷新/贴给别人都不丢）；
+  //   ② 搜索只收窄**目录**（不再把卡片「变没」——"搜索说没有"是谎，这条纪律不变）；
+  //   ③ 点区块 → 落到所属分区并滚到该卡（区块深链 `#settings-ans` 同样可用）。
+  const [activeSectionId, setActiveSectionId] = useState<string>(
+    () => parseSettingsHash(window.location.hash)?.sectionId ?? defaultSectionId(),
+  );
+  const [activeBlock, setActiveBlock] = useState<string>(() => parseSettingsHash(window.location.hash)?.blockId ?? '');
+  const pendingScroll = useRef<string>('');
+
+  /** 选中一个分区/区块：写地址栏（replaceState，不新增历史条目）+ 记下待滚动目标。 */
+  const pick = (sectionId: string, blockId?: string): void => {
+    setActiveSectionId(sectionId);
+    setActiveBlock(blockId ?? '');
+    pendingScroll.current = blockId ?? '';
+    const hash = `#${blockAnchor(blockId ?? sectionId)}`;
+    if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
   };
-  const rowHit = (id: string): boolean => !!q && (ROW_KEYWORDS[id] ?? []).some((t) => t.toLowerCase().includes(q));
-  const sectionVisible = (id: string): boolean =>
-    !q || (SECTION_KEYWORDS[id] ?? id).toLowerCase().includes(q) || rowHit(id);
-  const cardCls = (id: string): string =>
-    `bg-surface rounded-control border p-6${sectionVisible(id) ? '' : ' hidden'}`;
-  const wrapCls = (id: string): string => (sectionVisible(id) ? '' : 'hidden');
-  const advancedHits = ADVANCED_BOOL_KEYS.filter(
-    (k) => !q || k.toLowerCase().includes(q) || (ADVANCED_BOOL_LABELS[k] ?? '').toLowerCase().includes(q),
-  );
-  const advancedVisible = !q || advancedHits.length > 0 || ADVANCED_KEYWORDS.includes(q);
-  const advancedList = q && advancedHits.length > 0 ? advancedHits : ADVANCED_BOOL_KEYS;
-  const noMatch = !!q && advancedHits.length === 0 && !ADVANCED_KEYWORDS.includes(q)
-    && !Object.values(SECTION_KEYWORDS).some((kw) => kw.toLowerCase().includes(q))
-    && !Object.values(ROW_KEYWORDS).some((rows) => rows.some((t) => t.toLowerCase().includes(q)));
-  const advRow = (key: string) => (
-    <div key={key} className="flex items-center justify-between gap-3 sm:gap-4">
-      <div>
-        <p className="text-sm text-ink-soft">{ADVANCED_BOOL_LABELS[key] ?? key}</p>
-        <p className="text-mini text-ink-mute font-mono">{key}</p>
-      </div>
-      <Switch on={!!advBool[key]} onToggle={(v) => toggleAdvancedBool(key, v)} />
-    </div>
-  );
+
+  // 地址栏变化（手改 / 从别处点链接进来）→ 跟着换区；认不出的 hash 不猜，保持现状。
+  useEffect(() => {
+    const onHash = (): void => {
+      const hit = parseSettingsHash(window.location.hash);
+      if (!hit) return;
+      setActiveSectionId(hit.sectionId);
+      setActiveBlock(hit.blockId);
+      pendingScroll.current = hit.blockId;
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // 滚动定位：等这一区渲染完再滚（否则拿不到节点）。
+  useEffect(() => {
+    const target = pendingScroll.current;
+    if (!target) return;
+    pendingScroll.current = '';
+    document.getElementById(blockAnchor(target))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [activeSectionId, activeBlock]);
+
+  // zx_20261208_4 S6「设置可直达」：过滤判据在 `lib/settings-search.ts`（纯函数，单测在
+  //   `settings-search.test.ts`）；本页只消费三件结果——目录条目、空态文案、命中区块锚点。
+  //   空查询 = 全量，目录不因搜索而撒谎（S1 立的纪律，S6 不破）。
+  const search = searchSettings(settingsQuery);
+  const q = search.query;
+  const visibleEntries: SidebarEntry[] = search.entries;
+  const noMatch = search.noMatch;
+  const activeSection = findSection(activeSectionId) ?? SETTINGS_SECTIONS[0]!;
+  const blockLabel = (blockId: string): string => SETTINGS_BLOCKS[blockId]?.label ?? blockId;
+
+  // 搜索时若当前分区不在命中里，把视线带到第一个命中区（否则「目录里点得到、右区却空着」）。
+  useEffect(() => {
+    if (!q) return;
+    if (sectionMatches(activeSection, q)) return;
+    const first = visibleEntries[0]?.section.id;
+    if (first) setActiveSectionId(first);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
+
+  // zx_20261208_4 S6「命中即滚到该项并高亮」：
+  //   ① 一屏只渲染一个分区（S1），所以**只标注当前区里命中的块**——别的区还没渲染，不假装它在那儿；
+  //   ② 高亮走 `data-settings-hit="1"`（样式见 `index.css`：语义色描边 + 淡底，零新增 token）；
+  //   ③ 滚动只为「用户刚打了一个字」服务：清掉上一轮标记 → 标新的 → 滚到本区第一个命中，
+  //      本区一个都没命中（分区名命中）就滚到分区标题，绝不让视线停在空白处。
+  useEffect(() => {
+    const clearHits = (): void => {
+      document.querySelectorAll('[data-settings-hit="1"]').forEach((el) => el.removeAttribute('data-settings-hit'));
+    };
+    if (!q) {
+      clearHits();
+      return;
+    }
+    // 等这一区渲染完再标/滚（否则拿不到节点）。
+    const raf = requestAnimationFrame(() => {
+      clearHits();
+      const hitHere = activeSection.items.filter((b) => blockMatches(b, q));
+      for (const b of hitHere) document.getElementById(blockAnchor(b))?.setAttribute('data-settings-hit', '1');
+      const target = hitHere[0] ? blockAnchor(hitHere[0]) : `settings-section-${activeSection.id}`;
+      document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [q, activeSection.id]);
+
+  // zx_20261111_3「显」：第一行——只回答"还差什么才能跑起来"；一切就绪时不摆按钮。
+
 
   // zx_20261111_3「显」：第一行——只回答"还差什么才能跑起来"；一切就绪时不摆按钮。
   const settingsNextAction = nextActionForSettings({
@@ -1068,8 +929,157 @@ export default function SettingsPage() {
     defaultModel: modelReadOk ? defaultModel : null,
   });
   function handleSettingsNextAction(aid: NextActionId): void {
-    if (aid === 'open_settings') document.getElementById('settings-ans')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // 「去配置」落到 ANS 卡所在的**分区**并滚到该卡（S1 后 ANS 卡不再与其它卡同屏，故先换区再滚）。
+    if (aid !== 'open_settings') return;
+    const owner = sectionOfBlock('ans');
+    if (owner) pick(owner.id, 'ans');
   }
+
+  // ═══ zx_20261208_1 S1：六个分区组件的 props（**显式列出**：每区只拿自己那几张卡要用的状态与写口）═══
+  //   刻意不做「一坨 ctx 全下发」：那会让分区边界形同虚设，也看不出哪张卡依赖哪份真源。
+  const serviceProps: ServiceSectionProps = {
+    ansLoaded,
+    ansStatus,
+    ansConfig,
+    setAnsConfig,
+    ansDefaultUrl,
+    ansSecretSet,
+    showSecret,
+    setShowSecret,
+    ansSaved,
+    handleSaveAns,
+    handleTestAns,
+    ansTestBusy,
+    ansTest,
+    maxCostPer1k,
+    setMaxCostPer1k,
+    commitMaxCostPer1k,
+    machineMaxConcurrency,
+    setMachineMaxConcurrency,
+    commitMachineMaxConcurrency,
+    runTimeoutMin,
+    setRunTimeoutMin,
+    commitRunTimeoutMin,
+    budgetHardRatio,
+    setBudgetHardRatio,
+    commitBudgetHardRatio,
+    capGate,
+    toggleCapGate,
+    strictFallback,
+    toggleStrictFallback,
+  };
+
+  const notifyProps: NotifySectionProps = {
+    sysNotif,
+    toggleSysNotif,
+    dnd,
+    toggleDnd,
+    quietStart,
+    quietEnd,
+    setQuietHour,
+    quietMuteCritical,
+    toggleQuietMuteCritical,
+    soundEnabled,
+    toggleSoundGlobal,
+    snd,
+    toggleSoundClass,
+    imOpts,
+    toggleIm,
+    outboxRetryMin,
+    setOutboxRetryMin,
+    commitOutboxMinutes,
+    delivOpts,
+    toggleDeliv,
+  };
+
+  const engineProps: EngineSectionProps = {
+    criticalPath,
+    toggleCriticalPath,
+    planAutoDecompose,
+    togglePlanAutoDecompose,
+    shellMultiSegment,
+    toggleShellMultiSegment,
+    killBackgroundOnExit,
+    toggleKillBackgroundOnExit,
+    policyCheck,
+    togglePolicyCheck,
+    explorationHardCap,
+    setExplorationHardCap,
+    commitExplorationHardCap,
+    policyNums,
+    setPolicyNums,
+    commitPolicyNum,
+    POLICY_NUM_LABELS,
+    orchMode,
+    commitOrchMode,
+    orchModes,
+    ORCH_LABEL,
+    autoDispatch,
+    toggleAutoDispatch,
+    autoPolicy,
+    profileAutoBootstrap,
+    toggleProfileAutoBootstrap,
+  };
+
+  const contextProps: ContextSectionProps = {
+    toolFoldMode,
+    changeToolFoldMode,
+    toolFoldAb,
+    toolFoldAbErr,
+    contextCompressMode,
+    changeContextCompressMode,
+    runCompactMode,
+    changeRunCompactMode,
+    payloadUsage,
+    payloadUsageErr,
+    loadPayloadUsage,
+    clearPayloads,
+    payloadClearMsg,
+  };
+
+  const interfaceProps: InterfaceSectionProps = {
+    themeChoice,
+    changeTheme,
+    tourMsg,
+    resetTour,
+    pwForm,
+    setPwForm,
+    pwMsg,
+    pwOk,
+    handleChangePassword,
+  };
+
+  const licenseProps: LicenseSectionProps = {
+    lic,
+    licInput,
+    setLicInput,
+    licMsg,
+    setLicMsg,
+    licBusy,
+    handleActivateLicense,
+    cloud,
+    cloudText,
+    cloudBusy,
+    cloudMsg,
+    refreshCloudEntitlement,
+    pricing,
+    catalog,
+    usage,
+    founder,
+    founderMsg,
+    toggleFounder,
+    sampleMsg,
+    sampleBusy,
+    handleInstallSample,
+    handleRemoveSample,
+    appVersion,
+    checking,
+    updateMsg,
+    updatePercent,
+    handleCheckUpdate,
+    advBool,
+    toggleAdvancedBool,
+  };
 
   // zx_20261121_3 M5：页头一句主张——只由已读到的 ANS / 模型状态派生（未读到时说"正在读取"）。
   const settingsClaim = ansStatus == null
@@ -1085,825 +1095,63 @@ export default function SettingsPage() {
       <ActionFeedback note={fb.note} onClose={() => fb.setNote(null)} />
       {/* zx_20261111_3「显」：第一行——此刻是什么 / 凭什么 / 下一步点哪个 */}
       <div className="mb-4"><NextActionBar action={settingsNextAction} onAction={handleSettingsNextAction} /></div>
-      <div className="space-y-6 max-w-4xl">
+
+      {/* zx_20261208_4 S6「设置可直达」：搜索框放**页面顶部**（贴着页头、左栏目录之上）——
+          按 key + 中文名过滤，命中即滚到该项并高亮（`[data-settings-hit="1"]`），
+          整页一个都没命中时给一句空态文案（`SETTINGS_NO_MATCH_TEXT`）。 */}
+      <div className="mb-4">
         <input
+          aria-label="搜索设置"
           value={settingsQuery}
           onChange={(e) => setSettingsQuery(e.target.value)}
           placeholder="搜索设置（如：通知 / 模型 / 并发 / 记忆）"
           className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"
         />
-        {noMatch && <EmptyState compact title="没有匹配的设置项。" />}
-        {/* zx_20261122_1 M5「夜·度」：界面主题——只影响本机显示，不改任何配置与数据。 */}
-        <div className={cardCls('theme')}>
-          <h3 className="font-semibold mb-2 flex items-center gap-2"><Monitor className="w-4 h-4"/>界面 · 主题</h3>
-          <p className="text-xs text-ink-mute mb-3">只影响本机界面显示，不改任何配置与数据。跟随系统时随系统的浅色/深色自动切换。</p>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="界面主题">
-            {THEME_OPTIONS.map((o) => {
-              const active = themeChoice === o.value;
-              return (
-                <button
-                  key={o.value}
-                  type="button"
-                  onClick={() => void changeTheme(o.value)}
-                  aria-pressed={active}
-                  title={o.desc}
-                  className={`px-3 py-1.5 rounded-control border text-sm transition-colors ${
-                    active
-                      ? 'border-accent bg-accent-soft text-accent font-medium'
-                      : 'border-line bg-surface text-ink-soft hover:bg-paper'
-                  }`}
-                >
-                  {o.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        {/* S4（方案 zx_20261204_8 §1.4 / A8）：信任卡——三条声明各挂**一条真实证据**（文件:行 / 台账字段），
-            每条一个「看证据」按钮（就地展开：本机路径走既有 `projects.projectsDir` + `showItemInFolder`，
-            台账真值走既有 `admin:diagnostics`，红线守卫当场实跑）。文案唯一真源：`lib/trust-claims.ts`。 */}
-        <div className={cardCls('trust')}>
-          <h3 className="font-semibold mb-2 flex items-center gap-2"><ShieldCheck className="w-4 h-4"/>信任 · 三件可核对的事</h3>
-          <p className="text-xs text-ink-mute mb-3">下面三句只写已成立的事实；每句旁边的「看证据」会当场取真值（本机路径 / 台账字段 / 红线守卫实跑结果）。</p>
-          <TrustClaimList at="settings-trust" />
-        </div>
-        <div className={wrapCls('local-owner')}>
-          <LocalOwnerPasswordCard />
-        </div>
-        {/* zx_20261115_4 M6「启」：导览只有一次性标记（`onboarding.tour_done`），此前**没有任何重看入口**——
-            用户关掉就再也看不到。这里给一条真的路：清标记 + 回首页（由既有的 `shouldShowTour` 自然重弹，
-            不新造状态、不重跑配置向导）。 */}
-        <div className={cardCls('tour')}>
-          <h3 className="font-semibold mb-2 flex items-center gap-2"><Compass className="w-4 h-4"/>新手引导</h3>
-          <p className="text-xs text-ink-mute mb-3">导览只自动弹一次。想再看一遍就重置它——不影响任何配置、许可与项目数据。</p>
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" size="sm" onClick={resetTour}>重置并回到首页</Button>
-            {tourMsg && <span className="text-xs text-ink-mute">{tourMsg}</span>}
-          </div>
-        </div>
-        <div className={cardCls('password')}>
-          <h3 className="font-semibold mb-4 flex items-center gap-2"><Lock className="w-4 h-4"/>修改密码</h3>
-          <form onSubmit={handleChangePassword} className="space-y-3">
-            <div><label className="block text-sm font-medium mb-1">当前密码</label><input type="password" value={pwForm.oldPassword} onChange={e => setPwForm({...pwForm,oldPassword:e.target.value})} required className="w-full max-w-xs px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div>
-            <div><label className="block text-sm font-medium mb-1">新密码</label><input type="password" value={pwForm.newPassword} onChange={e => setPwForm({...pwForm,newPassword:e.target.value})} required className="w-full max-w-xs px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/></div>
-            {pwMsg && <p className={`text-sm ${pwOk?'text-ok':'text-bad'}`}>{pwMsg}</p>}
-            <Button type="submit" variant="secondary" icon={pwOk ? <Check className="w-3.5 h-3.5" /> : undefined}>{pwOk ? '已修改' : '修改密码'}</Button>
-          </form>
-        </div>
-        {/* ANS 服务配置 */}
-        <div className={cardCls('ans')} id="settings-ans">
-          <h3 className="font-semibold mb-4 flex items-center gap-2"><Globe className="w-4 h-4"/>ANS 服务配置</h3>
-          {!ansLoaded ? <SkeletonText lines={4} /> : <div className="space-y-3">
-            {/* zx_20261005 M16: 凭据三态如实上屏——未配置是**生产首启的正常态**，须引导而非沉默 */}
-            {ansStatus && (ansStatus.configured
-              ? null
-              : (ansStatus.isDev
-                ? <p className="text-xs text-ink-mute">开发构建：未配置时使用内置开发凭据（dev-key / dev-secret，仅本机 ANS）。</p>
-                : <p className="text-sm text-warn bg-warn-soft border border-warn/30 rounded-control px-3 py-2">尚未配置 ANS 凭据，无法连接 ANS 资源服务。请填写下方 API Key 与 Secret Key（发布构建不使用内置开发凭据）。</p>))}
-            <div><label className="block text-sm font-medium mb-1">服务地址</label><input value={ansConfig.ans_server_url} onChange={e=>setAnsConfig({...ansConfig,ans_server_url:e.target.value})} className="w-full max-w-md px-3 py-2 border rounded-control text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent" placeholder={ansDefaultUrl || 'http://localhost:27183'}/></div>
-            <div><label className="block text-sm font-medium mb-1">API Key</label><input value={ansConfig.ans_api_key} onChange={e=>setAnsConfig({...ansConfig,ans_api_key:e.target.value})} placeholder={ansSecretSet.apiKey ? '已配置（留空不修改）' : '未配置'} className="w-full max-w-md px-3 py-2 border rounded-control text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent"/></div>
-            <div><label className="block text-sm font-medium mb-1">Secret Key</label><div className="flex items-center gap-2"><input type={showSecret?'text':'password'} value={ansConfig.ans_secret_key} onChange={e=>setAnsConfig({...ansConfig,ans_secret_key:e.target.value})} placeholder={ansSecretSet.secretKey ? '已配置（留空不修改）' : '未配置'} className="w-full max-w-md px-3 py-2 border rounded-control text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent"/><button onClick={()=>setShowSecret(!showSecret)} className="text-xs text-ink-mute hover:text-ink-soft">{showSecret?'隐藏':'显示'}</button></div></div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button variant="primary" onClick={handleSaveAns} icon={ansSaved ? <Check className="w-3.5 h-3.5" /> : undefined}>{ansSaved ? '已保存（即时生效）' : '保存配置'}</Button>
-              {/* zx_20261112_1 B4「诊」：连得上没有，点一下就有真答案（受保护请求 + 三态 + 依据） */}
-              <Button variant="secondary" data-ans-test onClick={handleTestAns} loading={ansTestBusy} loadingText="测试中...">测试连接</Button>
-              {ansTest && <span data-ans-test-result className={`text-xs ${ansTest.ok?'text-ok':'text-bad'}`}>{ansTest.text}</span>}
-            </div>
-            <p className="text-xs text-ink-mute">修改后立即生效，所有 ANS 资源页面将使用新配置重连。</p>
-          </div>}
-        </div>
-
-        {/* A2 (2026-09-03): 桌面原生通知开关 */}
-        <div className={cardCls('notify')}>
-          <h3 className="font-semibold mb-4 flex items-center gap-2"><Bell className="w-4 h-4"/>桌面通知</h3>
-          {/* zx_20260906 批4 (4c): 全局免打扰总开关——六路(OS横幅/toast/声音/铃点/dock/需处理)降为一路中心记录 */}
-          <div className="mb-4 flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">免打扰总开关</p>
-              <p className="text-xs text-ink-mute mt-1">开启后不再弹原生横幅 / 应用内 toast / 提示音；事件仍记录到通知中心·铃点·需处理列表（中心记录不丢）。改动即时生效。</p>
-            </div>
-            <Switch on={dnd} onToggle={toggleDnd} />
-          </div>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">关键事态原生系统通知</p>
-              <p className="text-xs text-ink-mute mt-1">聚焦窗口时以应用内提示为主（不弹系统横幅）；失焦/最小化时弹系统横幅（归一主通道）。任务失败 / 等待输入即时；完成仅在离开窗口时弹；正在观看该任务不打扰。</p>
-            </div>
-            <Switch on={sysNotif} onToggle={toggleSysNotif} />
-          </div>
-          <p className="text-xs text-ink-mute mt-3">仅桌面端生效；开关即时生效，无需重启。</p>
-          {/* B1 (2026-09-03_2): 免打扰时段（完成类不弹，仅记录；失败/需输入仍弹） */}
-          <div className="mt-4 pt-3 border-t border-line">
-            <p className="text-sm font-medium mb-1">免打扰时段</p>
-            {/* C1 (2026-09-04_2): 免打扰2.0——运行中即时生效（settings.changed 推送），描述更新 */}
-            <p className="text-xs text-ink-mute mb-2">该时段内任务完成不弹原生通知/应用内 toast（仍记录到通知中心）；失败与"需你输入"仍弹（守中）。设置改动即时生效，无需重启。</p>
-            <div className="flex items-center gap-2 text-sm">
-              <input type="time" value={quietStart} onChange={(e) => setQuietHour('start', e.target.value)} className="px-2 py-1 border rounded text-xs" />
-              <span className="text-ink-mute">—</span>
-              <input type="time" value={quietEnd} onChange={(e) => setQuietHour('end', e.target.value)} className="px-2 py-1 border rounded text-xs" />
-              <button type="button" onClick={() => { setQuietHour('start', ''); setQuietHour('end', ''); }} className="text-xs text-ink-mute hover:text-ink-soft px-2">清除（停用）</button>
-            </div>
-            {/* C1 (2026-09-04_2): 安静时段关键态应用内静音选项（打扰矩阵可选项） */}
-            <div className="mt-3 flex items-center justify-between gap-3 sm:gap-4">
-              <div>
-                <p className="text-sm font-medium">安静时段内也静音"失败/需输入"应用内提示</p>
-                <p className="text-xs text-ink-mute mt-0.5">原生系统通知仍会弹出（关键事态守中）；仅收敛应用内 toast。勾选后即刻生效。</p>
-              </div>
-              <Switch on={quietMuteCritical} onToggle={toggleQuietMuteCritical} />
-            </div>
-          </div>
-        </div>
-
-        {/* D2 (2026-09-04_2): 提示音（全局 + 分事件类，运行中即时生效；系统通知/应用内 toast 均受控） */}
-        <div className={cardCls('sound')}>
-          <h3 className="font-semibold mb-4 flex items-center gap-2"><Bell className="w-4 h-4"/>提示音</h3>
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 sm:gap-4">
-              <div><p className="text-sm font-medium">提示音总开关</p><p className="text-xs text-ink-mute mt-0.5">关闭后原生系统通知与应用内 toast 均无声（仍会弹出）；改动即时生效。</p></div>
-              <Switch on={soundEnabled} onToggle={toggleSoundGlobal} />
-            </div>
-            <div className="pt-3 border-t border-line space-y-2">
-              <p className="text-xs text-ink-mute">按事件类静音（默认全开）：</p>
-              {[{ k: 'completed' as const, l: '任务完成' }, { k: 'failed' as const, l: '任务失败' }, { k: 'await' as const, l: '等待你输入' }].map(({ k, l }) => (
-                <div key={k} className="flex items-center justify-between gap-3 sm:gap-4">
-                  <p className="text-sm text-ink-soft">{l}</p>
-                  <Switch on={snd[k]} onToggle={(v) => toggleSoundClass(k, v)} />
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* zx_20260909 X2④(道德经·有无相生 / 王阳明·知行合一): 成果展示开关组——deliverable.* 可回退真实可点 */}
-        <div className={cardCls('deliverable')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Package className="w-4 h-4"/>成果展示</h3>
-          <p className="text-xs text-ink-mute mb-3">控制「主要成果」在交付单 / 产出物列表 / 任务列表 / 就地抽屉中的呈现。renderer 即时生效；primary_auto 等主进程消费键在下一任务收口生效。</p>
-          <div className="space-y-3">
-            {DELIV_OPTS.map((o) => (
-              <div key={o.key} className="flex items-center justify-between gap-3 sm:gap-4">
-                <div>
-                  <p className="text-sm font-medium">{o.label}{o.mainConsumed && <span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span>}</p>
-                  <p className="text-xs text-ink-mute mt-0.5">{o.desc}</p>
-                </div>
-                <Switch on={!!delivOpts[o.key]} onToggle={(v) => toggleDeliv(o.key, v)} />
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* zx_20260924 M6-c: 模型选型成本上限——此前只有读端无写端（GUI 无处可点，只能 DB 直改） */}
-        <div className={cardCls('model')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Cpu className="w-4 h-4"/>模型选型</h3>
-          <p className="text-xs text-ink-mute mb-3">向 ANS 申请模型时附带的成本上限；ANS 按「输入+输出单价之和 ≤ 该值」筛模型。主进程消费，下一个任务生效。
-            {/* zx_20261013_2 批四（维特根斯坦·语言游戏）:「美元」在「模型单价」与「任务预算」**两场游戏**里指的不是一回事，
-                此前同页两处金额各用一词却都叫"成本/费用上限"，用户无从分辨。此处说清是哪一场——**不改币种**：
-                ANS 定价基准本就是美元，把显示改人民币而底层仍按美元筛＝名实不符（正是本仓反复点名的病）。 */}
-            <br/>币种说明：这里的「美元」是**模型的单位价格**（ANS 定价基准即美元），<span className="text-ink-mute">与任务/项目预算的「¥ 人民币」是两回事</span>——这一栏筛的是模型贵不贵，不是本任务能花多少钱。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">模型单价上限（美元 / 1k tokens，按 ANS 定价）<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">留空 = 不设上限（所有在册模型都参与匹配）。填 <span className="font-mono">0</span> 不是「不限」而是「只要免费模型」，会把付费模型一次筛没，故按未配置处理；非数字同样按未配置处理。</p>
-            </div>
-            <input
-              type="number" min={0} step="0.001" value={maxCostPer1k} placeholder="未配置"
-              onChange={(e) => setMaxCostPer1k(e.target.value)}
-              onBlur={(e) => commitMaxCostPer1k(e.target.value)}
-              className="w-28 px-2 py-1 border rounded text-sm text-right"
-            />
-          </div>
-        </div>
-
-        {/* zx_20261018_3 批四「度」: 机器级并发上限——此前项目闸只管"一个项目几个"，整机总量无上限 */}
-        <div className={cardCls('concurrency')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Cpu className="w-4 h-4"/>机器并发</h3>
-          <p className="text-xs text-ink-mute mb-3">整台机器同时能跑几个任务（跨所有项目合计）。到上限时新任务退回队列、指数退避后重试，<span className="text-ink-mute">不会被打断正在跑的任务</span>。主进程消费，下一次认领生效。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">机器并发上限<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">留空 = 按 CPU 核数派生（核数-1，最低 2、最高 8）。非数字或 ≤0 同样退回派生值。</p>
-            </div>
-            <input
-              type="number" min={1} step="1" value={machineMaxConcurrency} placeholder="按 CPU 派生"
-              onChange={(e) => setMachineMaxConcurrency(e.target.value)}
-              onBlur={(e) => commitMachineMaxConcurrency(e.target.value)}
-              className="w-28 px-2 py-1 border rounded text-sm text-right"
-            />
-          </div>
-        </div>
-
-        {/* zx_20261125_2 B1「时」: 单轮执行时限——本地超时不再被记成 AI SDK 故障 */}
-        <div className={cardCls('run-timeout')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Timer className="w-4 h-4"/>执行时限</h3>
-          <p className="text-xs text-ink-mute mb-3">单轮 AI 执行的绝对时长上限。到点会落「单轮执行超时」并保留进度，<span className="text-ink-mute">不当作 AI 引擎故障、不消耗 SDK 重试额度</span>；恢复后继续。主进程消费，下一次执行生效。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">单轮执行时限（分钟）<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">缺省 10 分钟；code 形态引擎侧自动 ×3（即 30 分钟）。可填 1–60；空/非法按 10 处理。若任务常跑全量构建/测试，可调大或拆成更小的任务。</p>
-            </div>
-            <input
-              type="number" min={1} max={60} step="1" value={runTimeoutMin}
-              onChange={(e) => setRunTimeoutMin(e.target.value)}
-              onBlur={(e) => commitRunTimeoutMin(e.target.value)}
-              className="w-24 px-2 py-1 border rounded text-sm text-right"
-            />
-          </div>
-        </div>
-
-        {/* zx_20261023_5 批一(孙子·先为不可胜): 调度顺序——同优先级时长依赖链先启动 */}
-        <div className={cardCls('sched')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><GitBranch className="w-4 h-4"/>调度顺序</h3>
-          <p className="text-xs text-ink-mute mb-3">决定"先跑谁"。主进程消费，下一次调度生效。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">关键路径优先<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">同优先级时，依赖链更长的任务先启动（长链早动工，整条链更早收尾）。关 ⇒ 回到「优先级 + 创建时间」旧序。</p>
-            </div>
-            <Switch on={criticalPath} onToggle={toggleCriticalPath} />
-          </div>
-        </div>
-
-        {/* zx_20261028_2 M4(能拆则拆，不硬拆): 计划自动拆解——引擎"到点即拆"的开关。
-            键早已在 `settings-bool.ts` 的白名单里、主进程也在读，缺的只是这一处读写口。 */}
-        <div className={cardCls('decompose')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><ListTree className="w-4 h-4"/>任务拆解</h3>
-          <p className="text-xs text-ink-mute mb-3">计划类任务到点即拆为可执行子任务（模板或 LLM 规划）。主进程消费，下一个任务生效。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">计划自动拆解<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">
-                关 ⇒ 引擎不再代拆，只有模型主动进入「计划模式」时才拆（逐字回旧行为）。
-                修复/排查类任务另有模板守卫跳过套模板拆解，与本开关无关。
-              </p>
-            </div>
-            <Switch on={planAutoDecompose} onToggle={togglePlanAutoDecompose} />
-          </div>
-        </div>
-
-        {/* zx_20261204_3 S1「省」：工具输出折叠——缺省只记账（shadow）；实测达标再由你切「开启」。 */}
-        <div className={cardCls('tool-fold')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Scissors className="w-4 h-4"/>工具输出折叠</h3>
-          <p className="text-xs text-ink-mute mb-3">长日志/网页/JSON 在进模型前折成「头 + 关键行 + 尾」，原文留在本轮的临时仓里，需要时用 <code className="font-mono">retrieve_tool_output</code> 回取。主进程消费，下一个任务生效。</p>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="工具输出折叠">
-            {([
-              { value: 'off', label: '关闭', desc: '逐字回旧行为：所有工具结果原样进模型。' },
-              { value: 'shadow', label: '只记账（缺省）', desc: '只计算并记录能省多少，模型看到的与旧行为逐字相同。' },
-              { value: 'on', label: '开启', desc: '真的折叠；原文可回取。建议先看 shadow 账、确认质量不降再开。' },
-            ] as const).map((o) => {
-              const active = toolFoldMode === o.value;
-              return (
-                <button
-                  key={o.value}
-                  type="button"
-                  onClick={() => void changeToolFoldMode(o.value)}
-                  aria-pressed={active}
-                  title={o.desc}
-                  className={`px-3 py-1.5 rounded-control border text-sm transition-colors ${
-                    active
-                      ? 'border-accent bg-accent-soft text-accent font-medium'
-                      : 'border-line bg-surface text-ink-soft hover:bg-paper'
-                  }`}
-                >
-                  {o.label}
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-xs text-ink-mute mt-2">关闭/只记账都不会改变模型输入；「开启」只折 shell/网页/列表类工具，<b>不折</b> read_file、错误码与验收结论。</p>
-          {/* zx_20261204_4 S4：A/B 的结论必须跟开关放在一起——否则"为什么还没开"只能靠人猜。 */}
-          <div className="mt-3 rounded-control border border-line bg-paper px-3 py-2 text-xs">
-            <span className="font-medium text-ink-soft">A/B 对照</span>
-            {toolFoldAbErr ? (
-              <span className="text-bad">读取失败：{toolFoldAbErr}</span>
-            ) : toolFoldAb == null ? (
-              <span className="text-ink-mute">未读取（main 未返回或本版无该 IPC）</span>
-            ) : !toolFoldAb.found ? (
-              <span className="text-ink-mute">未跑过——{toolFoldAb.reason ?? '无结果'}</span>
-            ) : (
-              <span className="text-ink-soft">
-                {' '}{toolFoldAb.tasks} 个任务 / {toolFoldAb.pairs} 对 · token 中位{' '}
-                <span className={(toolFoldAb.medianDeltaPct ?? 0) < 0 ? 'text-ok' : 'text-warn'}>
-                  {(toolFoldAb.medianDeltaPct ?? 0) > 0 ? '+' : ''}{toolFoldAb.medianDeltaPct ?? '—'}%
-                </span>
-                {' '}· 质量 {toolFoldAb.qualityOk ? '通过' : '未全过'} · 验收 {toolFoldAb.acceptanceOk ? '通过' : '未全过'}
-                {' '}
-                <span className={`ml-1 px-1.5 py-0.5 rounded-full ${toolFoldAb.decision === 'can_flip' ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}`}>
-                  {toolFoldAb.decision === 'can_flip' ? '可以切开启' : '保持只记账'}
-                </span>
-                {toolFoldAb.note ? <span className="block mt-1 text-ink-mute">{toolFoldAb.note}</span> : null}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* zx_20261204_10 S6「接」：S5 确定性压缩层接进历史尾部；缺省只记账，不改变模型输入。 */}
-        <div className={cardCls('context-compress')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Scissors className="w-4 h-4"/>上下文确定性压缩</h3>
-          <p className="text-xs text-ink-mute mb-3">历史尾部里的大段终端 / diff / 日志，在进模型前按确定规则折成「头 + 尾 + 计数」。缺省只记账（shadow）；开启后原文先落本机、可回取。</p>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="上下文确定性压缩">
-            {([
-              { value: 'off', label: '关闭', desc: '完全不看历史尾部，逐字回旧行为。' },
-              { value: 'shadow', label: '只记账（缺省）', desc: '只计算并记录能折多少，模型看到的与旧行为逐字相同。' },
-              { value: 'on', label: '开启', desc: '真的折叠；原文先落本机，按句柄可回取。' },
-            ] as const).map((o) => {
-              const active = contextCompressMode === o.value;
-              return (
-                <button key={o.value} type="button" onClick={() => void changeContextCompressMode(o.value)}
-                  aria-pressed={active} title={o.desc}
-                  className={`px-3 py-1.5 rounded-control border text-sm transition-colors ${active ? 'border-accent bg-accent-soft text-accent font-medium' : 'border-line bg-surface text-ink-soft hover:bg-paper'}`}>
-                  {o.label}
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-xs text-ink-mute mt-2">关闭/只记账都不改变模型输入；认不出类型、压完不更小、落盘失败时一律原文照旧（fail-open）。</p>
-        </div>
-
-        {/* zx_20261204_10 S7「见」：原文副本容量——上限 / 已用 / 已驱逐；读不到如实说，不补 0。 */}
-        <div className={cardCls('context-payload')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><HardDrive className="w-4 h-4"/>原文副本留存</h3>
-          <p className="text-xs text-ink-mute mb-2">被压缩/被裁掉的原文只存本机 SQLite（不上传）；句柄永驻、正文可驱逐。这里只报容量口径，不报「省了多少」。</p>
-          {payloadUsageErr ? (
-            <p className="text-xs text-bad">读不到：{payloadUsageErr}</p>
-          ) : !payloadUsage ? (
-            <p className="text-xs text-ink-mute">未读取</p>
-          ) : payloadUsage.ok === false ? (
-            <p className="text-xs text-bad">读不到：{payloadUsage.error || '存储不可用'}（不把降级全零当成 0 条）</p>
-          ) : (
-            <div className="text-xs text-ink-soft space-y-0.5">
-              <p>已用 <span className="font-mono">{fmtBytes(payloadUsage.usedBytes)}</span> / 上限 <span className="font-mono">{fmtBytes(payloadUsage.capBytes)}</span></p>
-              <p>句柄 <span className="font-mono">{payloadUsage.liveRows}</span> 条 · 已驱逐 <span className="font-mono">{payloadUsage.evictedRows}</span> 条（共 {payloadUsage.rows} 条）</p>
-            </div>
-          )}
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => void loadPayloadUsage()} className="text-xs px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper">刷新</button>
-            {/* zx_20261204_11 D「清」：计划 B6 的「清理」——只清正文，不删句柄。 */}
-            <button
-              type="button"
-              onClick={() => void clearPayloads()}
-              disabled={!payloadUsage || payloadUsage.ok === false || payloadUsage.liveRows === 0}
-              title={!payloadUsage || payloadUsage.ok === false
-                ? '容量读不到时不提供清理'
-                : payloadUsage.liveRows === 0 ? '没有可清理的正文' : '清空已存正文（句柄保留；不可撤销）'}
-              className="text-xs px-2 py-0.5 rounded border border-warn/30 text-warn hover:bg-warn-soft disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              清理原文副本
-            </button>
-            {payloadClearMsg && <span className="text-xs text-ink-mute">{payloadClearMsg}</span>}
-          </div>
-        </div>
-
-        {/* zx_20261113_4 B1「成」(道德经·自知者明): 项目业务知识——画像首次自动成型。
-            只建「本项目自身事实压缩成的画像」；外来领域包仍永不自动启用。 */}
-        <div className={cardCls('knowledge')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><BookOpen className="w-4 h-4"/>项目业务知识</h3>
-          <p className="text-xs text-ink-mute mb-3">夜间巩固时，从项目已发生的任务、产出物与服务调用里派生出 200 token 的「项目画像」（确定性、零 LLM），新任务执行时自动带上。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">项目画像自动成型<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">关 ⇒ 不自动新建，首次仍由你在项目详情里手点生成（一键回退）。已有画像、导入画像与外来领域包都不受影响。</p>
-            </div>
-            <Switch on={profileAutoBootstrap} onToggle={toggleProfileAutoBootstrap} />
-          </div>
-        </div>
-
-        {/* zx_20261029_3 M5(维特根斯坦·语言游戏): 多段命令——语法（有分隔符）不等于权限（要 sudo）。
-            开关必须有 GUI 读写口，否则"承诺的一键回退"只是白名单里的一行字。 */}
-        <div className={cardCls('shell')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Terminal className="w-4 h-4"/>命令执行</h3>
-          <p className="text-xs text-ink-mute mb-3">决定智能体执行通用命令时如何读分隔符。主进程消费，下一次工具调用生效。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">多段命令逐段校验<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">
-                开 ⇒ 允许用「;」「&amp;&amp;」「||」连接多条命令，但每一段都逐段检查（破坏性/系统管理/解释器/非法字符）。
-                关 ⇒ 分隔符一律拒绝（逐字回旧行为）。
-              </p>
-            </div>
-            <Switch on={shellMultiSegment} onToggle={toggleShellMultiSegment} />
-          </div>
-          <div className="flex items-center justify-between gap-3 sm:gap-4 mt-4 pt-4 border-t border-line">
-            <div>
-              <p className="text-sm font-medium">退出时带走后台进程<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">
-                开 ⇒ 退出应用时结束工蚁启动、仍活着的后台进程组（仅限活动页「后台进程」账上的；外部进程不碰）。
-                关 ⇒ 退出后让它们继续跑。
-              </p>
-            </div>
-            <Switch on={killBackgroundOnExit} onToggle={toggleKillBackgroundOnExit} />
-          </div>
-        </div>
-
-        {/* zx_20261012_2 批一(策略可配): 策略引擎——阈值/窗口此前写死在源码，GUI 无处可调（只能 DB 直改） */}
-        <div className={cardCls('policy')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Shield className="w-4 h-4"/>策略引擎</h3>
-          <p className="text-xs text-ink-mute mb-3">任务「执行前」的策略闸：项目近期失败过多则暂停/通知。主进程消费，下一个任务生效。留空 = 用内置缺省。</p>
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 sm:gap-4">
-              <div>
-                <p className="text-sm font-medium">启用策略闸<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-                <p className="text-xs text-ink-mute mt-0.5">关 ⇒ 不读失败数、不评估任何策略（一键回退旧行为）。</p>
-              </div>
-              <Switch on={policyCheck} onToggle={togglePolicyCheck} />
-            </div>
-            {POLICY_OVERRIDES.map((o) => {
-              const m = POLICY_NUM_LABELS[o.key];
-              const min = m?.min ?? 0;
-              const max = m?.max ?? 99999;
-              return (
-                <div key={o.key} className="flex items-center justify-between gap-3 sm:gap-4">
-                  <div>
-                    <p className="text-sm font-medium">{m?.label ?? o.key}<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-                    {m?.desc && <p className="text-xs text-ink-mute mt-0.5">{m.desc}</p>}
-                  </div>
-                  <input
-                    type="number" min={min} max={max} value={policyNums[o.key] ?? ''} placeholder="内置缺省"
-                    onChange={(e) => setPolicyNums((p) => ({ ...p, [o.key]: e.target.value }))}
-                    onBlur={(e) => commitPolicyNum(o.key, e.target.value, min, max)}
-                    className="w-28 px-2 py-1 border rounded text-sm text-right"
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* zx_20261013_1 批一(称器于事): 模型能力把关——选型后若最终在用模型缺本任务**硬需**能力，如实拒而非静默降级 */}
-        <div className={cardCls('capability')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><ShieldCheck className="w-4 h-4"/>模型能力把关</h3>
-          <p className="text-xs text-ink-mute mb-3">
-            任务「选型定稿」之后、执行之前：若最终在用的模型缺本任务**硬需**能力（vision/chat/function-calling），则**如实拒并写「[选型失败]」**，而不是让装配层省略图片把缺口掩盖过去。软需能力（code/reasoning）缺则允许续跑（如实记账）。主进程消费，下一个任务生效。
+        {q && !search.noMatch ? (
+          <p className="mt-1 text-micro text-ink-mute">
+            命中 {search.hitBlockIds.length} 个设置项 · 已滚到命中处并高亮
           </p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">启用能力把关<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">关 ⇒ 硬需缺也不拦，逐字回「只记不拦」旧行为（一键回退）。</p>
-            </div>
-            <Switch on={capGate} onToggle={toggleCapGate} />
-          </div>
-          {/* zx_20261022_3 批六(知行合一): 备用缺硬需的处置——缺省「降级继续但如实告知」，可 opt-in 改为如实拒 */}
-          <div className="flex items-center justify-between gap-3 sm:gap-4 mt-4 pt-4 border-t">
-            <div>
-              <p className="text-sm font-medium">严格备用（缺硬需即拒）<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">
-                主模型探活未通过、换到的备用缺本任务硬需能力时：
-                关（缺省）⇒ 仍降级继续，但会话里如实写「[降级选型]」并说明这单会怎样降级（并经 IM 通道告知）；
-                开 ⇒ 如实拒并写「[选型失败]」，不静默降级。主进程消费，下一个任务生效。
-              </p>
-            </div>
-            <Switch on={strictFallback} onToggle={toggleStrictFallback} />
-          </div>
-        </div>
+        ) : null}
+      </div>
 
-        {/* zx_20261011_4 M4: 多机协同**编排模式**——把本机跑不过来的就绪子任务外派给网络里的他机 */}
-        <div className={cardCls('orchestrate')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><GitBranch className="w-4 h-4"/>多机协同编排</h3>
-          <p className="text-xs text-ink-mute mb-3">缺省关闭（不变更既有行为）。开启后，当本机该项目并发位已占满且仍有就绪子任务时，把溢出的（每拍至多 3 件）外派给协同网络里的他机执行；结果回传后本机如实收口并继续推进依赖链。仅在本机已入网且 Team 档已解锁时生效。</p>
-          <div className="flex items-center justify-between gap-3 sm:gap-4">
-            <div>
-              <p className="text-sm font-medium">外派策略<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">「跑得过来就不外派」——本机空闲时一律在本机跑。</p>
-            </div>
-            <select value={orchMode} onChange={(e) => commitOrchMode(e.target.value)} className="px-2 py-1 border rounded text-sm">
-              {(orchModes.length ? orchModes : ['off', 'auto']).map((m) => (<option key={m} value={m}>{ORCH_LABEL[m] ?? m}</option>))}
-            </select>
-          </div>
-          {/* zx_20261017_1 批三: 建单即派——新建任务那一刻就交给擅长这类活的对端。
-              zx_20261029_2 M7：三态（显式开 / 显式关 / Team+入网时缺省开），缺省开**只在满负荷时溢出**。 */}
-          <div className="flex items-center justify-between gap-3 sm:gap-4 mt-4 pt-4 border-t">
-            <div>
-              <p className="text-sm font-medium">建单即派<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-              <p className="text-xs text-ink-mute mt-0.5">
-                团队版已解锁且本机已入网时<strong>默认开启</strong>，但只在<strong>本机满负荷</strong>时溢出——本机跑得动就先在本机跑；
-                手动开启则不受余力限制，符合条件就派。可外派指：无父任务 / 无依赖 / 无附件 / 项目无本机工作目录 /
-                未触发模板拆解 / 形态可路由；派发失败<strong>不阻断建单</strong>，任务留在本机。仅对开启之后新建的任务生效。
-              </p>
-              {autoPolicy && (
-                <p className="text-xs text-ink-mute mt-1">当前策略：{autoDispatch ? '已开启' : '未开启'}——{autoPolicy.reason}。</p>
-              )}
-            </div>
-            <Switch on={autoDispatch} onToggle={toggleAutoDispatch} />
-          </div>
-        </div>
-
-        {/* zx_20260909_1 补⑤(§十三): IM 通知开关组——im.notify_to_creator/notify_pause_needed/outbox_retry_min 可回退真实可点 */}
-        <div className={cardCls('im')}>
-          <h3 className="font-semibold mb-1 flex items-center gap-2"><Bell className="w-4 h-4"/>IM 通知</h3>
-          <p className="text-xs text-ink-mute mb-3">控制任务关键通知（完成 / 失败 / 需人工介入暂停）经 IM 渠道投递给创建人的行为。主进程消费，下一次通知（或下一轮补发扫描）生效。</p>
-          <div className="space-y-3">
-            {IM_OPTS.map((o) => (
-              <div key={o.key} className="flex items-center justify-between gap-3 sm:gap-4">
-                <div>
-                  <p className="text-sm font-medium">{o.label}<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-                  <p className="text-xs text-ink-mute mt-0.5">{o.desc}</p>
-                </div>
-                <Switch on={!!imOpts[o.key]} onToggle={(v) => toggleIm(o.key, v)} />
-              </div>
-            ))}
-            <div className="flex items-center justify-between gap-3 sm:gap-4">
-              <div>
-                <p className="text-sm font-medium">出站失败补发窗口（分钟）<span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span></p>
-                <p className="text-xs text-ink-mute mt-0.5">关键通知发送失败时落账，按 1/2/4 分钟退避重发（至多 3 次）；自落账起超过该窗口仍未达则放弃。0=关闭补发。留空/非法按 0 处理。</p>
-              </div>
-              <input
-                type="number" min={0} max={1440} value={outboxRetryMin}
-                onChange={(e) => setOutboxRetryMin(e.target.value)}
-                onBlur={(e) => commitOutboxMinutes(e.target.value)}
-                className="w-20 px-2 py-1 border rounded text-sm text-right"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className={cardCls('license')}><h3 className="font-semibold mb-4 flex items-center gap-2"><Package className="w-4 h-4"/>许可与激活</h3>
-          <div className="space-y-2 text-sm">
-            {/* zx_20261027_3 M3「试得真」：试用给的就是团队版能力——档位行直说"团队版能力（剩 N 天）"，
-                与 `license.ts` 的 `tier:'team'` 及价目表 `trial.grantsTier` 同一事实。 */}
-            <div className="flex justify-between"><span className="text-ink-mute">当前档位</span><span className="font-medium">{lic?.kind === 'trial' && lic.trialDaysLeft != null ? `${lic.tierLabel ?? '团队版'}能力（剩 ${lic.trialDaysLeft} 天）` : (lic?.tierLabel ?? '—')}</span></div>
-            <div className="flex justify-between"><span className="text-ink-mute">状态</span><span className="text-ink-soft text-right">{lic?.detail ?? '—'}</span></div>
-            {/* zx_20261017_1 批五: 席位用量与用户页同源（`license:status.seats`）。
-                zx_20261023_1「称」: 席位只数**本机**登录账号、跨机不可聚合 ⇒ 界面如实称「本机账号」，
-                不再以「成员席位」暗示跨机团队容量（跨机容量见下方协同节点行）。 */}
-            <div className="flex justify-between"><span className="text-ink-mute">本机账号</span><span className="font-medium">{seatText(lic?.seats)}</span></div>
-            {/* zx_20261018_3 D12（组6 实机反馈）: 到期一行**恒在场**。此前仅在 `expiresAt` 非空时渲染，
-                而永久许可的载荷就是 `expiresAt: null` ⇒ 已激活用户看不到这一行，无从判断"是永久还是漏显"。
-                现按许可形态如实分档：永久许可写明"永久"，试用写明剩余天数，未激活写"不适用"。
-                D14（组6 二次实机反馈）: 载荷里的 `expiresAt` 是 ISO（带 `Z` 或 `+08:00` 偏移），
-                直接印出来不是给人读的——按全站同一把尺（`formatDbTime`）转本地时区、分钟精度；
-                解析不出时原样回退（不把"看不懂"伪造成空白）。 */}
-            <div className="flex justify-between"><span className="text-ink-mute">到期</span><span className="text-right">{
-              !lic ? '—'
-                : lic.kind === 'licensed'
-                  ? (lic.expiresAt ? (formatDbTime(lic.expiresAt) || lic.expiresAt) : '永久（许可未设到期时间）')
-                  : lic.kind === 'trial'
-                    ? (lic.trialDaysLeft != null ? `试用期内（剩 ${lic.trialDaysLeft} 天）` : '试用期内')
-                    : '不适用（未激活）'
-            }</span></div>
-            {/* zx_20261023_5 批五: 云端权益——**只升不降**并入当前档位（合并只在 main 一处）。
-                此处如实显示：已同步档位 / 无生效权益（未签发·已过期）/ 不可达原因；可手动重拉（5s 有界）。 */}
-            <div className="flex justify-between items-start gap-2">
-              <span className="text-ink-mute shrink-0">云端权益</span>
-              <span className="text-right">
-                <span className={cloud?.lastError ? 'text-warn' : 'text-ink-soft'}>{cloudText}</span>
-                <button
-                  onClick={() => void refreshCloudEntitlement()}
-                  disabled={cloudBusy}
-                  className="ml-2 text-accent hover:underline disabled:text-ink-mute disabled:no-underline"
-                >{cloudBusy ? '同步中…' : '重新同步'}</button>
-              </span>
-            </div>
-            {cloud?.lastError && (
-              <p className="text-xs text-warn text-right">{cloud.lastError}</p>
-            )}
-            {cloud?.fetchedAt && (
-              <p className="text-xs text-ink-mute text-right">
-                最近同步 {formatDbTime(cloud.fetchedAt) || cloud.fetchedAt}
-                {cloud.expiresAt ? ` · 云端到期 ${formatDbTime(cloud.expiresAt) || cloud.expiresAt}` : ''}
-              </p>
-            )}
-            {cloudMsg && <p className="text-xs text-ink-mute text-right">{cloudMsg}</p>}
-            <div className="flex justify-between items-center gap-2">
-              <span className="text-ink-mute">本机指纹</span>
-              <span className="font-mono text-xs flex items-center gap-2">
-                {lic?.fingerprint ?? '—'}
-                {lic?.fingerprint && (
-                  <button
-                    onClick={() => { navigator.clipboard?.writeText(lic.fingerprint).then(() => setLicMsg('已复制本机指纹')).catch(() => {}); }}
-                    className="text-accent hover:underline"
-                  >复制</button>
-                )}
-              </span>
-            </div>
-            {/* zx_20261024_1：绑定上限按档位显示（个人档 3、团队授权包 20，由 main `licenseDeviceCap` 派生）。 */}
-            <p className="text-xs text-ink-mute">购买/续期时把「本机指纹」发给签发方（每台机器一个{lic?.deviceCap != null ? `，当前档位一份许可最多绑 ${lic.deviceCap} 台` : ''}）。</p>
-            {/* zx_20261030_3「常」：指纹只取本机硬件标识——换网络/改机器名不再改变它（此前把主机名与网卡 MAC 也掺进了哈希）。 */}
-            <p className="text-xs text-ink-mute/80">指纹取自本机硬件标识，换网络、改机器名不会变；仅在本机读不到硬件标识时才退回合成指纹。</p>
-            <div className="flex justify-between"><span className="text-ink-mute">购买 / 升级</span>
-              {pricing?.purchaseUrl
-                ? <a href={pricing.purchaseUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">前往购买</a>
-                : <span className="text-ink-mute">购买渠道筹备中（入口即将开放）</span>}
-            </div>
-
-            {/* zx_20261022_3 批九: 当前用量——项目/本机账号条 + 并发与节点。数字全来自 main
-                `core/tier-usage.ts`（复用既有计数），本页不重算；节点读不到如实标「不可用」。
-                zx_20261023_1「称」: 本机账号取代「成员席位」的措辞；节点行补**已注册/上限**——
-                价目表所称的节点上限与这里看到的是同一把尺。 */}
-            {usage && (
-              <div className="pt-3 border-t mt-3 space-y-2">
-                <p className="text-xs text-ink-mute">当前用量</p>
-                <UsageBar label="项目" used={usage.projects.used} limit={usage.projects.limit} />
-                <UsageBar label="本机账号" used={usage.seats.used} limit={usage.seats.limit} />
-                {/* zx_20261101_1 M4「授」: 容量维度与动作面同一把尺——`limit===0` 显示「不限」，
-                    数字全来自 main `core/tier-usage.ts`（本页不重算）。知识卡按**项目**判容量，故取单项目最大张数。 */}
-                <UsageBar label="设备登记" used={usage.devices.used} limit={usage.devices.limit} />
-                <UsageBar label="外部终端" used={usage.externalTerminals.used} limit={usage.externalTerminals.limit} />
-                <UsageBar label="A2A 服务" used={usage.a2aServers.used} limit={usage.a2aServers.limit} />
-                <UsageBar label="IM 渠道" used={usage.imChannels.used} limit={usage.imChannels.limit} />
-                <UsageBar label="任务模板" used={usage.taskTemplates.used} limit={usage.taskTemplates.limit} />
-                {/* zx_20261120_3 M7：自建岗位 / 岗位例行（只拦新增；已有不受影响）。 */}
-                <UsageBar label="自建岗位" used={usage.customPositions.used} limit={usage.customPositions.limit} />
-                <UsageBar label="岗位例行" used={usage.positionRoutines.used} limit={usage.positionRoutines.limit} />
-                {/* zx_20261101_2 M6「衡」：设备云账号是第八维；社区档那格的 0 是「不可接入」不是「不限」，
-                    故 `minTierLabel` 非空时如实写「需专业版」（口径同 main 的 `capacityDisplay`）。 */}
-                {usage.cloudAccounts.minTierLabel
-                  ? <div className="flex justify-between text-xs"><span className="text-ink-mute">设备云账号</span><span className="text-ink-mute">需{usage.cloudAccounts.minTierLabel}</span></div>
-                  : <UsageBar label="设备云账号" used={usage.cloudAccounts.used} limit={usage.cloudAccounts.limit} />}
-                <UsageBar label="每项目知识卡（单项目最多）" used={usage.knowledgeCards.maxInProject} limit={usage.knowledgeCards.limit} />
-                <UsageBar label="团队共享记忆" used={usage.teamLibraryMemories.used} limit={usage.teamLibraryMemories.limit} />
-                <div className="flex justify-between text-xs">
-                  <span className="text-ink-mute">并发上限</span>
-                  <span className="text-ink-soft">单项目 {usage.concurrency.perProjectMax} · 整机 {usage.concurrency.machineLimit}</span>
-                </div>
-                <div className="flex justify-between text-xs">
-                  <span className="text-ink-mute">协同节点</span>
-                  <span className={usage.nodes.unavailable ? 'text-warn' : 'text-ink-soft'}>
-                    {usage.nodes.unavailable
-                      ? `不可用（${usage.nodes.error || '台账读取失败'}）`
-                      : `已注册 ${usage.nodes.registered}/${usage.nodes.limit === 0 ? '不限' : usage.nodes.limit} 台 · ${usage.nodes.online} 在线 · ${usage.nodes.participating} 参与`}
-                  </span>
-                </div>
-                {(usage.upgrade.toLabel && (usage.upgrade.quotas.length + usage.upgrade.capabilities.length) > 0) && (
-                  <p className="text-xs text-ink-mute">
-                    升级{usage.upgrade.toLabel}可获得：
-                    {[...usage.upgrade.quotas, ...usage.upgrade.capabilities].join(' · ')}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* zx_20261123_1「创·限」：创始人模式（**仅开发版**）——`available` 由 main 给，
-                打包版这一栏不渲染。开启后十维容量上限一律「不限」；对外价目表/档位表不动。 */}
-            {founder?.available && (
-              <div className="pt-3 border-t mt-3 space-y-2">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-ink-soft">创始人模式（仅开发版）</span>
-                  <Switch on={founder.enabled} onToggle={(v) => { void toggleFounder(v); }} />
-                </div>
-                <p className="text-xs text-ink-mute">
-                  开启后十维容量上限一律「不限」：设备登记 / 外部终端 / A2A 服务 / IM 渠道 / 任务模板 /
-                  设备云账号 / 自建岗位 / 岗位例行 / 团队共享记忆 / 每项目知识卡。
-                  仅本机开发版生效——不影响对外价目表、档位能力闸与已发出许可的判定。
-                </p>
-                {founderMsg && <p className="text-xs text-bad">{founderMsg}</p>}
-              </div>
-            )}
-
-            {/* zx_20261005 M11: 定价与权益——**真源 main `core/pricing.ts`**（价与能力上限同一把尺）。 */}
-            {pricing && (
-              <div className="pt-3 border-t mt-3">
-                <p className="text-xs text-ink-mute mb-2">定价与权益</p>
-                <div className="space-y-2">
-                  {pricing.tiers.map((t) => {
-                    const isCurrent = (lic?.tier ?? 'community') === t.tier;
-                    const basePrice = t.priceMonthlyCny === 0 ? '免费' : t.priceYearlyCny > 0 ? `¥${t.priceMonthlyCny}/月 · ¥${t.priceYearlyCny}/年` : `¥${t.priceMonthlyCny}/月`;
-                    const price = t.priceNote ? `${basePrice}（${t.priceNote}）` : basePrice;
-                    return (
-                      <div key={t.tier} className={`rounded-control border px-3 py-2 ${isCurrent ? 'border-accent/30 bg-accent-soft' : ''}`}>
-                        <div className="flex justify-between items-center">
-                          <span className="text-sm font-medium">{t.label}{isCurrent && <span className="ml-1 text-micro text-accent">当前</span>}</span>
-                          <span className="text-sm text-ink-soft">{price}</span>
-                        </div>
-                        <p className="text-mini text-ink-mute mt-0.5">能力上限：{t.capability}</p>
-                        {/* zx_20261101_2 M6「衡」：容量八维与 IM 授权台不再只藏在能力表——付费卡上一眼看得到。 */}
-                        <p className="text-mini text-ink-mute">容量上限：{t.capacity}</p>
-                        <p className="text-mini text-ink-mute">{t.benefits.join(' · ')}</p>
-                      </div>
-                    );
-                  })}
-                  <div className="rounded-control border px-3 py-2">
-                    <div className="flex justify-between items-center">
-                      <span className="text-sm font-medium">{pricing.earlyBird.label}<span className="ml-1 text-micro text-warn">限 {pricing.earlyBird.seats} 名</span></span>
-                      <span className="text-sm text-ink-soft">¥{pricing.earlyBird.priceCny} 一次性</span>
-                    </div>
-                    <p className="text-mini text-ink-mute">{pricing.earlyBird.note}</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* zx_20261018_2 批五: 档位 × 能力对照——一行一能力。`included` 由 main 侧
-                与真实软闸同一判据派生；本页只上屏，不自行判断档位（否则第二把尺必漂）。 */}
-            {catalog && catalog.tiers.length > 0 && (
-              <div className="pt-3 border-t mt-3">
-                <p className="text-xs text-ink-mute mb-2">档位与能力对照</p>
-                <div className="overflow-x-auto">
-                  <table className="text-mini w-full">
-                    <thead>
-                      <tr className="text-ink-mute">
-                        <th className="text-left font-normal pb-1">能力</th>
-                        {catalog.tiers.map((t) => (
-                          <th key={t.tier} className="text-center font-normal pb-1 whitespace-nowrap px-2">{t.label}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {catalog.tiers[0].capabilities.map((cap) => (
-                        <tr key={cap.key} className="border-t border-line">
-                          <td className="py-1 text-ink-soft">{cap.label}</td>
-                          {catalog.tiers.map((t) => {
-                            const cell = t.capabilities.find((c) => c.key === cap.key);
-                            return (
-                              <td key={t.tier} className="py-1 text-center whitespace-nowrap px-2">
-                                {cell?.included
-                                  ? <span className="text-ok">已含</span>
-                                  : <span className="text-ink-mute">升级到{cell?.upgradeLabel ?? '付费档'}启用</span>}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                      {/* zx_20261030_1 M5「限」：容量维度对照（`capacity` 由 main 的 `TIER_LIMITS` 派生，本页只上屏）。 */}
-                      <tr className="border-t border-line">
-                        <td className="py-1 text-ink-soft">容量上限</td>
-                        {catalog.tiers.map((t) => (
-                          <td key={t.tier} className="py-1 text-center text-ink-mute px-2">{t.capacity}</td>
-                        ))}
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-                <p className="text-mini text-ink-mute mt-1">试用期 {catalog.trial.days} 天：{catalog.trial.grantsLabel}能力（并发 {catalog.tiers.find((t) => t.tier === catalog.trial.grantsTier)?.maxProjectConcurrency ?? '—'} / 协同节点 {catalog.tiers.find((t) => t.tier === catalog.trial.grantsTier)?.maxNodes ?? '—'} / 本机账号 {catalog.tiers.find((t) => t.tier === catalog.trial.grantsTier)?.maxMembers ?? '—'}）。</p>
-              </div>
-            )}
-            <div className="pt-3 border-t mt-3">
-              <textarea
-                value={licInput}
-                onChange={(e) => setLicInput(e.target.value)}
-                rows={3}
-                placeholder="粘贴许可文本（WA-LICENSE-v1.…）"
-                className="w-full px-2 py-1 border rounded text-xs font-mono"
-              />
-              <div className="flex items-center gap-2 mt-2">
-                <Button variant="secondary" size="sm" onClick={handleActivateLicense} loading={licBusy} loadingText="激活中…">激活</Button>
-                {licMsg && <span className="text-xs text-ink-mute">{licMsg}</span>}
-              </div>
-            </div>
-          </div>
-        </div>
-        <div className={cardCls('sample')}><h3 className="font-semibold mb-4 flex items-center gap-2"><Package className="w-4 h-4"/>示例项目</h3>
-          <p className="text-sm text-ink-mute mb-3">一键载入一份示例（项目 / 任务 / 产出物 / 记忆），用于快速了解工蚁。示例带「示例」徽标，与你的真实数据隔离，可随时一键删除。</p>
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" size="sm" onClick={handleInstallSample} loading={sampleBusy} loadingText="处理中…">载入示例项目</Button>
-            <Button variant="danger" size="sm" onClick={handleRemoveSample} disabled={sampleBusy}>删除示例项目</Button>
-          </div>
-          {sampleMsg && <p className="text-xs text-ink-mute mt-2">{sampleMsg}</p>}
-        </div>
-        <div className={cardCls('sysinfo')}><h3 className="font-semibold mb-4 flex items-center gap-2"><Monitor className="w-4 h-4"/>系统信息</h3>
-          <div className="space-y-2 text-sm">
-            <div className="flex justify-between"><span className="text-ink-mute">应用版本</span><span className="font-mono">{appVersion || '—'}</span></div>
-            <div className="flex justify-between"><span className="text-ink-mute">架构模式</span><span className="text-accent font-medium">单进程 Electron + IPC</span></div>
-            <div className="flex justify-between"><span className="text-ink-mute">前端框架</span><span>Vite 6 + React 19 + Tailwind CSS v4</span></div>
-            <div className="flex justify-between"><span className="text-ink-mute">数据库</span><span>better-sqlite3 (WAL)</span></div>
-            <div className="flex justify-between"><span className="text-ink-mute">平台</span><span className="font-mono">{window.electronAPI?.platform||'browser'}</span></div>
-            <div className="flex justify-between"><span className="text-ink-mute">开源许可</span><a href="https://github.com/Reamy/worker-ant" target="_blank" rel="noreferrer" className="text-accent hover:underline">AGPL-3.0-only</a></div>
-          </div>
-        </div>
-        <div className={cardCls('update')}><h3 className="font-semibold mb-4 flex items-center gap-2"><RefreshCw className="w-4 h-4"/>自动更新</h3>
-          <Button variant="secondary" onClick={handleCheckUpdate} loading={checking} loadingText="检查中..." icon={<RefreshCw className="w-4 h-4" />}>检查更新</Button>
-          {updateMsg && <p className="text-sm text-ink-mute mt-2">{updateMsg}</p>}
-          {updatePercent !== null && (
-            <div
-              className="mt-2"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={updatePercent}
-              aria-label="更新下载进度"
-            >
-              <div className="h-1.5 bg-paper rounded overflow-hidden">
-                <div className="h-full bg-accent rounded transition-all" style={{ width: `${updatePercent}%` }} />
-              </div>
-            </div>
+      {/* zx_20261208_1 S1「一屏一事」：**左栏分区目录 + 右侧单区**。
+          六个分区（≤7，米勒 7±2）按**用户决策频率**排，不按对象类型：模型与服务 → 通知与 IM →
+          引擎与调度 → 上下文与省账 → 界面与账号 → 许可与系统。
+          一屏只做一件事：此前 1956 行、二十多张卡同屏竞争，用户找「改模型」要滚很远，
+          还得在一屏里同时做十几个决策；现在先选一件事，再看这件事的全部选项。 */}
+      <div className="flex flex-col md:flex-row gap-6 items-start">
+        <SettingsSidebar
+          entries={visibleEntries}
+          activeSectionId={activeSection.id}
+          activeBlock={activeBlock}
+          query={q}
+          blockLabel={blockLabel}
+          onPick={pick}
+        />
+        <div className="flex-1 min-w-0 w-full md:max-w-3xl">
+          {noMatch ? (
+            <EmptyState
+              compact
+              title={SETTINGS_NO_MATCH_TEXT}
+              description="试试更短的关键词，或按左侧分区目录直接找。"
+              action={<Button variant="secondary" size="sm" onClick={() => setSettingsQuery('')}>清除搜索</Button>}
+            />
+          ) : (
+            <SectionShell section={activeSection}>
+              {activeSection.id === 'service' && <ServiceSection {...serviceProps} />}
+              {activeSection.id === 'notify' && <NotifySection {...notifyProps} />}
+              {activeSection.id === 'engine' && <EngineSection {...engineProps} />}
+              {activeSection.id === 'context' && <ContextSection {...contextProps} />}
+              {activeSection.id === 'interface' && <InterfaceSection {...interfaceProps} />}
+              {activeSection.id === 'license' && <LicenseSection {...licenseProps} />}
+            </SectionShell>
           )}
         </div>
-        <div className={cardCls('stack')}><h3 className="font-semibold mb-4 flex items-center gap-2"><Cpu className="w-4 h-4"/>技术栈</h3>
-          <div className="flex flex-wrap gap-2">{['TypeScript','Electron 33','React 19','Vite 6','Tailwind CSS v4','better-sqlite3','Vercel AI SDK v4','JWT (jose)','bcrypt','node-cron'].map(t=>(<span key={t} className="px-2 py-1 bg-paper rounded text-xs font-mono text-ink-soft">{t}</span>))}</div>
-        </div>
-
-        {/* zx_20261107_1 B8「实·通·信」：高级设置——白名单里没有专属开关的布尔键全在这里。
-            键由 main `BOOL_SETTING_KEYS` 派生（不手抄第二张名单），每项有键名与中文名；写口与上面各开关同一口径。 */}
-        {advancedVisible && (
-          <Section padded={false} className="p-6">
-            <h3 className="font-semibold mb-1 flex items-center gap-2"><ListTree className="w-4 h-4"/>高级设置</h3>
-            <p className="text-xs text-ink-mute mb-3">其余布尔开关——都有实际引擎行为，只是平时不常改。键名与主进程白名单 <span className="font-mono">BOOL_SETTING_KEYS</span> 同一来源：新增键会自动出现在这里，不会再「注册了却点不到」。</p>
-            {q ? (
-              <div className="space-y-3">{advancedList.map(advRow)}</div>
-            ) : (
-              <details className="mt-1">
-                <summary className="text-sm text-accent cursor-pointer select-none">展开高级开关（{ADVANCED_BOOL_KEYS.length} 项）</summary>
-                <div className="mt-3 space-y-4">
-                  {ADVANCED_GROUPS.filter((g) => ADVANCED_BOOL_KEYS.some((k) => advancedGroupOf(k) === g.label)).map((g) => (
-                    <div key={g.label}>
-                      <p className="text-xs font-medium text-ink-mute mb-2">{g.label}</p>
-                      <div className="space-y-3">
-                        {ADVANCED_BOOL_KEYS.filter((k) => advancedGroupOf(k) === g.label).map(advRow)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            )}
-          </Section>
-        )}
       </div>
-    </div>);
+    </div>
+  );
 }
+
+// zx_20261208_1 S1 收口：本文件不再承载任何一张设置卡的 JSX——
+//   分区目录 `lib/settingsNav.ts`、词表 `lib/settings-options.ts`、六张分区组件 `components/settings/*`。
+//   （S1 之前这里是 1956 行的单文件长页：二十多张卡同屏竞争；现在只剩「读状态 + 写口 + 分区编排」。）

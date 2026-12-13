@@ -1,6 +1,6 @@
 {
-  "version": "2.1.0",
-  "updated_at": "2026-11-24",
+  "version": "2.2.0",
+  "updated_at": "2026-12-10",
   "providers": [
     {
       "id": "openai",
@@ -299,7 +299,15 @@
       "id": "gpt-6-astra",
       "provider_id": "openai",
       "name": "gpt-6-astra",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.01,
@@ -310,7 +318,15 @@
       "id": "gpt-6.1-sol",
       "provider_id": "openai",
       "name": "gpt-6.1-sol",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.002,
@@ -321,7 +337,15 @@
       "id": "gpt-6.1-terra",
       "provider_id": "openai",
       "name": "gpt-6.1-terra",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.001,
@@ -332,7 +356,14 @@
       "id": "gpt-6-luna",
       "provider_id": "openai",
       "name": "gpt-6-luna",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.0001,
@@ -343,7 +374,14 @@
       "id": "gpt-5.3-codex",
       "provider_id": "openai",
       "name": "gpt-5.3-codex",
-      "capabilities": ["chat", "function-calling", "structured_output", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 400000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.00175,
@@ -354,7 +392,15 @@
       "id": "gpt-5.5",
       "provider_id": "openai",
       "name": "gpt-5.5",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.005,
@@ -365,7 +411,15 @@
       "id": "gpt-5.4",
       "provider_id": "openai",
       "name": "gpt-5.4",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.0025,
@@ -376,7 +430,13 @@
       "id": "gpt-5.2",
       "provider_id": "openai",
       "name": "gpt-5.2",
-      "capabilities": ["chat", "function-calling", "structured_output", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.00125,
@@ -387,7 +447,14 @@
       "id": "gpt-4o",
       "provider_id": "openai",
       "name": "gpt-4o",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 128000,
       "max_output_tokens": 16384,
       "input_price_per_1k": 0.0025,
@@ -398,7 +465,13 @@
       "id": "gpt-4o-mini",
       "provider_id": "openai",
       "name": "gpt-4o-mini",
-      "capabilities": ["chat", "function-calling", "structured_output", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "streaming",
+        "code"
+      ],
       "context_window": 128000,
       "max_output_tokens": 16384,
       "input_price_per_1k": 0.00015,
@@ -409,7 +482,13 @@
       "id": "o4-mini",
       "provider_id": "openai",
       "name": "o4-mini",
-      "capabilities": ["chat", "function-calling", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 200000,
       "max_output_tokens": 100000,
       "input_price_per_1k": 0.0011,
@@ -420,7 +499,9 @@
       "id": "text-embedding-3-small",
       "provider_id": "openai",
       "name": "text-embedding-3-small",
-      "capabilities": ["embedding"],
+      "capabilities": [
+        "embedding"
+      ],
       "context_window": 8191,
       "max_output_tokens": 0,
       "input_price_per_1k": 2e-05,
@@ -431,7 +512,9 @@
       "id": "text-embedding-3-large",
       "provider_id": "openai",
       "name": "text-embedding-3-large",
-      "capabilities": ["embedding"],
+      "capabilities": [
+        "embedding"
+      ],
       "context_window": 8191,
       "max_output_tokens": 0,
       "input_price_per_1k": 0.00013,
@@ -442,7 +525,15 @@
       "id": "gpt-6.2-astra",
       "provider_id": "openai",
       "name": "gpt-6.2-astra",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.008,
@@ -455,7 +546,15 @@
       "id": "gpt-6.2-sol",
       "provider_id": "openai",
       "name": "gpt-6.2-sol",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.002,
@@ -468,7 +567,15 @@
       "id": "claude-opus-5-5",
       "provider_id": "anthropic",
       "name": "claude-opus-5-5",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.004,
@@ -479,7 +586,15 @@
       "id": "claude-sonnet-5-5",
       "provider_id": "anthropic",
       "name": "claude-sonnet-5-5",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.002,
@@ -490,7 +605,13 @@
       "id": "claude-haiku-5-5",
       "provider_id": "anthropic",
       "name": "claude-haiku-5-5",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 64000,
       "input_price_per_1k": 0.0001,
@@ -501,7 +622,14 @@
       "id": "claude-opus-4-8",
       "provider_id": "anthropic",
       "name": "claude-opus-4-8",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.005,
@@ -512,7 +640,14 @@
       "id": "claude-sonnet-4-6",
       "provider_id": "anthropic",
       "name": "claude-sonnet-4-6",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.003,
@@ -523,7 +658,13 @@
       "id": "claude-haiku-4-5",
       "provider_id": "anthropic",
       "name": "claude-haiku-4-5",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 200000,
       "max_output_tokens": 8192,
       "input_price_per_1k": 0.001,
@@ -534,7 +675,15 @@
       "id": "claude-fable-5-2",
       "provider_id": "anthropic",
       "name": "claude-fable-5-2",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.008,
@@ -547,18 +696,35 @@
       "id": "gemini-4-argon",
       "provider_id": "google",
       "name": "gemini-4-argon",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
-      "input_price_per_1k": 0.002,
-      "output_price_per_1k": 0.01,
-      "description": "Gemini 4 Argon. Google 当前旗舰（2026-10-13 GA），原生多模态（文本/图像/视频/音频），1M 上下文，适合深度推理、长文档与多模态任务。注意：2026-12-01 起价格翻倍至 $4/$20 每百万，且无免费 API 层级。"
+      "input_price_per_1k": 0.004,
+      "output_price_per_1k": 0.02,
+      "description": "Gemini 4 Argon. Google 当前旗舰（2026-10-13 GA），原生多模态（文本/图像/视频/音频），1M 上下文，适合深度推理、长文档与多模态任务。价格：2026-12-01 起已恢复标准价 $4/$20 每百万（无免费 API 层级）。"
     },
     {
       "id": "gemini-3.8-flash",
       "provider_id": "google",
       "name": "gemini-3.8-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 65536,
       "input_price_per_1k": 0.00075,
@@ -569,7 +735,16 @@
       "id": "gemini-3.1-pro",
       "provider_id": "google",
       "name": "gemini-3.1-pro",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.002,
@@ -580,7 +755,14 @@
       "id": "gemini-3.1-flash",
       "provider_id": "google",
       "name": "gemini-3.1-flash",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.00015,
@@ -591,7 +773,14 @@
       "id": "gemini-3.5-flash-lite",
       "provider_id": "google",
       "name": "gemini-3.5-flash-lite",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 65536,
       "input_price_per_1k": 0.0003,
@@ -602,7 +791,14 @@
       "id": "gemini-2.5-pro",
       "provider_id": "google",
       "name": "gemini-2.5-pro",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 64000,
       "input_price_per_1k": 0.00125,
@@ -613,7 +809,9 @@
       "id": "text-embedding-004",
       "provider_id": "google",
       "name": "text-embedding-004",
-      "capabilities": ["embedding"],
+      "capabilities": [
+        "embedding"
+      ],
       "context_window": 2048,
       "max_output_tokens": 0,
       "input_price_per_1k": 2e-05,
@@ -624,20 +822,38 @@
       "id": "gemini-4-carbon",
       "provider_id": "google",
       "name": "gemini-4-carbon",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1048576,
       "max_output_tokens": 65536,
-      "input_price_per_1k": 0.002,
-      "output_price_per_1k": 0.01,
+      "input_price_per_1k": 0.004,
+      "output_price_per_1k": 0.02,
       "released_at": "2026-11-10",
       "highlight": true,
-      "description": "Gemini 4 Carbon（2026-11-10，API id `gemini-4-carbon`）。前沿推理档，原生多模态（文本/图像/视频/音频），1M 上下文、64K 输出。当前引荐价 $2/$10，2026-12-01 起恢复 $4/$20；适合深度推理、长文档与多模态。价格为聚合站快照，未获官方页逐项复核。"
+      "description": "Gemini 4 Carbon（2026-11-10，API id `gemini-4-carbon`）。前沿推理档，原生多模态（文本/图像/视频/音频），1M 上下文、64K 输出。价格：引荐价已于 2026-12-01 结束，现为标准价 $4/$20 每百万；适合深度推理、长文档与多模态。价格为聚合站快照，未获官方页逐项复核。"
     },
     {
       "id": "gemini-4-hydrogen",
       "provider_id": "google",
       "name": "gemini-4-hydrogen",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1048576,
       "max_output_tokens": 65536,
       "input_price_per_1k": 0.0015,
@@ -650,7 +866,16 @@
       "id": "gemini-4-neon",
       "provider_id": "google",
       "name": "gemini-4-neon",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1048576,
       "max_output_tokens": 65536,
       "input_price_per_1k": 0.003,
@@ -663,7 +888,15 @@
       "id": "grok-4.7",
       "provider_id": "xai",
       "name": "grok-4.7",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 500000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.002,
@@ -674,7 +907,15 @@
       "id": "grok-4.6",
       "provider_id": "xai",
       "name": "grok-4.6",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 500000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.002,
@@ -685,7 +926,14 @@
       "id": "grok-4.3",
       "provider_id": "xai",
       "name": "grok-4.3",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.00125,
@@ -696,7 +944,12 @@
       "id": "grok-4.1-fast",
       "provider_id": "xai",
       "name": "grok-4.1-fast",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 2000000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0002,
@@ -707,7 +960,12 @@
       "id": "grok-code-fast-1",
       "provider_id": "xai",
       "name": "grok-code-fast-1",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0002,
@@ -718,7 +976,15 @@
       "id": "mistral-large-4",
       "provider_id": "mistral",
       "name": "mistral-large-4",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.0007,
@@ -729,7 +995,14 @@
       "id": "mistral-medium-3.5",
       "provider_id": "mistral",
       "name": "mistral-medium-3.5",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 64000,
       "input_price_per_1k": 0.0015,
@@ -740,7 +1013,13 @@
       "id": "mistral-large",
       "provider_id": "mistral",
       "name": "mistral-large",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0005,
@@ -751,7 +1030,12 @@
       "id": "mistral-small",
       "provider_id": "mistral",
       "name": "mistral-small",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 128000,
       "max_output_tokens": 16000,
       "input_price_per_1k": 0.00015,
@@ -762,7 +1046,12 @@
       "id": "codestral",
       "provider_id": "mistral",
       "name": "codestral",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0003,
@@ -773,7 +1062,9 @@
       "id": "mistral-embed",
       "provider_id": "mistral",
       "name": "mistral-embed",
-      "capabilities": ["embedding"],
+      "capabilities": [
+        "embedding"
+      ],
       "context_window": 8000,
       "max_output_tokens": 0,
       "input_price_per_1k": 0.0001,
@@ -784,7 +1075,14 @@
       "id": "deepseek-v4-pro",
       "provider_id": "deepseek",
       "name": "deepseek-v4-pro",
-      "capabilities": ["chat", "function-calling", "structured_output", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.009,
@@ -795,7 +1093,14 @@
       "id": "deepseek-v4-flash",
       "provider_id": "deepseek",
       "name": "deepseek-v4-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.002,
@@ -806,7 +1111,12 @@
       "id": "deepseek-chat",
       "provider_id": "deepseek",
       "name": "deepseek-chat",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.001,
@@ -817,7 +1127,12 @@
       "id": "deepseek-reasoner",
       "provider_id": "deepseek",
       "name": "deepseek-reasoner",
-      "capabilities": ["chat", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.001,
@@ -828,7 +1143,10 @@
       "id": "deepseek-r1",
       "provider_id": "deepseek",
       "name": "deepseek-r1",
-      "capabilities": ["reasoning", "streaming"],
+      "capabilities": [
+        "reasoning",
+        "streaming"
+      ],
       "context_window": 128000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0,
@@ -839,7 +1157,15 @@
       "id": "deepseek-flash",
       "provider_id": "deepseek",
       "name": "deepseek-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.002,
@@ -852,7 +1178,15 @@
       "id": "qwen3.8-max",
       "provider_id": "qwen",
       "name": "qwen3.8-max",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.012,
@@ -863,7 +1197,13 @@
       "id": "qwen3.8-flash",
       "provider_id": "qwen",
       "name": "qwen3.8-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0008,
@@ -874,7 +1214,14 @@
       "id": "qwen3.7-max",
       "provider_id": "qwen",
       "name": "qwen3.7-max",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0,
@@ -885,7 +1232,13 @@
       "id": "qwen3.6-plus",
       "provider_id": "qwen",
       "name": "qwen3.6-plus",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0004,
@@ -896,7 +1249,12 @@
       "id": "qwen3.6-flash",
       "provider_id": "qwen",
       "name": "qwen3.6-flash",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 9.6e-05,
@@ -907,7 +1265,9 @@
       "id": "text-embedding-v4",
       "provider_id": "qwen",
       "name": "text-embedding-v4",
-      "capabilities": ["embedding"],
+      "capabilities": [
+        "embedding"
+      ],
       "context_window": 8192,
       "max_output_tokens": 0,
       "input_price_per_1k": 0.0005,
@@ -918,7 +1278,9 @@
       "id": "qwen3-embedding",
       "provider_id": "qwen",
       "name": "qwen3-embedding",
-      "capabilities": ["embedding"],
+      "capabilities": [
+        "embedding"
+      ],
       "context_window": 8000,
       "max_output_tokens": 0,
       "input_price_per_1k": 0.0005,
@@ -929,7 +1291,14 @@
       "id": "glm-5.3",
       "provider_id": "zhipu",
       "name": "glm-5.3",
-      "capabilities": ["chat", "function-calling", "structured_output", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.008,
@@ -940,7 +1309,14 @@
       "id": "glm-5.3-flash",
       "provider_id": "zhipu",
       "name": "glm-5.3-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.0008,
@@ -951,7 +1327,15 @@
       "id": "glm-5.2",
       "provider_id": "zhipu",
       "name": "glm-5.2",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code", "image-generation"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "image-generation"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.0014,
@@ -962,7 +1346,14 @@
       "id": "glm-5.1",
       "provider_id": "zhipu",
       "name": "glm-5.1",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 64000,
       "input_price_per_1k": 0,
@@ -973,7 +1364,12 @@
       "id": "glm-5-turbo",
       "provider_id": "zhipu",
       "name": "glm-5-turbo",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0,
@@ -984,7 +1380,15 @@
       "id": "kimi-k3.1-pro",
       "provider_id": "moonshot",
       "name": "kimi-k3.1-pro",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1048576,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.013,
@@ -995,7 +1399,15 @@
       "id": "kimi-k3.1-pro-highspeed",
       "provider_id": "moonshot",
       "name": "kimi-k3.1-pro-highspeed",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1048576,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.026,
@@ -1006,7 +1418,15 @@
       "id": "kimi-k3",
       "provider_id": "moonshot",
       "name": "kimi-k3",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1048576,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.02,
@@ -1017,7 +1437,12 @@
       "id": "kimi-k2.7-code",
       "provider_id": "moonshot",
       "name": "kimi-k2.7-code",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0065,
@@ -1028,7 +1453,14 @@
       "id": "kimi-k2.6",
       "provider_id": "moonshot",
       "name": "kimi-k2.6",
-      "capabilities": ["chat", "function-calling", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 262144,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0065,
@@ -1039,7 +1471,15 @@
       "id": "doubao-seed-2.1-pro",
       "provider_id": "bytedance",
       "name": "doubao-seed-2.1-pro",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1024000,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.006,
@@ -1050,7 +1490,14 @@
       "id": "doubao-seed-2.1-turbo",
       "provider_id": "bytedance",
       "name": "doubao-seed-2.1-turbo",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.003,
@@ -1061,7 +1508,13 @@
       "id": "doubao-seed-1.6",
       "provider_id": "bytedance",
       "name": "doubao-seed-1.6",
-      "capabilities": ["chat", "function-calling", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0,
@@ -1072,7 +1525,13 @@
       "id": "doubao-pro-1.5",
       "provider_id": "bytedance",
       "name": "doubao-pro-1.5",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0,
@@ -1083,7 +1542,12 @@
       "id": "doubao-lite-1.5",
       "provider_id": "bytedance",
       "name": "doubao-lite-1.5",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 16000,
       "input_price_per_1k": 0,
@@ -1094,7 +1558,15 @@
       "id": "minimax-m3.1-flash",
       "provider_id": "minimax",
       "name": "minimax-m3.1-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.001,
@@ -1105,7 +1577,13 @@
       "id": "minimax-m3",
       "provider_id": "minimax",
       "name": "minimax-m3",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0021,
@@ -1116,7 +1594,12 @@
       "id": "minimax-m2",
       "provider_id": "minimax",
       "name": "minimax-m2",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 128000,
       "max_output_tokens": 16000,
       "input_price_per_1k": 0.0021,
@@ -1127,7 +1610,15 @@
       "id": "step-5-preview",
       "provider_id": "stepfun",
       "name": "step-5-preview",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 64000,
       "input_price_per_1k": 0.007,
@@ -1138,7 +1629,13 @@
       "id": "step-3.7-flash",
       "provider_id": "stepfun",
       "name": "step-3.7-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.00135,
@@ -1149,7 +1646,12 @@
       "id": "step-3.5-flash",
       "provider_id": "stepfun",
       "name": "step-3.5-flash",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0.0007,
@@ -1160,7 +1662,13 @@
       "id": "step-3",
       "provider_id": "stepfun",
       "name": "step-3",
-      "capabilities": ["chat", "function-calling", "vision", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "vision",
+        "streaming",
+        "code"
+      ],
       "context_window": 256000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0,
@@ -1171,7 +1679,12 @@
       "id": "step-3-mini",
       "provider_id": "stepfun",
       "name": "step-3-mini",
-      "capabilities": ["chat", "function-calling", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming",
+        "code"
+      ],
       "context_window": 128000,
       "max_output_tokens": 16000,
       "input_price_per_1k": 0,
@@ -1182,7 +1695,15 @@
       "id": "hy4",
       "provider_id": "tencent",
       "name": "hy4",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.006,
@@ -1193,7 +1714,15 @@
       "id": "longcat-2.5",
       "provider_id": "longcat",
       "name": "LongCat-2.5",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.002,
@@ -1204,7 +1733,11 @@
       "id": "openrouter/auto",
       "provider_id": "openrouter",
       "name": "openrouter/auto",
-      "capabilities": ["chat", "function-calling", "streaming"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "streaming"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 32000,
       "input_price_per_1k": 0,
@@ -1215,7 +1748,15 @@
       "id": "openai/gpt-6.1-sol",
       "provider_id": "openrouter",
       "name": "openai/gpt-6.1-sol",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.002,
@@ -1226,7 +1767,15 @@
       "id": "anthropic/claude-opus-5.5",
       "provider_id": "openrouter",
       "name": "anthropic/claude-opus-5.5",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.004,
@@ -1237,18 +1786,34 @@
       "id": "google/gemini-4-argon",
       "provider_id": "openrouter",
       "name": "google/gemini-4-argon",
-      "capabilities": ["chat", "function-calling", "structured_output", "vision", "reasoning", "streaming", "code", "audio"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "audio"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
-      "input_price_per_1k": 0.002,
-      "output_price_per_1k": 0.01,
-      "description": "通过 OpenRouter 调用 Gemini 4 Argon，单价与 Google 官方一致（2026-12-01 前）。适合统一账单与跨供应商故障切换。"
+      "input_price_per_1k": 0.004,
+      "output_price_per_1k": 0.02,
+      "description": "通过 OpenRouter 调用 Gemini 4 Argon，单价与 Google 官方一致（2026-12-01 起标准价 $4/$20）。适合统一账单与跨供应商故障切换。"
     },
     {
       "id": "deepseek/deepseek-v4-flash",
       "provider_id": "openrouter",
       "name": "deepseek/deepseek-v4-flash",
-      "capabilities": ["chat", "function-calling", "structured_output", "reasoning", "streaming", "code"],
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
       "context_window": 1000000,
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.00014,
@@ -1257,6 +1822,12 @@
     }
   ],
   "use_cases": [
+    {
+      "scenario": "工蚁默认分档（2026-12）",
+      "primary": "gpt-6.2-sol",
+      "fallback": "claude-sonnet-5-5",
+      "note": "主脑/工具编排：GPT-6.2 Sol（$2/$10，1.05M 上下文）或 Sonnet 5.5；机械步/子代理：deepseek-flash（¥2/¥8，闲时半价）；多模态：gemini-4-carbon；代码：claude-opus-5-5；长上下文：kimi-k3.1-pro；嵌入：text-embedding-3-small / text-embedding-v4；国产合规：qwen3.8-max / glm-5.3。选型仍以任务实绩为准，不按纸面强弱硬绑。"
+    },
     {
       "scenario": "Agent 编排 / 工具调用（主力）",
       "primary": "gpt-6.2-sol",
@@ -1279,7 +1850,7 @@
       "scenario": "深度推理 / 规划",
       "primary": "gemini-4-carbon",
       "fallback": "claude-opus-5-5",
-      "note": "复杂规划、科学推理与长链分析；Carbon 原生多模态且 1M 上下文，引荐价期内性价比高。"
+      "note": "复杂规划、科学推理与长链分析；Carbon 原生多模态且 1M 上下文；2026-12-01 起为标准价 $4/$20。"
     },
     {
       "scenario": "中文内容创作",
@@ -1348,7 +1919,7 @@
       "note": "只在失败代价高、需要最强推理与长程稳定性时使用；成本约为 Opus 5.5 的 2 倍，不宜作为默认主脑。"
     }
   ],
-  "pricing_note": "价格为 2026-11-24 核对快照，单位：国际供应商 USD/1000 tokens、国内供应商 CNY/1000 tokens（原始按百万 token 报价除以 1000）。口径：存「当前实际计费的标准价」——长期折扣/引荐价按当前实付存；分时价存标准/峰时，闲时半价在模型说明里写明；限时涨价在说明里写明。未计入缓存命中价、Batch/夜间折扣与限时促销。标注「聚合站快照，未获官方页逐项复核」的条目，其价格来自第三方横评，仅作选型参考。价格写 0 表示按路由模型计费或需联系供应商确认。实际计费一律以各平台控制台为准。",
+  "pricing_note": "价格为 2026-12-10 核对快照，单位：国际供应商 USD/1000 tokens、国内供应商 CNY/1000 tokens（原始按百万 token 报价除以 1000）。口径：存「当前实际计费的标准价」——长期折扣/引荐价按当前实付存；分时价存标准/峰时，闲时半价在模型说明里写明；限时涨价在说明里写明。未计入缓存命中价、Batch/夜间折扣与限时促销。标注「聚合站快照，未获官方页逐项复核」的条目，其价格来自第三方横评，仅作选型参考。价格写 0 表示按路由模型计费或需联系供应商确认。实际计费一律以各平台控制台为准。",
   "provider_currency": {
     "openai": "USD",
     "anthropic": "USD",

@@ -10,6 +10,8 @@ import { Plus, Play, Pause, RotateCcw, RefreshCw, Filter, Edit, LayoutList, Colu
 import { boolSetting } from '../../../src/main/core/settings-bool.js';
 // zx_20261204_9 S8「界」：建单表单预填抽成共用 hook（词表仍只在 core/task-scope.ts 一处）。
 import { useScopePrefill } from '../hooks/useScopePrefill';
+// zx_20261208_2 S2：编辑弹窗判断「作用域模式是否真变」与 core 同一把尺。
+import { parseTaskScope } from '../../../src/main/core/task-scope.js';
 // zx_20260913 M3-5: 前置阻塞态判据唯一真源（与详情页同尺——renderer 是词表第二落点，不另抄一份）
 import { depBlockInfo } from '../../../src/main/core/dep-graph.js';
 // 库内时间（UTC 且不带 Z）→ 本地展示 / Date：与产出物各页同一份换算
@@ -28,7 +30,14 @@ import { remoteRunBadgeOf } from '../lib/node-view';
 import { PageHeader, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
 
 // zx_20260908 M2(B2a): task:list 派生列——已完成任务成果摘要(deliverable_count/primary_count/acc p-t)
-interface Task { id: string; project_id: string; title: string; description?: string; status: string; priority: number; source: string; parent_task_id?: string; depends_on?: string; acceptance_criteria?: string; /* zx_20261028_2 M2: 列表不再带整份 ctx，只带摘录键 */ context_digest?: string; created_at: string; updated_at: string; deliverable_count?: number; primary_count?: number; acc_total?: number | null; acc_passed?: number | null; /* zx_20261112_1 B2: 指派岗位名（读时 JOIN 现取，空=未指派） */ position_name?: string; position_id?: string; }
+interface Task { id: string; project_id: string; title: string; description?: string; status: string; priority: number; source: string; parent_task_id?: string; depends_on?: string; acceptance_criteria?: string; /* zx_20261208_2 S2: 任务级权限边界（建单后此前不可见/不可改） */ permission_scope?: string | null; /* zx_20261028_2 M2: 列表不再带整份 ctx，只带摘录键 */ context_digest?: string; created_at: string; updated_at: string; deliverable_count?: number; primary_count?: number; acc_total?: number | null; acc_passed?: number | null; /* zx_20261112_1 B2: 指派岗位名（读时 JOIN 现取，空=未指派） */ position_name?: string; position_id?: string; }
+
+/** zx_20261205_2 D1：题面 `- ` bullet 数 / 验收条数——只提示，不阻断。 */
+const countReqBullets = (text: string): number => (String(text ?? '').match(/^\s*[-*•]\s+/gm) ?? []).length;
+const acceptanceCount = (text: string): number => {
+  const t = String(text ?? '').trim();
+  return t ? (countReqBullets(t) || 1) : 0;
+};
 interface Project { id: string; name: string; status: string; }
 
 
@@ -176,7 +185,7 @@ export default function TasksPage() {
   useEffect(() => { if (showCreate) createReqIdRef.current = newClientRequestId(); }, [showCreate]);
   const [showEdit, setShowEdit] = useState(false);
   const [editing, setEditing] = useState<Task | null>(null);
-  const [editForm, setEditForm] = useState({ title:'', description:'', priority:0, acceptance_criteria:'', positionId:'' });
+  const [editForm, setEditForm] = useState({ title:'', description:'', priority:0, acceptance_criteria:'', positionId:'', permissionScope:'' });
   // 模板任务
   const [templates, setTemplates] = useState<Array<Record<string, unknown>>>([]);
   // D4: 列表实时执行进度（task.step_finished 轻量更新，免整表刷新）
@@ -378,7 +387,7 @@ export default function TasksPage() {
     try {
       // zx_20261115_4 M1「岗」：岗位**只在真改过时**才随包提交——
       //   否则每次改标题都会把一个本来就有的岗位"重写"一次（终态任务还会被 main 拒）。
-      const body: { title: string; description: string; priority: number; acceptance_criteria?: string; positionId?: string } = {
+      const body: { title: string; description: string; priority: number; acceptance_criteria?: string; positionId?: string; permission_scope?: string } = {
         title: editForm.title,
         description: editForm.description,
         priority: editForm.priority,
@@ -386,6 +395,10 @@ export default function TasksPage() {
       };
       const curPos = String(editing.position_id ?? '');
       if ((editForm.positionId || '') !== curPos) body.positionId = editForm.positionId || '';
+      // zx_20261208_2 S2：只在**作用域模式**真变时提交（原文别名不刷空审计）。
+      if (parseTaskScope(editing.permission_scope).mode !== parseTaskScope(editForm.permissionScope).mode) {
+        body.permission_scope = editForm.permissionScope;
+      }
       await tasksApi.update(editing.id, body);
       showToast('任务已更新', 'success');
       setShowEdit(false); setEditing(null); await loadTasks();
@@ -587,7 +600,8 @@ export default function TasksPage() {
         loadErr && allTasks.length === 0
           ? <ErrorState reason={loadErr} onRetry={() => void loadTasks()} />
           : <EmptyState title="暂无任务" action={<Button variant="secondary" size="sm" onClick={openCreate}>新建任务</Button>} />
-      ) : <div className="space-y-1"><div className="flex items-center gap-2 mb-1 text-xs text-ink-mute px-1"><span className="flex-1 cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('title')}>任务名称 {sortBy==='title'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('priority')}>优先级 {sortBy==='priority'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('status')}>状态 {sortBy==='status'&&(sortAsc?'↑':'↓')}</span><span className="w-24 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('date')}>时间 {sortBy==='date'&&(sortAsc?'↑':'↓')}</span></div>{taskTree.map(({task:t,depth,hasChildren})=>{
+      ) : <div className="space-y-1"><div className="flex items-center gap-2 mb-1 text-xs text-ink-mute px-1"><span className="flex-1 cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('title')}>任务名称 {sortBy==='title'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('priority')}>优先级 {sortBy==='priority'&&(sortAsc?'↑':'↓')}</span><span className="w-16 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('status')}>状态 {sortBy==='status'&&(sortAsc?'↑':'↓')}</span><span className="w-24 text-center cursor-pointer hover:text-ink-soft" onClick={()=>toggleSort('date')}>时间 {sortBy==='date'&&(sortAsc?'↑':'↓')}</span></div>
+{taskTree.map(({task:t,depth,hasChildren})=>{
         const stuck=isStuck(t); const dp=getDynamicPriority(t); const quality=getQualityScore(t); const badge=accountBadge(t); const awaitAge=awaitingAgeOf(t); const tokens=getTokensUsed(t); const budgetMax=getBudgetMax(t); const overBudget = budgetMax!=null && tokens!=null && tokens>budgetMax; const prog=progressMap[t.id]; const liveTokens=prog?.tokens ?? tokens; const liveStep=prog?.step;
         // zx_20261106_3 B5「见」: 有外派且未回传 ⇒ 行上说得出「在节点 X 上运行」。
         const remote = remoteRunBadgeOf(getCtx(t), (nid) => nodeNames[nid] ?? '');
@@ -648,7 +662,7 @@ export default function TasksPage() {
                 </details>
 </div><p className="text-xs text-ink-mute">{taskSourceLabel(t.source)} · {formatDbTime(t.created_at)}
 </p></div><div className={`flex items-center gap-1 ml-2 shrink-0 ${rowBusy?'pointer-events-none opacity-40':''}`} aria-busy={rowBusy} onClick={e=>e.stopPropagation()}>{rowBusy&&<span className="text-micro text-accent animate-pulse">处理中…</span>}
-{t.status==='pending'&&<button aria-label="执行" onClick={()=>handleStatus(t.id,'running')} className="p-1 hover:bg-ok-soft rounded" title="执行"><Play className="w-3.5 h-3.5 text-ok"/>
+{t.status==='pending'&&<button aria-label="标记完成" onClick={()=>handleStatus(t.id,'completed')} className="p-1 hover:bg-ok-soft rounded" title="标记完成（人工；验收未达会先询问）"><Check className="w-3.5 h-3.5 text-ok"/></button>}{t.status==='pending'&&<button aria-label="执行" onClick={()=>handleStatus(t.id,'running')} className="p-1 hover:bg-ok-soft rounded" title="执行"><Play className="w-3.5 h-3.5 text-ok"/>
 </button>}
 {(t.status==='executing'||t.status==='running')&&<button aria-label="暂停（立即中止在途，可恢复）" onClick={()=>handleStatus(t.id,'paused')} className="p-1 hover:bg-warn-soft rounded" title="暂停（立即中止在途，可恢复）"><Pause className="w-3.5 h-3.5 text-warn"/>
 </button>}
@@ -664,7 +678,7 @@ export default function TasksPage() {
 </button>}
 {(t.status==='completed'||t.status==='failed'||t.status==='archived')&&<button aria-label="删除" onClick={()=>handleDelete(t.id)} className="p-1 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-bad"/>
 </button>}
-<button aria-label="编辑" onClick={()=>{setEditing(t);setEditForm({title:t.title,description:t.description||'',priority:t.priority,acceptance_criteria:t.acceptance_criteria||'',positionId:t.position_id||''});setShowEdit(true);}} className="p-1 hover:bg-paper rounded" title="编辑"><Edit className="w-3.5 h-3.5 text-ink-mute"/>
+<button aria-label="编辑" onClick={()=>{setEditing(t);setEditForm({title:t.title,description:t.description||'',priority:t.priority,acceptance_criteria:t.acceptance_criteria||'',positionId:t.position_id||'',permissionScope:t.permission_scope||''});setShowEdit(true);}} className="p-1 hover:bg-paper rounded" title="编辑"><Edit className="w-3.5 h-3.5 text-ink-mute"/>
 </button></div></div></div>);
       })}</div>}
 
@@ -676,11 +690,13 @@ export default function TasksPage() {
 </div>{packSuggestions.length>0&&<div className="rounded-control border border-ok/30 bg-ok-soft/60 px-3 py-2"><div className="text-xs text-ok mb-1">本项目可用的领域经验包（按题面命中）——启用只影响本项目后续任务的上下文，不会自动改已有任务</div>{packSuggestions.map(p=><div key={p.id} className="flex items-center gap-2 text-xs text-ok py-0.5"><span className="flex-1 truncate" title={p.hits.join('、')}>{p.name}（命中 {p.hits.slice(0,3).join('、')}）</span><button type="button" onClick={()=>void applySuggestedPack(p.id)} disabled={packsBusy} className="shrink-0 px-2 py-0.5 rounded bg-ok text-paper hover:bg-ok disabled:opacity-50">{packsBusy?'处理中…':'启用并用于本项目'}
 </button><button type="button" onClick={()=>void dismissSuggestedPack(p.id)} className="shrink-0 px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">忽略</button></div>)}
 </div>}
-<div><label className="block text-sm font-medium mb-1">优先级</label><select value={newTask.priority} onChange={e=>setNewTask({...newTask,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div><div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选）"/>
+<div><label className="block text-sm font-medium mb-1">优先级</label><select value={newTask.priority} onChange={e=>setNewTask({...newTask,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div>
+<div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选）"/>
+{countReqBullets(newTask.description)>=5&&acceptanceCount(newTask.acceptance_criteria)<=2&&<p className="mt-1 text-mini text-warn">题面有 {countReqBullets(newTask.description)} 条 `- ` 要求，验收只有 {acceptanceCount(newTask.acceptance_criteria)} 条；建议逐条对照后再提交（不阻断）。</p>}
 {/* zx_20261202_5 S6：契约六件之三（不填 = 未声明；enforceContract 缺省开时缺一不派，任务仍可留本机执行）。 */}
 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
   <div><label className="block text-xs text-ink-mute mb-1">截止时间（契约）</label><input value={newTask.deadlineAt} onChange={e=>setNewTask({...newTask,deadlineAt:e.target.value})} placeholder="如 2026-12-31 18:00" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
-  <div><label className="block text-xs text-ink-mute mb-1">权限边界（契约）</label><input value={newTask.permissionScope} onChange={e=>setNewTask({...newTask,permissionScope:e.target.value})} placeholder="如 仅读 / 可写 src" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
+  <div><label className="block text-xs text-ink-mute mb-1">权限边界（契约）</label><input value={newTask.permissionScope} onChange={e=>setNewTask({...newTask,permissionScope:e.target.value})} placeholder="仅读 / 仅方案 / 可写" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
   <div><label className="block text-xs text-ink-mute mb-1">产出格式（契约）</label><input value={newTask.deliverableFormat} onChange={e=>setNewTask({...newTask,deliverableFormat:e.target.value})} placeholder="如 Markdown 报告 / diff" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
 </div>
 {criteriaSuggestions.length>0&&<div className="mt-2 rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><div className="flex items-center justify-between gap-2"><span className="text-xs text-accent">判据候选（点击「采用」才写入；不采用则照常记为未设验收标准）</span><button type="button" onClick={()=>adoptCriteria(criteriaSuggestions)} className="shrink-0 text-xs px-2 py-0.5 rounded bg-accent text-paper hover:bg-accent">全部采用</button></div><ul className="mt-1.5 space-y-1">{criteriaSuggestions.map(c=><li key={c} className="flex items-center gap-2 text-xs text-accent"><span className="flex-1 break-all">{c}
@@ -704,12 +720,30 @@ export default function TasksPage() {
 </button></div></div></div>}
       {showEdit && editing && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>setShowEdit(false)}><div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">编辑任务</h3><div className="space-y-3"><div><label className="block text-sm font-medium mb-1">标题</label><input value={editForm.title} onChange={e=>setEditForm({...editForm,title:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/>
 </div><div><label className="block text-sm font-medium mb-1">描述</label><textarea value={editForm.description} onChange={e=>setEditForm({...editForm,description:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={6}/>
-</div><div><label className="block text-sm font-medium mb-1">优先级</label><select value={editForm.priority} onChange={e=>setEditForm({...editForm,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div><div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={editForm.acceptance_criteria} onChange={e=>setEditForm({...editForm,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={4} placeholder="完成标准（可选）"/>
+</div><div><label className="block text-sm font-medium mb-1">优先级</label><select value={editForm.priority} onChange={e=>setEditForm({...editForm,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div>
+<div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={editForm.acceptance_criteria} onChange={e=>setEditForm({...editForm,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={4} placeholder="完成标准（可选）"/>
+{countReqBullets(editForm.description)>=5&&acceptanceCount(editForm.acceptance_criteria)<=2&&<p className="mt-1 text-mini text-warn">题面有 {countReqBullets(editForm.description)} 条 `- ` 要求，验收只有 {acceptanceCount(editForm.acceptance_criteria)} 条；建议逐条对照后再提交（不阻断）。</p>}
 </div><div><label className="block text-sm font-medium mb-1">岗位（可选）</label>{editing.status==='completed'||editing.status==='archived'?<p className="text-xs text-ink-mute">任务已结束（完成/归档）——不能改派岗位：那会改写已沉淀经验的来路。</p>:<><select value={editForm.positionId} onChange={e=>setEditForm({...editForm,positionId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">不指派岗位</option>{positionOptions.map(p=><option key={p.id} value={p.id}>{p.name}
 </option>)}
 </select>{positionOptions.length===0&&<p className="mt-1 text-xs text-ink-mute">本项目没有已启用的岗位——可到「岗位」页启用并绑定本项目。</p>}
 </>}
-</div></div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowEdit(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleUpdate} disabled={!editForm.title} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button></div></div></div>}
+</div>
+<div>
+  <label className="block text-sm font-medium mb-1">权限边界</label>
+  {editing.status==='completed'||editing.status==='archived'
+    ? <p className="text-xs text-ink-mute">任务已结束（完成/归档）——不能改权限边界：那会改写历史来路。</p>
+    : <select
+        value={parseTaskScope(editForm.permissionScope).mode==='read-only'?'仅读':parseTaskScope(editForm.permissionScope).mode==='plans-only'?'仅方案':''}
+        onChange={e=>setEditForm({...editForm,permissionScope:e.target.value})}
+        className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"
+      >
+        <option value="仅读">仅读（不写任何文件）</option>
+        <option value="仅方案">仅方案（只写 plans/）</option>
+        <option value="">可写（不受任务级限制）</option>
+      </select>}
+  <p className="mt-1 text-xs text-ink-mute">任务级写作用域；对话回复不会改变它。只出方案请选「仅方案」。</p>
+</div>
+</div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowEdit(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleUpdate} disabled={!editForm.title} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button></div></div></div>}
     </div>
   );
 }

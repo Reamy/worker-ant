@@ -152,7 +152,10 @@ function sectionA(): void {
   eq([byId(failId).ok, byId(failId).exit_code], [0, 1], 'A4 失败态带退出码');
   eq([byId(timeoutId).ok, byId(timeoutId).timed_out], [0, 1], 'A5 超时态可辨');
   eq(byId(denyId).deny_reason, 'deny_kind=not_in_whitelist; 只读白名单不允许', 'A6 拒绝态带类别前缀');
-  ok(renderRuntimeEvidence(rows).includes(`[运行证据 run:${okId}] tool=bash ok=1 exit=0 timedOut=0`), 'A7 证据串格式固定（判卷可引）');
+  // A_20261205_5 D：证据行新增 `at=`（新鲜度判定所需）；仍钉「前缀 + 退出码 + 超时」三要素同现。
+  const _evLine = renderRuntimeEvidence(rows);
+  ok(_evLine.includes(`[运行证据 run:${okId}] tool=bash ok=1 at=`) && _evLine.includes('exit=0 timedOut=0'),
+    'A7 证据串格式固定（判卷可引，含 at 时间戳）');
   ok(renderRuntimeEvidence(rows).includes('deny=deny_kind=not_in_whitelist'), 'A8 拒绝行以 deny 代替退出码');
   eq(evidenceIdOf({ id: 'abc' }), 'run:abc', 'A9 引用编号由行 id 派生');
   eq(denyReasonText('原因', 'destructive'), 'deny_kind=destructive; 原因', 'A10 拒绝原因写口归一');
@@ -216,13 +219,16 @@ function sectionA(): void {
   const accept = readCode(`${A}/src/main/core/exec-acceptance.ts`);
   // zx_20261117_1 M3「证」：绑定入口新增命令索引（本任务 + 直接子任务），按更强新真源重定向（禁放宽）。
   ok(accept.includes("evidenceIndex = new Set(bundle.runtimeEvidence.map(evidenceIdOf))")
-    && accept.includes('enforceEvidenceBoundChecks(parsed, evidenceIndex, commandIndex)')
+    && accept.includes('bindMatchingCommandEvidence(parsed, commandIndex)') && accept.includes('enforceEvidenceBoundChecks(bindMatchingCommandEvidence')
     && accept.includes('bundle.childRuntimeEvidence'),
     'A37 判卷先解析、再按本任务/直接子任务证据强制降级');
   ok(accept.includes('每条判据须附 evidence_refs') && accept.includes('run:<id>'), 'A38 判卷提示词要求引用运行证据');
   const ev = readCode(`${A}/src/main/core/exec-evidence.ts`);
-  ok(ev.includes('listRuntimeEvidence(db, taskId)') && ev.includes('renderRuntimeEvidence(bundle.runtimeEvidence)'),
-    'A39 判卷证据面同源取运行证据');
+  // A_20261205_5 D：证据面带最后修改时刻 + 自测块（仍必须同源取运行证据）。
+  ok(ev.includes('listRuntimeEvidence(db, taskId)')
+    && ev.includes('renderRuntimeEvidence(bundle.runtimeEvidence, { staleBefore: opts?.latestEditAt })')
+    && ev.includes('renderSelfTests(bundle, opts?.latestEditAt)'),
+    'A39 判卷证据面同源取运行证据（含新鲜度/自测块）');
   const shell = readCode(`${A}/src/main/core/tools/shell.ts`);
   ok(shell.includes('recordRuntimeEvidence(db, { taskId, tool, command, ok: false, denyReason: text, denyKind: kind })'),
     'A40 逐调用拒绝把 deny_kind 落证据');
@@ -621,8 +627,10 @@ function sectionE(): void {
   ok(resolvePinnedArchetype(JSON.stringify({ archetype_override: 'nope' })) === null, 'E16 非法覆盖值当没写');
 
   const ae = readCode(`${A}/src/main/core/agent-executor.ts`);
-  ok(ae.includes('capabilityNeedsOf(`${title} ${description}`)') && ae.includes('能力需求与形态不一致'),
-    'E17 起跑处按能力需求留痕（只记日志）');
+  const _align = readCode(`${A}/src/main/core/archetype-align.ts`);
+  ok(_align.includes('capabilityNeedsOf(text)') && _align.includes('reportShellMismatch') &&
+     ae.includes('stage.reportShellMismatch') && ae.includes('能力需求与形态不一致'),
+    'E17 起跑处按能力需求留痕（只记日志；判定在 archetype-align，executor 于 reportShellMismatch 时打日志）');
   ok(ae.includes('taskCtx.archetype_source = decision.source;') && ae.includes('taskCtx.archetype_reason = decision.reason;'),
     'E18 升级来源与理由走既有落账点');
   ok(!/archetype\s*=\s*needs\./.test(ae) && !/needs\.shell\s*\?/.test(ae), 'E19 执行器不二次改形态');
@@ -630,7 +638,8 @@ function sectionE(): void {
   ok(ta.includes('export function capabilityNeedsOf') && ta.includes('need.shell && need.write') && ta.includes('if (need.shell)'),
     'E20 能力升级只在长度兜底一支、映射一处');
   const page = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + readCode(`${A}/renderer/src/components/task/TaskAcceptance.tsx`) + readCode(`${A}/renderer/src/components/task/TaskMilestones.tsx`) + readCode(`${A}/renderer/src/hooks/useAcceptanceView.ts`) + readCode(`${A}/renderer/src/components/task/TaskChildrenCard.tsx`);
-  ok(page.includes("archetypeSource === 'fallback' && (task.status === 'paused' || task.status === 'failed')")
+  // zx_20261208_4 S1：暂停/失败判定改由呈现真源 `presentTaskStatus(...).flags` 派生（同一处提示+覆盖入口）。
+  ok(page.includes("archetypeSource === 'fallback' && (statusView.flags.isPaused || statusView.flags.isFailed)")
     && page.includes('切换任务形态') && page.includes('仅影响后续运行，不改历史账'),
     'E21 兜底形态 + 暂停/失败 ⇒ 提示与覆盖入口');
 }

@@ -8,7 +8,15 @@ import { validateCapabilities } from '../services/model-capabilities.js';
 import { getRecommendedConfig, providerCurrencyOf, catalogMetaOf } from '../services/recommended-config.js';
 import { parsePagination, paginationClause, paginationArgs, pageMeta } from '../utils/pagination.js';
 // zx_20261113_2 M6：端点测试的协议自适应（Ollama 原生 /api/embed 不再 GET .../models）。
-import { buildEndpointTestRequest } from '../services/endpoint-test.js';
+// zx_20261211_3：/models 被网关拒绝时按产品真实 chat 路径复核（Agent Plan 的 /models 对 Bearer Key 回 401）。
+import {
+  buildEndpointTestRequest,
+  buildChatProbeRequest,
+  shouldFallbackToChat,
+  formatProbeFailure,
+  type EndpointTestRequest,
+} from '../services/endpoint-test.js';
+import { parseModelCapabilities } from '../services/resource-matcher.js';
 // zx_20261112_2 B4：调用数按两本账（计费 + 质量）——算法一处。
 import { callCountOf } from '../services/model-ref.js';
 
@@ -18,6 +26,40 @@ import { callCountOf } from '../services/model-ref.js';
  *   元素不写成 `t.Union` 一大堆字面量：那会把词表在 schema 里再抄一份（正是本项要消掉的病）。
  */
 const capabilitiesShape = t.Array(t.String(), { minItems: 1 });
+
+/**
+ * zx_20261211_3：一次探针请求。2xx ⇒ ok；否则把**上游的拒绝原话**成句带回来
+ * （旧实现只留 `HTTP 401`，丢掉了「Required authenticated query context is missing.」
+ *  这种能直接指出「是探测路径不被认，不是 Key 错」的证据）。
+ */
+async function runEndpointProbe(
+  req: EndpointTestRequest,
+  apiKey: string,
+): Promise<{ ok: boolean; status: number; error: string }> {
+  const r = await fetch(req.url, {
+    method: req.method,
+    headers:
+      req.body === undefined
+        ? { Authorization: `Bearer ${apiKey}` }
+        : { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: req.body === undefined ? undefined : JSON.stringify(req.body),
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (r.ok) return { ok: true, status: r.status, error: '' };
+  let bodyText = '';
+  try {
+    bodyText = await r.text();
+  } catch {
+    /* 读不到响应体不改变状态码结论 */
+  }
+  return { ok: false, status: r.status, error: formatProbeFailure(r.status, bodyText) };
+}
+
+/**
+ * zx_20261211_3：只有这些状态码才值得用真实 chat 路径复核——它们都可能表示
+ * 「这条探测路径不被该网关认」，而不是端点/Key 真坏。500 等网关故障照实报，不拿兜底掩盖。
+ */
+const CHAT_FALLBACK_STATUSES = new Set([401, 403, 404, 405]);
 
 export function modelsRoutes(db: Database.Database) {
   const audit = new AuditService(db);
@@ -245,9 +287,11 @@ export function modelsRoutes(db: Database.Database) {
           const caps = validateCapabilities(body.capabilities);
           if (!caps.ok) throw new AppError(ErrorCode.INVALID_REQUEST, caps.reason, 400);
           const id = randomUUID();
+          // zx_20261211_4：创建路径此前漏写 description（schema 与 INSERT 两处都没有），
+          //   前端首次保存填的描述被静默丢成 ''，只有再走一次 PUT 才生效。
           db.prepare(
-            `INSERT INTO ans_ai_models (id, provider_id, name, capabilities, context_window, max_output_tokens, input_price_per_1k, output_price_per_1k)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO ans_ai_models (id, provider_id, name, capabilities, context_window, max_output_tokens, input_price_per_1k, output_price_per_1k, description)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).run(
             id,
             body.provider_id,
@@ -257,6 +301,7 @@ export function modelsRoutes(db: Database.Database) {
             body.max_output_tokens ?? 1024,
             body.input_price_per_1k ?? 0,
             body.output_price_per_1k ?? 0,
+            body.description ?? '',
           );
           audit.log({
             actor: 'api',
@@ -272,6 +317,9 @@ export function modelsRoutes(db: Database.Database) {
           body: t.Object({
             provider_id: t.String(),
             name: t.String(),
+            // zx_20261211_4：创建 schema 与 PUT 对齐——此前没声明 description，TypeBox 校验时
+            //   它会从 body 里被剥掉，即使 INSERT 想写也拿不到值。
+            description: t.Optional(t.String()),
             // M15-⑦: 由 `t.Optional(…)` 改**必填**（且非空）——'没写能力' 与 '能力为空' 都不该被当作
             //   合法建模；`resource-matcher` 正是按这个字段筛模型。活库 52 个模型无一为空（实测）。
             capabilities: capabilitiesShape,
@@ -426,9 +474,12 @@ export function modelsRoutes(db: Database.Database) {
           | { id: string; model_id: string; url: string; api_key_ref: string }
           | undefined;
         if (!ep) throw notFound('Endpoint', id);
-        const modelName =
-          (db.prepare('SELECT name FROM ans_ai_models WHERE id = ?').get(ep.model_id) as { name?: string } | undefined)
-            ?.name || '';
+        // zx_20261211_3：能力要一起取——只有 chat 模型才允许走真实 chat 路径兜底。
+        const modelRow = db.prepare('SELECT name, capabilities FROM ans_ai_models WHERE id = ?').get(ep.model_id) as
+          | { name?: string; capabilities?: string }
+          | undefined;
+        const modelName = modelRow?.name || '';
+        const modelCaps = parseModelCapabilities(modelRow?.capabilities);
         let apiKey: string;
         try {
           apiKey = decryptApiKey(ep.api_key_ref);
@@ -447,18 +498,16 @@ export function modelsRoutes(db: Database.Database) {
         let success = false;
         let errorMsg = '';
         try {
-          const testReq = buildEndpointTestRequest(ep.url, modelName);
-          const r = await fetch(testReq.url, {
-            method: testReq.method,
-            headers:
-              testReq.body === undefined
-                ? { Authorization: `Bearer ${apiKey}` }
-                : { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-            body: testReq.body === undefined ? undefined : JSON.stringify(testReq.body),
-            signal: AbortSignal.timeout(5_000),
-          });
-          success = r.ok;
-          if (!success) errorMsg = `HTTP ${r.status}`;
+          const primary = buildEndpointTestRequest(ep.url, modelName);
+          let result = await runEndpointProbe(primary, apiKey);
+          // zx_20261211_3：`GET {base}/models` 被网关拒绝 ≠ Key 坏（真标本：火山方舟 Agent Plan
+          //   对 Bearer Key 的 /models 回 401，而同一把 Key 的 chat/completions 正常 200）。
+          //   按**产品真实调用路径**复核一次；复核失败则报 chat 的结果（那是真实链路）。
+          if (!result.ok && CHAT_FALLBACK_STATUSES.has(result.status) && shouldFallbackToChat(primary, modelCaps)) {
+            result = await runEndpointProbe(buildChatProbeRequest(ep.url, modelName), apiKey);
+          }
+          success = result.ok;
+          if (!success) errorMsg = result.error;
         } catch (e) {
           errorMsg = (e as Error).message || '网络错误';
         }

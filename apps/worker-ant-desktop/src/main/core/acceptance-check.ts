@@ -38,6 +38,16 @@ export interface AcceptanceCheckItem {
    * 账上仍留 `passed:false` 供复盘，`waived_total` 单独计数。
    */
   waived?: boolean;
+  /**
+   * zx_20261208_3「映」（艾宾浩斯·收口当屏即时复现）：该条目绑定的**执行证据原文**。
+   * 由 `attachCommandEvidence` 在落账时从 `run:<id>` 物化——命令、退出码、输出尾。
+   * 为何在落账时物化而非展示时再查：`wa_task_runtime_evidence` 默认只取最近 20 条，
+   * 留到事后查会让「凭什么通过」在证据被挤掉后变成空引用——结论与证据须同刻落定、永不失联。
+   * 旧载荷 / 未绑定 run 的条目（纯文档判据）无此三键 ⇒ 读点一律容忍缺席。
+   */
+  command?: string;
+  exit_code?: number | null;
+  output_tail?: string;
 }
 
 /**
@@ -68,8 +78,18 @@ export interface ProposedCriterionCheck {
   note?: string;
 }
 
+/** zx_20261208_3「映」：条目绑定的执行证据原文（命令 / 退出码 / 输出尾）。落账时物化，供收口当屏回显。 */
+export interface CommandEvidenceView {
+  /** 绑定的执行命令原文（未绑定 run 的纯文档判据无此键） */
+  command?: string;
+  /** 该命令的退出码（`null` = 不明，如被守卫拒绝/超时无退出码） */
+  exit_code?: number | null;
+  /** 该命令的输出尾（逐字保留；未通过项据此看失败原文） */
+  output_tail?: string;
+}
+
 /** 单条核对项的展示形态（`payload.items[]`）。**只展示**，判据与计数仍走 `passed/failed` 旧形。 */
-export interface AcceptanceCheckItemView {
+export interface AcceptanceCheckItemView extends CommandEvidenceView {
   criterion: string;
   passed: boolean;
   reason?: string;
@@ -85,7 +105,7 @@ export interface AcceptanceCheckPayload {
   criteria_total: number;
   passed_total: number;
   passed: string[];
-  failed: Array<{ criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean }>;
+  failed: Array<{ criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean } & CommandEvidenceView>;
   /**
    * zx_20261118_2 M5：用户已豁免的未达项数（>0 才出现；旧载荷无此键）。
    * `passed_total` 仍是**模型判过**的条数，不把豁免并进去——豁免与通过是两本账。
@@ -100,6 +120,8 @@ export interface AcceptanceCheckPayload {
   criteria_echo_missing?: number;
   /** 仅 `verified=false` 时出现：说明"为什么没核验" */
   reason?: AcceptanceUnverifiedReason;
+  /** A_20261205_5：`reason==='error'` 时的异常分型/截断消息（可追痕；旧载荷无此键）。 */
+  error?: { kind: string; message: string };
   /**
    * 判据来源。**仅 `'engine_proposed'` 时出现**——缺席即"用户/上游许诺"（存量载荷亦如此，
    * 故读点一律走 `criteriaSourceOf`，不各自判 `undefined`）。沿用本文件既有形态
@@ -202,14 +224,75 @@ export function unverifiedReasonText(ac: AcceptanceCheckLike | undefined): strin
  * 让"真核验"与"没核验"两种载荷在同一处成对定义，谁也不能只改一半）。
  */
 /**
+ * zx_20261208_1 D1 残留（维特根斯坦「意义即用法」）：这一行是不是**纯标注/标题**、而不是一条判据。
+ *
+ * 病根：判据文本常以一行说明开头（如 `（实施轮执行）：`、`验收判据：`）。旧实现把它按行算成一条判据，
+ * 与模型回话的真判据数对不上 ⇒ `criteria_echo_missing` ⇒ 假暂停（S1 实测 5 条 vs 4 条真判据）。
+ *
+ * 只丢「光秃秃一个标题/注解」：整行是括号注解，或整行以冒号结尾且冒号前没有命令原文 / 编号标记 /
+ * `§` / 反引号 / 句读（成句）。真判据（含命令、`# X1`、`- `、成句）一律保留——反证样本见
+ * `rr_zx_20261208_1_fix_b1`。
+ */
+function isBareHeadingLine(line: string): boolean {
+  const s = line.trim();
+  if (!s) return false;
+  // ① 整行就是一个括号注解（可带结尾冒号）：`（实施轮执行）：` / `(impl):`
+  if (/^（[^）]{0,20}）[：:]?$/.test(s) || /^\([^)]{0,20}\)[：:]?$/.test(s)) return true;
+  // ② 整行以冒号结尾，且冒号前没有可执行命令原文 / 编号 / `§` / 反引号 / 成句内容。
+  if (!/[：:]$/.test(s)) return false;
+  const body = s.replace(/[：:]$/, '').trim();
+  if (!body) return true;
+  // 编号/列表标记 ⇒ 真判据（`# 1)`、`1.`、`- `、`# B1`）
+  if (/^(?:#+\s*)?(?:\d{1,2}[.)、]|[-*•]\s+)/.test(s)) return false;
+  if (/^(?:#+\s*)?[A-Z]\d{1,2}\b/.test(s)) return false;
+  // `§` 或反引号命令原文 ⇒ 真判据
+  if (/§/.test(body) || /`[^`]+`/.test(body)) return false;
+  // 句中含已知命令首词 ⇒ 真判据（不要求行首：`运行 grep … 并核对：`）
+  if (/\b(?:grep|rg|cat|ls|find|sed|awk|head|tail|wc|python3?|node|pnpm|npm|npx|yarn|tsx|vitest|jest|pytest|mvn|gradle|java|go|cargo|make|bash|sh|git)\b/.test(body)) return false;
+  // 含句读标点 = 成句，不是标题
+  if (/[，。；！？、,;!?]/.test(body)) return false;
+  return true;
+}
+
+/**
  * zx_20261109_1 B5：把任务上的验收标准文本拆成**有序判据行**（按换行；去空白、丢空行）。
  * 模型回话缺 `criterion` 时按这个次序回填——次序即输入次序，不重排、不猜语义。
  */
 export function splitCriteriaLines(criteria: string | null | undefined): string[] {
-  return String(criteria ?? '')
+  const lines = String(criteria ?? '')
     .split(/\r?\n/)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    // zx_20261208_1 D1 残留：纯标注/标题行不是判据（见 `isBareHeadingLine`），先丢再分组。
+    .filter((s) => !isBareHeadingLine(s));
+  if (lines.length === 0) return [];
+  // zx_20261207_1 S2：方案里的验收常是「# 1) … + 命令 + # 当前…」的代码块。旧实现把**每一行**
+  //   都当一条判据（S1 被拆成 22 条），模型只回 7 条主判据 ⇒ deficit ⇒ criteria_echo_missing。
+  //   现在按**编号/列表标记**分组：`# 1)` / `1)` / `1.` / `- ` / `* ` 起新条，
+  //   其后的命令、注释（如 `# 当前…`）并入所属判据；无任何标记时保留旧口径（逐行）。
+  // zx_20261208_1 D1：另认**字母编号头** `# B1` / `#A3` / `## G7`（`#` + 单大写字母 + 1–2 位数字）。
+  //   否则这类主判据被当普通行并入上一条 ⇒ 条数虚少/错位 ⇒ criteria_echo_missing 假暂停。
+  //   不误伤：`x86`/`grep`/`bash` 无 `#`；`# 期望`/`# 当前`（`#` 后为中文/小写）不匹配 ⇒ 并入所属判据。
+  // zx_20261208_6 S1-1：再认**圆圈号** `①–⑳`（可带 `#` 前缀）。zx_20261208_5 的 S1/S2 判据写成
+  //   `# ① 标题` + 下一行命令；旧 MARKER 不认圆圈号 ⇒ 6 条被判成 12 条 ⇒ criteria_echo_missing。
+  //   圆圈号只作分组标记，行文本原样保留（不吞内容）。
+  const MARKER = /^(?:(?:#+\s*)?(?:\d{1,2}[.)、]|[①-⑳]|[-*•]\s+)|#+\s*[A-Z]\d{1,2}\b)/;
+  if (!lines.some((l) => MARKER.test(l))) return lines;
+  const first = lines.findIndex((l) => MARKER.test(l));
+  const out: string[] = [];
+  // 首个标记前的头部（`**Sx 验收判据**` / ```bash）并入**第 1 条**，不单独成条。
+  let cur: string[] = lines.slice(0, first);
+  const body = lines.slice(first);
+  for (let i = 0; i < body.length; i++) {
+    const line = body[i]!;
+    if (i > 0 && MARKER.test(line) && cur.length > 0) {
+      out.push(cur.join('\n'));
+      cur = [];
+    }
+    cur.push(line);
+  }
+  if (cur.length > 0) out.push(cur.join('\n'));
+  return out;
 }
 
 /** 回填结果（`alignChecksToCriteria`）。 */
@@ -260,6 +343,15 @@ export function alignChecksToCriteria(
   };
 }
 
+/** zx_20261208_3「映」：把条目的执行证据原文（命令/退出码/输出尾）复制进展示形。**仅在有值时出现**。 */
+function commandEvidenceOf(c: AcceptanceCheckItem): CommandEvidenceView {
+  return {
+    ...(typeof c.command === 'string' && c.command.trim() ? { command: c.command } : {}),
+    ...(c.exit_code !== undefined ? { exit_code: c.exit_code } : {}),
+    ...(typeof c.output_tail === 'string' && c.output_tail ? { output_tail: c.output_tail } : {}),
+  };
+}
+
 /** 条目 → 展示视图（`payload.items[]`）。 */
 function toCheckItemView(c: AcceptanceCheckItem): AcceptanceCheckItemView {
   const criterion = String(c.criterion ?? '').trim();
@@ -273,11 +365,12 @@ function toCheckItemView(c: AcceptanceCheckItem): AcceptanceCheckItemView {
     ...(reason ? { reason } : {}),
     ...(refs.length > 0 ? { evidence_refs: refs } : {}),
     ...(c.waived ? { waived: true } : {}),
+    ...commandEvidenceOf(c),
   };
 }
 
 /** 拒收项 → `failed[]` 条目（保留证据引用；zx_20261109_1 B5）。 */
-function toFailedEntry(c: AcceptanceCheckItem): { criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean } {
+function toFailedEntry(c: AcceptanceCheckItem): { criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean } & CommandEvidenceView {
   const refs = Array.isArray(c.evidence_refs)
     ? c.evidence_refs.map((r) => String(r ?? '').trim()).filter(Boolean)
     : [];
@@ -286,11 +379,12 @@ function toFailedEntry(c: AcceptanceCheckItem): { criterion: string; reason: str
     reason: String(c.reason ?? '').trim() || '未说明',
     ...(refs.length > 0 ? { evidence_refs: refs } : {}),
     ...(c.waived ? { waived: true } : {}),
+    ...commandEvidenceOf(c),
   };
 }
 
 export function buildAcceptanceCheckPayload(
-  checks: Array<{ criterion?: string; passed?: boolean; reason?: string; evidence_refs?: string[]; evidence_missing?: boolean; waived?: boolean }>,
+  checks: Array<{ criterion?: string; passed?: boolean; reason?: string; evidence_refs?: string[]; evidence_missing?: boolean; waived?: boolean } & CommandEvidenceView>,
   checkedAt: string = new Date().toISOString(),
   criteriaOrder?: string[] | null,
   /** zx_20261110_2 B6：判据路径的**非 own** 解析结果（跨任务/快照）——真核验载荷也带这笔账。 */
@@ -389,6 +483,8 @@ export function buildUnverifiedCheckPayload(
     criteriaPathMissing?: string[];
     ambiguousPaths?: string[];
     criteriaPathResolved?: Array<{ ref: string; resolved_as: string; resolved_from: string }>;
+    /** A_20261205_5：仅 `reason==='error'` 时随载荷落库。 */
+    errorDetail?: { kind: string; message: string };
   },
 ): AcceptanceCheckPayload {
   const missing = (extra?.criteriaPathMissing ?? []).filter((p) => typeof p === 'string' && p.trim());
@@ -406,6 +502,7 @@ export function buildUnverifiedCheckPayload(
     ...(reason === 'criteria_path_missing' && missing.length > 0 ? { criteria_path_missing: missing } : {}),
     ...(reason === 'criteria_path_missing' && ambiguous.length > 0 ? { ambiguous_paths: ambiguous } : {}),
     ...(resolved.length > 0 ? { criteria_path_resolved: resolved } : {}),
+    ...(reason === 'error' && extra?.errorDetail ? { error: extra.errorDetail } : {}),
   };
 }
 
@@ -762,14 +859,52 @@ const RUNTIME_EXEC_RESULT_RE = /全绿|全部通过|退出码|BUILD SUCCESS|构�
 // zx_20261127_2 B5：补 `tsx|vitest|jest|pytest`（本仓/本项目的测试入口；仍只认首词，不猜参数）。
 const EXEC_COMMAND_RE = /^(?:cd\s+[^&]+&&\s*)?(mvn|gradle|npm|pnpm|yarn|npx|tsx|vitest|jest|pytest|node|python3?|bash|sh|java|go|cargo|make)\b/i;
 
+/**
+ * zx_20261208_1 S4：判据里「命令原文」的**首词白名单**（确定性，不猜）。
+ * 只认本仓/本机真会跑的那些入口；`cd x && cmd` 的写法也认（与本文件 `EXEC_COMMAND_RE` 同口径）。
+ */
+const CRITERION_COMMAND_RE = /^(?:cd\s+[^\s&]+\s*&&\s*)?(grep|rg|cat|ls|find|sed|awk|head|tail|wc|python3?|node|pnpm|npm|npx|yarn|tsx|vitest|jest|pytest|mvn|gradle|java|go|cargo|make|bash|sh|git)\b/;
 export function criterionNeedsRuntime(text: string | null | undefined): boolean {
   const s = String(text ?? '');
+  // zx_20261208_1 S4（《管子》「法者，程式也」）：判据里写着**可执行命令原文** ⇒ 必须有运行证据，
+  //   不看自然语言怎么描述。原文是「程式」，措辞只是解释——判据的硬度以原文为准。
+  if (criterionCommandOf(s)) return true;
   return RUNTIME_ACTION_RE.test(s) || RUNTIME_RESULT_RE.test(s);
 }
 
 /** 该判据是否要求"执行结果"（而不只是"存在/配置"）。 */
 export function criterionNeedsExecutionResult(text: string | null | undefined): boolean {
-  return RUNTIME_EXEC_RESULT_RE.test(String(text ?? ''));
+  const s = String(text ?? '');
+  // S4：命令原文本身是执行类（编译/测试/运行）⇒ 同样要求执行类证据，不靠结果词猜。
+  if (isExecutionCommand(criterionCommandOf(s))) return true;
+  return RUNTIME_EXEC_RESULT_RE.test(s);
+}
+
+/**
+ * zx_20261208_1 S4：《管子》「法者，程式也」——判据里的**命令原文**优先于自然语言描述。
+ *
+ * 从判据文本里取**第一条可执行命令原文**，确定性、不猜语义（认不出就 `null`）：
+ *   · 先看代码片段（` ```…``` ` 与 `` `…` `` 同法），再看逐行（去掉 `# 1)` / `- ` 这类列表标记）；
+ *   · 只认**已知命令首词**（grep/rg/python3 -c/pnpm/tsx/…）；散文里恰好以这些词开头且无空格的极少，
+ *     且要求单行 ≤ 200 字，避免把一整段说明当命令；
+ *   · 命中后把连续空白归一为一个空格（可复跑的原文，不夹带排版）。
+ *
+ * 用途：判据是否需要运行证据、是否要求**执行类**证据——都以这条原文为准（见上面两个谓词）。
+ */
+export function criterionCommandOf(text: string | null | undefined): string | null {
+  const s = String(text ?? '');
+  if (!s.trim()) return null;
+  const spans = [...s.matchAll(/`{1,3}([^`\n]+)`{1,3}/g)].map((m) => String(m[1] ?? '').trim()).filter(Boolean);
+  const lines = s
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:#+\s*)?(?:\d{1,2}[.)、]|[-*•])\s*/, '').trim())
+    .filter(Boolean);
+  for (const c of [...spans, ...lines]) {
+    const one = c.replace(/\s+/g, ' ').trim();
+    if (one.length === 0 || one.length > 200) continue;
+    if (CRITERION_COMMAND_RE.test(one)) return one;
+  }
+  return null;
 }
 
 /** 该命令是否是执行类（编译/测试/运行），而非只读查看。 */
@@ -784,6 +919,8 @@ export interface EvidenceCommandMeta {
   /** zx_20261127_2 B2：候选展示用；缺省/旧调用方不填即显示 `-`。 */
   ok?: boolean;
   exitCode?: number | null;
+  /** zx_20261208_3「映」：输出尾（逐字保留），供未通过项回显失败原文。缺省/旧调用方不填即无。 */
+  outputTail?: string;
 }
 export interface EvidenceCommandIndex {
   own?: ReadonlyMap<string, EvidenceCommandMeta>;
@@ -881,14 +1018,89 @@ export function enforceEvidenceBoundChecks(
         })
       : refs.some((r) => typeof r === 'string' && evidenceIndex.has(r.trim()));
     if (bound) return c;
-    const reason = String(c.reason ?? '').trim();
+    // zx_20261212_2 B3（F15）：模型常写「已达成：…」却给不出 run 证据。旧实现原样保留该句再加
+    //   「未提供运行证据」⇒ 同一行自相矛盾。这里去掉开头的主张，并把降级原因说成「证据缺失」。
+    const reason = String(c.reason ?? '').trim().replace(/^已达成[：:]\s*/, '');
     // zx_20261127_2 B2：固定原句**结尾保留**（旧断言钉着它），细因与候选追加在前面。
-    const detail = `${describeEvidenceBindingFailure(refs, evidenceIndex, commandIndex)}；${RUNTIME_EVIDENCE_REQUIRED_REASON}`;
+    const detail = `证据缺失（结论未采信）：${describeEvidenceBindingFailure(refs, evidenceIndex, commandIndex)}；${RUNTIME_EVIDENCE_REQUIRED_REASON}`;
     return {
       ...c,
       passed: false,
       evidence_missing: true,
-      reason: reason ? `${reason}；${detail}` : detail,
+      // zx_20261212_2 B3：降级原因前置——读者先看到「证据缺失」，再看模型的原始说明。
+      reason: reason ? `${detail}；${reason}` : detail,
+    };
+  });
+}
+
+/**
+ * zx_20261213_1 F30：判据里有命令、模型却没引用执行 run 时，把**命令匹配的已有执行 run 自动绑上**。
+ *
+ * 病根：每条形如 `pnpm rr:all` 的判据都要求各自 `run:<id>`，agent 便反复重跑同一命令（6+ 次全量）。
+ * 口径：只在「条目已判通过 ∧ 无 run 引用 ∧ 判据命令与某条执行 run 前缀匹配」时追加一条；
+ *   只认 `isExecutionCommand` 的 run，不把只读 run 当执行证据；不改 passed/理由。
+ */
+export function bindMatchingCommandEvidence(
+  checks: AcceptanceCheckItem[],
+  commandIndex?: EvidenceCommandIndex,
+): AcceptanceCheckItem[] {
+  if (!commandIndex) return checks;
+  const norm = (s: unknown): string => String(s ?? '').replace(/\s+/g, ' ').trim();
+  const runs: Array<[string, EvidenceCommandMeta]> = [
+    ...(commandIndex.own ?? new Map<string, EvidenceCommandMeta>()),
+    ...(commandIndex.tree ?? new Map<string, EvidenceCommandMeta>()),
+  ].filter(([, m]) => isExecutionCommand(m.command));
+  return checks.map((c) => {
+    if (c.passed !== true) return c;
+    const want = criterionCommandOf(c.criterion);
+    if (!want) return c;
+    const refs = Array.isArray(c.evidence_refs) ? c.evidence_refs : [];
+    if (refs.some((r) => typeof r === 'string' && r.trim().startsWith('run:'))) return c;
+    const w = norm(want);
+    const hit = runs.find(([, m]) => {
+      const r = norm(m.command);
+      return r === w || r.startsWith(w) || w.startsWith(r);
+    });
+    if (!hit) return c;
+    const ref = String(hit[0]).startsWith('run:') ? String(hit[0]) : `run:${hit[0]}`;
+    return { ...c, evidence_refs: [...refs, ref] };
+  });
+}
+
+/**
+ * zx_20261208_3「映」（艾宾浩斯·遗忘曲线：收口当屏即时复现，不留待翻找）：
+ * 给逐条核对结论补上**该条目绑定的执行证据原文**——命令、退出码、输出尾。
+ *
+ * 为什么在落账时物化、而不是展示时按 `run:<id>` 再查一遍：
+ *   `wa_task_runtime_evidence` 的读取默认只取最近 20 条（`listRuntimeEvidence` 的 limit），
+ *   留到事后查会让「凭什么通过」在证据被挤出窗口后变成一句空引用——正是「遗忘曲线 / 日后翻找」的病灶。
+ *   物化进 `acceptance_check` 快照 ⇒ 结论与证据同刻落定、永不失联，收口当屏即可逐条复现。
+ *
+ * 取数规则（确定性、不猜）：逐条取 `evidence_refs` 里**第一条**能对上命令索引的 `run:<id>`，
+ *   取它的 command/exitCode/outputTail；没有对得上的 run（纯文档判据 / 旧账）则原样返回该条。
+ *
+ * 纯函数：不改入参、不碰库。`commandIndex` 缺省 ⇒ 逐字原样返回（旧调用点行为不变）。
+ */
+export function attachCommandEvidence(
+  checks: AcceptanceCheckItem[],
+  commandIndex?: EvidenceCommandIndex,
+): AcceptanceCheckItem[] {
+  if (!commandIndex) return checks;
+  return checks.map((c) => {
+    const refs = Array.isArray(c.evidence_refs) ? c.evidence_refs : [];
+    let meta: EvidenceCommandMeta | undefined;
+    for (const r of refs) {
+      if (typeof r !== 'string' || !r.trim().startsWith('run:')) continue;
+      const id = r.trim();
+      const m = commandIndex.own?.get(id) ?? commandIndex.tree?.get(id);
+      if (m && String(m.command ?? '').trim()) { meta = m; break; }
+    }
+    if (!meta) return c;
+    return {
+      ...c,
+      command: meta.command,
+      exit_code: meta.exitCode ?? null,
+      ...(meta.outputTail ? { output_tail: meta.outputTail } : {}),
     };
   });
 }
@@ -985,13 +1197,15 @@ export function recordAcceptanceOutcome(
     criteriaPathMissing?: string[];
     ambiguousPaths?: string[];
     criteriaPathResolved?: Array<{ ref: string; resolved_as: string; resolved_from: string }>;
+    /** A_20261205_5：仅 `reason==='error'` 时随载荷落库。 */
+    errorDetail?: { kind: string; message: string };
   },
 ): AcceptanceCheckPayload {
   // zx_20261109_1 B5：`criteria_echo_missing` 不是"没判过"，而是"判过但对不上题"——
   //   要保留逐条明细与计数（`criteria_total`/`passed_total`），故与真核验同走构建器，只是 `verified:false`。
   const echoMissing = !decided.outcome.ran && decided.outcome.reason === 'criteria_echo_missing';
   // zx_20261110_2 B6：路径解析账（跨任务/快照）跟着**结论**走，四处结局一视同仁。
-  const pathExtra = { criteriaPathResolved: extra?.criteriaPathResolved };
+  const pathExtra = { criteriaPathResolved: extra?.criteriaPathResolved, errorDetail: extra?.errorDetail };
   const payload: AcceptanceCheckPayload = decided.outcome.ran || echoMissing
     ? buildAcceptanceCheckPayload(decided.checks, undefined, decided.criteriaOrder, pathExtra)
     : buildUnverifiedCheckPayload(decided.outcome.reason, undefined, extra);
@@ -1086,7 +1300,7 @@ export interface AcceptanceCheckLike {
   criteria_total?: number;
   passed_total?: number;
   passed?: string[];
-  failed?: Array<{ criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean }>;
+  failed?: Array<{ criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean } & CommandEvidenceView>;
   /** zx_20261118_2 M5：用户已豁免的未达项数（旧载荷无此键 ⇒ 0） */
   waived_total?: number;
   /** zx_20261109_1 B5：逐条明细（旧载荷无此键） */
@@ -1118,6 +1332,17 @@ export function isAcceptanceVerified(ac: unknown): ac is AcceptanceCheckLike {
   const a = ac as { checked_at?: unknown; verified?: unknown };
   if (!a.checked_at) return false;
   return a.verified !== false;
+}
+
+/**
+ * zx_20261208_6 S1-2：完成门禁的**纯判据**（可 rr 直测）。
+ *
+ * 有判据但本轮未取得核对结论（`ran=false`），且账上也没有已核验结论（`verified=false`），
+ * 用户又未显式确认接受"未判完成" ⇒ finalize 必须停下等裁定，不得静默 completed。
+ * 已核验的旧账（verified=true）或用户已确认（confirmUnjudged=true）⇒ 放行。
+ */
+export function needsUnjudgedConfirmation(input: { ran: boolean; verified: boolean; confirmUnjudged?: boolean }): boolean {
+  return !input.ran && !input.verified && input.confirmUnjudged !== true;
 }
 
 /**

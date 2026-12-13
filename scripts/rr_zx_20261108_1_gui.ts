@@ -266,8 +266,14 @@ function sectionD(): void {
   const iEval = step.indexOf('evaluateBudgetPolicies(');
   ok(iAcc >= 0 && iEval >= 0 && iAcc < iEval,
     'D1 预算评估在累计之后（拿到的是含本步的真实累计）', `${iAcc} < ${iEval}`);
-  ok(step.includes('{ taskTokens: d.totalTokensUsed, taskCost: d.totalCostUsed }'),
-    'D2 传入真实累计两项（不再是 `taskTokens: 0`）');
+  // zx_20261205_3 A1：真实累计两项先进 `selectBudgetGateMetrics`，策略评估用门值
+  //   （未切真值时 legacy，切了才是真值）——比"裸传 totalTokensUsed"更严格地钉住迁移宽限。
+  ok(step.includes('selectBudgetGateMetrics({')
+    && step.includes('totalTokens: d.totalTokensUsed')
+    && step.includes('totalCost: d.totalCostUsed'),
+    'D2 真实累计两项进入门值选择（不再是 `taskTokens: 0`）');
+  ok(step.includes('evaluateBudgetPolicies(gate'),
+    'D2b 策略评估使用门值（不是裸 totalTokensUsed）');
   ok(/readBoolSetting\(d\.db, 'engine\.policy_check'\)/.test(step),
     'D3 `engine.policy_check` 关 ⇒ 不评估（一键回退）');
   eq((step.match(/evaluateBudgetPolicies\(/g) ?? []).length, 1,

@@ -22,6 +22,12 @@ import type Database from 'better-sqlite3';
 import { INJECTION_SOURCES, injectionSourceLabel } from './injection-sources.js';
 import { teamFeatureRefusal } from './team-gate.js';
 import type { ResolveLicenseOpts } from './license.js';
+// zx_20261206_2 §9 S4（R2 / D1）: 回执效果账直引 `memory-feedback.ts` 的**同一份**裁决与词表
+//   （模式判据 / 冷静期 / 7 天闸 / 降权算式都只在那处定义，本文件不复制第二份）。
+import {
+  MEMORY_FEEDBACK_TABLE, FEEDBACK_GATE_DAYS, memoryFeedbackMode, feedbackAdjustment,
+  type MemoryFeedbackMode, type MemoryFeedbackRecord,
+} from './memory-feedback.js';
 
 export interface MemoryInjectionStats {
   /** 注入行数（记忆·次）。 */
@@ -349,4 +355,73 @@ export function injectionRoi(
   }
   const detail = injectionTaskDetail(db, projectId, limit);
   return { summary, detail: { unlocked: true, refusal: '', rows: detail.rows, truncated: detail.truncated } };
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * zx_20261206_2 §9 S4（R2 / D1）: **回执转正的效果账**（只读）
+ *
+ * 改前：回执只写独立表，注入侧三件事（强度 / 排序 / 下次是否注入）**都不变**——账上只有\"点了几次\"，
+ * 没有\"因此少注了几条\"。本段把同一本 `wa_memory_feedback` 按**记忆**归集，再走 `feedbackAdjustment`
+ * 同一份裁决：得到\"此刻被硬闸拦下的有几条、被净负降权的有几条\"。
+ * ⚠ 只读：不改权重、不改注入、不删记忆（账是事实，不是待执行的队列）。
+ * ════════════════════════════════════════════════════════════════════════════ */
+
+export interface MemoryFeedbackEffect {
+  /** 当前生效的模式（`on` / `shadow` / `off`；脏值已在读断言里回落 `shadow`）。 */
+  mode: MemoryFeedbackMode;
+  /** 回执总行数（含冷静期内、尚未计分的）。 */
+  records: number;
+  /** 过了冷静期、计入降权的两账。 */
+  helped: number;
+  misled: number;
+  /** 此刻**被硬闸拦下**（本次不注入）的记忆条数。 */
+  blocked: number;
+  /** 此刻被**净负降权**（`factor < 1` 且未被拦）的记忆条数。 */
+  downweighted: number;
+  /** 硬闸时长（天）——与 `MEM_HALF_LIFE_DAYS.episodic` 同源，上屏的数字不另算。 */
+  gateDays: number;
+}
+
+/**
+ * 回执效果账。`mode !== 'on'` 时 `blocked`/`downweighted` 恒为 0（`shadow` 回到今天的行为：
+ * 只记账不生效——这句话在数字上也要成立，不能只在注释里成立）。
+ */
+export function memoryFeedbackEffect(db: ReadDb, nowMs: number = Date.now()): MemoryFeedbackEffect {
+  const mode = memoryFeedbackMode(db);
+  let rows: Array<{ memory_id: string; verdict: string; created_at: string }> = [];
+  try {
+    rows = db.prepare(
+      `SELECT memory_id, verdict, created_at FROM ${MEMORY_FEEDBACK_TABLE}`,
+    ).all() as Array<{ memory_id: string; verdict: string; created_at: string }>;
+  } catch {
+    rows = []; // 旧库无此表 ⇒ 真 0（不是\"读不到\"，账里没有行就是没有回执）
+  }
+
+  const byId = new Map<string, MemoryFeedbackRecord[]>();
+  for (const r of rows) {
+    const key = String(r.memory_id ?? '');
+    if (!key) continue;
+    const list = byId.get(key);
+    const record: MemoryFeedbackRecord = { verdict: String(r.verdict ?? ''), created_at: String(r.created_at ?? '') };
+    if (list) list.push(record);
+    else byId.set(key, [record]);
+  }
+
+  const effect: MemoryFeedbackEffect = {
+    mode,
+    records: rows.length,
+    helped: 0,
+    misled: 0,
+    blocked: 0,
+    downweighted: 0,
+    gateDays: FEEDBACK_GATE_DAYS,
+  };
+  for (const records of byId.values()) {
+    const adj = feedbackAdjustment(records, { nowMs, mode });
+    effect.helped += adj.helped;
+    effect.misled += adj.misled;
+    if (adj.blocked) effect.blocked += 1;
+    else if (adj.factor < 1) effect.downweighted += 1;
+  }
+  return effect;
 }

@@ -185,6 +185,11 @@ function groupP(): void {
 }
 
 async function main(): Promise<void> {
+  // zx_20261208_5 收口：rr/CI 惯用 `WA_ANS_AUTOSTART=0` 防误拉真 ANS；本套件 Z-6 的 `ensureAnsStarted`
+  //   一律注入 spawnImpl（从不真起进程），外层急停会把「托管子进程已拉起」压成 `disabled` ⇒ 假红。
+  //   故断言期间**临时移除**该变量（只改本进程内存，不下发任何子进程），收尾复原。
+  const prevAutoStartEnv = process.env.WA_ANS_AUTOSTART;
+  delete process.env.WA_ANS_AUTOSTART;
   try {
     groupZ1();
     groupZ2();
@@ -197,6 +202,9 @@ async function main(): Promise<void> {
     fail++;
     console.error(`  FAIL 套件异常：${(e as Error)?.stack || String(e)}`);
   } finally {
+    // 复原环境（只在断言期间临时移除，不改变调用方环境语义）
+    if (prevAutoStartEnv === undefined) delete process.env.WA_ANS_AUTOSTART;
+    else process.env.WA_ANS_AUTOSTART = prevAutoStartEnv;
     console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
     process.exit(fail === 0 ? 0 : 1);
   }

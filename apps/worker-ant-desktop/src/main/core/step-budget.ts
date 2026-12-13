@@ -37,8 +37,14 @@ export function recordMaxSteps(
   db: { prepare(sql: string): { run(...args: unknown[]): unknown } },
   taskId: string,
   maxSteps: number,
+  grantLimit?: number,
 ): void {
   try {
+    if (typeof grantLimit === 'number' && Number.isFinite(grantLimit)) {
+      // zx_20261212_1 P2（A-F18）：顺带把「续额上限」写进 ctx（设置驱动），供 grant/autoResume 纯函数读取。
+      db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.max_steps', ?, '$.step_cap_grant_limit', ?) WHERE id = ?").run(maxSteps, grantLimit, taskId);
+      return;
+    }
     db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.max_steps', ?) WHERE id = ?").run(maxSteps, taskId);
   } catch { /* 落账 best-effort */ }
 }
@@ -188,6 +194,17 @@ export function quotaKeyOfTask(
  * 直接改传入的 `ctxJson`（调用方负责落库），返回本次结果供文案与账目使用。 */
 export const STEP_CAP_GRANT_LIMIT = 3;
 
+/**
+ * zx_20261212_1 P2（A-F18）：续额次数上限**可配**——读任务 ctx 顶层 `step_cap_grant_limit`（0..9，缺省 {@link STEP_CAP_GRANT_LIMIT}）。
+ *   `recordMaxSteps` 在 run 初把设置值写进 ctx；纯函数从 ctx 读，保持零 DB 依赖。
+ */
+export function resolveGrantLimit(ctxJson: unknown): number {
+  const raw = ctxJson && typeof ctxJson === 'object' ? (ctxJson as Record<string, unknown>).step_cap_grant_limit : undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return STEP_CAP_GRANT_LIMIT;
+  return Math.min(9, Math.floor(n));
+}
+
 export interface StepCapGrantResult {
   /** 累计续额（步） */
   bonus: number;
@@ -203,7 +220,7 @@ export function grantStepBudgetOnCapHit(ctxJson: unknown, baseMaxSteps: number):
   const o = ctxJson && typeof ctxJson === 'object' ? ctxJson as Record<string, unknown> : null;
   const grants = Math.max(0, Math.floor(Number(o?.step_cap_grants) || 0));
   const bonus = Math.max(0, Math.floor(Number(o?.step_budget_bonus) || 0));
-  const limit = STEP_CAP_GRANT_LIMIT;
+  const limit = resolveGrantLimit(o);
   if (!o || !(baseMaxSteps > 0) || !Number.isFinite(baseMaxSteps)) {
     return { bonus, grantedSteps: 0, granted: false, grants, limit };
   }
@@ -264,7 +281,7 @@ export function stepCapContinuationOf(ctxJson: unknown): StepCapContinuation | n
   if (!hit || typeof hit !== 'object') return null;
   const grantedSteps = Math.max(0, Math.floor(Number(hit.resume_bonus) || 0));
   const grants = Math.max(0, Math.floor(Number(hit.count) || 0));
-  return { grantedSteps, granted: grantedSteps > 0, grants, limit: STEP_CAP_GRANT_LIMIT };
+  return { grantedSteps, granted: grantedSteps > 0, grants, limit: resolveGrantLimit(ctxJson) };
 }
 
 /** 撞顶续额的如实告知：**发没发、发多少、还能不能发**，三者都要说出来。 */
@@ -292,7 +309,7 @@ export function shouldAutoResumeOnStepCap(ctxJson: unknown): { due: boolean; rea
   const o = ctxJson && typeof ctxJson === 'object' ? ctxJson as Record<string, unknown> : null;
   const hit = o?.step_cap_hit as Record<string, unknown> | undefined;
   const grants = Math.max(0, Math.floor(Number(o?.step_cap_grants) || 0));
-  const limit = STEP_CAP_GRANT_LIMIT;
+  const limit = resolveGrantLimit(o);
   if (!hit || typeof hit !== 'object') return { due: false, reason: '本轮无撞顶账', grants, limit };
   if (hit.auto_resumed) return { due: false, reason: '本次撞顶已自动续跑过', grants, limit };
   const resumeBonus = Math.max(0, Math.floor(Number(hit.resume_bonus) || 0));
@@ -380,6 +397,8 @@ export function stepCapRemainingFromCtx(ctxJson: Record<string, unknown>, lastSt
  * `remaining` 为空则如实只说截断、不编"剩余工作"。 */
 export function buildStepCapNote(maxSteps: number, remaining: string): string {
   const rest = (remaining || '').trim();
-  return `[步数上限已到] 步数上限（${maxSteps}）已到：任务**未完成**，仅为上限所截，请勿视为交付完成。`
-    + (rest ? `剩余工作：${rest}` : '请核验已产出的内容并决定是否恢复继续。');
+  // A_20261205_5 F：不再断言「任务未完成」——本轮被截断是事实，但**任务是否完成以收口验收账为准**。
+  //   真事故：S2 最后一条消息写「任务未完成」，收口却按 4/4 验收标了 completed，同一屏两句话打架。
+  return `[步数上限已到] 步数上限（${maxSteps}）已到：本轮被上限截断，**本轮产出不视为完整交付**。`
+    + (rest ? `剩余工作：${rest}` : '请核验已产出的内容并决定是否恢复继续；完成与否以收口验收账为准。');
 }

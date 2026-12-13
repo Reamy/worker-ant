@@ -4,6 +4,8 @@
  */
 import type Database from 'better-sqlite3';
 import { eventBus } from '../event-bus.js';
+// zx_20261208_6 S3-3：有活后台作业时不得按"幽灵"接管/重排（任务只是在等长作业退出）。
+import { blockingBackgroundJobs } from '../background-jobs.js';
 import { executeTask, detectArchetypeDeviation, persistAwaitingInput, taskFailedPayload } from '../agent-executor.js';
 import { goalDeviationCapReached, GOAL_DEVIATION_MAX_RESTARTS, MAX_CHILD_BREADTH, resolveProjectConcurrency, decomposedBefore, warnDepsUnresolved, resolveMachineConcurrencyLimit, countMachineRunning } from '../task-accounting.js';
 // zx_20261002 M5: 启动路「到点即拆」——门+拆+落行+留痕用**一处实现** `autoDecomposeForTask`（与引擎路共用）；
@@ -53,8 +55,11 @@ import { parseToolMarkers, digestToolTurns, formatDigest } from '../tool-digest.
 // zx_20261105_1 M4: 子代理结构化结论的**唯一读点**——父侧简报与等待回执同取这一份。
 import { readSubagentResult, isSubagentTaskContext, verdictLabelOf } from '../subagent-result.js';
 // zx_20260923 M1: 「AI 引擎故障」这一次事故的账（立旗带起始时刻；用户恢复即新事故）
-import { closeSdkIncident } from '../sdk-incident.js';
+import { closeSdkIncident, sdkRetryResumeMessage } from '../sdk-incident.js';
 import { markTaskFailed, grantDeliverableRetryQuota, isReviewableStatus } from '../task-terminal.js';
+// zx_20261208_4 S3：完成是四类跃迁之一——"什么时候该说、说过没有、这一任务总共几条"统一由判据管；
+//   发信仍是既有的 `ctx.sendImNotification`（不新开出站端口）。
+import { pushTaskProgress, dbProgressPushDeps } from '../im/progress-push.js';
 // zx_20261018_3 D6: 父恢复的前提是「本子任务刚走到终态」——判据与收口闸同取一处（completed/failed/archived）。
 import { isTerminalTask } from '../task-jobs.js';
 // zx_20261110_2 B5「损」：收口之后那几笔账的身份/去重口（一处真源）。
@@ -100,6 +105,14 @@ import type { AcceptanceInfo, SummaryDocRow } from '../im-reply.js';
 
 // zx_20260904_5 D2/D4 (2026-09-04): goal 偏离自动恢复上限——达上限不再自动 resume，暂停待人工介入/拆分子任务
 // zx_20260910_3 M2c: 上限改为引用 task-accounting 的唯一判据（此处原写 `>= 2`，与守卫 `<3`、达成 `<=2` 三处各一个界）
+/** zx_20261213_4 B3（F5）：自动重试入队前读一次事故账（真因成文用）；读不到 ⇒ 空对象（回落旧文案）。 */
+function readRetryContext(db: Database.Database, taskId: string): Record<string, unknown> {
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null } | undefined;
+    return JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
+  } catch { return {}; }
+}
+
 function goalRestartExceeded(db: Database.Database, taskId: string): boolean {
   try {
     const c = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}');
@@ -124,7 +137,6 @@ const GOAL_DEVIATION_PAUSE_REASON = '目标已多次偏离，已停止自动恢�
  *
  * 与 `agent-executor.ts` 那条同源订正合起来只有一句：**本次重试不换模型。**
  */
-const SDK_RETRY_RESUME_MSG = '[系统] 上次 AI SDK 调用失败，已自动重试。请继续执行未完成的工作。';
 
 /**
  * 到顶暂停时写进会话流的收口说明——**一处真源**（首跑 `ai-task` 与恢复 `resume-ai-task` 两处逐字相同，原为两份拷贝）。
@@ -1058,7 +1070,9 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
       // **两句都不成立**——`sdk_failed` 无选型读点（选型只读 `sdk_fallback`），重试用的是同一个模型。
       // 此处如实化：只说"重试"，不承诺换模型。
       if (result.sdkFailed) {
-        scheduler.enqueue('resume-ai-task', { taskId, projectId, message: SDK_RETRY_RESUME_MSG }).catch(() => {});
+        // zx_20261213_4 B3（F5）：真因成文（看门狗空闲超时 ≠ SDK 失败）。
+        const rc = readRetryContext(db, taskId);
+        scheduler.enqueue('resume-ai-task', { taskId, projectId, message: sdkRetryResumeMessage(rc) }).catch(() => {});
         return;
       }
       // Phase 1.2: 实践反馈强化——成功（A2 实事求是：仅 status==='completed' 才算成功，failed/executing/preparing 不误强化）
@@ -1229,6 +1243,12 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
         return;
       }
       if (action === 'ghost') {
+        // zx_20261208_6 S3-3：先看后台作业——`leftover`（命令已返回、进程组仍活）不是"无人跑"，
+        //   任务在等 rr:all 这类长作业；不得 bump ghost 计数并重排（会再起一份并发长作业）。
+        if (blockingBackgroundJobs(db, taskId).length > 0) {
+          console.log(`[resume-ai-task] 有活后台作业，不按幽灵接管: ${taskId.slice(0, 8)}`);
+          return;
+        }
         // 幽灵：状态词写着在跑，实则既无在途 run 也无在途作业。**不跳过**，但要有封顶——
         //   否则"自动恢复"会变成永动的假动作（恢复→又成幽灵→再恢复）。
         const ghostCount = bumpGhostRequeueCount(db, taskId);
@@ -1468,7 +1488,9 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
       // 以及**没切**的那条（`sdk_failed` 首次置位）。后者根本没换模型 ⇒ 同一句文案在一半情形里是空话。
       // 统一改用 `SDK_RETRY_RESUME_MSG`（只说"已自动重试"），两条来路都成立。
       if (result.sdkFailed) {
-        scheduler.enqueue('resume-ai-task', { taskId, projectId, message: SDK_RETRY_RESUME_MSG }).catch(() => {});
+        // zx_20261213_4 B3（F5）：真因成文（看门狗空闲超时 ≠ SDK 失败）。
+        const rc = readRetryContext(db, taskId);
+        scheduler.enqueue('resume-ai-task', { taskId, projectId, message: sdkRetryResumeMessage(rc) }).catch(() => {});
         return;
       }
       // Phase 1.2: 恢复执行成功后强化（A2 实事求是：仅 status==='completed' 才算成功）
@@ -1575,7 +1597,16 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
     if (ctx.sendImNotification) {
       try {
         const smartContent = buildCompletionNotice(taskId, finalContent);
-        ctx.sendImNotification(taskId, projectId, buildTaskNotice(db, taskId, 'completed', { detail: smartContent }).message);
+        const message = buildTaskNotice(db, taskId, 'completed', { detail: smartContent }).message;
+        // zx_20261208_4 S3：`detail` 传 **run 身份**（`due.runKey`）——同一次完成的重复入队只推一条，
+        //   而"续跑 → 再完成"是新的 run ⇒ **照推**（按阶段笼统去重会把它静默吞掉，见判据头注）。
+        pushTaskProgress(
+          dbProgressPushDeps(db, (tid, msg) => { ctx.sendImNotification?.(tid, projectId, msg); }),
+          taskId,
+          'completed',
+          due.runKey,
+          { message },
+        );
       } catch { /* 通知失败不阻断后置账的其余笔 */ }
     }
     // ② 主成果推件（文字说了"主成果是什么"，件得真到场才算交付）

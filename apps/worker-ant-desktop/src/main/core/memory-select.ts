@@ -221,6 +221,12 @@ export function extractKeywords(text: string): string[] {
 export const WM_WINDOW_CAP = 7;
 
 /**
+ * zx_20261206_2 §9 S4（R4）: **钉住超额的错误码**（\u003e焦点上限即报，不静默丢弃）。
+ * 名字即契约：上层（IPC / 注入侧）按字符串判定，不靠\"钉住数变少\"这种间接迹象猜。
+ */
+export const PIN_OVERFLOW = 'PIN_OVERFLOW';
+
+/**
  * **复述池**上限（存储）——防无界增长的一个**硬界**，不主张任何心理学含义（它不是那把尺）。
  * 取 12 的理据只有一条：比焦点（7）宽裕，使"按值择要"在**注入侧**真有取舍可做（池 ≤ 焦点时择要是空转），
  * 同时仍是个小常数。池满时按**同一个值算式**淘汰最低者（不是 FIFO：FIFO 恰好丢最旧，
@@ -320,4 +326,69 @@ export function selectWorkingMemory(
   const ranked = rankWorkingMemory(items, opts);
   const n = Math.max(0, cap);
   return { kept: ranked.slice(0, n), dropped: ranked.slice(n) };
+}
+
+/* ══════════════════════════════════════════════════════════════════
+ * zx_20261206_2 §9 S4（R4）: **焦点可钉住**（钉住者不被挤出；超额显式报错）
+ * ══════════════════════════════════════════════════════════════════ */
+
+/** 钉住择要的结果（比 `selectWorkingMemory` 多三样：钉住保住了几条、是否溢出、以及一句人话交代）。 */
+export interface PinnedWorkingMemorySelection {
+  kept: WorkingMemoryValue[];
+  dropped: WorkingMemoryValue[];
+  /** 其中因**被用户钉住**而保住的名额数。 */
+  pinnedKept: number;
+  /** `PIN_OVERFLOW` = 钉住条数超过焦点上限；否则 `null`。 */
+  code: typeof PIN_OVERFLOW | null;
+  /** 人话交代（注入侧可原样上屏：钉住保住几条 / 哪几条钉住超额未进焦点）。 */
+  message: string;
+}
+
+/**
+ * 按「钉住优先、其余按值」从池里取前 `cap` 条进焦点。
+ *
+ * 病根（反例 4-4）：焦点替换只看**值**，没有「用户钉住」入口 ⇒ 刚看懂的那条下一条记忆一来就被挤掉，
+ * 解释成本每次重付。本函数只加一条**次序规则**（钉住者在，其余按 `rankWorkingMemory` 同一把尺），
+ * 不新增第二个价值算式。
+ *
+ * 三条边界（可判定）：
+ *   ① 钉住数 ≤ `cap` ⇒ 钉住的**全部**进焦点（存活率 100%），剩余名额按值补；
+ *   ② 钉住数 > `cap` ⇒ 回 `PIN_OVERFLOW`，**不静默丢弃**：超出者进 `dropped` 并在 `message` 里点名；
+ *      同时仍把前 `cap` 条钉住者放进焦点（宁可少注一条别的，也不让钉住的被挤走）；
+ *   ③ 钉住的内容若已不在池里（笔记被淘汰），它自然只是\"钉不中\"——不计入 `pinnedKept`，不报错。
+ */
+export function selectWorkingMemoryPinned(
+  items: WorkingMemoryItem[],
+  cap: number,
+  opts: { taskText: string; keywordsOf: (t: string) => string[]; nowMs: number },
+  pinnedContents: readonly string[] = [],
+): PinnedWorkingMemorySelection {
+  const n = Math.max(0, Math.floor(cap));
+  // 钉住的键与池里的键**同一口径**：`addWorkingMemory` 落库时按 500 字截断，这里同样截断再比。
+  const pinned = new Set(pinnedContents.map((c) => String(c ?? '').slice(0, 500)));
+  const ranked = rankWorkingMemory(items, opts);
+  const pinnedRanked = ranked.filter((r) => pinned.has(r.item.content));
+  const rest = ranked.filter((r) => !pinned.has(r.item.content));
+
+  if (pinnedRanked.length > n) {
+    const kept = pinnedRanked.slice(0, n);
+    const overflow = pinnedRanked.slice(n);
+    return {
+      kept,
+      dropped: [...overflow, ...rest],
+      pinnedKept: kept.length,
+      code: PIN_OVERFLOW,
+      message: `钉住 ${pinnedRanked.length} 条超过焦点上限 ${n}（${PIN_OVERFLOW}）：超出 ${overflow.length} 条未进焦点——`
+        + overflow.map((o) => o.item.content.slice(0, 30)).join(' / '),
+    };
+  }
+
+  const spare = Math.max(0, n - pinnedRanked.length);
+  return {
+    kept: [...pinnedRanked, ...rest.slice(0, spare)],
+    dropped: rest.slice(spare),
+    pinnedKept: pinnedRanked.length,
+    code: null,
+    message: pinnedRanked.length > 0 ? `已按钉住保住 ${pinnedRanked.length} 条` : '',
+  };
 }

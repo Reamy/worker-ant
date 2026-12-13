@@ -85,6 +85,8 @@ export default function MemoriesPage() {
   const [total, setTotal] = useState(0);
   const [notice, setNotice] = useState<Notice>(null);
   const [capacity, setCapacity] = useState<MemoryCapacity | null>(null);
+  // zx_20261206_1 S15：回执 shadow 的只读计数（0 不显示；null = 读不到，不冒充 0）。
+  const [feedbackPending, setFeedbackPending] = useState<number | null>(null);
   /** zx_20261115_1 M7：辅助块读失败的**逐块**原因（空对象 = 都读到了）。 */
   const [auxFailures, setAuxFailures] = useState<Record<string, string>>({});
   const markFail = (label: string, e: unknown): void => {
@@ -103,6 +105,15 @@ export default function MemoriesPage() {
   useEffect(() => { setPage(0); }, [typeFilter, projFilter, sourceFilter, debouncedSearch, timeFrom, timeTo]);
 
   useEffect(() => { loadProjects(); loadHealth(); loadDrafts(); void loadMigrations(); }, []);
+
+  // zx_20261206_1 S15：只读计数——回执在生效前只观察；按当前项目筛选，读不到不冒充 0。
+  useEffect(() => {
+    let alive = true;
+    invoke<{ total?: number }>('memory:feedbackStats', projFilter ? { projectId: projFilter } : {})
+      .then((r) => { if (alive) setFeedbackPending(typeof r?.total === 'number' ? r.total : 0); })
+      .catch(() => { if (alive) setFeedbackPending(null); });
+    return () => { alive = false; };
+  }, [projFilter]);
 
   // A1/A2 (2026-09-04_2): useLiveQuery 统一保鲜 —— 记忆列表随 memory_injected（命中当前项目筛选）自动刷新；
   // 无常·保鲜：超 90s 无事件即提示"可能已过期"
@@ -289,13 +300,23 @@ export default function MemoriesPage() {
   const isTombstone = (m: MemoryAdminRow) => m.memory_type === MEM_TYPE_DELETED;
   const hasFilters = !!(projFilter || sourceFilter || debouncedSearch || timeFrom || timeTo);
   // C1 (2026-09-03_2): 记忆冲突批量处理（接线 superseded 语义，零新机制）
+  // zx_20261212_1 P1-b（A-F13）：改**全库冲突一次性扬弃**——旧实现只处理当前分页 items，且冲突<2 静默 return，
+  //   29 条冲突散落多页时「按了等于没按」。main 侧新增 all:true 分支按 conflict_with 成对保留高重要性者。
+  const [resolveMsg, setResolveMsg] = useState('');
+  const [resolving, setResolving] = useState(false);
   const resolveConflicts = async () => {
-    const conflicts = items.filter((m) => signals(m).conflict);
-    if (conflicts.length < 2) return;
-    const keep = conflicts.reduce((a, b) => ((b.importance || 0) > (a.importance || 0) ? b : a));
-    const removeIds = conflicts.filter((m) => m.id !== keep.id).map((m) => m.id);
-    try { await invoke('memory:resolveConflicts', { keepId: keep.id, removeIds }); } catch { /* ignore */ }
-    await q.reload(); await loadHealth();
+    if (resolving) return;
+    setResolving(true);
+    setResolveMsg('扬弃中…');
+    try {
+      const r = await invoke('memory:resolveConflicts', { all: true }) as { resolved?: number; ok?: boolean };
+      setResolveMsg(`已扬弃 ${Number(r?.resolved ?? 0)} 条冲突记忆（每组保留最高重要性一条）`);
+    } catch (e) {
+      setResolveMsg(`扬弃失败：${(e as Error).message || String(e)}`);
+    } finally {
+      setResolving(false);
+      await q.reload(); await loadHealth();
+    }
   };
 
   // zx_20261121_3 M5：一句主张只用页面已有事实（总条数 / 冲突条数 / 当前筛选），不编数字。
@@ -317,6 +338,14 @@ export default function MemoriesPage() {
       claim={memoryClaim}
       actions={
         <>
+          {feedbackPending != null && feedbackPending > 0 && (
+            <span
+              className="text-micro px-1.5 py-0.5 rounded-full border border-warn/30 bg-warn-soft text-warn"
+              title="回执只记录、不参与记忆强度/召回排序（shadow）；生效前只观察"
+            >
+              待观察 {feedbackPending} 条
+            </span>
+          )}
           <FreshnessPill q={q} />
           <Button
             variant="ghost"
@@ -514,9 +543,10 @@ export default function MemoriesPage() {
       {health && health.conflictCount > 1 && (
         <div className="bg-bad-soft border border-bad/30 rounded-control px-3 py-2 mb-4 flex items-center justify-between gap-3">
           <p className="text-xs text-bad">检测到 {health.conflictCount} 条冲突记忆。可一键扬弃其中的低权旧记忆（自动保留最高重要性一条，其余降权并标 superseded，不再注入）。</p>
-          <button type="button" onClick={resolveConflicts} className="text-xs px-3 py-1 bg-bad text-paper rounded hover:bg-bad shrink-0">一键扬弃其余</button>
+          <button type="button" onClick={resolveConflicts} disabled={resolving} className="text-xs px-3 py-1 bg-bad text-paper rounded hover:bg-bad shrink-0 disabled:opacity-60">{resolving ? '扬弃中…' : '一键扬弃其余'}</button>
         </div>
       )}
+      {resolveMsg && <div className="text-xs text-ink-mute mb-4">{resolveMsg}</div>}
 
       {/* Phase C (2026-08-28 zx_1): 技能草案待审批（复用已有 skills:listDrafts/approve/reject IPC，前端接线） */}
       {drafts.length > 0 && (
@@ -588,7 +618,13 @@ export default function MemoriesPage() {
       )}
       {q.error ? (
         <ErrorState title="记忆列表读取失败" reason={String(q.error)} onRetry={() => void q.reload()} />
-      ) : items.length===0?<EmptyState title={hasFilters ? '没有匹配的记忆' : '暂无记忆'} />:<div className="space-y-2">{items.map(m=>{const tomb=isTombstone(m);const s=signals(m);return (
+      ) : items.length===0?<EmptyState
+        title={hasFilters ? '没有匹配的记忆' : '暂无记忆'}
+        description={hasFilters ? '当前筛选条件下没有结果——试试清空筛选。' : '任务收口时沉淀的经验会出现在这里，也可手动新增。'}
+        action={hasFilters
+          ? <Button variant="secondary" size="sm" onClick={() => { setProjFilter(''); setSourceFilter(''); setTimeFrom(''); setTimeTo(''); setSearch(''); }}>清除筛选</Button>
+          : <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>新增记忆</Button>}
+      />:<div className="space-y-2">{items.map(m=>{const tomb=isTombstone(m);const s=signals(m);return (
         <div key={m.id} className={`rounded-control border p-4 ${tomb?'bg-paper border-line':'bg-surface'}`}>
           <div className="flex items-start justify-between mb-1">
             <div className="tnum flex items-center gap-2 flex-wrap">

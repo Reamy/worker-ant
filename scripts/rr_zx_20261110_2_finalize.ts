@@ -225,7 +225,10 @@ async function main(): Promise<void> {
     // 「完成通知」在全文件只许一处，且必须落在后置作业块里。
     //   失败/账户级故障的 paused 通知**刻意保留**（它们不是完成收尾，用户当场就要知道），
     //   故判据钉"完成态"这一种，而非"整个文件不许出现这个调用"。
-    eq((ai.match(/sendImNotification\([^\n]*'completed'/g) || []).length, 1, 'F-3b 完成通知在文件里只剩一处（0 处=丢账，多处=还压在关键路径上）');
+    // zx_20261208_4 S3 重定向：完成播报改经 `pushTaskProgress`（stage='completed'）判据包装，
+    //   发信是回调里的 `ctx.sendImNotification?.(…)`（多了可选链）——不再是裸 `sendImNotification(…'completed')`。
+    //   改钉「全文件 pushTaskProgress 且 stage='completed'」恰 1 处：完成通知只剩这一个落点，语义不变（且更可读）。
+    eq((ai.match(/pushTaskProgress\([\s\S]{0,400}?'completed'/g) || []).length, 1, 'F-3b 完成通知在文件里只剩一处（S3 起经 pushTaskProgress(stage=completed) 单点；0 处=丢账，多处=还压在关键路径上）');
     ok(postludeBody.includes("buildTaskNotice(db, taskId, 'completed'"), 'F-3b2 那一处就在后置作业里');
     eq((ai.match(/buildCompletionNotice\(/g) || []).length, 1, 'F-3b3 完成通知的内容构造也只剩后置作业一处');
     eq((ai.match(/sendImPrimaryDeliverables\(/g) || []).length, 1, 'F-3c2 推件在文件里只剩一处（不重复推，也不丢）');
@@ -236,7 +239,9 @@ async function main(): Promise<void> {
     ok(postludeBody.includes(', true'), 'F-3b3 那一处就在后置作业里（`ai-task` 文件内真源可核）');
     ok(aiBody.indexOf('enqueuePostlude(') > aiBody.indexOf('await executeTask('),
       'F-3g 后置作业在 `executeTask` **返回之后**才发（事件先、账后由语句次序保证）');
-    ok(postludeBody.includes('sendImNotification(') && postludeBody.includes('sendImPrimaryDeliverables(')
+    // zx_20261208_4 S3：完成通知那笔发信现为回调里的可选链 `ctx.sendImNotification?.(…)`——四笔账各自的
+    //   真源符号照旧在册（只把发信那笔的调用形态对上），仍是"搬走"而非"丢失"。
+    ok(postludeBody.includes('sendImNotification?.(') && postludeBody.includes('sendImPrimaryDeliverables(')
       && postludeBody.includes('reinforceMemories(') && postludeBody.includes('promoteWorkingMemory('),
       'F-3h 四笔账确实搬到了后置作业里（"搬走"而非"丢失"）');
     ok(/statusRow\?\.status !== 'completed'/.test(postludeBody), 'F-3i 后置作业只在完成态办（失败/暂停不奖）');

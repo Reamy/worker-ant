@@ -189,13 +189,15 @@ export function TaskDepsCard(props: TaskDepsCardProps): ReactNode {
                         {!positionSuggestionView?.suggestion && positionSuggestionView?.reason && (
                           <span className="basis-full text-mini text-ink-mute">岗位匹配：{positionSuggestionView.reason}</span>
                         )}
-                        {/* zx_20261122_3 M3「随」：跨机派来的任务——随单知识（来自对端，非本机卡账）。 */}
+                        {/* zx_20261208_4 S6「层级上限 ≤2」：这里原是一层**折叠里再折叠**（外层「任务依赖关系」
+                            details 内又套一个 details），全页算下来就是第 3 层。改为**同级静态分区**：
+                            标题行常显（条数照旧），内容直接摊开——只改呈现方式，卡里的内容一条没少。 */}
                         {dispatchKnowledge.length > 0 && (
-                          <details className="text-mini text-ink-mute">
-                            <summary className="cursor-pointer select-none">
+                          <div className="text-mini text-ink-mute">
+                            <p className="select-none">
                               随单知识 {dispatchKnowledge.length} 张
                               {dispatchKnowledgeFrom ? `（来自 ${dispatchKnowledgeFrom.slice(0, 8)}）` : '（来自对端）'}
-                            </summary>
+                            </p>
                             <ul className="mt-1 space-y-0.5 pl-4">
                               {dispatchKnowledge.map((c: any, i: any) => (
                                 <li key={`${c.kind}-${i}`} className="list-disc">
@@ -203,7 +205,7 @@ export function TaskDepsCard(props: TaskDepsCardProps): ReactNode {
                                 </li>
                               ))}
                             </ul>
-                          </details>
+                          </div>
                         )}
                       </div>
                     </div>

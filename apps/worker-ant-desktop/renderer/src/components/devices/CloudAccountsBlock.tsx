@@ -286,6 +286,13 @@ export function CloudConfigBlock({ locked }: { locked: boolean }) {
             </button>
           </div>
           <div className="mt-1 text-micro text-ink-mute">{editingDescriptor.note}</div>
+          {/* zx_20261212_1 P1-c（A-F15）：凭据"如何获取"静态指引（不回显任何凭据值）。 */}
+          {editingDescriptor.credentialHint && (
+            <div className="mt-1 text-micro text-accent">
+              凭据获取：{editingDescriptor.credentialHint}
+              {editingDescriptor.docsUrl && <a href={editingDescriptor.docsUrl} target="_blank" rel="noreferrer" className="ml-1 underline">打开</a>}
+            </div>
+          )}
         </div>
       )}
       {msg && <div className={`mt-1.5 text-mini ${msg.ok ? 'text-accent' : 'text-warn'}`}>{msg.text}</div>}

@@ -152,7 +152,9 @@ function sectionWiring(): void {
   const handWritten = "d.planProfile ? 'plan_profile' : d.archetype";
   eq(exec.split(handWritten).length - 1, 0, 'S9-26 exec-step 不再手写两处三元');
   ok(exec.includes('quotaKeyOfTask(d.db, d.taskId, d.planProfile, d.archetype)'), 'S9-27 exec-step 调用同一 helper');
-  eq(exec.split('deriveShellExploreQuota(d.maxSteps, exploreQuotaKey)').length - 1, 2, 'S9-28 574/622 两处共用派生键');
+  // zx_20261205_3 D1/D2：两处仍共用同一派生键，且同时带上自有 archetype 与附言补额。
+  eq(exec.split('deriveShellExploreQuota(d.maxSteps, d.archetype, exploreQuotaKey, exploreGrant, exploreHardCap)').length - 1, 2,
+    'S9-28 两处共用派生键（含自有 archetype 取 max + 附言补额）');
 
   const budget = readCode(`${A}/src/main/core/step-budget.ts`);
   ok(/research:\s*36/.test(budget), 'S9-29 step-budget 表项 research: 36 在册');

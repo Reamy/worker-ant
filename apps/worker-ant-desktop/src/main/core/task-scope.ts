@@ -35,6 +35,31 @@ const READ_ONLY_RE = /仅读|只读|read-only|no-write/;
 const PLANS_ONLY_RE = /仅方案|只写方案|plans-only|plans\//;
 
 /**
+ * zx_20261208_2 S1「界」：长题面里的「只读」多半是**叙述**（只读扫描仓库 / 只读查询），
+ *   不是权限边界。真标本：`20261208_1新一轮优化规划方案` 的描述 8.4KB，含 4 处「只读扫描/只读查询」，
+ *   预填因此得到「仅读」⇒ 方案写不进 plans/，任务两次卡在同一处。
+ *
+ * 判据（维特根斯坦·意义即用法）：
+ *   · 短文本（≤120 字）本身就是一句边界声明（「只读核查报告」）⇒ 认；
+ *   · 长文本只在**同一句**里既有「只读/仅读」又有边界语（不改/不写/不修改/勿修改/别动/不得写/边界）时认；
+ *     ——「权限」不作边界语：`执行前做权限检查：只读查询…` 是叙述，不是声明。
+ *   · 英文 `read-only`/`no-write` 是显式边界词，长文本也认。
+ */
+const READ_ONLY_BOUNDARY_CUE = /不改|不写|不修改|勿修改|别动|不要动|不得写|禁止写|边界/;
+const SHORT_SCOPE_CHARS = 120;
+
+function readOnlyIsBoundary(text: string): boolean {
+  const s = text.trim();
+  if (!READ_ONLY_RE.test(s.toLowerCase())) return false;
+  if (s.length <= SHORT_SCOPE_CHARS) return true;
+  if (/read-only|no-write/i.test(s)) return true;
+  for (const sentence of s.split(/[。！？；\n]/)) {
+    if (READ_ONLY_RE.test(sentence.toLowerCase()) && READ_ONLY_BOUNDARY_CUE.test(sentence)) return true;
+  }
+  return false;
+}
+
+/**
  * 把任务 `permission_scope` 的自由文本归一成三态。
  *
  * 顺序按方案字面：先判**只读**、再判**仅方案**。空/纯空白/不认识 ⇒ `unrestricted`
@@ -146,12 +171,29 @@ export function isWriteShapedCommand(command: string | null | undefined): boolea
 
 /**
  * 建单表单的**预填**词表（只建议、可改、不静默写入）：
- *   含「仅读/只读」⇒ `仅读`；含「只出方案/不动代码/不启动实施」⇒ `仅方案`；否则空串（不预填）。
+ *   含**边界语**的「仅读/只读」⇒ `仅读`；含「只出方案/不动代码/不启动实施」⇒ `仅方案`；否则空串（不预填）。
+ *   「边界语」判据见 `readOnlyIsBoundary`——叙述性「只读扫描仓库」不再触发「仅读」。
  */
 export function suggestPermissionScope(text: string | null | undefined): string {
   const s = String(text ?? '');
   if (!s.trim()) return '';
-  if (/仅读|只读/.test(s)) return '仅读';
+  if (readOnlyIsBoundary(s)) return '仅读';
   if (/只出方案|不动代码|不启动实施/.test(s)) return '仅方案';
   return '';
+}
+
+/**
+ * zx_20261208_2 S1：按**字段来源**预填——验收标准是短字段、显式意图，优先于长描述。
+ *
+ * 真标本：描述里的「只读扫描仓库 / 只读查询」是执行叙述；验收标准写的是「只出规划方案，不动代码」。
+ * 只看拼在一起的长串会被前者的位置压掉后者；按字段分权后得「仅方案」，plans/ 可写。
+ * 两字段都判不出 ⇒ 空串（不预填，保持旧默认）。
+ */
+export function suggestPermissionScopeFromFields(fields: {
+  description?: string | null;
+  acceptance?: string | null;
+}): string {
+  const fromAcceptance = suggestPermissionScope(fields.acceptance);
+  if (fromAcceptance) return fromAcceptance;
+  return suggestPermissionScope(fields.description);
 }

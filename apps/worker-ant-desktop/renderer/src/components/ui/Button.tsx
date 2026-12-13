@@ -24,6 +24,12 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   loadingText?: ReactNode;
   /** 文字前的图标（可选；纯图标按钮请补 aria-label） */
   icon?: ReactNode;
+  /**
+   * 禁用原因（zx_20261211_5 S4：禁用必须说明为什么不能点）。
+   * 传了 `disabled` 就应同时传 `disabledReason`——它同时进 `title` 与 `aria-describedby`，
+   * 鼠标悬停与读屏都能读到「为什么不能点、要怎样才能点」。
+   */
+  disabledReason?: string;
 }
 
 const VARIANT: Record<ButtonVariant, string> = {
@@ -47,17 +53,24 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     icon,
     className,
     disabled,
+    disabledReason,
     type = 'button',
     children,
     ...rest
   },
   ref,
 ) {
+  // S4：禁用时把原因挂到 title（悬停可见）与 aria-describedby（读屏可读）。
+  // 只在真禁用时生效；loading 由 aria-busy 表达，不重复说原因。
+  const isDisabled = Boolean(disabled) || loading;
+  const reasonId = disabledReason && disabled && !loading ? 'btn-disabled-reason' : undefined;
   return (
     <button
       ref={ref}
       type={type}
-      disabled={disabled || loading}
+      disabled={isDisabled}
+      title={disabled && !loading && disabledReason ? disabledReason : rest.title}
+      aria-describedby={reasonId}
       aria-busy={loading || undefined}
       className={cx(
         'inline-flex select-none items-center justify-center whitespace-nowrap rounded-control font-medium',
@@ -70,6 +83,11 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     >
       {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : icon}
       {loading ? loadingText : children}
+      {reasonId && (
+        <span id={reasonId} className="sr-only">
+          {disabledReason}
+        </span>
+      )}
     </button>
   );
 });

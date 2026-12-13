@@ -33,6 +33,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins } from './lib/rr-pins.js';
 import {
@@ -52,7 +54,11 @@ const eq = (a: unknown, b: unknown, l: string) => ok(JSON.stringify(a) === JSON.
 
 const A = 'apps/worker-ant-desktop';
 const root = path.join(__dirname, '..');
-const RD = (f: string) => fs.readFileSync(path.join(root, f), 'utf-8');
+const RD = (f: string) => {
+  const txt = fs.readFileSync(path.join(root, f), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return f.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 type AnyDb = import('better-sqlite3').Database;
@@ -309,7 +315,13 @@ async function m8_7(): Promise<void> {
   ok(pageSrc.includes('media_unsupported') && pageSrc.includes('media_unsupported_reason'),
     '渲染层消费 main 派生的 `media_unsupported(_reason)`（不自己判能力表）');
   ok(/disabled=\{[^}]*media_unsupported/.test(pageSrc), '补发钮对这类行**置灰**（V-10 裁定：禁用不隐藏）');
-  const handle = pageSrc.slice(pageSrc.indexOf('async function handleOutboxRetry'), pageSrc.indexOf('const convChannelRef'));
+  // S_final（zx_20261211_5）：出站补发账已拆进 `components/im/OutboxLedger.tsx`（S7）——函数在本文件内
+  //   自取一段（原先用「从函数头切到 `convChannelRef`」跨文件切，拆分后两个锚点落到不同文件、切出 0 字符）。
+  //   边界仍钉「函数本身」：切到下一个同级 `async function` 之前，不掺邻居代码。
+  const outboxSrc = stripComments(RD(`${A}/renderer/src/components/im/OutboxLedger.tsx`));
+  const h0 = outboxSrc.indexOf('async function handleOutboxRetry');
+  const h1 = h0 >= 0 ? outboxSrc.indexOf('\n  async function ', h0 + 1) : -1;
+  const handle = h0 >= 0 ? outboxSrc.slice(h0, h1 > h0 ? h1 : undefined) : '';
   ok(handle.includes('unsupported_media') && handle.includes('仍会继续补发') && handle.includes('最终未送达'),
     '补发结果按 status 分两说：**还没成**(仍会继续补发) / **已经不会成了**(最终未送达/不会再送达)'
     + '（此前不论青红皂白都说「未送达」）', `切出 handleOutboxRetry ${handle.length} 字符`);

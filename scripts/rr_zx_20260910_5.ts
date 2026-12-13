@@ -119,9 +119,11 @@ const budgetBlock = (exe.match(/<budget-context>[\s\S]*?<\/budget-context>/) || 
     const pd = stripComments(rd('apps/worker-ant-desktop/renderer/src/pages/ProjectDetailPage.tsx'));
     const pp = stripComments(rd('apps/worker-ant-desktop/renderer/src/pages/ProjectsPage.tsx'));
     const tc = stripComments(rd('apps/worker-ant-desktop/renderer/src/components/task/TaskCost.tsx'));
+    // zx_20261211_5 S3：预算**编辑器**搬到首屏 `TaskBudgetSeat`（只搬不改）——标签判据随落点重定向。
+    const seat = stripComments(rd('apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSeat.tsx'));
     ok(pd.includes('费用上限(¥)/任务'), '项目详情·展示行标签 (¥)/任务');
     ok(pp.includes('单任务费用上限¥(如3.6)'), '项目列表·编辑占位符 ¥');
-    ok(tc.includes('费用预算（¥ 人民币/任务）'), '任务详情·编辑标签 ¥（人民币/任务）');
+    ok(seat.includes('费用预算（¥ 人民币/任务'), '任务详情·编辑标签 ¥（人民币/任务；S3 后编辑器在 TaskBudgetSeat）');
   }
 
   console.log('S7 接口一致（GUI ↔ main 链路未断）');
@@ -155,8 +157,10 @@ const budgetBlock = (exe.match(/<budget-context>[\s\S]*?<\/budget-context>/) || 
   console.log('S8 X5 token 侧单计数（跨 resume 不再重复计入）');
   {
     ok(!/budgetAccumStart/.test(exe), '★代码中已无 budgetAccumStart（仅注释保留历史说明）');
-    ok(/const cumUsed = totalTokensUsed;/.test(exe), '★累计改为单计数器（totalTokensUsed 恢复时已含历史）');
-    ok(/ctxJson\.budget_accum = cumUsed;/.test(exe), 'budget_accum 仍写回（下游 legacy 版本探测仍读它）');
+    // zx_20261205_2 A5：真值/旧值双计数器——闸按 gateOnReal 选值，展示/落账用真值。
+    ok(/const cumUsed = gateOnReal \? totalTokensUsed : legacyTokensUsed;/.test(exe),
+      '★累计改为单计数器（totalTokensUsed 恢复时已含历史；闸按 gateOnReal 选真/旧值）');
+    ok(/ctxJson\.budget_accum = realUsed;/.test(exe), 'budget_accum 仍写回（下游 legacy 版本探测仍读它）');
     ok(/const budgetRatioCum = maxTokens > 0 \? totalTokensUsed \/ maxTokens : 0;/.test(exe),
       '★步进实时 band 的 ratio 同为单计数（原先此处也双计）');
     ok(/const budgetBandNow = budgetBandOf\(budgetRatioCum\);/.test(exe),

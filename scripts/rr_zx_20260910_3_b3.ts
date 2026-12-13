@@ -24,6 +24,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+// zx_20261208_1 S1 后：SettingsPage 的注释里出现 `components/settings/*`，整体式 `stripComments`
+//   会把 `/*` 当块注释起点、吞掉其后的 import（实测吞到下一个 `*/`）。改用行保持式去注释，
+//   断言形状不变（仍判"该文件 import { boolSetting } 自同一模块"）。
+import { stripKeepingLines } from './lib/rr-pins.js';
 import {
   boolSetting, normalizeBooleanSettingValues, BOOL_SETTING_KEYS,
 } from '../apps/worker-ant-desktop/src/main/core/settings-bool.js';
@@ -172,7 +176,9 @@ const REND_USERS = [
   'pages/TaskDetailPage.tsx', 'pages/ProjectDetailPage.tsx', 'pages/TasksPage.tsx',
 ];
 for (const f of REND_USERS) {
-  const code = stripComments(rd(`${REND}/${f}`));
+  // 读源仍是**该渲染文件本身**（此判据是"具体结构：该文件 import 同一模块"，扩到整份设置面反而会放宽）；
+  //   只把去注释口径换为行保持式，免受注释里 `/*` 字形的吞行影响。
+  const code = stripKeepingLines(rd(`${REND}/${f}`)).join('\n');
   const m = code.match(/import\s*\{\s*boolSetting\s*\}\s*from\s*'([^']+)'/);
   ok(!!m && /src\/main\/core\/settings-bool(\.js)?$/.test(m![1]),
     `renderer ${f}：引**同一文件** src/main/core/settings-bool`, m ? m[1] : '未找到 import');

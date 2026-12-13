@@ -27,6 +27,9 @@ export default function TaskBackgroundJobs(props: {
   const [items, setItems] = useState<BackgroundJobView[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  // zx_20261212_1 P1-a（A-F12）：手动刷新要有可见反馈——刷新中禁用+文案，完成后给一次时间戳回执。
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -38,9 +41,29 @@ export default function TaskBackgroundJobs(props: {
     }
   }, [taskId]);
 
+  const doRefresh = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await load();
+      setRefreshNote(`已刷新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [load, refreshing]);
+
   useEffect(() => {
     void load();
   }, [load]);
+
+  // A_20261205_6：暂停原因/状态翻牌时**立即重取**一次——旧逻辑只在挂载时取，且
+  //   `useAppEvent` 的订阅要等 pauseReason 变为 waiting_background_job 之后才启用；
+  //   那一次 `task.status_changed` 已经过去 ⇒ 新起的作业要重进页面才出现（S5 实测）。
+  useEffect(() => {
+    // zx_20261212_1 P1-a（A-F11）：任意状态/暂停原因变化都重取（含 paused→executing 的恢复那一跳）——
+    //   旧逻辑只在 status==='paused' 时取，任务自动恢复后卡片停在暂停时的旧快照、作业仍显活跃。
+    void load();
+  }, [status, pauseReason, load]);
 
   /**
    * S6（方案 §4.3.4「迁移顺序：TaskBackgroundJobs（5s）→ …」+「每迁一处，删一处 setInterval，不并存」）：
@@ -51,7 +74,9 @@ export default function TaskBackgroundJobs(props: {
   useAppEvent(
     'tasks',
     () => { void load(); },
-    status === 'paused' && pauseReason === PAUSE_REASON_WAITING_BACKGROUND_JOB,
+    // zx_20261212_1 P1-a（A-F11）：挂载即订阅（不再只在 waiting_background_job 时）——
+    //   否则作业退出、任务恢复 executing 后订阅已关，卡片不刷新。事件稀疏，多一次只读列表 IPC 可接受。
+    true,
   );
 
   const activeCount = items.filter((j) => j.status === 'running' || j.status === 'leftover').length;
@@ -92,7 +117,8 @@ export default function TaskBackgroundJobs(props: {
           {activeCount > 0 ? `${activeCount} 个活跃` : '无活跃作业'}
         </span>
         <span className="text-micro text-ink-mute truncate">leftover = 命令已返回但进程组仍在</span>
-        <button type="button" onClick={(e) => { e.preventDefault(); e.stopPropagation(); void load(); }} className="ml-auto text-micro px-2 py-0.5 border border-line-strong rounded hover:bg-paper">刷新</button>
+        <button type="button" disabled={refreshing} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void doRefresh(); }} className="ml-auto text-micro px-2 py-0.5 border border-line-strong rounded hover:bg-paper disabled:opacity-60">{refreshing ? '刷新中…' : '刷新'}</button>
+        {refreshNote && <span className="text-micro text-ink-mute shrink-0">{refreshNote}</span>}
       </summary>
       <div className="border-t border-line">
         {error && <p className="px-3 py-2 text-xs text-bad">读不到后台作业：{error}</p>}

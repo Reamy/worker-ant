@@ -31,6 +31,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+// zx_20261208_1 S1「一屏一事」：成本上限的标题/并列说明随分区下沉 `components/settings/ServiceSection.tsx`；
+//   写入一跳（D-2b）仍在 SettingsPage ⇒ 读整份设置面（断言本身与币种反证不变）。
+import { readSettingsSource } from './lib/settings-src.js';
 // G-1：判据引用的生产符号**全部静态导入** ⇒ 被删/改名即编译期失败。
 import { pushImNotify, pushPrimaryDeliverables, resolveImNotifyTargets } from '../apps/worker-ant-desktop/src/main/core/im/im-notify.js';
 import { IM_AGG_KINDS } from '../apps/worker-ant-desktop/src/main/core/im/im-notify-log.js';
@@ -408,7 +411,10 @@ async function main(): Promise<void> {
   // ═══ D｜币种口径：钱，要说是哪国的钱（维特根斯坦·语言游戏）══════════════════════════
   console.log('\n【D】币种口径：钱，要说是哪国的钱');
   {
-    const SP = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    // S1 后设置面为 SettingsPage + components/settings/* + lib 词表；文案读原文（此处判的正是文档语义本身）。
+    const SP = readSettingsSource(root);
+    // 写入一跳（D-2b）仍只在 SettingsPage 的编排层 ⇒ 该判据保留**窄读**，不随文案扩面而放宽。
+    const SPP = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
     ok(SP.includes('模型单价上限') && SP.includes('按 ANS 定价'),
       'D-1a ★标题补全：由「成本上限」改「模型单价上限（美元 / 1k tokens，按 ANS 定价）」——说清是哪一场游戏（P6）');
     ok(SP.includes('是两回事') && SP.includes('人民币'),
@@ -419,8 +425,8 @@ async function main(): Promise<void> {
     // zx_20261108_1 B5：设置页写口收敛到统一 `saveSetting`（写失败回滚 + 可见原因），
     //   故写入一跳不再逐键直调 `settings:set`——按符号重定向：键仍由 `MAX_COST_PER_1K_KEY` 绑定，
     //   `settings:set` 只在写口内一处发出。数据路一字未动。
-    ok(SP.includes('MAX_COST_PER_1K_KEY') && /saveSetting\([^)]*MAX_COST_PER_1K_KEY/.test(SP)
-      && SP.includes("invoke('settings:set', key, value)"),
+    ok(SPP.includes('MAX_COST_PER_1K_KEY') && /saveSetting\([^)]*MAX_COST_PER_1K_KEY/.test(SPP)
+      && SPP.includes("invoke('settings:set', key, value)"),
       'D-2b 写入那一跳仍绑同一键（`MAX_COST_PER_1K_KEY`）并交给统一写口发出 `settings:set`——改的是文案，数据路一字未动');
     // ⚠ 读**原文**不是去注释面：该语义写在 JSDoc 里（承 feedback_static_sweep_comment_strip：
     //   "代码含 X"类判据仍读原文；此处判的正是**文档语义**本身，剥离注释就把它判没了）。

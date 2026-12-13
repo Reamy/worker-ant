@@ -18,7 +18,19 @@ function ok(cond: boolean, label: string, detail?: string): void {
 }
 
 const R = (rel: string) => path.resolve(__dirname, '../apps/worker-ant-desktop', rel);
-const read = (rel: string) => fs.readFileSync(R(rel), 'utf-8');
+// S7（zx_20261211_5）：IM 页拆为 `pages/IMPage.tsx` + `components/im/*` 子区。读 IMPage 时拼接子区，
+//   使"页面源码"= 页面及其子区（断言仍命中，只搬不改）。
+const readImPageWithSubareas = (abs: string): string => {
+  const dir = path.resolve(__dirname, '../apps/worker-ant-desktop/renderer/src/components/im');
+  let extra = '';
+  try {
+    for (const f of fs.readdirSync(dir).sort()) {
+      if (/\.(tsx|ts)$/.test(f)) extra += '\n' + fs.readFileSync(path.join(dir, f), 'utf-8');
+    }
+  } catch { /* 子区目录不存在时退回原文件 */ }
+  return fs.readFileSync(abs, 'utf-8') + extra;
+};
+const read = (rel: string) => rel.endsWith('renderer/src/pages/IMPage.tsx') ? readImPageWithSubareas(R(rel)) : fs.readFileSync(R(rel), 'utf-8');
 const imRouter = read('src/main/services/im-router.ts');
 const indexSrc = read('src/main/index.ts');
 const eventBusSrc = read('src/main/core/event-bus.ts');

@@ -36,6 +36,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 // G-1：判据引用的生产符号**全部静态导入** ⇒ 被删/改名即**编译期失败**（而非"扫了个空、静默假绿"）。
 import {
   LICENSE_TIERS, TIER_LIMITS, TIER_LABEL, isLicenseTier, clampConcurrency, projectQuotaExceeded,
@@ -454,7 +455,8 @@ async function main(): Promise<void> {
     const LIC_IPC = RD(`${A}/src/main/ipc/license.ipc.ts`);
     const IDX = RD(`${A}/src/main/index.ts`);
     const RIPC = RD(`${A}/renderer/src/lib/ipc.ts`);
-    const SET = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    // zx_20261208_1：许可卡已下沉 `components/settings/LicenseSection.tsx`，读整份设置面。
+    const SET = readSettingsSource(root);
 
     ok(LIC_IPC.includes("'license:status'") && LIC_IPC.includes("'license:activate'"),
       'M8-1 IPC 壳**两通道在册**：`license:status`（读）+ `license:activate`（激活唯一入口）');

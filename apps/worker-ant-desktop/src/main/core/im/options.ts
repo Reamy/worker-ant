@@ -50,6 +50,20 @@ export function normalizeOptionItems(options: readonly string[]): string[] {
 }
 
 /**
+ * zx_20261207_1 S3（A1）：模型有时把**两个互斥选项**塞进同一个数组元素，用「；」分隔
+ * （真标本 S5：`批准，执行 …；不批准，改用 …`）。`splitInlineOptions` 只认「；」后跟
+ * A/1/中文序号，故不拆 ⇒ 渲染成一个长按钮，用户读成“连在一起”。
+ *
+ * 只在**恰好一个元素**且含「；」/「;」时拆；已有多个元素/带标号的仍交给 `normalizeOptionItems`。
+ * 不按逗号拆（选项正文里常有“批准，执行…”这类逗号）。
+ */
+export function expandSingleCombinedOption(options: readonly string[]): string[] {
+  const list = options.map((s) => String(s ?? '')).filter((s) => s.trim() !== '');
+  if (list.length !== 1 || !/[;；]/.test(list[0]!)) return list;
+  return list[0]!.split(/[;；]/).map((s) => s.trim()).filter(Boolean);
+}
+
+/**
  * zx_20261202_5 补（真标本 `25ba26a8` 第二次报障）：**裸标号选项与正文列表去重/合并**。
  *
  * 模型常把候选既写进 `question` 正文（`- B1：只记录…`），又作为 `options: ['B1','B2',…]`

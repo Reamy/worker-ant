@@ -43,6 +43,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   AUTO_DISPATCH_SETTING_KEY,
   CREATE_DISPATCH_REASON_LABEL,
@@ -1814,7 +1815,7 @@ async function main(): Promise<void> {
     for (const ch of ['license:cloud', 'license:cloud_refresh']) {
       ok(rIpc.includes(`'${ch}'`), `E-6u 渲染层通道名与 main 同名（${ch}）`);
     }
-    const settings = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    const settings = readSettingsSource(root);
     ok(/licenseApi\.cloud\(\)/.test(settings) && /licenseApi\.cloudRefresh\(\)/.test(settings),
       'E-6v 设置页真接线（读缓存 + 手动重拉都可达）');
     ok(/cloud\.active/.test(settings) && /cloud\.lastError/.test(settings),

@@ -28,6 +28,11 @@ export interface PlanDocLintIssue {
 export interface LintPlanDocOptions {
   /** 父任务题面；给了才跑 `parent_requirement`（不传 ⇒ 不猜父要求）。 */
   parentDescription?: string | null;
+  /**
+   * zx_20261206_3 S2：根方案任务才报「声明了但抽不出实施简报」。
+   * 子任务的中间稿（`plans/improve/zx_YYYYMMDD_N/…`）不是终稿，报这条只会制造噪声。
+   */
+  rootPlan?: boolean;
 }
 
 /**
@@ -74,6 +79,12 @@ function keywordsOfBullet(bullet: string): { label: string; words: string[] } | 
   }
   const label = (runs[0] ?? '').slice(0, 8);
   if (!label || words.length === 0) return null;
+  // zx_20261213_4 B1（F7）：2 字残词不判。
+  //   病根（2026-12-13 真标本）：父题面条目 `- MCP服务` 只切出中文串「服务」，
+  //   方案里任何一处出现「服务」就算有落点——闸门因此把"该条没写"误报成"未落点"，
+  //   在 58 条理论题面下连拒两次 finalize。短标签（<3 字）信息量不足以当要求名，直接跳过；
+  //   代价是极少数真·两字要求不判——闸门只做提示，宁可漏报不误报。
+  if (label.length < 3) return null;
   return { label, words };
 }
 
@@ -136,17 +147,24 @@ export function lintPlanDoc(text: string | null | undefined, opts: LintPlanDocOp
   if (parentDescription.trim()) {
     const missing = missingParentRequirements(t, parentDescription);
     if (missing.length > 0) {
-      const shown = missing.slice(0, 5).join('、');
+      // zx_20261213_4 B1（F7）：未落点**全量列出**（有界 20 条）——旧写法只给前 5 项 + 「等」，
+      //   agent 只能自己 grep 全量名字，实测多花约 10 步。给全，返工才有确定动作。
+      const shown = missing.slice(0, 20).join('、');
       issues.push({
         code: 'parent_requirement',
-        message: `父题面 ${missing.length} 项未检出落点：${shown}${missing.length > 5 ? ' 等' : ''}（最终方案未见承接；若属明确不做，请在方案里写明）`,
+        message: `父题面 ${missing.length} 项未检出落点：${shown}${missing.length > 20 ? `（另有 ${missing.length - 20} 项未列）` : ''}（最终方案未见承接；若属明确不做，请在方案里写明）`,
       });
     }
   }
 
   // ③ 空性提示：每个 `### S\d` 章节都要能回答“改前哪里为假”。
+  //   zx_20261213_4 B1（F8）：判据**复用简报抽取器**（`extractMilestoneBrief` 已被 `ACCEPT_LABELS_CN`
+  //   扩到认「验收」）——同一份文档、同一个「验收（机检）：」写法，不能出现"一键建单抽得到、
+  //   空性 lint 说没有"的两套词表。旧实现只认「验收判据」四字，真标本 6 节全量误报。
   for (const sec of sSections(t)) {
     if (VACUITY_MARKERS_RE.test(sec.body)) continue;
+    const brief = extractMilestoneBrief(t, sec.id);
+    if (brief?.acceptance.trim()) continue;
     issues.push({
       code: 'vacuity_hint',
       message: `章节 ${sec.id} 未见「反例 / 改前 / 当前不满足 / 验收判据」任一标记——该节判据可能无法区分改前与改后。`,
@@ -154,13 +172,24 @@ export function lintPlanDoc(text: string | null | undefined, opts: LintPlanDocOp
   }
 
   // ④ zx_20261204_10 S1：有里程碑章节/表行、却抽不到「完成判据」⇒ 一键建单会没有验收标准。
-  //   只对 `extractMilestoneBrief` 真能命中的里程碑报（纯提及不算）；不阻断、不改写文档。
+  //   zx_20261206_3 S2：**声明了号却完全抽不出简报**（标题形状/表行首列不认）也报——
+  //   旧实现只对已命中的号报，整份文档形状不认时一声不吭，收口照样过、桌面却建不出单。
+  //   不阻断、不改写文档；只对根方案任务报（子任务中间稿不刷噪声）。
   for (const ms of collectMilestones(t)) {
     const brief = extractMilestoneBrief(t, ms);
-    if (!brief || brief.acceptance.trim()) continue;
+    if (!brief) {
+      if (opts.rootPlan) {
+        issues.push({
+          code: 'milestone_brief_acceptance',
+          message: `里程碑 ${ms} 已声明，但抽不出章节或排期表行——一键建单将没有验收标准；请把标题写成 \`### ${ms} 名称\`（或 \`## ${ms} 名称\`），或在排期表首列写 \`${ms}\`（不加粗）并补「完成判据」列。`,
+        });
+      }
+      continue;
+    }
+    if (brief.acceptance.trim()) continue;
     issues.push({
       code: 'milestone_brief_acceptance',
-      message: `里程碑 ${ms} 有章节或表行，但没有可机检的「完成判据」——一键建单将没有验收标准；请在 §三 表补「完成判据」列，或在章节里写 **${ms} 验收判据** bullet。`,
+      message: `里程碑 ${ms} 有章节或表行，但没有可机检的「完成判据」——一键建单将没有验收标准；请在 §三 表补「完成判据」列，或在章节里写 **${ms} 验收判据** 独立行 / \`- **验收判据**：\` 行内形式。`,
     });
   }
 
@@ -178,5 +207,7 @@ export function planDocRuleOf(taskDescription: string | null | undefined): strin
   return `\n\n**方案文档硬规则**：本任务产出方案文档时，必须同时满足——
 - 最终方案顶部必须有可解析声明行 \`> 里程碑编号：<实际号段>\`（如 \`S1–S9\`；连写号段，行内不要夹 \`**\` 等标记，否则解析器不认、看板静默留空）；
 - 中间稿放 \`plans/improve/zx_YYYYMMDD_N/\`（目录），**不要**占用当日最终稿的序号；
-- 最终稿必须含**父要求逐条对照表**（父题面每一条 -> 落点章节/明确不做），且每个里程碑章节都要有**反例行**（写清改前哪里为假）。`;
+- 最终稿必须含**父要求逐条对照表**（父题面每一条 -> 落点章节/明确不做），且每个里程碑章节都要有**反例行**（写清改前哪里为假）；
+- 里程碑标题写成 \`### Sx 名称\`（或 \`## Sx 名称\`；\`## 六、Sx · 名称\` 也认）；排期表首列写 \`Sx\`（不加粗）并补「完成判据」列；
+- 每个里程碑必须有可机检的验收判据：优先独立行 \`**Sx 验收判据**\`，也接受 \`- **验收判据**：\` 行内形式（冒号后可带文字）、fenced code block，或在 §三 表补「完成判据」列。`;
 }

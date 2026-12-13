@@ -150,8 +150,10 @@ function main(): void {
     eq(watchdogMode({ WATCHDOG_MODE: 'off' } as NodeJS.ProcessEnv), 'enforce', 'W-5d 不认识的取值回落 enforce（不猜）');
 
     eq(watchdogConfig({} as NodeJS.ProcessEnv), DEFAULT_WATCHDOG, 'W-5e 缺省 180s / 30s / 15s');
+    // zx_20261209_2 S4「恒」：新增首包宽限 `firstTokenMs`；未显式设置时**随 idle 派生 2×**。
+    //   钉派生关系（90s ⇒ 180s）而不是只补一个常量，旧断言按"重定向到更强真源"升级。
     eq(watchdogConfig({ WATCHDOG_IDLE_SEC: '90', WATCHDOG_ORPHAN_SEC: '10', WATCHDOG_POLL_SEC: '5' } as NodeJS.ProcessEnv),
-      { idleMs: 90_000, orphanMs: 10_000, pollMs: 5_000 }, 'W-5f 环境变量按秒覆盖');
+      { idleMs: 90_000, firstTokenMs: 180_000, orphanMs: 10_000, pollMs: 5_000 }, 'W-5f 环境变量按秒覆盖（首包宽限随 idle 派生 2×）');
     eq(watchdogConfig({ WATCHDOG_IDLE_SEC: '-5' } as NodeJS.ProcessEnv).idleMs, DEFAULT_WATCHDOG.idleMs,
       'W-5g 非正/非法回落缺省（不把 0 当"立刻杀"）');
 
@@ -178,8 +180,16 @@ function main(): void {
     ok(/setInterval\(\(\)\s*=>\s*\{/.test(ex), 'X-1 看门狗用**独立** setInterval（不搭整轮超时的便车）');
     ok(/watchdogConfig\(\)/.test(ex) && /watchdogMode\(\)/.test(ex), 'X-2 阈值与模式都从环境派生（不在执行体里手抄数字）');
     ok(/touchStep|touchActivity\(wdLocal/.test(ex), 'X-3 进展由 touch 兑现（步完成推一次）');
-    ok(/for await \(const chunk of result\.fullStream\)[\s\S]{0,400}touchWd\(\);/.test(ex),
-      'X-4 流分片即触活动（工具开始/结束都在流里 ⇒ 长工具不误杀）');
+    // zx_20261205_4 A：fullStream 消费搬进 run-stream-sdk；执行体侧 `makeStreamCallbacks({ touchWd, ...})`
+    //   仍是“流分片即触活动”那一跳（onChunk → opts.touchWd）。
+    const sdk = CODE(`${A}/src/main/core/run-stream-sdk.ts`);
+    // zx_20261209_2 S4「恒」：onChunk 现在还负责「首个分片回落首包宽限」——形状从单表达式变块，
+    //   按新真源重定向，并加钉 `noteFirstChunk()` 与 `opts.onFirstToken?.()`（更强，不是放宽）。
+    ok(/for await \(const chunk of result\.fullStream\)[\s\S]{0,300}input\.onChunk\(\)/.test(sdk)
+      && /onChunk:\s*\(\)\s*=>\s*\{\s*opts\.touchWd\(\);\s*noteFirstChunk\(\);\s*\}/.test(sdk)
+      && /const noteFirstChunk = \(\): void => \{[\s\S]{0,200}opts\.onFirstToken\?\.\(\)/.test(sdk)
+      && /makeStreamCallbacks\(\{\s*touchWd/.test(ex),
+      'X-4 流分片即触活动，且首个分片回落首包宽限（工具开始/结束都在流里 ⇒ 长工具不误杀）');
     ok(/unregisterTaskRun\(taskId, controller\)/.test(ex), 'X-5 判孤儿时注销句柄（让调度侧 `hasTaskRun` 读到 false）');
     ok(/if \(watchdogTimer\) clearInterval\(watchdogTimer\)/.test(ex), 'X-6 收尾清定时器（不留悬挂 interval）');
   }

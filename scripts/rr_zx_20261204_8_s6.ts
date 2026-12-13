@@ -274,7 +274,8 @@ db6.prepare(`UPDATE ${CONTEXT_PAYLOAD_TABLE} SET text = ? WHERE handle = ?`).run
 log('T7 接线：exec-context / database / index / preload / 新 IPC');
 const execCtx = read('apps/worker-ant-desktop/src/main/core/exec-context.ts');
 ok(execCtx.includes('storeContextPayload(db'), 'T7-1 装配层真调落盘（不是只 import）');
-ok(execCtx.includes('replay.slice(0, dropped)'), 'T7-2 只留**被裁掉的那段**（§2.3「内容」）');
+// zx_20261206_1 S16：按问裁剪后回放数组是 `prunedReplay`；仍只留被裁掉的那段（索引与 dropped 同源）。
+ok(execCtx.includes('prunedReplay.slice(0, dropped)'), 'T7-2 只留**被裁掉的那段**（§2.3「内容」）');
 ok(execCtx.includes('CONTEXT_PAYLOAD_HANDLE_PREFIX}${historyHandle}'), 'T7-3 提示里带 `ctx:<handle>`');
 ok(
   execCtx.includes('[历史截断] 早期 ${dropped} 条对话超出历史预算已省略（保留最近 ${kept.length} 条）；确需细节请针对性 read_file 或查看任务详情。'),

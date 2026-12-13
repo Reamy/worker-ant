@@ -60,6 +60,8 @@ const accCode = stripComments(acc);
 const toCode = stripComments(rd('apps/worker-ant-desktop/src/main/core/task-outcome.ts'));
 const adm = rd('apps/worker-ant-desktop/src/main/ipc/admin.ipc.ts');
 const admCode = stripComments(adm);
+const bf = rd('apps/worker-ant-desktop/src/main/core/plan-milestone-backfill.ts');
+const bfCode = stripComments(bf);
 
 const TASK = 't-impl'; const PLAN = 't-plan'; const PROJ = 'p1';
 
@@ -193,14 +195,18 @@ for (const [title, expect, why] of TT) {
 // zx_20260911_3 M3-1：此断言原为**逐字节**比对该 import 语句，M3 给同一语句追加了 backfillDescendantSchemeRef
 // （关联须向下回填）即误报「未引反向唯一入口」。判据本意是"两个反向入口同来自 task-accounting"，
 // 故改为同名同源的语义匹配——**不放松**（两个名字 + 同一模块缺一不可）。
-ok(/import \{[^}]*\bresolveTaskMilestoneLink\b[^}]*\bresolveMilestoneImplementer\b[^}]*\} from '\.\.\/core\/task-accounting\.js'/.test(adm), 'admin.ipc 引反向唯一入口');
-ok(admCode.includes('resolveMilestoneImplementer(db, t.project_id, ms)'), '★plan:backfill 改走反向唯一入口');
+// zx_20261206_1 S19：回填抽到 `plan-milestone-backfill`；两个反向入口各在自己载体上引（更强的新形状）。
+ok(/import \{[^}]*\bresolveTaskMilestoneLink\b[^}]*\} from '\.\.\/core\/task-accounting\.js'/.test(adm), 'admin.ipc 引反向唯一入口 resolveTaskMilestoneLink');
+ok(/import \{[^}]*\bresolveMilestoneImplementer\b[^}]*\} from '\.\/task-accounting\.js'/.test(bf), 'plan-milestone-backfill 引反向唯一入口 resolveMilestoneImplementer');
+ok(bfCode.includes('resolveMilestoneImplementer(db, t.project_id, ms, planTaskId)'), '★plan:backfill 走反向唯一入口（带 planTaskId：本板后代/显式关联优先）');
 ok(!admCode.includes('title GLOB'), '★旧 `title GLOB` 谓词已绝迹（去注释后仍无 ⇒ 不再有第二条 SQL 标题判据）');
 ok(!admCode.includes("'[ (：:;]*'"), '旧 GLOB 模式串已移除');
 ok(acc.includes('export function milestoneFromTitle'), '标题判据在 task-accounting 导出（可回归）');
 ok((acc.match(/export function milestoneFromTitle/g) || []).length === 1, '标题判据只有一份定义');
 ok(acc.includes('export function resolveMilestoneImplementer'), '反向唯一入口已导出');
-ok(accCode.includes('if (milestoneFromTitle(r.title) === milestone) return r.id;'), '★反向用**同一个** milestoneFromTitle 过滤（不在 SQL 里另写谓词）');
+// zx_20261207_2 S2（L1）：反向查询仍用**同一个** `milestoneFromTitle`，只是把**请求前缀**传进去
+//   （`S6`⇒`['S']`、`M6`⇒`['M']`）；不在 SQL 里另写谓词。按更强的新形状重定向。
+ok(accCode.includes('rows.filter((r) => milestoneFromTitle(r.title, [prefix]) === milestone)'), '★反向用**同一个** milestoneFromTitle 过滤（按请求前缀，且不在 SQL 里另写谓词）');
 ok(accCode.includes('ORDER BY updated_at DESC'), '反向取数确定化（消掉原 LIMIT 1 的不确定性）');
 // 正向两处亦收敛到同一函数
 ok((accCode.match(/milestoneFromTitle\(/g) || []).length >= 3, `正向两处 + 反向一处共用同一判据（引用 ${(accCode.match(/milestoneFromTitle\(/g) || []).length} 次）`);

@@ -64,6 +64,12 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
   return new Promise((resolve) => enqueue({ kind: 'confirm', opts, resolve }));
 }
 
+/** zx_20261205_2 C2：重试（清空重跑）前确认成果退休——只陈述事实，不改变引擎语义。 */
+export function confirmRetireBeforeRetry(count: number): Promise<boolean> {
+  if (count <= 0) return Promise.resolve(true);
+  return confirmDialog({ title: `重试（清空重跑）会退休当前 ${count} 个成果（文件保留，状态变 retired）。是否继续？` });
+}
+
 /** 输入框：返回输入值；取消/Esc 返回 `null`（与 `window.prompt` 同语义）。 */
 export function promptDialog(opts: PromptOptions): Promise<string | null> {
   return new Promise((resolve) => enqueue({ kind: 'prompt', opts, resolve }));

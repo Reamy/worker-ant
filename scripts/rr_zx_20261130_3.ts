@@ -114,7 +114,8 @@ function sectionR2(): void {
     dbB.prepare('INSERT INTO wa_tasks (id, parent_task_id) VALUES (?, ?)').run('kb', 'PB');
     dbB.prepare('INSERT INTO wa_deliverables (id, task_id, type, file_path) VALUES (?, ?, ?, ?)').run('db2', 'kb', 'doc', plainDoc);
     const b = backfill(dbB, 'PB');
-    eq(b.registered, [], 'R2c 无声明 ⇒ 不猜 S 前缀（登记为空）');
+    // A_20261205_7：无声明但标题/排期表有 S 号 ⇒ 按文档自身推断（这正是防 M9 假里程碑的修法）。
+    eq(b.registered, ['S1', 'S2'], 'R2c 无声明但标题有 S ⇒ 推断 S1/S2（不默认 M）');
     eq(b.docCount, 1, 'R2d 但确实读到 1 份文档 ⇒ 文案应走「有文档无号」支');
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* 清理失败不阻断 */ }
@@ -138,10 +139,16 @@ function sectionR3(): void {
 function sectionR4(): void {
   console.log('\n【R4】接线');
   const admin = readSrc('ipc/admin.ipc.ts');
+  const bf = readSrc('core/plan-milestone-backfill.ts');
   const ta = readSrc('core/task-accounting.ts');
-  ok(admin.includes('resolvePlanDocRows(db, planTaskId)'), 'R4a 回填走统一取文档口');
-  ok(admin.includes('for (const ms of collectMilestones(c)) found.add(ms)'), 'R4b 取号口未分家（仍走 collectMilestones）');
-  ok(/return \{ data: \{ registered: msList, linked, docCount \} \}/.test(admin), 'R4c 回传 docCount');
+  // zx_20261206_1 S19：回填抽到唯一实现；断言按**符号**重定向到新真源（不是放宽）。
+  ok(admin.includes('backfillPlanMilestones'), 'R4a0 回填委托唯一实现');
+  // zx_20261206_3 S1：回的仍是**唯一**取文档口，但要求只认顶层终稿（中间稿子目录不参与登板取号）。
+  //   旧断言钉字面串；此处重定向到更强的新形状，不放宽。
+  ok(bf.includes('resolvePlanDocRows(db, planTaskId, { topLevelOnly: true })'), 'R4a 回填走统一取文档口且只认顶层终稿');
+  ok(bf.includes('for (const ms of collectMilestones(c)) found.add(ms)'), 'R4b 取号口未分家（仍走 collectMilestones）');
+  // zx_20261207_4 S2：回填另回传跨板同名自愈结果 repaired（更强的新形状，不放宽）。
+  ok(/return \{ registered: msList, linked, docCount, pruned, repaired \}/.test(bf), 'R4c 回传 docCount + pruned + repaired 对账');
   ok(ta.includes('export function resolvePlanDocRows'), 'R4d 取文档口只有一处实现');
   ok(ta.includes('collectDescendants'), 'R4e 子树遍历复用 task-family（不另写一份）');
   ok(!/WITH RECURSIVE/.test(ta), 'R4f 未另写递归 SQL 子树遍历（单一实现）');

@@ -115,25 +115,25 @@ bash scripts/rebuild-ans-native.sh
 # 注意：macOS 的 dmg/zip 与 Windows 的 exe 各有独立 *.blockmap；
 # Linux AppImage 的块映射内嵌在文件里（latest-linux.yml 记 blockMapSize），**不单独产出**
 # AppImage.blockmap——不要往 gh release create 里写一个不存在的文件。
-gh release create v0.11.0 \
-  release/worker-ant-0.11.0-mac-arm64.dmg \
-  release/worker-ant-0.11.0-mac-arm64.dmg.blockmap \
-  release/worker-ant-0.11.0-mac-arm64.zip \
-  release/worker-ant-0.11.0-mac-arm64.zip.blockmap \
+gh release create v0.12.0 \
+  release/worker-ant-0.12.0-mac-arm64.dmg \
+  release/worker-ant-0.12.0-mac-arm64.dmg.blockmap \
+  release/worker-ant-0.12.0-mac-arm64.zip \
+  release/worker-ant-0.12.0-mac-arm64.zip.blockmap \
   release/latest-mac.yml \
-  release/worker-ant-0.11.0-win-x64.exe \
-  release/worker-ant-0.11.0-win-x64.exe.blockmap \
+  release/worker-ant-0.12.0-win-x64.exe \
+  release/worker-ant-0.12.0-win-x64.exe.blockmap \
   release/latest.yml \
-  release/worker-ant-0.11.0-linux-x86_64.AppImage \
+  release/worker-ant-0.12.0-linux-x86_64.AppImage \
   release/latest-linux.yml \
-  release/worker-ant-0.11.0-linux-amd64.deb \
+  release/worker-ant-0.12.0-linux-amd64.deb \
   release/SHA256SUMS.txt \
   --repo Reamy/worker-ant \
-  --title "工蚁 v0.11.0 — <一句话主题>" \
+  --title "工蚁 v0.12.0 — <一句话主题>" \
   --notes-file <发布说明.md>
 
 # 发布后核对：清单资产确实在最新 release 里
-gh release view v0.11.0 --repo Reamy/worker-ant --json assets \
+gh release view v0.12.0 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 
@@ -170,15 +170,25 @@ release（不消耗 GitHub API 配额），再按 `latest*.yml` 里的文件名�
 
 1. **资产名必须与 yml 里的 `files[].url` 逐字一致**（故产物名统一 ASCII `worker-ant-<version>-…`，见打包一节）。
 2. 清单与安装包必须在**同一个 release**，且 release **不能是草稿/预发布**（`/releases/latest` 会跳过它们）。
-3. tag 用默认的 `v<version>`（`v0.11.0`），与 yml 的 `version` 对应。
+3. tag 用默认的 `v<version>`（`v0.12.0`），与 yml 的 `version` 对应。
 
 **每次发版**：按上一节命令把 `latest*.yml` 与 `*.blockmap` 一并交给 `gh release create`
 （示例已包含），发布后核对：
 
 ```bash
-gh release view v0.11.0 --repo Reamy/worker-ant --json assets \
+gh release view v0.12.0 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
+
+**断点续传（zx_20261205_1 起）**：下载走 `autoUpdater.httpExecutor.download` 的自定义实现：
+
+- 残件 `.part` + `.meta.json` 落 `<userData>/update-cache/`，键为包 `sha512`；
+- 断流 / 5xx / 429 / 空闲超时自动指数退避重试；杀进程或重启应用后，再点「检查更新 → 立即下载」
+  也从断点继续；
+- 下完**先本地校 sha512** 才交给更新器安装；失败时残件保留（启动清理 14 天以上的旧件）；
+- GitHub 资产 302 到约 1 小时过期的签名地址，故**每次重试都从原始资产 URL 重新起跳**
+  （签名地址不落盘）；
+- 差分下载已关闭（不可续的多段 Range 小请求在弱网下会先失败再回退）；全量续传优先。
 
 **如实边界**：
 
@@ -186,8 +196,9 @@ gh release view v0.11.0 --repo Reamy/worker-ant --json assets \
   Squirrel 会拒绝安装。
 - Windows 安装包未签名：自动更新仍可执行，但 SmartScreen 可能提示未知发布者。
 - Linux 仅 **AppImage** 可自动更新；`deb` 装的用户只能手动下载新版。
-- 中国大陆访问 `github.com` / release 资产可能慢或不可达，只能实测，不能承诺；这也是后续
-  迁移 R2 的主要动机。
+- 中国大陆访问 `github.com` / release 资产可能慢或不可达，只能实测，不能承诺；自动更新已内置
+  断点续传与自动重试（可跨应用重启），但**源本身不可达时仍无法完成下载**；这也是后续迁移 R2
+  的主要动机。
 - **存量 0.9.0 收不到更新**：它的包内没有 `app-update.yml`（配置在其后启用）。自动更新从下一个
   用本配置构建的版本（0.10.0 起）才生效。对外不得说“老用户已可自动升级”。
 - 只有**真正发布过含清单的 release** 后才可对外称“自动更新已启用”；release 缺 `latest*.yml`

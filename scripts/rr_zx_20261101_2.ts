@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   CLOUD_ACCOUNT_PROVIDERS,
   CLOUD_ACCOUNT_SECRET_PREFIX,
@@ -1498,7 +1499,8 @@ async function main(): Promise<void> {
       'M26 同文本先查旧行、再判容量（重复上报不被满额挡掉）');
 
     // ── M-5 接线：前端真念、动作口闸序、用量同引一处 ──
-    const settingsSrc = CODE('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+    // zx_20261208_1：用量条/权益卡已下沉 `components/settings/LicenseSection.tsx`；同按去注释读整份设置面。
+    const settingsSrc = stripKeepingLines(readSettingsSource(root)).join('\n');
     ok(settingsSrc.includes('usage.cloudAccounts.minTierLabel') && settingsSrc.includes('设备云账号'),
       'M27 设置页用量条：社区档显示「需<档>」而非 0/0');
     ok(settingsSrc.includes('t.capacity'), 'M28 付费权益卡显示派生容量行（后端加了，前端真念）');

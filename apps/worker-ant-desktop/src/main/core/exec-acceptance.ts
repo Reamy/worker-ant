@@ -8,8 +8,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPlanOrImplTask } from "./task-accounting.js";
 import { deliverableScopeSql, docNotProbe, markTaskVerifiedVia } from "./deliverable-lifecycle.js";
-import { proposeAcceptanceCriteria, recordProposedCheck, recordAcceptanceOutcome, decideAcceptanceOutcome, parseAcceptanceChecks, enforceEvidenceBoundChecks, splitCriteriaLines, summarizeAcceptanceFailures, type AcceptanceOutcome, type AcceptanceCheckPayload, type EvidenceCommandIndex, type ProposedCriteria } from "./acceptance-check.js";
-import { addSideTokens, usageTokensOf, logger, type AgentContext } from "./agent-executor.js";
+import { proposeAcceptanceCriteria, recordProposedCheck, recordAcceptanceOutcome, decideAcceptanceOutcome, parseAcceptanceChecks, enforceEvidenceBoundChecks, attachCommandEvidence, bindMatchingCommandEvidence, splitCriteriaLines, summarizeAcceptanceFailures, type AcceptanceOutcome, type AcceptanceCheckPayload, type EvidenceCommandIndex, type ProposedCriteria } from "./acceptance-check.js";
+import { addSideUsage, logger, type AgentContext } from "./agent-executor.js";
+import { usagePairOf } from "./usage-accounting.js";
 import { acceptanceBackedVerificationEvidence, collectEvidence, renderEvidence } from "./exec-evidence.js";
 // B10：验证类豁免的接线点（agent-executor 既有 import 行接上，不新开一行）。
 export { acceptanceBackedVerificationEvidence };
@@ -19,6 +20,8 @@ import { evidenceIdOf } from "./runtime-evidence.js";
 import { resolveAcceptanceFailureMemory } from "./acceptance-memory.js";
 import { createSafeProvider } from "./ai-provider.js";
 import { auxModelRequest } from "./model-request.js";
+import { readNumberSetting } from "./settings-number.js";
+import { ACCEPTANCE_TIMEOUT_SETTING_KEY, ACCEPTANCE_TIMEOUT_DEFAULT_MS, ACCEPTANCE_TIMEOUT_MIN_MS, ACCEPTANCE_TIMEOUT_MAX_MS } from "./settings-keys.js";
 import { criteriaPathRefs, collectPathBases, resolveCriteriaPaths } from "./acceptance-paths.js";
 // zx_20261119_2 M4「径」：项目根找不到时，去一层子仓按后缀再认一次（有界）。
 import { collectRepoBoundary } from "./repo-boundary.js";
@@ -118,6 +121,21 @@ function readSnapshotPaths(db: Database.Database, taskId: string, workingDir: st
   } catch {
     return [];
   }
+}
+
+/** A_20261205_5 C：验收旁路 LLM 的异常分型与重试判据（超时/网络类才重试）。 */
+function _acceptanceErrKind(err: unknown): string {
+  const e = err as { name?: string; code?: string; message?: string } | null;
+  const msg = String(e?.message || '').toLowerCase();
+  if (e?.name === 'TimeoutError' || msg.includes('aborted due to timeout') || msg.includes('timeout')) return 'timeout';
+  if (e?.code === 'ECONNRESET' || e?.code === 'ETIMEDOUT' || msg.includes('fetch failed') || msg.includes('socket hang up')) return 'network';
+  if (msg.includes('401') || msg.includes('unauthorized')) return 'auth';
+  if (msg.includes('429') || msg.includes('rate limit')) return 'rate_limit';
+  return 'exception';
+}
+function _retryableAcceptanceErr(err: unknown): boolean {
+  const k = _acceptanceErrKind(err);
+  return k === 'timeout' || k === 'network';
 }
 
 export async function checkAcceptanceCriteria(
@@ -265,6 +283,8 @@ export async function checkAcceptanceCriteria(
     }
   } catch { /* 表缺失/读盘失败 ⇒ fail-open：照旧判卷，不因核验本身失败而阻断 */ }
   let kind: 'ok' | 'no_model' | 'exception' = 'ok';
+  /** A_20261205_5 C：异常/超时的可追痕（仅 reason==='error' 时随载荷落库）。 */
+  let errDetail: { kind: string; message: string } | undefined;
   let text: string | null = null;
   /** 本任务运行证据的可引用集（元素 `run:<id>`）；取证失败为空集 ⇒ 运行类判据一律降级（fail-closed） */
   let evidenceIndex: ReadonlySet<string> = new Set();
@@ -279,15 +299,32 @@ export async function checkAcceptanceCriteria(
     evidenceIndex = new Set(bundle.runtimeEvidence.map(evidenceIdOf));
     commandIndex = {
       own: new Map(bundle.runtimeEvidence.map((r) => [evidenceIdOf(r), {
-        tool: r.tool, command: r.command ?? '', ok: r.ok === 1, exitCode: r.exit_code,
+        tool: r.tool, command: r.command ?? '', ok: r.ok === 1, exitCode: r.exit_code, outputTail: r.output_tail ?? '',
       }])),
       tree: new Map((bundle.childRuntimeEvidence ?? []).map((r) => [evidenceIdOf(r), {
-        tool: r.tool, command: r.command ?? '', ok: r.ok === 1, exitCode: r.exit_code,
+        tool: r.tool, command: r.command ?? '', ok: r.ok === 1, exitCode: r.exit_code, outputTail: r.output_tail ?? '',
       }])),
     };
+    // A_20261205_5 D：最后交付修改时刻——测试证据早于它即标「陈旧」，不能替本轮作证。
+    const latestEditAt = (() => {
+      const files = [
+        ...(bundle.docFiles ?? []),
+        ...(bundle.contribution?.files ?? []),
+        ...((bundle.fileAttribution ?? []).map((a) => a.file)),
+      ];
+      let max = 0;
+      for (const fp of files) {
+        try {
+          const st = fs.statSync(String(fp));
+          if (st.mtimeMs > max) max = st.mtimeMs;
+        } catch { /* 文件已删/不可读 ⇒ 忽略 */ }
+      }
+      return max > 0 ? new Date(max).toISOString() : '';
+    })();
     const evidenceBase = renderEvidence(
       bundle,
       (p) => { try { return fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null; } catch { return null; } },
+      { latestEditAt },
     );
     // zx_20261022_3 批十二：DoD 里"编译通过 / 行数 / 未提交"这类条目要**执行面证据**——
     //   判卷器是纯文本 LLM，故由引擎只读跑 git（范围限本任务自有文件）后并入证据。
@@ -304,14 +341,17 @@ export async function checkAcceptanceCriteria(
     } else {
       const { generateText } = await import('ai');
       const provider = createSafeProvider({ apiKey: m.api_key as string, baseURL: m.url as string });
-      const result = await generateText({
+      // zx_20261212_1 P0「度」：验收调用超时可配（缺省 180s，取代写死的 60s）——慢端点/大证据体 60s 不够，
+      //   超时会被落成 verified:false/error，把"真通过"误判、并让 finalize 判 ai_provider_failed 暂停。
+      const acceptanceTimeoutMs = readNumberSetting(db, ACCEPTANCE_TIMEOUT_SETTING_KEY, ACCEPTANCE_TIMEOUT_DEFAULT_MS, { min: ACCEPTANCE_TIMEOUT_MIN_MS, max: ACCEPTANCE_TIMEOUT_MAX_MS });
+      const _once = () => generateText({
         model: provider.chat(m.model_name as string),
         temperature: 0.1,
         maxTokens: (m.max_output_tokens as number | undefined) || 4096,
         // zx_20260910_3 M1b: 补超时——本函数此前**无** abortSignal（可无限挂起），而 checkGoalDeviation 有 15s。
         // 取 30s（对照压缩路径 :30s）：验收提示词含 4 份产出摘录 + 内容校验 + 5 条会话，体量大于 goal-deviation；
         // 截断过短会把"真通过"记成 error ＝另一种失实。超时→catch→如实落 verified:false/reason:'error'，不冒名。
-        abortSignal: AbortSignal.timeout(30_000),
+        abortSignal: AbortSignal.timeout(acceptanceTimeoutMs),
         // zx_20261021_4 批三（道德经·六十四章「慎终如始」）：**只按下列证据判卷**。此前判卷把任务树里
         //   同名旧版文档也读进来，遂对着已废止的方案判新交付（`f79b1abb` 假阴性）：旧地图判新路。
         // zx_20261105_1 M1（王阳明·知行合一）：每条判据须附 `evidence_refs`；运行类判据
@@ -324,13 +364,21 @@ export async function checkAcceptanceCriteria(
           + preexistingHint
           + `\n\n输出 JSON 数组：[{"criterion":"...","passed":true/false,"reason":"...","evidence_refs":["run:<id>", ...]}]，每条验收标准对应一项。只输出 JSON，不要其他文字。`,
       });
+      // A_20261205_5 C：超时/网络类异常重试一次（业务失败不重试）；仍失败如实落 error。
+      let result;
+      try { result = await _once(); }
+      catch (e1) {
+        if (!_retryableAcceptanceErr(e1)) throw e1;
+        result = await _once();
+      }
       text = result.text || '';
       reportAuxLlmResult(ansClient as unknown as { post(p: string, b: unknown): Promise<unknown> }, m.model_name as string, result);
       // 省耗账实(1a): 验收为旁路子 LLM——usage 记入执行期账本，收口并账(不入步进，防双计)
-      addSideTokens(ctx, usageTokensOf(result as unknown as { usage?: unknown; text?: string }, criteria + evidence));
+      addSideUsage(ctx, usagePairOf(result as unknown as { usage?: { promptTokens?: number; completionTokens?: number; outputTokens?: number }; text?: string }, criteria + evidence));
     }
   } catch (err) {
     kind = 'exception'; // 出口③：核对异常（同样落账，避免 LLM 故障卡死 finalize）
+    errDetail = { kind: _acceptanceErrKind(err), message: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
     // zx_20260923_1 M2: 此处此前是**裸 catch**——异常原因一个字都不落，真库标本 `a290ae2b` 的
     //   `reason:'error'` 事后无从追溯（是超时？是 401？）。存量纪律：失败要留得下可追的痕。
     logger.warn({ taskId: taskId.slice(0, 8), err: err instanceof Error ? err.message : String(err) }, '验收核对异常——如实落 error，不冒名通过');
@@ -339,7 +387,10 @@ export async function checkAcceptanceCriteria(
   // zx_20261105_1 M1：先解析、再**按证据强制降级**，最后才定夺——"模型说通过"不是结论，
   //   "模型说通过且引用了本任务真跑过的 run:<id>"才是。解析失败/空数组分别落 no_json/empty_checks。
   const parsed = kind === 'ok' ? parseAcceptanceChecks(text || '') : null;
-  const enforced = parsed ? enforceEvidenceBoundChecks(parsed, evidenceIndex, commandIndex) : null;
+  // zx_20261208_3「映」：先按证据强制降级，再把该条目绑定的执行证据原文（命令/退出码/输出尾）
+  //   物化进条目——收口当屏据此逐条回显「通过项的命令+退出码」「未通过项的失败原文」。
+  // zx_20261213_1 F30：先把「命令匹配的已有执行 run」自动绑给缺证据的条目，再按证据强制降级。
+  const enforced = parsed ? attachCommandEvidence(enforceEvidenceBoundChecks(bindMatchingCommandEvidence(parsed, commandIndex), evidenceIndex, commandIndex), commandIndex) : null;
   // zx_20261109_1 B5：带上**输入判据的有序行**——模型缺 `criterion` 时按它回填；条数对不上则如实落
   //   `criteria_echo_missing`（unjudged），不再出现 `5/5 + passed:[]` 这种计数与明细打架的账。
   // zx_20261118_2 M5：读用户已写下的逐条豁免（GUI 写口）。脏 ctx / 无键 ⇒ 空数组，
@@ -355,7 +406,7 @@ export async function checkAcceptanceCriteria(
   // zx_20260923_1 M1: 返回值是**账上生效的那一笔**——若本条是"非结论"而账上已有真结论，
   //   守卫会保留旧账（`maySupersedeLedger`），此时 `payload.verified === true` 表明"我这笔没落上"。
   //   如实留痕：不得让"这次没判成"悄悄把旧结论顶掉（真库标本 §1.1 正是这样被洗成"没证据"的）。
-  const payload = recordAcceptanceOutcome(db, taskId, decided);
+  const payload = recordAcceptanceOutcome(db, taskId, decided, { errorDetail: errDetail });
   // zx_20261110_2 B6：结论为"真通过"、且判据路径里有靠**别的任务登记**解析的 ⇒ 给本任务自己的
   //   成果补一笔 `verified_via='criteria:<ref>'`（唯一写口 `markTaskVerifiedVia`，只动 task_id = 本任务）。
   //   不通过/未核/异常一律不动——否则就是拿一条"没核成"的账去盖章。

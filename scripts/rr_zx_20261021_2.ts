@@ -341,6 +341,8 @@ async function main(): Promise<void> {
     // ── D-7 端到端：真 `finalize_task` 里检查 7 那一跳（真文件 · 真读盘）──
     {
       const db = mkdb();
+      // zx_20261208_6 S3-4：自动修复缺省 proposal-only；本组要测"照建修复任务"，显式开开关。
+      db.prepare("INSERT OR REPLACE INTO wa_settings (key, value) VALUES ('verification_fix.auto', '1')").run();
       const reportPath = path.join(tmpdir, 'verify-report.md');
       fs.writeFileSync(reportPath, REPORT_TEXT, 'utf-8');
       addTask(db, 'v-report', 'executing', {
@@ -383,6 +385,8 @@ async function main(): Promise<void> {
     // ── D-8 递归闸：修复任务自身收口时不再派生"修复修复任务"（真库 e1033ab6 的形态）──
     {
       const db = mkdb();
+      // zx_20261208_6 S3-4：同 D-7，显式开开关以测"修复任务自身不再派生修复任务"。
+      db.prepare("INSERT OR REPLACE INTO wa_settings (key, value) VALUES ('verification_fix.auto', '1')").run();
       const fixDoc = path.join(tmpdir, 'fix-report.md');
       fs.writeFileSync(fixDoc, '| 检查项 | ❌ 未落地 | 后端 /upload 仍缺失 |', 'utf-8');
       addTask(db, 'v-fixself', 'executing', {

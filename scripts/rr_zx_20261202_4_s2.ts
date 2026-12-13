@@ -259,11 +259,19 @@ function groupE5(): void {
 
 function groupE6(): void {
   const src = fs.readFileSync(path.join(root, A, 'src/main/core/injection-bill.ts'), 'utf-8');
-  ok(src.includes(`from '@worker-ant/shared-types'`), 'E6-1 中心词表从 shared-types 引入（S1 真源）');
-  ok(src.includes('MEMORY_CENTERS'), 'E6-2 引用了 S1 的 MEMORY_CENTERS');
-  ok(src.includes('isMemoryCenter('), 'E6-3 用 S1 的 isMemoryCenter 做词表守卫');
-  ok(!src.includes("['project'"), 'E6-4 源码无第二份中心字面量数组（不另起词表）');
-  ok(!src.includes('"project"'), 'E6-5 源码无带引号的中心字面量（同上）');
+  // zx_20261206_1 S13：中心→槽位 / 来源→槽位两张表拆到零依赖的 injection-vocab.ts
+  //   （渲染层要直引它们分组）。真源判据随载体重定向，并加钉“injection-bill 原样重导出”。
+  const vocabSrc = fs.readFileSync(path.join(root, A, 'src/main/core/injection-vocab.ts'), 'utf-8');
+  ok(vocabSrc.includes(`from '@worker-ant/shared-types'`), 'E6-1 中心词表从 shared-types 引入（S1 真源）', 'injection-vocab.ts');
+  ok(vocabSrc.includes('MEMORY_CENTERS'), 'E6-2 引用了 S1 的 MEMORY_CENTERS');
+  ok(vocabSrc.includes('isMemoryCenter('), 'E6-3 用 S1 的 isMemoryCenter 做词表守卫');
+  ok(
+    src.includes("from './injection-vocab.js'")
+      && src.includes('export { CENTER_SLOT, SOURCE_KIND_SLOT, isKnownCenter }'),
+    'E6-3b injection-bill 原样重导出词表（既有 import 路径不变）',
+  );
+  ok(!src.includes("['project'") && !vocabSrc.includes("['project'"), 'E6-4 源码无第二份中心字面量数组（不另起词表）');
+  ok(!src.includes('"project"') && !vocabSrc.includes('"project"'), 'E6-5 源码无带引号的中心字面量（同上）');
 
   // 槽位份额/分配只有一处定义（不许各文件再写一份）
   const coreFiles = listTs(path.join(root, A, 'src/main/core'));

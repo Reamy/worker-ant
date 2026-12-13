@@ -79,15 +79,46 @@ import { truncateHistoryTail, contentChars } from './context-compaction.js';
 import {
   CONTEXT_PAYLOAD_HANDLE_PREFIX,
   contextPayloadStoreEnabled,
+  payloadSha256,
   storeContextPayload,
 } from './context-payloads.js';
 // zx_20261204_10 S6：S5 压缩层接进历史尾部（默认 shadow，只记账不改模型输入）。
-import { compressKeptHistory, readContextCompressMode, writeContextCompressStats } from './context-compress-wire.js';
+import { compressKeptHistory, readContextCompressMode, skippedCompressStats, writeContextCompressStats } from './context-compress-wire.js';
+// zx_20261207_1 S6（用户裁定 B）：入口折叠三态闸 `engine.entry_fold`——缺省 `shadow`（影子先行）。
+import { emptyEntryFoldStats, readEntryFoldMode, writeEntryFoldStats, type EntryFoldStats } from './entry-fold-wire.js';
+// zx_20261206_2 S7「折前算账」：改写成本 ≥ 不折成本 ⇒ 不折（判据纯函数在 fold-cache-math，本处只接线）。
+import { evaluateFoldCost, type FoldCostDecision } from './fold-cache-math.js';
+// zx_20261206_1 S16「按问裁剪」：压缩/截断**之前**先按当前问题筛——未命中的历史工具输出折成三行 + 句柄。
+import {
+  PRUNE_CHAR_FOLD_MIN_CHARS,
+  PRUNE_CONSTRAINT_RE,
+  PRUNE_HEAD_CHARS,
+  PRUNE_HEAD_LINES,
+  PRUNE_TAIL_CHARS,
+  PRUNE_TAIL_LINES,
+  pruneHistoryByQuestion,
+  type HistoryMessage,
+} from './context-question-prune.js';
+// zx_20261207_1 S6「入口即折」：触发阈值与证据窗口径同源（编译期对齐，见下方 ENTRY_FOLD_MIN_CHARS）。
+import { EVIDENCE_WINDOW } from './exec-evidence.js';
 import {
   buildBudgetContextBlock, classifyTaskGuidance, truncateCtx,
   CTX_HISTORY_TAIL_MAX_CHARS, CTX_MEMORY_MAX_CHARS, CTX_PROJECT_MAX_CHARS, SYSTEM_PROMPT_BASE,
 } from './agent-executor.js';
 import type { AgentContext } from './agent-executor.js';
+// zx_20261209_1 S3「注入分槽与分型配额」（艾宾浩斯《记忆》· 米勒 7±2 · 巴德利·工作记忆）：
+//   注入清单按「类型半衰期 × 新鲜度」加权排序——半衰期**只 import 不改值**（真源在 `memory-decay.ts`，
+//   本文件 `git diff` 里 `memory-decay.ts` 必须无变更，见方案 §5 S3 判据 6）。
+import { MEM_HALF_LIFE_DAYS, memoryAgeDays } from './memory-decay.js';
+// 五槽 / 每槽上限 / 分型保底 / 相关度阈值 / 分槽纯函数——**唯一定义处**在 `context-roi.ts`（不复制第二份）。
+import {
+  INJECTION_SLOTS, MAX_ITEMS_PER_SLOT, SLOT_RELEVANCE_FLOOR, TYPE_FLOOR_SHARES,
+  planInjectionSlots, slotScore, toInjectionSlotsRecord, writeInjectionSlotsRecord,
+  type InjectionSlot, type SlotCandidate,
+} from './context-roi.js';
+// 相关度口径与 `retrieveByCue` 的地板**同一把尺**（不另造第二套打分）。
+import { isConstraintQuery, normalizedLexicalScore, PREFERENCE_MEMORY_TYPE } from './memory-retrieval.js';
+import { extractKeywords } from './memory-select.js';
 
 const logger = createLogger('exec-context');
 
@@ -138,6 +169,392 @@ export const STABLE_PREFIX_BLOCKS = [
 ] as const satisfies readonly ContextBlock[];
 const LAST_STABLE_BLOCK: ContextBlock = STABLE_PREFIX_BLOCKS[STABLE_PREFIX_BLOCKS.length - 1];
 
+/**
+ * zx_20261207_1 S6「入口即折」——工具返回**进入上下文之前**的折叠阈值（字符数）。
+ *
+ * 口径（方案 `plans/improve/zx_20261206_2.md` §11.2 改动点 1）：
+ *   · 正文 **> 1600** 字符 ⇒ 触发折叠；**= 1600 原样**（边界两侧可测，见 S6 验收判据 1）；
+ *   · 数值与 `exec-evidence.ts` 的 `EVIDENCE_WINDOW.headChars = 1600` 同源——
+ *     下一行的编译期断言把两者钉在一起：证据窗头长一改，这里类型检查即红，不允许两处各改各的；
+ *   · 与 `CONTEXT_COMPRESS_MIN_CHARS = 2000`（`context-compress-wire.ts`）**各管一段、不合并**：
+ *     那个管「单条消息内部三类折叠」，这个管「整条工具返回是否入口折」。
+ */
+export const ENTRY_FOLD_MIN_CHARS = 1600;
+
+/** 编译期对齐断言（runtime 零开销）：入口阈值必须等于证据窗头长 `EVIDENCE_WINDOW.headChars`。 */
+export const ENTRY_FOLD_WINDOW_ALIGNED: typeof EVIDENCE_WINDOW.headChars = ENTRY_FOLD_MIN_CHARS;
+
+/** 入口折叠的可选参数。 */
+export interface EntryFoldOptions {
+  /** 触发阈值（缺省 `ENTRY_FOLD_MIN_CHARS`；回归可传小值做夹具）。 */
+  minChars?: number;
+  /**
+   * 原文落盘口（**先落盘再替换句柄**）：返回 `{ handle }` 才替换；返回 null / 抛错 ⇒ **不折**
+   * （原样返回同一对象，fail-open——落盘失败就不许暗示可取回）。
+   */
+  store?: (text: string) => { handle: string } | null;
+  /**
+   * zx_20261206_2 S7「折前算账」：折了会让其后多少**字符**的稳定前缀失效（缺省 0）。
+   *
+   * 来源：provider `cache_read_tokens` 折算（`entry-fold-run` 从 usage 读入 → `× 4`）或调用方估计。
+   * 不传 ⇒ 判据退化为"折了必须更短"（与改前逐字一致，旧路径不受影响）。
+   */
+  stablePrefixChars?: number;
+  /**
+   * zx_20261206_2 S7：把"折前算账"的判决回传给调用方（**只回传、不改判**）。
+   *
+   * 为什么要这个口子：`foldToolResultAtEntry` 不折的原因有四种（太短 / 约束类 / 落盘失败 / 更贵），
+   * 调用方要区分"更贵所以不折"（S7 的账要单独计）就只能拿到判决本身。回调抛错一律吞掉（不得影响折叠）。
+   */
+  onCostDecision?: (decision: FoldCostDecision) => void;
+}
+
+/** 入口折叠产物（挂在原对象上，其余字段原样保留）。 */
+export interface EntryFoldMeta {
+  /** 原文句柄（**不带** `ctx:` 前缀；拼显示前缀用 `CONTEXT_PAYLOAD_HANDLE_PREFIX`）。 */
+  handle: string;
+  /** 是否真的折叠了（只有折叠时才返回本组字段）。 */
+  folded: true;
+  rawChars: number;
+  foldedChars: number;
+  omittedLines: number;
+  omittedChars: number;
+}
+
+/**
+ * 折叠体内**单行**的处理：行 > `PRUNE_CHAR_FOLD_MIN_CHARS`(160) ⇒ 头 `PRUNE_HEAD_CHARS`(100)
+ * + 尾 `PRUNE_TAIL_CHARS`(30)（复用 S16 常量，不新造数）。
+ */
+function foldEntryLine(line: string): string {
+  if (line.length <= PRUNE_CHAR_FOLD_MIN_CHARS) return line;
+  const head = line.slice(0, PRUNE_HEAD_CHARS);
+  const tail = line.slice(-PRUNE_TAIL_CHARS);
+  const omitted = line.length - PRUNE_HEAD_CHARS - PRUNE_TAIL_CHARS;
+  return `${head}…折了 ${omitted} 字…${tail}`;
+}
+
+/**
+ * 把一段长正文折成「头 3 行 + 尾 3 行」（多行）或「每行头 100 / 尾 30」（少行）。
+ * 纯函数，不读库不读时钟；折完不更短 ⇒ `null`（调用方保持原文）。
+ */
+export function foldEntryText(raw: string): {
+  note: string;
+  body: string;
+  omittedLines: number;
+  omittedChars: number;
+} | null {
+  try {
+    const text = typeof raw === 'string' ? raw : '';
+    if (!text) return null;
+    const lines = text.split('\n');
+    let body: string;
+    let omittedLines = 0;
+    if (lines.length > PRUNE_HEAD_LINES + PRUNE_TAIL_LINES) {
+      // 多行长输出：头 3 行 + 尾 3 行；行内超长的仍按字符折。
+      const head = lines.slice(0, PRUNE_HEAD_LINES).map(foldEntryLine);
+      const tail = lines.slice(-PRUNE_TAIL_LINES).map(foldEntryLine);
+      omittedLines = lines.length - PRUNE_HEAD_LINES - PRUNE_TAIL_LINES;
+      body = `${head.join('\n')}\n…折了 ${omittedLines} 行…\n${tail.join('\n')}`;
+    } else {
+      // 单行/少行但长（真实 p50 形态）：按字符折，保留头尾两段。
+      body = lines.map(foldEntryLine).join('\n');
+    }
+    const note = lines.length > 1
+      ? `[已折叠：原文 ${text.length} 字 / ${lines.length} 行；入口裁剪]`
+      : `[已折叠：原文 ${text.length} 字；入口裁剪]`;
+    return { note, body, omittedLines, omittedChars: Math.max(0, text.length - note.length - body.length) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * zx_20261207_1 S6「入口即折」：**工具返回进入上下文之前**按需折一条。
+ *
+ * 四条纪律（逐条可断言）：
+ *   ① **边界**：正文 ≤ `minChars`(1600) ⇒ 原样返回**同一对象**（`Object.is(out, input) === true`）；
+ *   ② **约束类直通**：命中 `PRUNE_CONSTRAINT_RE`（验收/判据/口径/边界/约束/必须/不得）⇒ 原样同一对象
+ *      ——折了会让下游判断失去依据；
+ *   ③ **先落盘再替换**：给了 `store` 就先落盘；落盘失败/抛错 ⇒ **不折**（同一对象返回），
+ *      绝不出现"文本说可取回、实际取不回"；
+ *   ④ **永不抛**：任何异常 ⇒ 原样返回入参（折不了不能拖垮任务）。
+ *
+ * 未给 `store` 的纯函数路径：句柄按内容 sha256 派生（`p-<16 位>`，与 `context-payloads` 落盘句柄同形），
+ * 折叠说明里**如实标注未落盘**，不声称可取回。
+ *
+ * @returns 未折 ⇒ **入参本身**；折了 ⇒ `{...input, content: 折叠文本, handle, folded: true, ...}`
+ */
+export function foldToolResultAtEntry<T extends { content: string }>(
+  input: T,
+  opts?: EntryFoldOptions,
+): T | (T & EntryFoldMeta) {
+  try {
+    if (!input || typeof input.content !== 'string') return input;
+    const raw = input.content;
+    const picked = Math.floor(Number(opts?.minChars));
+    const minChars = Number.isFinite(picked) && picked > 0 ? picked : ENTRY_FOLD_MIN_CHARS;
+    if (raw.length <= minChars) return input;
+    if (PRUNE_CONSTRAINT_RE.test(raw)) return input;
+
+    const folded = foldEntryText(raw);
+    if (!folded) return input;
+
+    // zx_20261206_2 S7「折前算账」：改写成本 ≥ 不折成本 ⇒ **不折**（原样返回同一对象）。
+    //   病根（反例 7-2）：折掉 200 字、却让其后 8,000 字稳定前缀失效 —— 界面显示"已省 200 字"，
+    //   账单实际更贵（写溢价 0.25 × 8000 ≫ 省下的 200 读价）。
+    //   口径：改写 token = 折叠后文本 + 被失效的稳定前缀；不折 token = 原文 + 同一段前缀；
+    //        `1.25 × 写价 × 改写 ≥ 1.0 × 读价 × 不折` ⇒ 不折（判据与单价解耦，见 fold-cache-math）。
+    //   句柄行按 ≤48 字预留（`ctx:` + 16 位句柄 + 一句说明）——留裕量只会让判据更保守，不会把该折的误判成更贵。
+    const cost = evaluateFoldCost({
+      origChars: raw.length,
+      foldedChars: folded.note.length + 1 + folded.body.length + 48,
+      stablePrefixChars: opts?.stablePrefixChars,
+    });
+    try { opts?.onCostDecision?.(cost); } catch { /* 回传失败不影响判决 */ }
+    if (!cost.fold) return input;
+
+    // 先落盘：没有句柄就不折（不假装可取回）。
+    let handle = `p-${payloadSha256(raw).slice(0, 16)}`;
+    let persisted = false;
+    if (opts?.store) {
+      let stored: { handle: string } | null = null;
+      try {
+        stored = opts.store(raw);
+      } catch {
+        stored = null;
+      }
+      if (!stored || typeof stored.handle !== 'string' || !stored.handle) return input;
+      handle = stored.handle;
+      persisted = true;
+    }
+
+    const handleLine = persisted
+      ? `\n句柄 ${CONTEXT_PAYLOAD_HANDLE_PREFIX}${handle}（原文已落盘本机，可按需取回）`
+      : `\n句柄 ${CONTEXT_PAYLOAD_HANDLE_PREFIX}${handle}（本次未落盘：入口未提供存储，句柄仅用于溯源）`;
+    const content = `${folded.note}\n${folded.body}${handleLine}`;
+    // fail-safe：连同说明与句柄一起算，必须更短；否则保持原文（同一对象）。
+    if (content.length >= raw.length) return input;
+    return {
+      ...input,
+      content,
+      handle,
+      folded: true,
+      rawChars: raw.length,
+      foldedChars: content.length,
+      omittedLines: folded.omittedLines,
+      omittedChars: raw.length - content.length,
+    };
+  } catch {
+    return input;
+  }
+}
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// zx_20261209_1 S3「注入分槽与分型配额」——分型表与分槽装配
+//
+// 顺序固定（方案 §5 S3 设计红线）：**先分型 → 后分槽 → 再按半衰期×新鲜度加权排序 → 最后按相关度阈值过滤**。
+// 本段只做「分型」这一跳：把记忆块里的每一段（`## 段名`）与岗位/技能/工具块归入五槽之一；
+// 分槽、排序、过滤、留痕全在 `context-roi.ts` 的 `planInjectionSlots`（纯函数，可直喂数试）。
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * 记忆段名 → 五槽（**唯一定义处**）。未登记段名按 `memory` 兜底（不丢段）。
+ *
+ * 依据（米勒 7±2 / 巴德利·中央执行）：`goal` 是中央执行槽——"这次要干什么、卡在哪"，
+ *   恒首位；`constraint` 是"什么算做完"；`skill` 是"怎么干"；`memory` 是"以前怎么干成的"。
+ */
+export const MEM_SECTION_SLOT: Record<string, InjectionSlot> = {
+  // —— goal：中央执行槽（任务立志 / 关键约束 / 当前情境）——
+  任务立志: 'goal',
+  任务关键约束: 'goal',
+  工作记忆: 'goal',
+  // —— constraint：验收与边界（"什么算做完"）——
+  验收失败预警: 'constraint',
+  同类验收标准参考: 'constraint',
+  // —— skill：怎么干（岗位 / 技能 / 打法 / 纠错）——
+  执行打法: 'skill',
+  识别纠错: 'skill',
+  // —— memory：以前怎么干成的（事实 / 经验 / 教训 / 线索）——
+  项目画像: 'memory',
+  项目知识卡: 'memory',
+  项目经验: 'memory',
+  项目域知识: 'memory',
+  领域包: 'memory',
+  项目知识: 'memory',
+  近期经验: 'memory',
+  范例记忆: 'memory',
+  相似历史任务: 'memory',
+  跨项目知识迁移: 'memory',
+  任务相关记忆: 'memory',
+  线索匹配记忆: 'memory',
+  高频复用知识: 'memory',
+  相关知识关联: 'memory',
+  前瞻记忆: 'memory',
+  已知盲区提醒: 'memory',
+  负空间提醒: 'memory',
+  复盘教训: 'memory',
+  心中贼提醒: 'memory',
+  历史同类经验: 'memory',
+  记忆检索提示: 'memory',
+  记忆有效性: 'memory',
+};
+
+/** 段名 → 槽（未登记 ⇒ `memory` 兜底，不丢段）。 */
+export function slotOfSection(name: string): InjectionSlot {
+  return MEM_SECTION_SLOT[name] ?? 'memory';
+}
+
+/**
+ * 段名 → 分型键（保底份额按它算）。
+ *
+ * 记忆段按**记忆类型**分型（偏好/程序/语义/情景各设保底，见 `TYPE_FLOOR_SHARES`）；
+ * 非记忆段给来源名（`position` / `project_skill` / `tool` …）——它们不在保底表里，按分数竞争。
+ */
+export const MEM_SECTION_TYPE: Record<string, string> = {
+  任务立志: 'goal',
+  任务关键约束: 'constraint',
+  工作记忆: 'working_memory',
+  验收失败预警: 'acceptance_failure',
+  同类验收标准参考: 'acceptance_peer',
+  执行打法: 'playbook',
+  识别纠错: 'archetype_correction',
+  项目画像: 'project_profile',
+  项目知识卡: 'knowledge_card',
+  项目经验: 'project_experience',
+  项目域知识: 'semantic',
+  领域包: 'domain_pack',
+  项目知识: 'semantic',
+  近期经验: 'episodic',
+  范例记忆: 'exemplar',
+  相似历史任务: 'similar_task',
+  跨项目知识迁移: 'semantic',
+  任务相关记忆: 'semantic',
+  线索匹配记忆: 'semantic',
+  高频复用知识: 'semantic',
+  相关知识关联: 'knowledge_graph',
+  前瞻记忆: 'prospective',
+  已知盲区提醒: 'unknown',
+  负空间提醒: 'negative',
+  复盘教训: 'retrospective',
+  心中贼提醒: 'limiting_belief',
+  历史同类经验: 'procedural',
+  记忆检索提示: 'retrieval_hint',
+  记忆有效性: 'effectiveness',
+};
+
+/** 段名 → 分型键（未登记 ⇒ `semantic`：最通用的"可复用认识"）。 */
+export function typeOfSection(name: string): string {
+  return MEM_SECTION_TYPE[name] ?? 'semantic';
+}
+
+/** 记忆块里的一段（`## 段名` 切出来的原文）。 */
+export interface MemorySectionSlice {
+  name: string;
+  text: string;
+}
+
+/**
+ * 把 `<memory-context>` 块按 `## 段名` 切成段（**纯函数**，不读库不读时钟）。
+ *
+ * 与 `memory-context.ts` 的 `dropMemorySections` **同一套切法**（`\n\n## ` 分隔、补回标题前缀），
+ * 但本函数只切不改：切不出段（无包裹骨架 / 空块）⇒ 返回空数组（调用方按"无段"处理，不编段）。
+ */
+export function splitMemorySections(context: string): MemorySectionSlice[] {
+  const text = String(context ?? '');
+  if (!text) return [];
+  const open = '<memory-context>\n';
+  const close = '\n</memory-context>';
+  let body = text.startsWith(open) && text.endsWith(close)
+    ? text.slice(open.length, text.length - close.length)
+    : text;
+  // 剥掉引言行（`[以下是本项目的相关记忆…]`）——它不是段，不该被当成第一段。
+  body = body.replace(/^\[[^\n]*\]\n?/, '');
+  if (!body.trim()) return [];
+  const slices = body.split(/\n(?=## )/).map((t) => {
+    const firstLine = t.split('\n', 1)[0] ?? '';
+    return { name: firstLine.replace(/^##\s*/, '').trim(), text: t };
+  }).filter((s) => s.name.length > 0 && s.text.startsWith('## '));
+  // 块尾的省略注记（`（记忆预算：已省略 N 段：…）` / `（注入分槽：已略去 …）`）挂在**最后一段**尾部，
+  //   它不是段内容的一部分——剥掉，免得它被算进该段的相关度与字符数。
+  const last = slices[slices.length - 1];
+  if (last) {
+    const stripped = last.text.replace(/\n*（[^）]*）\s*$/, '');
+    if (stripped !== last.text && stripped.trim()) last.text = stripped;
+  }
+  return slices;
+}
+
+/**
+ * 分槽装配的入参（全部由 `buildTaskContext` 现场量好传入——本函数零 IO）。
+ */
+export interface SlotAssemblyInput {
+  /** 记忆块原文（`<memory-context>…</memory-context>`；空串 ⇒ 无记忆段）。 */
+  memoryContext: string;
+  /** 岗位块原文（空串 ⇒ 未注入）。 */
+  positionText: string;
+  /** 项目技能块原文（空串 ⇒ 未注入）。 */
+  projectSkillText: string;
+  /** 工具简报原文（空串 ⇒ 未注入）。 */
+  toolBriefText: string;
+  /** 任务文本（标题 + 描述）——相关度与约束类判定的查询侧。 */
+  taskText: string;
+  /** 当前时刻（毫秒；缺省 `Date.now()`）。 */
+  nowMs?: number;
+}
+
+/**
+ * **分型 + 分槽 + 排序 + 过滤**（纯函数；`planInjectionSlots` 是分槽/排序/过滤的唯一实现）。
+ *
+ * 相关度口径（与 `retrieveByCue` 的地板**同一把尺**）：
+ *   · 记忆段：`normalizedLexicalScore(段文本, 任务关键词)`；
+ *   · 约束类任务（`isConstraintQuery`）⇒ 全部豁免（"约束类永不被地板剪"）；
+ *   · 偏好层（`preference`）⇒ 豁免（"该不该被想起"不由词面重合决定）；
+ *   · 岗位 / 技能 / 工具块 ⇒ `relevance = null`（不适用，视为通过——它们由各自的预算闸管）。
+ *
+ * 龄期：记忆段取 `memoryAgeDays`（三个语义时间戳取最大，**不认 `updated_at`**——与衰减真源同尺）；
+ *   非记忆段给 0（"此刻装配的"即最新）。
+ */
+export function assembleInjectionSlots(input: SlotAssemblyInput) {
+  const nowMs = input.nowMs ?? Date.now();
+  const taskText = String(input.taskText ?? '');
+  const exemptFloor = isConstraintQuery(taskText);
+  const kws = extractKeywords(taskText);
+  const candidates: SlotCandidate[] = [];
+
+  const push = (id: string, slot: InjectionSlot, type: string, text: string, relevance: number | null, ageDays: number): void => {
+    candidates.push({
+      id, slot, type, relevance, ageDays,
+      chars: text.length,
+      preview: text.replace(/\s+/g, ' ').slice(0, 40),
+    });
+  };
+
+  // ① 记忆块逐段分型
+  for (const sec of splitMemorySections(input.memoryContext)) {
+    const slot = slotOfSection(sec.name);
+    const type = typeOfSection(sec.name);
+    const relevance = exemptFloor || type === PREFERENCE_MEMORY_TYPE
+      ? null
+      : normalizedLexicalScore(sec.text, kws);
+    // 记忆段的龄期：段内没有单条记忆的时间戳（段是渲染后的文本），故按"本 run 装配"给 0——
+    //   单条记忆的龄期由 `memory-decay.ts` 在**检索侧**已参与排序（`retrieveByType` / `retrieveByCue`），
+    //   此处不重复算第二遍（同一把尺量两次 = 改其一必忘其二）。
+    push(`section:${sec.name}`, slot, type, sec.text, relevance, 0);
+  }
+  // ② 岗位 / 技能 / 工具块（不适用相关度地板，由各自预算闸管）
+  if (input.positionText) push('block:position', 'skill', 'position', input.positionText, null, 0);
+  if (input.projectSkillText) push('block:project_skills', 'skill', 'project_skill', input.projectSkillText, null, 0);
+  if (input.toolBriefText) push('block:tool_brief', 'tool', 'tool', input.toolBriefText, null, 0);
+
+  const plan = planInjectionSlots(candidates, {
+    maxPerSlot: MAX_ITEMS_PER_SLOT,
+    floor: SLOT_RELEVANCE_FLOOR,
+    floorShares: TYPE_FLOOR_SHARES,
+  });
+  return { plan, candidates, nowMs };
+}
+
 export interface TaskContextAssembly {
   /** 装配好的对话上下文。调用方**按引用继续推进**（验收标准、需求卡、上游要求、本轮 user 消息都在其后追加）。 */
   messages: CoreMessage[];
@@ -180,6 +597,19 @@ export interface TaskContextAssembly {
    * 账上没有句柄就不许暗示可取回（与 S6 的 fail-open 同一条纪律）。本模块只回传、不落库。
    */
   contextHandles: Array<{ handle: string; chars: number; bytes: number; dropped: number }>;
+  /**
+   * zx_20261206_1 S16：本段历史**按问裁剪**的账——`folded` = 被折叠条数，`foldedChars` = 省下字符数。
+   * `{ folded: 0, foldedChars: 0 }` = 没问题/没命中/裁剪失败（fail-open），不表示"裁了但没省"。
+   */
+  historyPrune: { folded: number; foldedChars: number };
+  /**
+   * zx_20261207_1 S6「入口即折」：**历史工具返回进入上下文之前**的入口折叠账。
+   * `mode` = 本次装配实际生效的三态（`off`/`shadow`/`on`，缺省 `shadow`）；
+   * `folded` = 触发折叠的条数，`foldedChars` = 折掉的字符数（`shadow` 下是「若开启将省」）；
+   * `applied` = 真替换条数（`shadow`/`off` 恒 0）；`{ folded: 0, … }` = 没有超 1600 的返回 /
+   * 全是约束类 / 落盘关停（fail-open），不表示\"折了但没省\"。
+   */
+  entryFold: EntryFoldStats;
   /** 历史段在 `messages` 里的区间 `[start, end)`——全局预算要裁历史时按这个区间从前往后丢。 */
   historyRange: { start: number; end: number; noteIndex: number };
   /**
@@ -187,6 +617,13 @@ export interface TaskContextAssembly {
    * 调用方据此算前缀指纹（只记"前缀是否复用"，**不写"缓存命中"**——那是供应商侧的事实，本机看不到）。
    */
   stablePrefixEnd: number;
+  /**
+   * zx_20261209_1 S3「注入分槽与分型配额」：本次装配的五槽分槽结果（`null` = 分槽失败，fail-open）。
+   * 五槽具名（`goal`/`constraint`/`skill`/`memory`/`tool`），每槽条目 ≤ `MAX_ITEMS_PER_SLOT`(7)；
+   * `filtered` 是低于相关度阈值未注入的条目（逐条带原因），`overflow` 是槽位满额未注入的条目。
+   * 本模块只回传、不落库（落库在装配段内已做，见 `context_json.injection_slots`）。
+   */
+  slotPlan: ReturnType<typeof assembleInjectionSlots>['plan'] | null;
 }
 
 /**
@@ -610,7 +1047,53 @@ export async function buildTaskContext(o: {
   }
 
   // ── 按 `CONTEXT_BLOCK_ORDER` 物化（顺序唯一真源）──────────────────────────────
+  // 消息数组先声明（分槽段要按原文替换记忆块那一条 system 消息，故须先于分槽段存在）。
   const messages: CoreMessage[] = [];
+  // zx_20261209_1 S3「注入分槽与分型配额」：物化**之前**先分型分槽——
+  //   ① 分型：记忆块逐段 + 岗位/技能/工具块 → 五槽（`assembleInjectionSlots`）；
+  //   ② 分槽 + 排序 + 过滤：`planInjectionSlots`（纯函数，先分槽后排序再过滤，顺序固定）；
+  //   ③ 落账：`context_json.injection_slots`（不新建表）——命中率与"未注入及原因"都从这里可查。
+  //   ④ 低于阈值 / 槽位满额的段**从记忆块里摘掉**（无关内容零进入），并在块尾如实交代摘了哪几段。
+  //   fail-open：任何异常 ⇒ 记忆块原样推入（与改前逐字节一致），不因分槽失败而丢内容。
+  let slotPlan: ReturnType<typeof assembleInjectionSlots>['plan'] | null = null;
+  try {
+    const assembled = assembleInjectionSlots({
+      memoryContext,
+      positionText,
+      projectSkillText,
+      toolBriefText: (blocks.get('tool_brief') ?? []).join('\n'),
+      taskText: `${title}\n${description}`,
+    });
+    slotPlan = assembled.plan;
+    // 记忆块里被摘掉的段（低于阈值 / 槽位满额）——只摘记忆段，岗位/技能/工具块由各自预算闸管，不动。
+    const droppedNames = new Set<string>();
+    for (const f of assembled.plan.filtered) if (f.id.startsWith('section:')) droppedNames.add(f.id.slice('section:'.length));
+    for (const o of assembled.plan.overflow) if (o.id.startsWith('section:')) droppedNames.add(o.id.slice('section:'.length));
+    if (droppedNames.size > 0 && memoryContext) {
+      const keptSections = splitMemorySections(memoryContext).filter((s) => !droppedNames.has(s.name));
+      const keptBody = keptSections.map((s) => s.text).join('\n\n');
+      const note = `\n\n（注入分槽：已略去 ${droppedNames.size} 段：${[...droppedNames].join('、')}——低于相关度阈值 ${SLOT_RELEVANCE_FLOOR} 或超出每槽 ${MAX_ITEMS_PER_SLOT} 条上限；逐条原因见 context_json.injection_slots）`;
+      const rebuilt = keptBody
+        ? `<memory-context>\n[以下是本项目的相关记忆，请参考这些经验来完成当前任务]\n${keptBody}${note}\n</memory-context>`
+        : '';
+      // 只替换记忆块那一条 system 消息（按原文精确匹配；找不到 ⇒ 不动，fail-open）。
+      const idx = messages.findIndex((m) => m.role === 'system' && m.content === memoryContext);
+      if (idx >= 0) {
+        if (rebuilt) messages[idx] = { role: 'system', content: rebuilt };
+        else messages.splice(idx, 1);
+      }
+      logger.info(
+        { taskId, dropped: [...droppedNames], filtered: assembled.plan.filtered.length, overflow: assembled.plan.overflow.length },
+        '注入分槽：低于阈值/超槽位的记忆段未注入（已留痕，见 context_json.injection_slots）',
+      );
+    }
+    // 落账（best-effort：记账失败不影响装配）
+    try { writeInjectionSlotsRecord(db, taskId, toInjectionSlotsRecord(assembled.plan, new Date().toISOString())); } catch { /* 账写失败不阻断装配 */ }
+  } catch (err) {
+    slotPlan = null;
+    logger.warn({ taskId, err: (err as Error)?.message }, '注入分槽失败（fail-open：记忆块原样推入）');
+  }
+
   let stablePrefixEnd = 0;
   for (const key of CONTEXT_BLOCK_ORDER) {
     // `history` 由下方特殊物化：要记区间、要裁剪、要区分摘要/回放两路。
@@ -627,6 +1110,20 @@ export async function buildTaskContext(o: {
   // zx_20261204_8 S7「账」：真落盘成功才把句柄回传给调用方（写到注入账单 `dropped` 侧）；空数组＝没有就不编。
   //   作用域提到函数层（不是 else 分支内），否则 summaryOnly 分支下 return 处引用不到（S9 回归发现）。
   const contextHandles: Array<{ handle: string; chars: number; bytes: number; dropped: number }> = [];
+  // zx_20261206_1 S16：裁剪账提到函数层（`summaryOnly` 分支下 return 处也要引用；与 `contextHandles` 同理）。
+  let historyPrune = { folded: 0, foldedChars: 0 };
+  // zx_20261207_1 S6（用户裁定 B）：三态 `engine.entry_fold`——缺省 `shadow`（影子先行：只算账不换文）。
+  const entryFoldMode = readEntryFoldMode(db);
+  // 入口折叠账提到函数层（`summaryOnly` 分支的 return 也要能回传）。
+  let entryFold: EntryFoldStats = emptyEntryFoldStats(entryFoldMode);
+  // 入口折叠的落盘口——**先落盘再替换句柄**；只有 `on` 且整体落盘开关开着才给 store
+  //   （`shadow` 只算账、不落盘：影子不该往本机存一批没人用的副本；`off` 根本不看）。
+  const entryFoldStore = entryFoldMode === 'on' && contextPayloadStoreEnabled(db)
+    ? (text: string): { handle: string } | null => {
+        const stored = storeContextPayload(db, { text, projectId });
+        return stored ? { handle: stored.handle } : null;
+      }
+    : undefined;
   if (historySummary) {
     messages.push({ role: 'system', content: `[任务历史摘要（LLM压缩）]\n${historySummary}` });
   }
@@ -638,24 +1135,80 @@ export async function buildTaskContext(o: {
   if (summaryOnly) {
     historyNoteIndex = messages.length;
     messages.push({ role: 'system', content: '[历史压缩] 历史对话较长，已用 LLM 摘要替代逐条回放；确需细节再针对性 read_file。' });
+    // zx_20261205_3 C1：摘要接管时也要落账，说明确定性压缩本轮为什么没跑。
+    try {
+      const cm = readContextCompressMode(db);
+      if (cm !== 'off') writeContextCompressStats(db, taskId, skippedCompressStats(cm, 'summary_only', true));
+    } catch { /* 账写失败不阻断装配 */ }
   } else {
     // zx_20260913 M4-4(道德经·知止 / 管子·度量衡): 非 system 历史纳入**同一容量口径**。
     // 此前 `summaryOnly` 只在**已有 LLM 摘要**时生效；无摘要时下面这段逐条回放**无任何上限** ——
     // 长任务（多轮 resume）的历史会在每次 resume 时整条重放，首部无界膨胀。现按 CTX_HISTORY_TAIL_MAX_CHARS
     // **保留尾部 + 如实标注**（不静默掐尾、不整段丢弃）。
-    const replay: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    const replay: HistoryMessage[] = [];
     for (const conv of recentConversations) {
       if (conv.role === 'system') continue;
       if (String(conv.content || '').startsWith('[系统恢复]')) continue;
       // tool 结果行无 tool_call_id，AI SDK 会校验失败，转为 user 角色保留内容
       const role = conv.role === 'tool' ? 'user' : conv.role;
-      replay.push({ role: role as 'user' | 'assistant', content: conv.content });
+      // zx_20261207_1 S6「入口即折」：工具返回**进上下文之前**先按问裁剪的"入口"那一刀——
+      //   · 正文 > `ENTRY_FOLD_MIN_CHARS`(1600) 才折；= 1600 原样（边界两侧可测）；
+      //   · 折叠体内单行 > 160 按头 100 / 尾 30 折（复用 S16 常量）；
+      //   · 约束类（`PRUNE_CONSTRAINT_RE`）直通**同一对象**，非工具正文（user/assistant）永不入口折；
+      //   · 先落盘再替换句柄；落盘失败 ⇒ 不折（fail-open，原本返回同一引用）。
+      let entryContent = String(conv.content ?? '');
+      // 三态闸（裁定 B）：`off` 不看；`shadow` 只算账（返回原文，模型输入逐字不变）；`on` 真替换。
+      if (conv.role === 'tool' && entryFoldMode !== 'off') {
+        const candidate = { content: entryContent };
+        const foldedEntry = entryFoldStore
+          ? foldToolResultAtEntry(candidate, { store: entryFoldStore })
+          : foldToolResultAtEntry(candidate);
+        if ('folded' in foldedEntry) {
+          // `in` 收窄对「T | (T & EntryFoldMeta)」只给出 `Record<'folded', unknown>` ⇒ 这里显式按折叠产物读字段。
+          const foldedMeta = foldedEntry as typeof foldedEntry & EntryFoldMeta;
+          // `on` 才换文；`shadow` 这里的数字是「若开启将省」，落在 `entry_fold` 账上供灰度判定。
+          if (entryFoldMode === 'on') entryContent = foldedMeta.content;
+          entryFold = {
+            ...entryFold,
+            folded: entryFold.folded + 1,
+            foldedChars: entryFold.foldedChars + (foldedMeta.rawChars - foldedMeta.foldedChars),
+            applied: entryFold.applied + (entryFoldMode === 'on' ? 1 : 0),
+          };
+        }
+        entryFold = { ...entryFold, toolMessages: entryFold.toolMessages + 1 };
+      }
+      // zx_20261206_1 S16：转角色后仍留一个**并行标记**——按问裁剪只认它（正文消息永不裁）。
+      replay.push({ role: role as 'user' | 'assistant', content: entryContent, isToolResult: conv.role === 'tool' });
+    }
+    // zx_20261206_1 S16「按问裁剪」：在 **truncateHistoryTail 之前**先按当前问题筛。
+    //   · 问题取本任务最近一条 user 消息（无则用任务描述）——「按问」必须有"问"，没有就原样；
+    //   · goal 取标题 + 描述，与问题一并抽关键词；
+    //   · 只降级**未命中问题的历史工具输出**（约束类/正文永不裁，见纯函数内三条硬边界）；
+    //   · fail-open：无 question / 抛错 ⇒ `prunedReplay === replay`，行为与改前逐字节一致。
+    let prunedReplay: HistoryMessage[] = replay;
+    try {
+      const lastUser = [...recentConversations].reverse().find((c) => c.role === 'user');
+      const question = String(lastUser?.content ?? '').trim() || String(description ?? '').trim();
+      if (question) {
+        const store = contextPayloadStoreEnabled(db)
+          ? (text: string): { handle: string } | null => {
+              const stored = storeContextPayload(db, { text, projectId });
+              return stored ? { handle: stored.handle } : null;
+            }
+          : undefined;
+        const pruned = pruneHistoryByQuestion(replay, { question, goal: `${title}\n${description}`, store });
+        prunedReplay = pruned.messages;
+        historyPrune = { folded: pruned.folded, foldedChars: pruned.foldedChars };
+      }
+    } catch {
+      prunedReplay = replay;
+      historyPrune = { folded: 0, foldedChars: 0 };
     }
     // 裁剪口径外置为纯函数（context-compaction.ts），使回归能直接跑真实现而非复刻判据
-    const { kept, dropped } = truncateHistoryTail(replay, CTX_HISTORY_TAIL_MAX_CHARS);
+    const { kept, dropped } = truncateHistoryTail(prunedReplay, CTX_HISTORY_TAIL_MAX_CHARS);
     // zx_20261204_8 S6「简·留」（裁定 Q3）：被裁掉的**原文副本**先落本机 SQLite，账单里给 `ctx:<handle>`。
     //   三条纪律（逐条可在回归里断言）：
-    //     ① 只留**被裁掉的那段**（`replay.slice(0, dropped)`），不是整段对话；
+    //     ① 只留**被裁掉的那段**（`prunedReplay.slice(0, dropped)`，S16 起用裁剪后数组——下标与 `dropped` 同源），不是整段对话；
     //     ② **fail-open**：停用开关 / 落盘失败 ⇒ `historyHandle` 为空，下面的提示文案与既有
     //        `[历史截断] …` **一字不差**（不因"想留副本"而改文本、更不因失败而中断装配）；
     //     ③ 落盘内容与取回内容是同一份文本（格式 `[role] content` 逐条换行），取回时重算 sha256 比对。
@@ -663,7 +1216,7 @@ export async function buildTaskContext(o: {
     if (dropped > 0) {
       try {
         if (contextPayloadStoreEnabled(db)) {
-          const droppedText = replay.slice(0, dropped).map((m) => `[${m.role}] ${m.content}`).join('\n');
+          const droppedText = prunedReplay.slice(0, dropped).map((m) => `[${m.role}] ${m.content}`).join('\n');
           const stored = storeContextPayload(db, {
             text: droppedText,
             projectId,
@@ -713,6 +1266,11 @@ export async function buildTaskContext(o: {
     : 0;
   let historyChars = 0;
   for (let i = historyStart; i < historyEnd; i++) historyChars += contentChars(messages[i].content);
+  // zx_20261207_1 S6（裁定 B）：入口折叠账落到 `context_json.entry_fold`——影子态的价值全在这张账上，
+  //   不写就只有本函数返回值里的一闪而过（任务详情页/收口自检都读不到）。写失败不阻断装配。
+  if (entryFoldMode !== 'off') {
+    try { writeEntryFoldStats(db, taskId, entryFold); } catch { /* 账写失败不阻断装配 */ }
+  }
   return {
     messages,
     projectCtx,
@@ -732,7 +1290,14 @@ export async function buildTaskContext(o: {
     },
     // zx_20261204_8 S7「账」：真落盘的原文副本句柄（调用方写注入账单；空数组＝没有就不编）。
     contextHandles,
+    // zx_20261206_1 S16：本段历史**按问裁剪**的账（折叠条数 / 省下字符；0/0 = 未裁或无问题）。
+    //   `sections.history` 已按折叠后计——两列数字同源，不另算一份。
+    historyPrune,
+    // zx_20261207_1 S6：入口折叠账（0/0 = 没有 >1600 的返回 / 约束类直通 / 落盘关停）。
+    entryFold,
     historyRange: { start: historyStart, end: historyEnd, noteIndex: historyNoteIndex },
     stablePrefixEnd,
+    // zx_20261209_1 S3：五槽分槽结果（`null` = 分槽失败，记忆块原样推入）。
+    slotPlan,
   };
 }

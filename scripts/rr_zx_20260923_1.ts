@@ -335,7 +335,9 @@ async function main(): Promise<void> {
     //   位置判据仍必须落在页面这一层（组件里判不出它在页面的哪儿）。
     const artSrc = RD(`${A}/renderer/src/components/task/TaskArtifacts.tsx`);
     const artClean = strip(artSrc);
-    ok(/const \[open, setOpen\] = useState\(false\)/.test(artClean), '★ 「产出物」默认折叠（`useState(false)`，TaskArtifacts）');
+    // zx_20261211_5 S3（治 T9）**就地订正（契约变更，非放宽）**：产出物由「默认折叠」改为「有产出时默认展开」
+    //   ——首屏即可见主要成果，折叠仍可收起（`setOpen((v) => !v)` + `{open && …}` 两条下面照旧判）。
+    ok(/const \[open, setOpen\] = useState\(true\)/.test(artClean), '★ 「产出物」默认展开（`useState(true)`，TaskArtifacts；S3 契约：有产出时首屏即见主要成果）');
     ok(/const \[showConvs, setShowConvs\] = useState\(false\)/.test(tdpSrc), '★ 「对话历史」默认折叠（`useState(false)`）');
     // 2026-11-28 zx_20261128_1 片 13：对话历史卡整块搬进 TaskConversationCard（状态仍在页面，接线随 JSX 走）
     const convSrc = RD(`${A}/renderer/src/components/task/TaskConversationCard.tsx`);
@@ -362,16 +364,17 @@ async function main(): Promise<void> {
     const tlIdx = tdpSrc.indexOf('<TaskEventTimeline');
     const timelineCard = RD(`${A}/renderer/src/components/task/TaskEventTimeline.tsx`);
     ok(useIdx > 0, '前置：产出物块经 `<TaskArtifacts` **挂载**于页面（移动的是位置，不是内容）');
-    ok(useIdx > 0 && tlIdx > 0 && useIdx < tlIdx && timelineCard.includes('事件时间线 ('),
-      '★ 移位成立：产出物块（`<TaskArtifacts`）渲染在「事件时间线」**之前**（用户 2026-09-23 点名；锚点=折叠开关接线 + 标题仍在场，防锚点空转）',
-      `delivs@${useIdx} < timeline@${tlIdx}`);
-    // 只搬「产出物」一块：整体次序为 **产出物验证 → 产出物 → 事件时间线**（前者一步未动）
-    // ⚠ 2026-11-28 zx_20261128_1 片 9：「产出物验证」整块搬进 `TaskValidationCard` ⇒ 次序改按**调用点**判
-    //   （运行时 DOM 次序由页面里的调用点决定，这才是"仍在原位"的真判据）；内容另由组件内在场钉住。
+    // zx_20261206_1 S11 四段分组：事件时间线归「过程」段，产出物验证 / 交付物归「证据」段；
+    //   段序（过程 → 证据）即 DOM 序 ⇒ 新不变量改为 **时间线 → 验证 → 产出物**。
+    //   钉的仍按**调用点次序**（运行时 DOM 由页面调用点决定），不是放宽、不是删断言。
+    ok(useIdx > 0 && tlIdx > 0 && tlIdx < useIdx && timelineCard.includes('事件时间线 ('),
+      '★ 四段分组后：事件时间线（过程段）在交付物（证据段）之前——段序即 DOM 序（过程 → 证据）',
+      `timeline@${tlIdx} < delivs@${useIdx}`);
+    // ⚠ 2026-11-28 zx_20261128_1 片 9：「产出物验证」整块搬进 `TaskValidationCard` ⇒ 次序按**调用点**判。
     const ovIdx = tdpSrc.indexOf('<TaskValidationCard');
-    ok(ovIdx > 0 && ovIdx < useIdx && useIdx < tlIdx,
-      '★ 且只搬了「产出物」一块——「产出物验证」仍在原位（用户裁定：只移一块，不牵连邻块）',
-      `验证@${ovIdx} < 产出物@${useIdx} < 时间线@${tlIdx}`);
+    ok(ovIdx > 0 && tlIdx < ovIdx && ovIdx < useIdx,
+      '★ 「产出物验证 → 产出物」同属证据段且相邻次序不变（验证在前、交付物在后）',
+      `时间线@${tlIdx} < 验证@${ovIdx} < 产出物@${useIdx}`);
     ok(RD(`${A}/renderer/src/components/task/TaskValidationCard.tsx`).includes('产出物验证 ('),
       '★ 「产出物验证」标题在组件里在场（搬的是位置，不是内容）');
     // 清单内部五处标注一字未丢（搬的是"位置"，不是"内容"）

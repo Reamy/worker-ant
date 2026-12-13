@@ -323,11 +323,12 @@ async function main(): Promise<void> {
 
     ok(exe.includes("via: 'write_file'") && exe.includes("via: 'edit_file'"),
       '★ P-3 接线：`write_file` 与 `edit_file` **两个入口**都走它（`edit_file` 正是本轮引爆的新入口，`5ee00c86` 所加）');
-    // zx_20261109_1 B6 按符号重定向（改钉更强的形状，非放宽）：写口改为在
-    //   `flushTaskCommandWrites` 的 register 回调内以解构简写 `via` 转发（B2 抽具名回调时改的形状）。
-    ok(/register:\s*\(absPath: string, via: string, win: CommandWriteWindow\)/.test(exe)
-      && /ensureDocDeliverable\(db,\s*\{[^}]*\bvia,\s*\}\)/.test(exe),
-      '★ P-3 接线：子进程落盘那一路（`execute_command`/`run_privileged`）也走它——三处入口共用一处写口');
+    // zx_20261212_1 P1-d（A-F5，用户 2026-12-12 拍板）：**停止**"子进程落盘 → doc 交付物"自动登记——
+    //   register 回调以 A-F5 标记早返（参数改 `_via`/`_win`），且不再出现 `ensureDocDeliverable(db,{...via,)` 建行调用。
+    //   这不是放宽：把"子进程那一路不建行"钉成正面断言；write_file/edit_file 两入口仍走唯一写口（上一断言）。
+    ok(/register:\s*\(absPath: string, _via: string, _win: CommandWriteWindow\)/.test(exe)
+      && !/ensureDocDeliverable\(db,\s*\{[^}]*\bvia,\s*\}\)/.test(exe),
+      '★ P-3 接线（A-F5）：子进程落盘那一路（execute_command/run_privileged）**不再**自动登记 doc 交付物；两显式入口照旧走唯一写口');
 
     // 不带 type 的旧式查行：**逐处点名**，且每处所在块**不写 status**
     const bare = FILES.flatMap((f) => hitsOf(f.src, /SELECT\s+id\s+FROM\s+wa_deliverables\s+WHERE\s+project_id\s*=\s*\?\s*AND\s+file_path\s*=\s*\?/).map((h) => ({ rel: f.rel, ...h })));

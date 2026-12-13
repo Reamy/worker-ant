@@ -12,7 +12,16 @@ import Database from 'better-sqlite3';
 import { modelsRoutes } from '../routes/models.js';
 import { resolveOptimalModel } from '../routes/optimal-model.js';
 import { parseModelCapabilities } from '../services/resource-matcher.js';
-import { buildEndpointTestRequest } from '../services/endpoint-test.js';
+import {
+  buildEndpointTestRequest,
+  buildChatProbeRequest,
+  shouldFallbackToChat,
+  formatProbeFailure,
+} from '../services/endpoint-test.js';
+// zx_20261211_3：兜底探针必须与生产 chat 路径同源——断言直接拿它比对，而不是重述一遍拼法。
+import { resolveChatCompletionsUrl } from '@worker-ant/ans-client';
+// zx_20261210_1：目录元数据断言从**目录自身**派生，不再写死某一轮的 updated_at（哑雷）。
+import { getRecommendedConfig } from '../services/recommended-config.js';
 import { encryptApiKey } from '../utils/security.js';
 
 function jsonReq(path: string, method: string, body?: unknown): Request {
@@ -384,6 +393,189 @@ describe('models routes', () => {
       body: { model: 'e', prompt: 'ping' },
     });
   });
+
+  // ===== zx_20261211_3：/models 被网关拒绝时按真实 chat 路径兜底 =====
+
+  it('zx_20261211_3 A1: chat 兜底 URL 与生产 resolveChatCompletionsUrl 同值（两个基址标本）', () => {
+    for (const base of ['https://ark.cn-beijing.volces.com/api/plan/v3', 'https://api.openai.com/v1']) {
+      const probe = buildChatProbeRequest(base, 'm-1');
+      expect(probe.method).toBe('POST');
+      expect(probe.url).toBe(resolveChatCompletionsUrl(base));
+      expect(probe.body).toEqual({
+        model: 'm-1',
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 1,
+        stream: false,
+      });
+    }
+  });
+
+  it('zx_20261211_3 A1b: 只有 GET /models 主探针 + chat 能力才兜底（嵌入端点的 POST 不兜）', () => {
+    const chatPrimary = buildEndpointTestRequest('https://ark.cn-beijing.volces.com/api/plan/v3');
+    expect(chatPrimary.method).toBe('GET');
+    expect(shouldFallbackToChat(chatPrimary, ['chat'])).toBe(true);
+    expect(shouldFallbackToChat(chatPrimary, ['embedding'])).toBe(false);
+    const embedPrimary = buildEndpointTestRequest('https://x/v1/embeddings');
+    expect(embedPrimary.method).toBe('POST');
+    expect(shouldFallbackToChat(embedPrimary, ['chat', 'embedding'])).toBe(false);
+  });
+
+  it('zx_20261211_3 A1c: 失败原因带上游 code/message（非 JSON 退回原文，空体退回状态码）', () => {
+    expect(
+      formatProbeFailure(
+        401,
+        '{"error":{"code":"AuthenticationError","message":"Required authenticated query context is missing."}}',
+      ),
+    ).toBe('HTTP 401 AuthenticationError: Required authenticated query context is missing.');
+    expect(formatProbeFailure(401, 'plain text reason')).toBe('HTTP 401 plain text reason');
+    expect(formatProbeFailure(500, '')).toBe('HTTP 500');
+  });
+
+  it('zx_20261211_3 A2/A3: /models 401 后走真实 chat 探针成功 → success + health=ok', async () => {
+    db.prepare("DELETE FROM ans_model_endpoints WHERE id = 'e-plan'").run();
+    db.prepare(
+      "INSERT INTO ans_model_endpoints (id, model_id, url, api_key_ref) VALUES ('e-plan', 'm1', 'https://ark.cn-beijing.volces.com/api/plan/v3', ?)",
+    ).run(encryptApiKey('sk-plan'));
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      if (String(url).endsWith('/models')) {
+        return new Response(
+          '{"error":{"code":"AuthenticationError","message":"Required authenticated query context is missing."}}',
+          { status: 401 },
+        );
+      }
+      return new Response('{"id":"chat-1","choices":[{"message":{"content":"pong"}}]}', { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      const r = await app.handle(jsonReq('/api/v1/models/endpoints/e-plan/test', 'POST'));
+      const data = (await r.json()) as { data: { success: boolean; error: string | null; health_status: string } };
+      expect(data.data.success).toBe(true);
+      expect(data.data.error).toBeNull();
+      expect(data.data.health_status).toBe('ok');
+      expect(calls).toHaveLength(2);
+      expect(calls[0]!.url).toBe('https://ark.cn-beijing.volces.com/api/plan/v3/models');
+      expect(calls[0]!.init?.method).toBe('GET');
+      // 第二次必须是**产品真实调用**那条路径，且只花 1 token
+      expect(calls[1]!.url).toBe('https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions');
+      expect(calls[1]!.init?.method).toBe('POST');
+      expect(JSON.parse(String(calls[1]!.init?.body))).toMatchObject({ model: 'gpt-4o', max_tokens: 1, stream: false });
+      const row = db.prepare("SELECT health_status FROM ans_model_endpoints WHERE id = 'e-plan'").get() as {
+        health_status: string;
+      };
+      expect(row.health_status).toBe('ok');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('zx_20261211_3 A2/A3: /models 与 chat 都 401 → 如实报 chat 的上游原因并落 fail', async () => {
+    db.prepare("DELETE FROM ans_model_endpoints WHERE id = 'e-plan-bad'").run();
+    db.prepare(
+      "INSERT INTO ans_model_endpoints (id, model_id, url, api_key_ref) VALUES ('e-plan-bad', 'm1', 'https://ark.cn-beijing.volces.com/api/plan/v3', ?)",
+    ).run(encryptApiKey('sk-bad'));
+    const origFetch = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      calls.push(String(url));
+      if (String(url).endsWith('/models')) {
+        return new Response(
+          '{"error":{"code":"AuthenticationError","message":"Required authenticated query context is missing."}}',
+          {
+            status: 401,
+          },
+        );
+      }
+      return new Response(
+        '{"error":{"code":"AuthenticationError","message":"The API key or AK/SK in the request is missing or invalid."}}',
+        {
+          status: 401,
+        },
+      );
+    }) as unknown as typeof fetch;
+    try {
+      const r = await app.handle(jsonReq('/api/v1/models/endpoints/e-plan-bad/test', 'POST'));
+      const data = (await r.json()) as { data: { success: boolean; error: string | null; health_status: string } };
+      expect(data.data.success).toBe(false);
+      expect(data.data.health_status).toBe('fail');
+      expect(data.data.error).toContain('401');
+      expect(data.data.error).toContain('AuthenticationError');
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toContain('/chat/completions');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('zx_20261211_3 A4: embedding 端点失败不触发 chat 兜底（调用次数恒为 1）', async () => {
+    db.prepare("DELETE FROM ans_ai_models WHERE id = 'm-embed-only'").run();
+    db.prepare("DELETE FROM ans_model_endpoints WHERE id = 'e-embed-only'").run();
+    db.prepare(
+      "INSERT INTO ans_ai_models (id, provider_id, name, capabilities) VALUES ('m-embed-only', 'p1', 'text-embedding-3-small', '[\"embedding\"]')",
+    ).run();
+    db.prepare(
+      "INSERT INTO ans_model_endpoints (id, model_id, url, api_key_ref) VALUES ('e-embed-only', 'm-embed-only', 'https://api.openai.com/v1/embeddings', ?)",
+    ).run(encryptApiKey('sk-test'));
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return new Response('{"error":{"code":"AuthenticationError","message":"bad key"}}', { status: 401 });
+    }) as unknown as typeof fetch;
+    try {
+      const r = await app.handle(jsonReq('/api/v1/models/endpoints/e-embed-only/test', 'POST'));
+      const data = (await r.json()) as { data: { success: boolean; error: string | null } };
+      expect(data.data.success).toBe(false);
+      expect(data.data.error).toContain('HTTP 401');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toBe('https://api.openai.com/v1/embeddings');
+      expect(calls[0]!.init?.method).toBe('POST');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  // ===== zx_20261211_4：创建模型首次保存必须落 description（旧实现只在 PUT 路径有） =====
+
+  it('zx_20261211_4 A1: POST /models 带描述 → 首次创建即落库', async () => {
+    const r = await app.handle(
+      jsonReq('/api/v1/models', 'POST', {
+        provider_id: 'p1',
+        name: 'desc-model',
+        description: '第一次就要保存',
+        capabilities: ['chat'],
+      }),
+    );
+    expect(r.status).toBe(201);
+    const data = (await r.json()) as { data: { id: string } };
+    const row = db.prepare('SELECT description FROM ans_ai_models WHERE id = ?').get(data.data.id) as {
+      description: string | null;
+    };
+    expect(row.description).toBe('第一次就要保存');
+  });
+
+  it('zx_20261211_4 A2: POST /models 不带描述 → 空串（不因新列报错）', async () => {
+    const r = await app.handle(
+      jsonReq('/api/v1/models', 'POST', { provider_id: 'p1', name: 'no-desc-model', capabilities: ['chat'] }),
+    );
+    expect(r.status).toBe(201);
+    const data = (await r.json()) as { data: { id: string } };
+    const row = db.prepare('SELECT description FROM ans_ai_models WHERE id = ?').get(data.data.id) as {
+      description: string | null;
+    };
+    expect(row.description).toBe('');
+  });
+
+  it('zx_20261211_4 A3: PUT /models/:id 改描述仍生效（既有路径不回归）', async () => {
+    const r = await app.handle(jsonReq('/api/v1/models/m1', 'PUT', { description: '改过的描述' }));
+    expect(r.status).toBe(200);
+    const row = db.prepare('SELECT description FROM ans_ai_models WHERE id = ?').get('m1') as {
+      description: string | null;
+    };
+    expect(row.description).toBe('改过的描述');
+    await app.handle(jsonReq('/api/v1/models/m1', 'PUT', { description: '' }));
+  });
 });
 
 /**
@@ -441,7 +633,8 @@ describe('B6: 币种单源三出口', () => {
     expect(data.use_cases.length).toBeGreaterThan(0);
     // zx_20261124_1：目录元数据与逐模型 released_at/highlight 同源于目录 JSON。
     expect(data.catalog?.version).toBeTruthy();
-    expect(data.catalog?.updated_at).toBe('2026-11-24');
+    // zx_20261210_1：同源于目录 JSON（不写死日期——目录每轮更新都合法）。
+    expect(data.catalog?.updated_at).toBe(getRecommendedConfig().updated_at ?? null);
     const sol = data.data.find((m) => m.id === 'gpt-6.2-sol')!;
     expect(sol.released_at).toBe('2026-11-17');
     expect(sol.highlight).toBe(true);

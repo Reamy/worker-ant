@@ -170,7 +170,10 @@ async function sectionA(): Promise<void> {
     eq(withinDeliverableRoots(wd2, undefined, inside), true, 'A23 工作目录内 ⇒ 可登记');
     eq(withinDeliverableRoots(wd2, undefined, '/etc/hosts'), false, 'A24 根外（/etc）⇒ 不登记');
     eq(withinDeliverableRoots('', undefined, '/etc/hosts'), false, 'A25 没有根 ⇒ 一律不登记');
-    ok(readSrc('core/agent-executor.ts').includes('withinDeliverableRoots(win.workingDir, dataDir, absPath)'), 'A26 补登记路已接上同一把根围栏');
+    // zx_20261212_1 P1-d（A-F5）：命令窗口补登记路**已停用**（register 回调不再建行），故该处的 withinDeliverableRoots 调用随之退役。
+    //   不是放宽：把"补登记停用"钉成正面断言（不在源码里出现该调用 = 不再自动登记 doc）。
+    ok(!readSrc('core/agent-executor.ts').includes('withinDeliverableRoots(win.workingDir, dataDir, absPath)'),
+      'A26 补登记路已停用（F5：命令窗口不再自动登记 doc，根围栏调用随之退役）');
   } finally {
     fs.rmSync(wd2, { recursive: true, force: true });
   }

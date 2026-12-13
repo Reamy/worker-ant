@@ -59,6 +59,9 @@ let skipEnv = false;
  */
 const AUTO_JOBS = Math.max(4, Math.min(12, os.cpus().length - 2));
 let jobs = AUTO_JOBS;
+// zx_20261210_1 S6：**真实模型夹具默认不跑**（它们真调 ANS + 真模型，慢且会被上游配额/端点拖住）。
+//   需要证据时显式 `--include-real`（或 RR_INCLUDE_REAL=1）。
+let includeReal = process.env.RR_INCLUDE_REAL === '1';
 {
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
@@ -66,6 +69,7 @@ let jobs = AUTO_JOBS;
     if (a === '--keep') keep = true;
     else if (a === '--fail-fast') failFast = true;
     else if (a === '--skip-env') skipEnv = true;
+    else if (a === '--include-real') includeReal = true;
     else if (a === '--jobs') {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 1) {
@@ -94,10 +98,14 @@ function resolveTsx() {
 const TSX = resolveTsx();
 
 // ── 发现脚本 ──────────────────────────────────────────────────────────
-const all = fs
+const discovered = fs
   .readdirSync(HERE)
   .filter((f) => f.startsWith('rr_zx_') && f.endsWith('.ts'))
   .sort();
+// zx_20261210_1 S6：`*_real.ts` 是真 ANS + 真模型证据夹具——**默认不跑**（见参数说明）。
+const REAL_SUITE_RE = /_real\.ts$/;
+const realSuites = discovered.filter((f) => REAL_SUITE_RE.test(f));
+const all = includeReal ? discovered : discovered.filter((f) => !REAL_SUITE_RE.test(f));
 const scripts = filters.length ? all.filter((f) => filters.some((s) => f.includes(s))) : all;
 if (scripts.length === 0) {
   console.error(`无可跑脚本（扫描面 ${all.length} 个，过滤词 ${JSON.stringify(filters)}）`);
@@ -112,6 +120,10 @@ const ENV_DEPENDENT_SUITES = new Set([
   'rr_zx_20261022_3_two_node',
   'rr_zx_20261024_4',
   'rr_zx_20261005_ans',
+  // zx_20261210_1 S6：真实模型链路证据夹具（真 ANS 选型 + 真模型流式）——模型不可用/无响应时
+  //   与代码无关；`--skip-env` 必须能跳过它们，否则一次挂起会拖死整轮（2026-12-10 实测 29 分钟）。
+  'rr_zx_20261209_1_s4_real',
+  'rr_zx_20261209_1_s5_real',
 ]);
 const isEnvDependent = (name) => ENV_DEPENDENT_SUITES.has(String(name).replace(/\.ts$/, ''));
 
@@ -207,6 +219,10 @@ function runOne(name) {
     const logPath = path.join(logDir, `${base}.log`);
     const out = fs.createWriteStream(logPath);
     const started = Date.now();
+    // zx_20261210_1 S6：**每脚本硬超时**——真实模型/外部依赖挂起时不能拖死整轮。
+    //   默认 300s（重脚本实测 ≤95s；真实夹具自带上限 180s）；到点 SIGKILL，并如实记失败（不冒充通过）。
+    const SCRIPT_TIMEOUT_MS = Math.max(30_000, Number(process.env.RR_SCRIPT_TIMEOUT_MS) || 300_000);
+    let timedOut = false;
     const child = spawn(TSX, [path.join('scripts', name)], {
       cwd: ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -216,10 +232,16 @@ function runOne(name) {
       //   这样本机是否开着 dev 桌面（会把共享 better-sqlite3 切成 Electron ABI）**不再影响回归**。
       env: { ...process.env, WA_LOG_FILE_PREFIX: 'rr', WA_DB_DRIVER: 'node-sqlite' },
     });
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      out.write(`\n[timeout] 脚本超过 ${Math.round(SCRIPT_TIMEOUT_MS / 1000)}s 未退出，已强制终止（未跑完 ≠ 通过）。\n`);
+      try { child.kill('SIGKILL'); } catch { /* 进程可能已退出 */ }
+    }, SCRIPT_TIMEOUT_MS);
     child.stdout.pipe(out);
     child.stderr.pipe(out);
     child.on('error', (e) => out.end(`spawn 失败: ${e.message}\n`));
     child.on('close', (code) => {
+      clearTimeout(timeoutTimer);
       out.end(() => {
         const ms = Date.now() - started;
         const text = fs.readFileSync(logPath, 'utf-8');
@@ -233,9 +255,9 @@ function runOne(name) {
           code,
           tally,
           marks,
-          failed: refusedByExit || refusedByText,
+          failed: timedOut || refusedByExit || refusedByText,
           // 退出码与输出账不一致时点名，便于发现"退出码骗人"的新写法
-          mismatch: refusedByExit !== refusedByText,
+          mismatch: !timedOut && refusedByExit !== refusedByText,
           logPath,
         });
       });
@@ -243,7 +265,10 @@ function runOne(name) {
   });
 }
 
-console.log(`rr 全量：${scripts.length}/${all.length} 个脚本，并发 ${jobs}${skipEnv ? '，--skip-env' : ''}，tsx=${path.relative(ROOT, TSX)}`);
+console.log(`rr 全量：${scripts.length}/${all.length} 个脚本，并发 ${jobs}${skipEnv ? '，--skip-env' : ''}${includeReal ? '，含真实模型夹具' : ''}，tsx=${path.relative(ROOT, TSX)}`);
+if (realSuites.length > 0 && !includeReal) {
+  console.log(`· 真实模型夹具 ${realSuites.length} 个默认不跑：${realSuites.join('、')}（需要证据时加 --include-real）`);
+}
 {
   // zx_20261130_5 S5：只读 ABI 预检——不匹配只提示，不自动重编、不改任何文件。
   const abi = abiPreflight(ROOT);
@@ -257,6 +282,16 @@ console.log(`日志目录：${logDir}\n`);
 
 const results = [];
 let cursor = 0;
+// zx_20261207_2 S6（B6）：被 SIGINT/SIGTERM 终止时写**显式半截汇总**——不把“没跑完”留成半截日志
+//   （S5 的 rr 只跑 5 套被杀，S5 只能拿半截日志当结果）。未跑完一律退出码 1，不冒充通过。
+function partialSummary(signal) {
+  const done = results.length;
+  const failedN = results.filter((r) => r.failed || r.mismatch).length;
+  console.log(`\n[未跑完·${signal}] 已完成 ${done}/${scripts.length} 套；失败 ${failedN} 套（未跑完 ≠ 通过）。日志目录：${logDir}`);
+  process.exit(1);
+}
+process.on('SIGINT', () => partialSummary('SIGINT'));
+process.on('SIGTERM', () => partialSummary('SIGTERM'));
 const tty = process.stdout.isTTY === true;
 await Promise.all(
   Array.from({ length: Math.min(jobs, scripts.length) }, async () => {

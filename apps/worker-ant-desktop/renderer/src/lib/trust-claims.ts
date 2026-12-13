@@ -77,7 +77,7 @@ export const TRUST_CLAIMS: readonly TrustClaim[] = [
     sentence: '任务在你自己的机器上跑完。',
     hint: '执行器在本机进程内运行；项目数据也放在本机目录，点开即可看到真实路径。',
     anchors: [
-      { where: AGENT_EXECUTOR_SOURCE, what: 'executeTask（任务执行入口，跑在本机主进程内）', line: 1217 },
+      { where: AGENT_EXECUTOR_SOURCE, what: 'executeTask（任务执行入口，跑在本机主进程内）', line: 1228 },
       { where: 'project:projectsDir', what: '本机项目根目录（真实路径由 main 给出，渲染层不手拼）', line: null },
     ],
     showAt: ['setup-project', 'settings-trust'],
@@ -87,8 +87,8 @@ export const TRUST_CLAIMS: readonly TrustClaim[] = [
     sentence: '改动可回滚。',
     hint: '每次生效都先存回滚点，回滚按它恢复原值；台账是 wa_self_evolve_proposals。',
     anchors: [
-      { where: SELF_EVOLVE_SOURCE, what: 'rollback_point TEXT', line: 60 },
-      { where: SELF_EVOLVE_SOURCE, what: 'quarantine_point TEXT', line: 63 },
+      { where: SELF_EVOLVE_SOURCE, what: 'rollback_point TEXT', line: 80 },
+      { where: SELF_EVOLVE_SOURCE, what: 'quarantine_point TEXT', line: 83 },
       { where: PROPOSAL_LEDGER_TABLE, what: 'rollback_point / quarantine_point / quarantine_at / quarantine_reason', line: null },
     ],
     showAt: ['settings-trust'],
@@ -100,9 +100,11 @@ export const TRUST_CLAIMS: readonly TrustClaim[] = [
     anchors: [
       // zx_20261204_8 S9「统一回归」：S8 在 DDL 尾部与 ensure 里插了反例三列，红线守卫与 applyProposal
       //   **整体下移**（函数本身没动、判据没放宽）；行号按真源重钉到当前位置。
-      { where: SELF_EVOLVE_SOURCE, what: 'SOURCE_TREE_PREFIXES', line: 97 },
-      { where: SELF_EVOLVE_SOURCE, what: 'assertProposalTargetAllowed（红线守卫）', line: 107 },
-      { where: SELF_EVOLVE_SOURCE, what: 'applyProposal（唯一 apply 实现，只由 decideProposal{approve} 调用）', line: 545 },
+      // zx_20261208_4 S4：自进化退役终态再次在 DDL/守卫附近插入 `retired` 传播，符号整体下移；
+      //   行号按真源重钉（断言改为符号全文判定，见 `rr_zx_20261204_8_s4` T2-4）。
+      { where: SELF_EVOLVE_SOURCE, what: 'SOURCE_TREE_PREFIXES', line: 128 },
+      { where: SELF_EVOLVE_SOURCE, what: 'assertProposalTargetAllowed（红线守卫）', line: 138 },
+      { where: SELF_EVOLVE_SOURCE, what: 'applyProposal（唯一 apply 实现，只由 decideProposal{approve} 调用）', line: 601 },
     ],
     showAt: ['setup-ans', 'settings-trust'],
   },
@@ -184,12 +186,14 @@ export async function resolveRollbackEvidence(): Promise<TrustEvidence> {
     const applied = rows.filter((p) => p.status === 'applied').length;
     const rolledBack = rows.filter((p) => p.status === 'rolled_back').length;
     const quarantined = rows.filter((p) => p.status === 'quarantined').length;
+    // zx_20261208_1 S4：未验证（生效但未绑校验命令）**单列**——不让它混进「已生效」充当绿章。
+    const unverified = rows.filter((p) => p.status === 'unverified').length;
     const withPoint = rows.filter((p) => !!p.rollback_point).length;
     const latest = latestByDecision(rows.filter((p) => !!p.rollback_point));
     const out: TrustEvidenceRow[] = [
       { label: '台账', value: `${PROPOSAL_LEDGER_TABLE} · 共 ${rows.length} 条` },
       { label: '存了回滚点的', value: `${withPoint} 条` },
-      { label: '已生效 / 已回滚 / 已隔离', value: `${applied} / ${rolledBack} / ${quarantined}` },
+      { label: '已生效 / 已回滚 / 已隔离 / 未验证', value: `${applied} / ${rolledBack} / ${quarantined} / ${unverified}` },
     ];
     if (latest) {
       out.push({ label: '最近一条回滚点原文', value: `${latest.rollback_point}` });

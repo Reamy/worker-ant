@@ -19,6 +19,8 @@ import { decodePlainText } from '../doc-text.js';
 // zx_20261129_3 B2「我」：列偏好与注入/删除同一数据源（第三记忆中心）。
 import { resolveOwnerUserId } from '../user-identity.js';
 import { listUserPreferences } from '../user-preferences-store.js';
+// zx_20261209_2 S5「址」：抄错一位的 id 给出可自纠候选（只建议、不改写）。
+import { resolveTaskId, type TaskIdDb } from '../task-id-suggest.js';
 
 export function readonlyTools(deps: ToolDeps) {
   const { ctx, db, taskId, projectId, workingDir } = deps;
@@ -137,8 +139,20 @@ export function readonlyTools(deps: ToolDeps) {
         required: ['targetTaskId'],
       }),
       execute: async (args: { targetTaskId: string }) => {
+        // zx_20261209_2 S5「址」：先解析 id（精确 / 8 位唯一前缀算命中），解析不到回候选而非一句
+        //   「任务不存在」——模型抄错一位时能据此自纠，不必升级人工。
+        const resolved = resolveTaskId(db as unknown as TaskIdDb, args.targetTaskId, { projectId });
+        if (resolved.id === undefined) {
+          const suggestions = resolved.suggestions;
+          return JSON.stringify({
+            error: '任务不存在',
+            suggestions,
+            ...(suggestions[0] ? { hint: `是否指 ${suggestions[0].id}（${suggestions[0].title}）？` } : {}),
+          });
+        }
+        args.targetTaskId = resolved.id;
         const t = db.prepare('SELECT * FROM wa_tasks WHERE id = ?').get(args.targetTaskId) as Record<string, unknown> | undefined;
-        if (!t) return JSON.stringify({ error: '任务不存在' });
+        if (!t) return JSON.stringify({ error: '任务不存在', suggestions: [] });
         const convCount = (db.prepare('SELECT COUNT(*) as count FROM wa_task_conversations WHERE task_id = ?').get(args.targetTaskId) as { count: number }).count;
         return JSON.stringify({ ...t, conversationCount: convCount });
       },

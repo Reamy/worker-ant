@@ -1347,15 +1347,15 @@ async function main(): Promise<void> {
     eq(rowsOf().length, 0,
       '★ F-1 延后（0→0 的正面）：命令返回时**尚未**登记 —— zx_20261109_1 B2 起补登记合并到 run 收口前一次，不再每条命令后扫整树');
     await flushWrites();
+    // zx_20261212_1 P1-d（A-F5，用户 2026-12-12 拍板）：命令写窗口 **不再** 自动登记 doc 交付物 ⇒
+    //   flush 后 `new.py` 也 **0 行**。这不是"断言变松"——它把"命令窗口不建行"这一新事实钉成正面断言
+    //   （配合 20261126_3 C4 / 20260923 M5-C 的静态面：register 回调已停用 ensureDocDeliverable）。
     const r1 = rowsOf();
-    eq(r1.map((r) => path.basename(r.file_path)), ['new.py'],
-      '★ F-1 正面（0→1）：命令窗口内写出的 `new.py` **恰一行**登记为 doc 产出物');
-    // zx_20261124_3 批6：按扩展名判型——`.py` 登记为 `code`/`completed`（不再一律 doc/draft）。
-    //   这不是放宽：同一行仍被登记，且 `collectEvidence` 已把 code 纳入证据面（下一断言）。
-    eq([r1[0]!.type, r1[0]!.status], ['code', 'completed'], '★ F-1：登记形状按扩展名判型（`.py` ⇒ `code`/`completed`）');
-    ok(evOf().includes('[文件 new.py]'),
-      '★ F-1 正面：该文件**出现在判卷的证据面**（写面补上了，读面就看得见——两半合起来才是这一批的交付）');
-    ok(!evOf().includes('[文件 old.py]'), '★ F-1 反证：命令前就在的 `old.py` **仍未被登记** ⇒ 归因窗口是该条命令，不是"目录里的一切"');
+    eq(r1.length, 0,
+      '★ F-1 正面（0→0）：命令窗口内写出的 `new.py` **不再**自动登记为交付物（A-F5：交付物只认显式路径）');
+    ok(!evOf().includes('[文件 new.py]'),
+      '★ F-1 正面：未登记 ⇒ `new.py` **不出现在**判卷证据面（写面/读面同源一致）');
+    ok(!evOf().includes('[文件 old.py]'), '★ F-1 反证：命令前就在的 `old.py` 同样未被登记（零自动登记，非"目录里的一切"）');
 
     // ── F-2 `edit_file` 入口（第二只标本 §1.4-Ⅱ：真交付物 9 次 edit、零登记）──
     const alertPath = path.join(wdir, 'alert_dashboard.py');
@@ -1387,18 +1387,20 @@ async function main(): Promise<void> {
     await tools.execute_command!.execute({ command: "printf 'y' > _tmp_by_command.py" } as never);
     await flushWrites(); // B2：命令写入须先 flush 才入产出物账（本段验证的正是"登记后果"，不是入队）
     const probes = selectProbeDeliverables(wdb as never, 'T').map((r) => path.basename(String(r.file_path ?? ''))).sort();
-    eq(probes, ['_tmp_by_command.py', '_tmp_edit_scratch.py'],
-      '★ F-3 同尺：两个入口写的 `_tmp_*` 都被**同一个** `docNotProbe` 认作探针（`edit_file` 不比 `execute_command` 宽、也不比它窄）');
+    eq(probes, ['_tmp_edit_scratch.py'],
+      '★ F-3（A-F5 调整）：只有 `edit_file` 入口写的 `_tmp_*` 进账并认作探针；命令窗口写入**不再**自动登记');
+    ok(!rowsOf().some((r) => path.basename(r.file_path) === '_tmp_by_command.py'),
+      '★ F-3 正面：命令窗口写出的 `_tmp_by_command.py` **不入产出物账**（A-F5：命令窗口不自动登记）');
     ok(!probes.some((n) => n === 'new.py' || n === 'alert_dashboard.py'),
       '★ F-3 同尺的正面在场：真产出物**不**被判成探针（上一条不是"谁都算探针"）');
     const qdir = path.join(wdir, 'quarantine');
     const disp = disposeProbeDeliverables(wdb as never, selectProbeDeliverables(wdb as never, 'T'), 'retire', qdir);
-    eq([disp.retired, disp.moved], [2, 2], '★ 反证（终态）：两个探针**恰两个**被退休并移入隔离目录（不是"登记完就不管了"）');
+    eq([disp.retired, disp.moved], [1, 1], '★ 反证（终态，A-F5 调整）：唯一进账的探针（edit_file 那条）被退休并移入隔离目录（命令窗口那条本就没进账）');
     // 活成果面 = 项目统计**同一条谓词**（`status != 'retired'` + `docNotProbe`）——不是另写一份判据
     const liveFace = wdb.prepare(
       `SELECT COUNT(*) AS c FROM wa_deliverables WHERE project_id = 'P' AND status != 'retired' AND (type != 'doc' OR ${docNotProbe('')})`,
     ).get() as { c: number };
-    eq(liveFace.c, 2, '★ 反证（终态）：**活成果面**（与项目统计同一条谓词）只剩 2 项真产出物 ⇒ 探针**不在用户可见的成果里**');
+    eq(liveFace.c, 1, '★ 反证（终态，A-F5 调整）：**活成果面**（与项目统计同一条谓词）只剩 1 项真产出物（write_file 的 alert_dashboard） ⇒ 探针**不在用户可见的成果里**');
 
     // ── F-4 边界如实：`SKIP_DIRS` 下的生成物看不见（§6.0bis-d③，登记在册、此处只钉住它仍成立）──
     fs.mkdirSync(path.join(wdir, 'output'), { recursive: true });
@@ -1417,8 +1419,8 @@ async function main(): Promise<void> {
       '★ 前置：工具块按**符号**切分成立（`write_file`/`execute_command`/`bash` 各自识别得出——扫描面不靠行号）');
     eq((exe4.match(/function ensureDocDeliverable\(/g) || []).length, 1,
       '★ 接线：`ensureDocDeliverable` **定义恰 1 处**（登记形状的唯一写口）');
-    eq((exe4.match(/ensureDocDeliverable\(/g) || []).length, 4,
-      '★ 接线：**4 次**出现 = 1 处定义 + 3 处调用（`write_file`/`edit_file`/子进程盘点）——数字由符号数出，不手抄');
+    eq((exe4.match(/ensureDocDeliverable\(/g) || []).length, 3,
+      '★ 接线（A-F5 调整）：**3 次**出现 = 1 处定义 + 2 处调用（`write_file`/`edit_file`；子进程盘点已停用自动登记）——数字由符号数出，不手抄');
     for (const [tool, via] of [['write_file', 'write_file'], ['edit_file', 'edit_file']] as const) {
       ok(blks[tool]?.includes(`ensureDocDeliverable(db, { projectId, taskId, absPath: fp, displayPath: args.filePath, via: '${via}' })`),
         `★ 接线：\`${tool}\` 走**同一个**写口（\`via: '${via}'\`）——不是各写一套 SQL`);
@@ -1664,8 +1666,8 @@ async function main(): Promise<void> {
     const exact = 'x'.repeat(GOAL_DEVIATION_REASON_LIMIT);
     eq(truncateGoalDeviationReason(exact), exact,
       '★ O 边界：**恰等于**上限不算截断（判据是 `>` 而非 `>=`——写成 `>=` 会让满额理由平白多一句假话）');
-    ok(strip(path.join(MAIN, 'core/agent-executor.ts')).includes('truncateGoalDeviationReason(parsed.reason'),
-      '★ O-接线：`checkGoalDeviation` 的返回点用的正是本函数（游离的纯函数不算落地——三处用户可见面拿到的才是它）');
+    ok(strip(path.join(MAIN, 'core/exec-deviation.ts')).includes('truncateGoalDeviationReason(parsed.reason'),
+      '★ O-接线：`checkGoalDeviation` 的返回点用的正是本函数（zx_20261205_2 起判定器在 exec-deviation.ts）');
   }
 
   // ═════════════════════════════════════════════════════════════════════════

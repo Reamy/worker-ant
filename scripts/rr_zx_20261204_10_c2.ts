@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { contextPayloadUsage } from '../apps/worker-ant-desktop/src/main/core/context-payloads.js';
+import { readSettingsSource } from './lib/settings-src.js';
 
 let pass = 0;
 let fail = 0;
@@ -25,10 +26,11 @@ const read = (p: string): string => fs.readFileSync(path.join(ROOT, p), 'utf-8')
 
 function main(): void {
   console.log('\n=== zx_20261204_10 S7 · 原文副本容量可见 ===');
-  const settings = read('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
-  const cardStart = settings.indexOf('原文副本留存');
-  const cardEnd = settings.indexOf('项目业务知识', cardStart);
-  const card = cardStart >= 0 && cardEnd > cardStart ? settings.slice(cardStart, cardEnd) : '';
+  const settings = readSettingsSource(ROOT);
+  // S1 拆分后容量卡整体下沉 `components/settings/ContextSection.tsx`，且它是该区最后一张卡。
+  const contextSrc = read('apps/worker-ant-desktop/renderer/src/components/settings/ContextSection.tsx');
+  const cardStart = contextSrc.indexOf('原文副本留存');
+  const card = cardStart >= 0 ? contextSrc.slice(cardStart) : '';
 
   ok(settings.includes('getContextPayloadUsage'), 'A1 设置页调用 context:payloadUsage');
   ok(card.includes('payloadUsage.usedBytes') && card.includes('payloadUsage.capBytes'), 'A2 显示已用/上限');
@@ -48,8 +50,7 @@ function main(): void {
   ok(preload.includes("context:payloadUsage") && preload.includes('getContextPayloadUsage'), 'D2 preload 暴露容量口');
   const dts = read('apps/worker-ant-desktop/renderer/src/types/electron.d.ts');
   ok(dts.includes('getContextPayloadUsage'), 'D3 renderer 类型声明在位');
-  const fx = read('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
-  ok(fx.includes("cardCls('context-payload')"), 'D4 容量卡走统一卡壳（可搜索/可折叠）');
+  ok(contextSrc.includes("id={blockAnchor('context-payload')}"), 'D4 容量卡走统一卡壳（可搜索/可折叠）');
 
   console.log(`\n${fail === 0 ? 'PASS' : 'FAIL'} rr_zx_20261204_10_c2: ${pass} 通过 / ${fail} 失败\n`);
   process.exit(fail === 0 ? 0 : 1);

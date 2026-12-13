@@ -17,6 +17,12 @@ export interface ContextLedgerView {
   inputTokens: number | null;
   outputTokens: number | null;
   cost: number | null;
+  /** zx_20261205_2 A7：全口径（含旁路/预读/复盘）——来自 `usage_breakdown.total`。 */
+  allInInput: number | null;
+  allInOutput: number | null;
+  allInCost: number | null;
+  /** zx_20261205_2 A2：逐步累加 vs result.usage 的对账结果（旧任务无此键 ⇒ null）。 */
+  usageReconciled: 'ok' | 'mismatch' | 'fallback' | null;
 }
 
 export interface ContextLedgerBuild {
@@ -37,7 +43,8 @@ function numRecord(v: unknown): Record<string, number> | null {
 export function buildContextLedgerView(rawContextJson: string | null | undefined): ContextLedgerBuild {
   let ctx: {
     execution_metrics?: { token_breakdown?: Record<string, unknown> };
-    cost_estimate?: { inputTokens?: unknown; outputTokens?: unknown; cost?: unknown };
+    cost_estimate?: { inputTokens?: unknown; outputTokens?: unknown; cost?: unknown; all_in_cost?: unknown; usage_reconciled?: unknown };
+    usage_breakdown?: { total?: { input?: unknown; output?: unknown } };
   };
   try {
     const parsed = JSON.parse(String(rawContextJson ?? '{}'));
@@ -49,6 +56,9 @@ export function buildContextLedgerView(rawContextJson: string | null | undefined
   if (!tb || typeof tb !== 'object') return { ledger: null, error: '' };
   const cost = ctx.cost_estimate ?? {};
   const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const bd = ctx.usage_breakdown?.total;
+  const rawReconciled = cost.usage_reconciled;
+  const usageReconciled = rawReconciled === 'ok' || rawReconciled === 'mismatch' || rawReconciled === 'fallback' ? rawReconciled : null;
   return {
     ledger: {
       tokens: numRecord(tb.tokens),
@@ -61,6 +71,10 @@ export function buildContextLedgerView(rawContextJson: string | null | undefined
       inputTokens: num(cost.inputTokens),
       outputTokens: num(cost.outputTokens),
       cost: num(cost.cost),
+      allInInput: num(bd?.input),
+      allInOutput: num(bd?.output),
+      allInCost: num(cost.all_in_cost),
+      usageReconciled,
     },
     error: '',
   };

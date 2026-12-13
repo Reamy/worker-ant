@@ -72,6 +72,7 @@ function makeDb(opts: { sideTable?: boolean } = {}): DatabaseSync {
       priority INTEGER DEFAULT 0, depends_on TEXT DEFAULT '', parent_task_id TEXT DEFAULT '',
       source TEXT DEFAULT 'user', acceptance_criteria TEXT DEFAULT '', aggregate_version INTEGER DEFAULT 0,
       position_id TEXT NOT NULL DEFAULT '',
+      permission_scope TEXT,
       quality_score REAL, context_json TEXT, created_at TEXT, updated_at TEXT
     );
     ${POSITIONS_DDL}
@@ -254,11 +255,16 @@ console.log('\n【C】M3：内容校验成批、有界、三态如实');
   // zx_20261109_1 B3 就地改钉（非放宽）：真正的 AbortSignal 等待值改为由"单份上限 ∧ 本批剩余预算"
   //   派生的 `waitMs`；按旧的 `AbortSignal.timeout(LLM_VALIDATION_TIMEOUT_MS)` 字面比对必红。
   //   改钉更强：单份上限与批次总预算各自一处真源，且两者经 `Math.min` 合流后才喂给 AbortSignal。
-  ok((src.match(/LLM_VALIDATION_TIMEOUT_MS\s*=\s*12_000/g) || []).length === 1
-    && (src.match(/LLM_VALIDATION_BUDGET_MS\s*=\s*12_000/g) || []).length === 1
+  // zx_20261213_4 B4（F9）就地改钉（非放宽）：上限由 12s 调到 20s（真标本 finalize 时超时未核）。
+  //   判据本意不变——**两常量各一处真源、两者等值、且在旧病根 30s 之下**——只是不再钉死 12 这个数：
+  //   数值由源码自身派生后做区间比较，换值只需改一处（承 auto-memory「断言里不得写只为下一轮的字面量」）。
+  const timeoutDecl = Number((/export const LLM_VALIDATION_TIMEOUT_MS\s*=\s*([\d_]+)/.exec(src)?.[1] ?? '').replace(/_/g, ''));
+  const budgetDecl = Number((/export const LLM_VALIDATION_BUDGET_MS\s*=\s*([\d_]+)/.exec(src)?.[1] ?? '').replace(/_/g, ''));
+  ok(timeoutDecl > 0 && budgetDecl === timeoutDecl && timeoutDecl >= 12_000 && timeoutDecl <= 30_000
     && /const waitMs = Math\.max\(1, Math\.min\(LLM_VALIDATION_TIMEOUT_MS, remainingMs\)\)/.test(src)
     && (src.match(/AbortSignal\.timeout\(waitMs\)/g) || []).length === 1,
-    'C-1b 单份上限与批次总预算各一处真源，实际等待由两者合流后的 `waitMs` 喂给 `AbortSignal`（不是只声明不使用）');
+    'C-1b 单份上限与批次总预算各一处真源且等值（∈[12s,30s]），实际等待由两者合流后的 `waitMs` 喂给 `AbortSignal`',
+    `timeout=${timeoutDecl}ms · budget=${budgetDecl}ms`);
   ok((src.match(/VALIDATION_CONCURRENCY\s*=\s*3/g) || []).length === 1
     && /Math\.min\(VALIDATION_CONCURRENCY, targets\.length\)/.test(src),
     'C-1c 并发上限一处真源且池宽由它派生（不另写一个数字）');

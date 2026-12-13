@@ -51,6 +51,23 @@ export interface ExecutionMetricsInput {
   tokenBreakdown?: TokenBreakdownRecord;
   /** 缺省不写（老调用点/人工收口不编造）。有值时合并进 `execution_metrics.tool_fold`。 */
   toolFold?: ToolFoldMetrics;
+  /** zx_20261213_1 F10：跨 run 的模型调用/重跑总数（stepsUsed 只记最后一次 run）。 */
+  callsTotal?: number;
+  runsTotal?: number;
+}
+
+/**
+ * zx_20261213_1 F10/F11：从事件流数「累计调用次数 / 重跑次数」。
+ * `stepsUsed` 是最后一次 run 的步数，而 `tokens_used` 跨 run 累计——两者口径不同域；
+ * 界面需要 callsTotal/runsTotal 才能把「累计」说清。读不到返回 0（不补假数）。
+ */
+export function countModelUsage(db: Database.Database, taskId: string): { callsTotal: number; runsTotal: number } {
+  try {
+    const r = db.prepare(
+      "SELECT COUNT(*) AS c, COUNT(DISTINCT json_extract(payload, '$.runId')) AS r FROM wa_event_log WHERE aggregate_id = ? AND event_type = 'task.step_model'",
+    ).get(taskId) as { c?: number; r?: number } | undefined;
+    return { callsTotal: Number(r?.c) || 0, runsTotal: Number(r?.r) || 0 };
+  } catch { return { callsTotal: 0, runsTotal: 0 }; }
 }
 
 function readContextJson(db: Database.Database, taskId: string): Record<string, unknown> {
@@ -79,6 +96,8 @@ export function writeExecutionMetrics(db: Database.Database, taskId: string, inp
     hasDeliverable: input.hasDeliverable,
     ...(input.tokenBreakdown ? { token_breakdown: input.tokenBreakdown } : {}),
     ...(input.toolFold ? { tool_fold: input.toolFold } : {}),
+    ...(input.callsTotal !== undefined ? { callsTotal: input.callsTotal } : {}),
+    ...(input.runsTotal !== undefined ? { runsTotal: input.runsTotal } : {}),
   };
   writeContextJson(db, taskId, ctx);
 }

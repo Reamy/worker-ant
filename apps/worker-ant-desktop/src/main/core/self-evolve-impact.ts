@@ -67,7 +67,9 @@ export function ruleProposalImpact(
 ): RuleProposalImpact | null {
   if (String(proposal.kind ?? '') !== 'rule') return null;
   const status = String(proposal.status ?? '');
-  if (status !== 'applied' && status !== 'quarantined' && status !== 'rolled_back') return null;
+  // zx_20261208_1 S4：`unverified`（生效但未绑校验命令）**同样已改动世界**，影响照算——
+  //   缺的是「可复核证据」，不是「效果」；若不纳入，未验证的改进就永远算不出影响（等于被静默放过）。
+  if (status !== 'applied' && status !== 'unverified' && status !== 'quarantined' && status !== 'rolled_back') return null;
   const decidedMs = parseDbUtcMs(proposal.decided_at);
   if (decidedMs === null) return null;
   let payload: { denyKind?: unknown; windowDays?: unknown } = {};
@@ -455,7 +457,8 @@ export function proposalImpact(
   opts: ProposalImpactOpts = {},
 ): ImpactReport | null {
   const status = String(proposal.status ?? '');
-  if (status !== 'applied' && status !== 'quarantined' && status !== 'rolled_back') return null;
+  // S4：`unverified` 与 `applied` 同属"已生效"一侧（见 ruleProposalImpact 的同一条注释）。
+  if (status !== 'applied' && status !== 'unverified' && status !== 'quarantined' && status !== 'rolled_back') return null;
   const kind = String(proposal.kind ?? '');
   if (!isImpactKind(kind)) return null;
   if (kind === 'rule') return ruleAdapter(db, proposal, opts);
@@ -478,6 +481,11 @@ export interface ImpactKindCount {
 export interface ImpactSummary extends ImpactKindCount {
   /** 按类摊开（三类各一格；键全在，缺的类是全 0，不是缺席）。 */
   byKind: Record<ImpactKind, ImpactKindCount>;
+  /**
+   * S6 可靠性维度（失败率趋势 / 重试成本 / 打回率）——**与能力维度同表**（方案 §5 S6）。
+   * 只增字段：既有四态统计口径一行不动；可靠性账独立成节，互不混算。
+   */
+  reliability: ReliabilityDimensions;
 }
 
 function zeroCount(): ImpactKindCount {
@@ -488,6 +496,327 @@ export interface ImpactSummaryOpts {
   now?: number;
   /** 只算某一类（缺省三类全算）。 */
   kind?: ImpactKind;
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * zx_20261209_1 S6「评估维度与判据」——可靠性维度（事项三 · 维度侧）。
+ *
+ * 目标（方案 §5 S6）：「什么算好」全部转**可查可复算**——失败率趋势 / 重试成本 / 用户打回率
+ * 三个可靠性维度与能力维度（ImpactReport）**同表呈现**；评估维度**版本化**（版本常量 +
+ * 维度注册表带权重与生效区间）；判据即命令（霍普金斯：无 SQL 原文的维度不立项）。
+ *
+ * 纪律（本文件的既有红线**一条不松**）：
+ *   ① **只读**：本节三个维度全部零写库、零网络、零 LLM（本文件写库关键字计数必须为 0 的
+ *      机检口径不变）；统计表落账、事件发射、自动降权等**写侧**在 `self-evolve-eval.ts`。
+ *   ② **只增不改**：既有 `before/beforePerDay/after/afterPerDay/windowDays` 口径（:20-:96
+ *      与 computeSeries）**一行不动**；可靠性维度是并列新字段，不复用/不改写既有判读。
+ *   ③ **读不到 ≠ 0**：真源缺失/读失败 ⇒ 相应字段 `null` + `reason`，绝不补 0（补 0 会被
+ *      后续读成「零失败」，等于造假）。
+ *   ④ **判据即命令**：每个维度的复算 SQL 原文作为常量导出（`FAILURE_TREND_SQL` 等），
+ *      rr 用它们对真库直跑——拿不出命令的维度不立项（方案红线）。
+ *
+ * 数据真源（2026-12-09 实读源码盘点，改这里必须同步改注释与 rr）：
+ *   · 失败率趋势 → `wa_event_log`：`task.status_changed`（new_status='failed'）计失败、
+ *     `task.completed` 计完成；两窗对比（before 窗 / after 窗各 windowDays 天），口径与
+ *     能力维度「批准前后同形」但**独立字段**，不混进既有 verdict；
+ *   · 重试成本 → `task.step_model` 事件（S4 逐笔落账）：`reason='retry_upgrade'` 的步数
+ *     与 `cost` 合计（成本缺失的步如实 `null` 计数，不补 0）；
+ *   · 用户打回率 → `feedback.ingested` 事件（S5 逐条落账）：`kind='rework'` 占比
+ *     （打回 / 总反馈）；事件是真源（反省记忆是派生账）——事件流不可变，记忆可被归并。
+ * ════════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * 评估维度版本（**版本化**：评估体系本身循环演进——周易）。
+ *
+ * 语义：每当**维度集合或其口径**发生增/改/删，本常量 +1，并应调用
+ * `self-evolve-eval.ts` 的 `recordDimensionsChanged` 落一条 `self_evolve.dimensions_changed`
+ * 事件（旧版本 → 新版本 + 变更维度清单），事件流可回放（判据 3）。
+ * v1 = 2026-12-09 S6 首版：能力维度（既有 ImpactReport 三类同尺）+ 可靠性三维度
+ * （失败率趋势 / 重试成本 / 用户打回率）。
+ */
+export const EVAL_DIMENSIONS_VERSION = 1;
+
+/** 单个可靠性维度的注册表行（权重带生效区间——王阳明：权重按真实运行数据校准，不在纸面定死）。 */
+export interface EvalDimensionSpec {
+  /** 维度机器键（`impactSummary(...).reliability` 里的字段名）。 */
+  key: 'failure_trend' | 'retry_cost' | 'rework_rate';
+  /** 人话名（上屏用；渲染层不抄第二份中文）。 */
+  label: '失败率趋势' | '重试成本' | '打回率';
+  /** 参考权重（0–1；汇总口径的**展示位**——本模块不做加权合成，评分只算不判）。 */
+  weight: number;
+  /** 该维度自哪个评估维度版本起生效（生效区间起点）。 */
+  sinceVersion: number;
+  /** 可复算 SQL 常量名（判据即命令：每个维度都能指到一条原文）。 */
+  sqlRef: 'FAILURE_TREND_SQL' | 'RETRY_COST_SQL' | 'REWORK_RATE_SQL';
+}
+
+/** 维度注册表（**只增不改**：新维度 = 追加一行 + 版本 +1 + 落变更事件，不改旧行口径）。 */
+export const EVAL_DIMENSIONS: readonly EvalDimensionSpec[] = [
+  { key: 'failure_trend', label: '失败率趋势', weight: 0.4, sinceVersion: 1, sqlRef: 'FAILURE_TREND_SQL' },
+  { key: 'retry_cost', label: '重试成本', weight: 0.3, sinceVersion: 1, sqlRef: 'RETRY_COST_SQL' },
+  { key: 'rework_rate', label: '打回率', weight: 0.3, sinceVersion: 1, sqlRef: 'REWORK_RATE_SQL' },
+];
+
+/** 失败率趋势的复算 SQL 原文（`:from/:to` 两窗各绑一次；判据 5 的命令原文）。 */
+export const FAILURE_TREND_SQL =
+  "SELECT COUNT(*) AS n FROM wa_event_log WHERE event_type = 'task.status_changed' "
+  + "AND json_valid(payload) AND json_extract(payload, '$.new_status') = 'failed' "
+  + 'AND datetime(occurred_at) >= datetime(:from) AND datetime(occurred_at) < datetime(:to)';
+
+/** 重试成本的复算 SQL 原文（S4 逐笔账；判据 5 的命令原文）。 */
+export const RETRY_COST_SQL =
+  "SELECT COUNT(*) AS steps, SUM(json_extract(payload, '$.cost')) AS cost_total, "
+  + "SUM(json_extract(payload, '$.cost') IS NULL) AS cost_unknown "
+  + "FROM wa_event_log WHERE event_type = 'task.step_model' "
+  + "AND json_extract(payload, '$.reason') = 'retry_upgrade' "
+  + 'AND datetime(occurred_at) >= datetime(:from) AND datetime(occurred_at) < datetime(:to)';
+
+/** 用户打回率的复算 SQL 原文（S5 逐条账；判据 5 的命令原文）。 */
+export const REWORK_RATE_SQL =
+  "SELECT SUM(json_extract(payload, '$.kind') = 'rework') AS rework, COUNT(*) AS total "
+  + "FROM wa_event_log WHERE event_type = 'feedback.ingested' "
+  + 'AND datetime(occurred_at) >= datetime(:from) AND datetime(occurred_at) < datetime(:to)';
+
+/** 通用窗口选项（可靠性维度共用；`now` 供受控回归注入时钟）。 */
+export interface ReliabilityOpts {
+  /** 对比窗长（天，两窗等长；缺省 7——可靠性看周趋势，不看批准前后）。 */
+  windowDays?: number;
+  /** 注入的「现在」（毫秒）。 */
+  now?: number;
+}
+
+/** 「窗口无真源」的因由（三态如实：读失败 ≠ 无事件 ≠ 窗口倒挂）。 */
+export type ReliabilityReason = 'no_signal_source' | 'empty_window';
+
+/** 失败率趋势（两窗等长对比：after 窗失败率 vs before 窗失败率）。 */
+export interface FailureTrendDim {
+  windowDays: number;
+  /** before 窗（now−2W → now−W）：失败任务数 / 失败+完成总数；分母 0 ⇒ null。 */
+  before: { failed: number; finished: number; rate: number | null };
+  /** after 窗（now−W → now）：同口径。 */
+  after: { failed: number; finished: number; rate: number | null };
+  /** 失败率变化（after − before，百分点）；任一窗分母 0 ⇒ null（不编 0 差值）。 */
+  deltaPct: number | null;
+  /** 趋势判读：down=失败率降 / up=升 / flat=平 / insufficient=证据不足。 */
+  verdict: 'down' | 'up' | 'flat' | 'insufficient';
+  reason?: ReliabilityReason;
+}
+
+/** 重试成本（S4 重试升档步的量与价）。 */
+export interface RetryCostDim {
+  windowDays: number;
+  /** after 窗（now−W → now）重试升档步数。 */
+  retrySteps: number;
+  /** 重试步成本合计（CNY）；全部步价格未知 ⇒ null（不补 0）。 */
+  costTotal: number | null;
+  /** 价格未知的重试步数（如实计数，不许把 null 当 0 求和）。 */
+  costUnknownSteps: number;
+  /** before 窗同口径步数（趋势参照）。 */
+  beforeRetrySteps: number;
+  verdict: 'up' | 'down' | 'flat' | 'insufficient';
+  reason?: ReliabilityReason;
+}
+
+/** 用户打回率（S5 反馈账）。 */
+export interface ReworkRateDim {
+  windowDays: number;
+  /** after 窗反馈总数（打回+认可）。 */
+  total: number;
+  /** 其中打回条数。 */
+  rework: number;
+  /** 打回率；总反馈 0 ⇒ null（没有反馈 ≠ 0% 打回）。 */
+  rate: number | null;
+  /** before 窗同口径。 */
+  beforeTotal: number;
+  beforeRework: number;
+  beforeRate: number | null;
+  verdict: 'up' | 'down' | 'flat' | 'insufficient';
+  reason?: ReliabilityReason;
+}
+
+/** 可靠性维度集合（`impactSummary(...).reliability` 的形状——与能力维度同表）。 */
+export interface ReliabilityDimensions {
+  /** 产出这份账时用的评估维度版本（账随版本走，回放可对版本）。 */
+  version: number;
+  failureTrend: FailureTrendDim;
+  retryCost: RetryCostDim;
+  reworkRate: ReworkRateDim;
+}
+
+function windowTexts(opts: ReliabilityOpts): { windowDays: number; from: string; mid: string; to: string } {
+  const windowDays = Math.max(1, Math.floor(Number(opts.windowDays) || 7));
+  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+  const W = windowDays * DAY_MS;
+  return {
+    windowDays,
+    from: utcSqlText(now - 2 * W),
+    mid: utcSqlText(now - W),
+    to: utcSqlText(now),
+  };
+}
+
+/** 窗内事件计数（只读；读失败 ⇒ null——读不到 ≠ 0）。 */
+function countWindowEvents(
+  db: Database.Database,
+  where: (alias: string) => string,
+  from: string,
+  to: string,
+): number | null {
+  try {
+    const row = db
+      .prepare(`SELECT COUNT(*) AS c FROM wa_event_log WHERE ${where('wa_event_log')} AND datetime(occurred_at) >= datetime(?) AND datetime(occurred_at) < datetime(?)`)
+      .get(from, to) as { c?: unknown } | undefined;
+    const n = Number(row?.c);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+function eventTableExists(db: Database.Database): boolean {
+  try {
+    const row = db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'wa_event_log'")
+      .get() as { ok?: unknown } | undefined;
+    return Number(row?.ok) === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** 差值判读阈值（相对值判读用；绝对百分点差 ≥ 此值才叫升/降）。 */
+export const RELIABILITY_DELTA_THRESHOLD = 0.1;
+
+/**
+ * 失败率趋势（只读；判据 5 的 SQL 原文 = `FAILURE_TREND_SQL`）。
+ *
+ * 口径：`task.status_changed` 且 `new_status='failed'` 计失败；`task.completed` 计完成；
+ * 窗失败率 = failed / (failed + completed)。分母 0 ⇒ 该窗 `rate: null`（没有任务 ≠ 0% 失败）。
+ */
+export function failureTrendDim(db: Database.Database, opts: ReliabilityOpts = {}): FailureTrendDim {
+  const { windowDays, from, mid, to } = windowTexts(opts);
+  const base: FailureTrendDim = {
+    windowDays,
+    before: { failed: 0, finished: 0, rate: null },
+    after: { failed: 0, finished: 0, rate: null },
+    deltaPct: null,
+    verdict: 'insufficient',
+  };
+  if (!eventTableExists(db)) return { ...base, reason: 'no_signal_source' };
+  const failedWhere = () => "event_type = 'task.status_changed' AND json_valid(payload) AND json_extract(payload, '$.new_status') = 'failed'";
+  const doneWhere = () => "event_type = 'task.completed'";
+  const bFail = countWindowEvents(db, failedWhere, from, mid);
+  const bDone = countWindowEvents(db, doneWhere, from, mid);
+  const aFail = countWindowEvents(db, failedWhere, mid, to);
+  const aDone = countWindowEvents(db, doneWhere, mid, to);
+  if (bFail === null || bDone === null || aFail === null || aDone === null) {
+    return { ...base, reason: 'no_signal_source' };
+  }
+  base.before = { failed: bFail, finished: bDone, rate: bFail + bDone > 0 ? bFail / (bFail + bDone) : null };
+  base.after = { failed: aFail, finished: aDone, rate: aFail + aDone > 0 ? aFail / (aFail + aDone) : null };
+  const b = base.before.rate;
+  const a = base.after.rate;
+  if (b === null || a === null) return { ...base, reason: 'empty_window' };
+  base.deltaPct = a - b;
+  const d = Math.abs(base.deltaPct);
+  base.verdict = d < RELIABILITY_DELTA_THRESHOLD ? 'flat' : base.deltaPct > 0 ? 'up' : 'down';
+  return base;
+}
+
+/**
+ * 重试成本（只读；判据 5 的 SQL 原文 = `RETRY_COST_SQL`）。
+ *
+ * 口径：`task.step_model` 事件中 `reason='retry_upgrade'` 的步（S4 逐笔账）。
+ * 成本合计对价格未知步**不补 0**：全未知 ⇒ `costTotal: null`，部分未知 ⇒ 求和但
+ * `costUnknownSteps` 如实计数（上屏能说「合计里另有 N 步未知价」）。
+ */
+export function retryCostDim(db: Database.Database, opts: ReliabilityOpts = {}): RetryCostDim {
+  const { windowDays, from, mid, to } = windowTexts(opts);
+  const base: RetryCostDim = {
+    windowDays, retrySteps: 0, costTotal: null, costUnknownSteps: 0, beforeRetrySteps: 0, verdict: 'insufficient',
+  };
+  if (!eventTableExists(db)) return { ...base, reason: 'no_signal_source' };
+  const where = () => "event_type = 'task.step_model' AND json_valid(payload) AND json_extract(payload, '$.reason') = 'retry_upgrade'";
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS steps, SUM(json_extract(payload, '$.cost')) AS cost_total, `
+        + `SUM(json_extract(payload, '$.cost') IS NULL) AS cost_unknown `
+        + `FROM wa_event_log WHERE ${where()} AND datetime(occurred_at) >= datetime(?) AND datetime(occurred_at) < datetime(?)`,
+      )
+      .get(mid, to) as { steps?: unknown; cost_total?: unknown; cost_unknown?: unknown } | undefined;
+    const beforeRow = db
+      .prepare(
+        `SELECT COUNT(*) AS steps FROM wa_event_log WHERE ${where()} AND datetime(occurred_at) >= datetime(?) AND datetime(occurred_at) < datetime(?)`,
+      )
+      .get(from, mid) as { steps?: unknown } | undefined;
+    const steps = Number(row?.steps);
+    if (!Number.isFinite(steps)) return { ...base, reason: 'no_signal_source' };
+    base.retrySteps = steps;
+    base.beforeRetrySteps = Number.isFinite(Number(beforeRow?.steps)) ? Math.floor(Number(beforeRow?.steps)) : 0;
+    const unknown = Number(row?.cost_unknown);
+    base.costUnknownSteps = Number.isFinite(unknown) && unknown > 0 ? Math.floor(unknown) : 0;
+    const total = row?.cost_total;
+    base.costTotal = typeof total === 'number' && Number.isFinite(total) ? total : null;
+    base.verdict = steps > 0 || base.beforeRetrySteps > 0 ? (steps > base.beforeRetrySteps ? 'up' : steps < base.beforeRetrySteps ? 'down' : 'flat') : 'insufficient';
+    return base;
+  } catch {
+    return { ...base, reason: 'no_signal_source' };
+  }
+}
+
+/**
+ * 用户打回率（只读；判据 5 的 SQL 原文 = `REWORK_RATE_SQL`）。
+ *
+ * 口径：`feedback.ingested` 事件（S5 管道逐条留痕）里 `kind='rework'` 占比。
+ * 总反馈 0 ⇒ `rate: null`（「还没有反馈」≠「0% 打回」，两回事）。
+ */
+export function reworkRateDim(db: Database.Database, opts: ReliabilityOpts = {}): ReworkRateDim {
+  const { windowDays, from, mid, to } = windowTexts(opts);
+  const base: ReworkRateDim = {
+    windowDays, total: 0, rework: 0, rate: null, beforeTotal: 0, beforeRework: 0, beforeRate: null, verdict: 'insufficient',
+  };
+  if (!eventTableExists(db)) return { ...base, reason: 'no_signal_source' };
+  const where = () => "event_type = 'feedback.ingested' AND json_valid(payload)";
+  const readWin = (fromT: string, toT: string): { rework: number; total: number } | null => {
+    try {
+      const row = db
+        .prepare(
+          `SELECT SUM(json_extract(payload, '$.kind') = 'rework') AS rework, COUNT(*) AS total `
+          + `FROM wa_event_log WHERE ${where()} AND datetime(occurred_at) >= datetime(?) AND datetime(occurred_at) < datetime(?)`,
+        )
+        .get(fromT, toT) as { rework?: unknown; total?: unknown } | undefined;
+      const total = Number(row?.total);
+      const rework = Number(row?.rework);
+      if (!Number.isFinite(total) || !Number.isFinite(rework)) return null;
+      return { total: Math.floor(total), rework: Math.floor(rework) };
+    } catch {
+      return null;
+    }
+  };
+  const before = readWin(from, mid);
+  const after = readWin(mid, to);
+  if (!before || !after) return { ...base, reason: 'no_signal_source' };
+  base.beforeTotal = before.total;
+  base.beforeRework = before.rework;
+  base.beforeRate = before.total > 0 ? before.rework / before.total : null;
+  base.total = after.total;
+  base.rework = after.rework;
+  base.rate = after.total > 0 ? after.rework / after.total : null;
+  if (base.rate === null || base.beforeRate === null) return { ...base, reason: 'empty_window' };
+  const d = base.rate - base.beforeRate;
+  base.verdict = Math.abs(d) < RELIABILITY_DELTA_THRESHOLD ? 'flat' : d > 0 ? 'up' : 'down';
+  return base;
+}
+
+/** 可靠性三维度一次取齐（纯只读；任何一维读不到都如实 `reason`，不拖垮其余两维）。 */
+export function reliabilityDimensions(db: Database.Database, opts: ReliabilityOpts = {}): ReliabilityDimensions {
+  return {
+    version: EVAL_DIMENSIONS_VERSION,
+    failureTrend: failureTrendDim(db, opts),
+    retryCost: retryCostDim(db, opts),
+    reworkRate: reworkRateDim(db, opts),
+  };
 }
 
 /**
@@ -506,11 +835,11 @@ export function impactSummary(db: Database.Database, opts: ImpactSummaryOpts = {
     skill: zeroCount(),
     threshold: zeroCount(),
   };
-  const summary: ImpactSummary = { ...zeroCount(), byKind };
+  const summary: ImpactSummary = { ...zeroCount(), byKind, reliability: reliabilityDimensions(db, { now: opts.now }) };
 
   const rows = db
     .prepare(
-      "SELECT id, kind, target, status, decided_at, payload_json FROM wa_self_evolve_proposals WHERE status IN ('applied','quarantined','rolled_back')",
+      "SELECT id, kind, target, status, decided_at, payload_json FROM wa_self_evolve_proposals WHERE status IN ('applied','unverified','quarantined','rolled_back')",
     )
     .all() as Array<Record<string, unknown>>;
 

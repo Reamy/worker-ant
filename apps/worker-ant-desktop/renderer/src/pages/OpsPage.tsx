@@ -16,7 +16,7 @@ import { formatBytes } from '../lib/deliverable-view';
 
 interface FoldBucket { tasks: number; rawChars: number; foldedChars: number; savedRatio: number | null }
 interface FoldView {
-  impact?: { tasks: number; byMode: Record<string, number>; on: FoldBucket; shadow: FoldBucket; off: { tasks: number }; skipped: number; scanned: number };
+  impact?: { tasks: number; byMode: Record<string, number>; on: FoldBucket; shadow: FoldBucket; off: { tasks: number }; partial?: { tasks: number; on: number; shadow: number }; skipped: number; scanned: number };
   impactError?: string;
   ab?: { found: boolean; reason?: string; tasks?: number; pairs?: number; medianDeltaPct?: number; qualityOk?: boolean; acceptanceOk?: boolean; decision?: 'can_flip' | 'keep_shadow'; note?: string; at?: string };
   abError?: string;
@@ -26,7 +26,7 @@ type Cell<T> = { ok: true; value: T } | { ok: false; error: string };
 interface DigestView {
   windowDays: number;
   generatedAt: string;
-  proposals?: Cell<{ created: number; applied: number; rejected: number; rolledBack: number; quarantined: number; pending: number; byKind: Record<string, number> }>;
+  proposals?: Cell<{ created: number; applied: number; unverified?: number; rejected: number; rolledBack: number; quarantined: number; retired?: number; pending: number; byKind: Record<string, number> }>;
   quarantined?: Cell<Array<{ id: string; kind: string; target: string; note: string; reason: string; at: string }>>;
   denials?: Cell<{ thisWeek: number | null; lastWeek: number | null }>;
   qualityMedian?: Cell<{ thisWeek: number | null; lastWeek: number | null }>;
@@ -169,6 +169,7 @@ export default function OpsPage() {
               on：{fold.impact.on.tasks} 单 · {fold.impact.on.rawChars.toLocaleString()} → {fold.impact.on.foldedChars.toLocaleString()} 字符
               {fold.impact.on.savedRatio != null ? ` · 省 ${Math.round(fold.impact.on.savedRatio * 100)}%` : ' · 样本不足'}
               {' '}／ shadow：{fold.impact.shadow.tasks} 单（假定值，未生效）
+              {fold.impact.partial && fold.impact.partial.tasks > 0 ? ` · 暂停/失败 ${fold.impact.partial.tasks} 单（partial，不计入省比）` : ''}
             </p>
           </div>
         ) : (
@@ -200,7 +201,16 @@ export default function OpsPage() {
       <Section className="mb-4">
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-sm font-semibold">自省周报（近 {digest?.windowDays ?? 7} 天 · 只读）</h3>
-          {digestError ? <State ok={false} reason={digestError} /> : null}
+          <div className="flex items-center gap-2">
+            {/* zx_20261208_4 S4：效能/退役的下钻入口（不在导航表里新增一级入口，只做同域下钻）。 */}
+            <button
+              onClick={() => navigate('/self-evolve')}
+              className="text-xs px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper"
+            >
+              台账与效能 →
+            </button>
+            {digestError ? <State ok={false} reason={digestError} /> : null}
+          </div>
         </div>
         {!digest ? (
           <p className="text-sub text-ink-mute">未读取</p>
@@ -210,8 +220,12 @@ export default function OpsPage() {
               <p>
                 提案：新建 <b>{digest.proposals.value.created}</b> · 待批 <b>{digest.proposals.value.pending}</b>
                 {' '}· 本周生效 <b>{digest.proposals.value.applied}</b> · 拒绝 <b>{digest.proposals.value.rejected}</b>
+                {/* zx_20261208_1 S4：未验证单列——「生效」不再是免检章，缺证据的改动手上有几条要看得见。 */}
+                {' '}· 未验证 <b className={(digest.proposals.value.unverified ?? 0) > 0 ? 'text-warn' : ''}>{digest.proposals.value.unverified ?? 0}</b>
                 {' '}· 本周隔离 <b className={digest.proposals.value.quarantined > 0 ? 'text-warn' : ''}>{digest.proposals.value.quarantined}</b>
                 {' '}· 回滚 <b>{digest.proposals.value.rolledBack}</b>
+                {/* zx_20261208_4 S4：退役单列（与回滚是两条终态路径，不混成一个数）。 */}
+                {' '}· 本周退役 <b>{digest.proposals.value.retired ?? 0}</b>
               </p>
             ) : <p className="text-ink-mute">提案计数读不到：{digest.proposals?.error}</p>}
             {digest.denials?.ok ? (

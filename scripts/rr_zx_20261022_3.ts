@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { collectNodeEnv } from '../apps/worker-ant-desktop/src/main/core/node-heartbeat.js';
 import {
   PROJECT_CONCURRENCY_DEFAULT,
@@ -777,7 +778,9 @@ async function groupD(): Promise<void> {
       ok(/settings:secretStatus/.test(src), `D-5b ${tag} 从状态口取「是否已配置」`);
       ok(new RegExp(`if \\(${guardKey.replace('.', '\\.')} !== ''\\) await invoke\\('settings:set', 'ans_api_key'`).test(src),
         `D-5c ${tag} 密钥非空才写（留空＝不修改）`);
-      ok(/已配置（留空不修改）/.test(read(page)), `D-5d ${tag} 占位文案如实（已配置/未配置可辨）`);
+      // zx_20261208_1：占位文案随凭据卡下沉 ServiceSection（仅 SettingsPage 一侧），SetupPage 仍读自身。
+      ok(/已配置（留空不修改）/.test(tag === 'SettingsPage' ? readSettingsSource(root) : read(page)),
+        `D-5d ${tag} 占位文案如实（已配置/未配置可辨）`);
     }
   }
 
@@ -1263,9 +1266,10 @@ async function groupF(): Promise<void> {
       const gw = strip(GATEWAY_SRC);
       ok(/minContextWindow: t\.Optional\(t\.Number\(\)\)/.test(gw), 'F-4f /gateway/chat body schema 收 minContextWindow');
       ok(/minContextWindow \}/.test(gw), 'F-4g 网关把 minContextWindow 真传给匹配器（收而不传=假接线）');
-      const page = read(SETTINGS_PAGE);
+      // zx_20261208_1：读整份设置面——写入口仍在页内，开关已下沉 ServiceSection（按 props 接线）。
+      const page = readSettingsSource(root);
       ok(/toggleStrictFallback/.test(page), 'F-4h 设置页有严格备用的写入口');
-      ok(/<Switch on=\{strictFallback\} onToggle=\{toggleStrictFallback\} \/>/.test(page), 'F-4i 设置页开关已渲染（承诺的开关须点得到）');
+      ok(/<Switch on=\{p\.strictFallback\} onToggle=\{p\.toggleStrictFallback\}/.test(page), 'F-4i 设置页开关已渲染（承诺的开关须点得到）');
       // zx_20261108_1 B5：面板不再手写三写法，改由 main 唯一判据 `parseTriState` 读回——
       //   判据只此一处（设置页无 `sf === 'true' || …` 副本），三写法由该判据自身覆盖。
       ok(/parseTriState\(all\['engine\.capability_strict_fallback'\]\) === 'true'/.test(page)
@@ -2232,7 +2236,8 @@ function groupI(): void {
     ok(/usage: \(\) => ipcCall<TierUsagePayload>\('license:usage'\)/.test(strip(RENDERER_IPC)),
       'I-5b renderer 同引 main 类型，只走这一个出口（不重算用量）');
 
-    const settings = read(SETTINGS_PAGE);
+    // zx_20261208_1：用量条/节点台账/购买入口已下沉 `components/settings/LicenseSection.tsx`，读整份设置面。
+    const settings = readSettingsSource(root);
     ok(/licenseApi\.usage\(\)/.test(settings) && /<UsageBar label="项目"/.test(settings)
       && /<UsageBar label="本机账号"/.test(settings),
       'I-5c 设置页上屏项目/本机账号用量条（带上限进度）');

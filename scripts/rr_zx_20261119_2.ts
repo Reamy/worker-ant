@@ -26,6 +26,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import { checkBuildPins, buildNotOlderThan, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { initDatabase } from '../apps/worker-ant-desktop/src/main/database.js';
 import { createVerificationFixTask, extractDeferredItems, isDeferredHandoff } from '../apps/worker-ant-desktop/src/main/core/verification-issues.js';
 import { parsePorcelain, collectRepoStatuses, statusPaths } from '../apps/worker-ant-desktop/src/main/core/working-tree.js';
@@ -582,7 +583,7 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
     ok(/deny_kind: 'build_locked'/.test(shellSrc), 'F9 拒绝有独立 deny_kind');
     const sb = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/settings-bool.ts'), 'utf-8')).join('\n');
     ok(/engine\.repo_build_lock/.test(sb), 'F9 开关在白名单');
-    const sp = stripKeepingLines(fs.readFileSync(path.join(root, A, 'renderer/src/pages/SettingsPage.tsx'), 'utf-8')).join('\n');
+    const sp = stripKeepingLines(readSettingsSource(root)).join('\n');
     ok(/'engine\.repo_build_lock':/.test(sp), 'F9 设置页有中文名（GUI 可点）');
   }
   fs.rmSync(rootDir, { recursive: true, force: true });

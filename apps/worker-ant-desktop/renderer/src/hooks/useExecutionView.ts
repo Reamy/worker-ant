@@ -61,9 +61,14 @@ export function useExecutionView(i: ExecutionViewInputs): ExecutionView {
   const execBadgeView = execBadge(execState?.state);
   const execLine = execStateLine({ state: execState?.state, lastProgressAt, stuckMs, pendingJobAgeMs, nowMs: nowTick });
   const liveToolNames = liveStatus?.toolCalls ? toolNamesFromStr(String(liveStatus.toolCalls)) : [];
-  // D5: 预算/token 实时显示——执行中优先用实时 totalTokens，非执行用 context_json
+  // D5: 预算/token 实时显示——执行中优先用实时 totalTokens。
+  // A_20261205_6：暂停/非执行**不得丢弃**最后一次 live 累计（S5 实测：step_finished 已 7,963,822，
+  //   暂停后旧逻辑回落到页面里 stale 的 ctx.tokens_used=0 ⇒ 显示 0）。取 max(live, ctx)：
+  //   live 有值就优先且不丢 ctx 累计；live 缺席（新开页面/未跑过步）才回落 ctx。
   const executingNow = task?.status === 'executing' || task?.status === 'running';
-  const displayTokens = executingNow && liveStatus?.totalTokens != null ? Number(liveStatus.totalTokens) : (tokensUsed || 0);
+  const liveTok = liveStatus?.totalTokens != null ? Number(liveStatus.totalTokens) : NaN;
+  const ctxTok = tokensUsed || 0;
+  const displayTokens = Number.isFinite(liveTok) && liveTok > 0 ? Math.max(liveTok, ctxTok) : ctxTok;
   // zx_20260906 批4 (4b): 长任务心跳可见——无 step_finished / 无流式文本（长工具步）时仍显示"推进中"活跃脉冲
   const hbFresh = !!heartbeat && executingNow && !liveStatus && !streamingText && (nowTick - heartbeat.ts) < 30_000;
   // E1 (2026-09-04_2): 预算带质变点——累计口径 ratio/band（step_finished 实时 / context 兜底），band 越界脉冲

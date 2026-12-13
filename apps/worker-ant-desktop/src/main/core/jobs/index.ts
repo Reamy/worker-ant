@@ -10,6 +10,8 @@ import type { AnsClient } from '@worker-ant/ans-client';
 import type { TaskScheduler } from '../task-scheduler.js';
 import type { MemoryManager } from '../memory-manager.js';
 import { createLogger } from '../logger.js';
+// zx_20261210_1 S2：S6 写侧接线（自评-用户评双栏对账 / 反馈触发退役扫描）。
+import { reconcileQualityPairFeedback, runFeedbackTriggeredRetireScan } from '../self-evolve-eval.js';
 import { markTemplateInvalid, loadTemplatePool, autoCreateTemplatesFromSuccesses, describeAutoTemplateGates } from '../task-templates.js';
 import { boolSetting, readBoolSetting, readBoolSettingDefaultOff } from '../settings-bool.js';
 import { auxModelRequest } from '../model-request.js';
@@ -25,6 +27,8 @@ import { APPLICABILITY_CANDIDATE_WHERE, countConsolidationWork, hasLlmWork } fro
 import { embeddingTokensFromResponse, reportEmbeddingUsage } from '../embedding-usage.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
 import { reportAuxLlmResult } from '../aux-llm-usage.js';
+// zx_20261205_2 A3：后台复盘用量并入 usage_breakdown（估算，标 estimated）。
+import { buildUsageBreakdown, priceUsage } from '../usage-accounting.js';
 // zx_20261014_4 批四: 项目域知识册（**零 LLM** 派生）——与 panorama 并跑，注入侧由它取代 panorama（见 memory-context §K）。
 import { deriveProjectKnowledge, upsertProjectKnowledge } from '../project-knowledge.js';
 import { distillKnowledgeCards } from '../knowledge-cards.js';
@@ -40,7 +44,9 @@ import {
 // zx_20261029_1「知」：项目须知生成作业（LLM 只在 `project-brief-job.ts` 一处）。
 import { BRIEF_GENERATE_TIMEOUT_MS, runProjectBriefInit } from '../project-brief-job.js';
 // zx_20261122_1 M3「自·产」：拒绝留痕 → 自省规则提案（只产 pending）；新建后发瞬态线。
-import { generateAcceptanceFailureProposals, generateDenialRuleProposals, generateQualityLowProposals, generateSkillProposals, generatePauseReasonProposals, generatePrincipalContradictionProposals, generateSimplificationFindingProposals } from '../self-evolve-scan.js';
+import { generateAcceptanceFailureProposals, generateDenialRuleProposals, generateQualityLowProposals, generateSkillProposals, generatePauseReasonProposals, generatePrincipalContradictionProposals, generateSimplificationFindingProposals, produceAskUserRefusalProposals, produceFeedbackRejectionProposals, produceRepeatedRegistrationProposals } from '../self-evolve-scan.js';
+// zx_20261209_1 S5「反馈回流管道」：反馈摄取作业（只读既有 IM 回执与桌面验收操作事件 → 反省记忆）。
+import { feedbackMemoryApiOf, ingestFeedback } from '../feedback-ingest.js';
 import { emitKnowledgeChanged, emitModelAdvisorChanged } from '../refresh-events.js';
 // zx_20261204_4 S5：把「复盘判坏」接到自动停效（可解除；回滚仍只由人点）。
 import { runAutoQuarantine } from '../self-evolve-quarantine.js';
@@ -258,7 +264,22 @@ export function registerAllJobs(deps: JobDeps): void {
         rctx.background_reviewed_at = new Date().toISOString();
         // zx_20260930 M5: 幂等键带**终态**（见文件上方守卫）——同一结局只复盘一次，结局变了才再复盘。
         rctx.background_reviewed_status = reviewStatus;
-        rctx.bg_review_usage = { estTokens: Math.max(1, Math.round(convText.length / 4)), via: 'background-review:cost-optimal', note: `三元组+记忆提取+加工深度+复盘(${focus === 'lessons' ? '失败教训' : '成功配方'})+行动转化` };
+        const bgEst = Math.max(1, Math.round(convText.length / 4));
+        rctx.bg_review_usage = { estTokens: bgEst, via: 'background-review:cost-optimal', note: `三元组+记忆提取+加工深度+复盘(${focus === 'lessons' ? '失败教训' : '成功配方'})+行动转化` };
+        // zx_20261205_2 A3：复盘用量并入 usage_breakdown.bg_review（估算，不冒充真值）。
+        const prevBd = rctx.usage_breakdown as Parameters<typeof buildUsageBreakdown>[0] | undefined;
+        const bd = buildUsageBreakdown({
+          main: prevBd?.main,
+          side: prevBd?.side,
+          prelude: prevBd?.prelude,
+          bg_review: { input: 0, output: bgEst, estimated: true },
+        });
+        rctx.usage_breakdown = bd;
+        const ce = rctx.cost_estimate as { inputPricePer1k?: number; outputPricePer1k?: number; cny_rate?: number; all_in_tokens?: number; all_in_cost?: number } | undefined;
+        if (ce) {
+          ce.all_in_tokens = bd.total.input + bd.total.output;
+          ce.all_in_cost = priceUsage(bd.total, ce.inputPricePer1k || 0, ce.outputPricePer1k || 0, ce.cny_rate || 1);
+        }
         db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(rctx), taskId);
       } catch { /* 记账 best-effort */ }
     } catch (err) {
@@ -701,10 +722,17 @@ export function registerAllJobs(deps: JobDeps): void {
       const rPause = generatePauseReasonProposals(db);
       const rContra = generatePrincipalContradictionProposals(db);
       const rSimple = generateSimplificationFindingProposals(db);
-      const created = [...r.created, ...rAcc.created, ...rQual.created, ...rSkill.created, ...rPause.created, ...rContra.created, ...rSimple.created];
+      // zx_20261208_1 S3「补半环」：再补两类确定性生产者——
+      //   ⑧ ask_user 被拒/超时（task.awaiting_input × task.answer_recorded 配对）
+      //   ⑨ 负空间/盲区重复登记（wa_memories memory_type='negative'|'unknown'）
+      const rAsk = produceAskUserRefusalProposals(db);
+      const rReg = produceRepeatedRegistrationProposals(db);
+      // zx_20261209_1 S5 ⑩：用户反馈打回（反省记忆 → 规则提案；先入记忆再入提案，本处只读记忆）。
+      const rFeedback = produceFeedbackRejectionProposals(db);
+      const created = [...r.created, ...rAcc.created, ...rQual.created, ...rSkill.created, ...rPause.created, ...rContra.created, ...rSimple.created, ...rAsk.created, ...rReg.created, ...rFeedback.created];
       if (created.length > 0) {
         emitKnowledgeChanged('self_evolve.scan', { created: created.length });
-        logger.info({ created: created.length, denial: r.created.length, acceptance: rAcc.created.length, quality: rQual.created.length, skill: rSkill.created.length, pause: rPause.created.length, contradiction: rContra.created.length, simplification: rSimple.created.length, counts: r.counts.slice(0, 5) }, '自省扫描：已生成规则提案（待人工批准）');
+        logger.info({ created: created.length, denial: r.created.length, acceptance: rAcc.created.length, quality: rQual.created.length, skill: rSkill.created.length, pause: rPause.created.length, contradiction: rContra.created.length, simplification: rSimple.created.length, askUser: rAsk.created.length, registration: rReg.created.length, feedbackRework: rFeedback.created.length, counts: r.counts.slice(0, 5) }, '自省扫描：已生成规则提案（待人工批准）');
       }
     } catch (err) {
       logger.warn({ errMsg: (err as Error).message }, '自省扫描失败（不影响主流程）');
@@ -715,6 +743,71 @@ export function registerAllJobs(deps: JobDeps): void {
   // 启动后 6s 首跑（等库/表就绪），此后每 6h 一次。
   setTimeout(() => { scheduler.enqueue('self-evolve-scan', {}).catch(() => {}); }, 6000);
   setInterval(() => { scheduler.enqueue('self-evolve-scan', {}).catch(() => {}); }, 6 * 3_600_000);
+
+  // ===== zx_20261210_1 S2「接线」：S6 写侧在生产真正跑起来（此前只有 rr 直调函数）=====
+  //   ① 自评-用户评双栏对账（偏差入 wa_eval_pairs，超阈值产提案候选）；
+  //   ② 用户反馈触发的退役扫描（复用既有退役终态：只产候选/降权，人工闸照旧）。
+  let _evalPairReconcileRunning = false;
+  scheduler.register('eval-pair-reconcile', async () => {
+    if (_evalPairReconcileRunning) return;
+    _evalPairReconcileRunning = true;
+    try {
+      const r = reconcileQualityPairFeedback(db, {});
+      logger.info({ rows: r.rows, inserted: r.inserted, deviations: r.deviations, withFeedback: r.withFeedback, deviationRate: r.deviationRate, candidateEmitted: r.candidateEmitted, emitterMissing: r.emitterMissing }, '自评-用户评双栏对账完成');
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '双栏对账失败（不影响主流程）');
+    } finally {
+      _evalPairReconcileRunning = false;
+    }
+  });
+  setTimeout(() => { scheduler.enqueue('eval-pair-reconcile', {}).catch(() => {}); }, 45_000);
+  setInterval(() => { scheduler.enqueue('eval-pair-reconcile', {}).catch(() => {}); }, 60 * 60_000);
+
+  let _feedbackRetireScanRunning = false;
+  scheduler.register('feedback-retire-scan', async () => {
+    if (_feedbackRetireScanRunning) return;
+    _feedbackRetireScanRunning = true;
+    try {
+      const r = runFeedbackTriggeredRetireScan(db, { apply: true });
+      logger.info({ scanned: r.scanned, demoted: r.demoted.length, retireCandidates: r.retireCandidateEmitted.length, skipped: r.skipped.length, emitterMissing: r.emitterMissing }, '反馈触发退役扫描完成');
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '反馈触发退役扫描失败（不影响主流程）');
+    } finally {
+      _feedbackRetireScanRunning = false;
+    }
+  });
+  setTimeout(() => { scheduler.enqueue('feedback-retire-scan', {}).catch(() => {}); }, 60_000);
+  setInterval(() => { scheduler.enqueue('feedback-retire-scan', {}).catch(() => {}); }, 6 * 3_600_000);
+
+  // ===== zx_20261209_1 S5「反馈回流管道」：反馈摄取作业 =====
+  //   只读既有 IM 回执（wa_im_conversations inbound 词面命中）与桌面验收操作事件
+  //   （wa_event_log：人工置失败带因 / 已完成回 pending / 答复拒绝 / 收口认可）→ 写反省记忆
+  //   （memory_type='feedback_reflection'）→ 每条 emit `feedback.ingested` 留痕（跳 1）。
+  //   ⚠ 本作业**不产提案**——提案侧是 `self-evolve-scan` 作业的 ⑩ 号生产者读同一批记忆
+  //   （设计红线：反馈先入记忆再入提案，不直连提案系统）。摄取事件发射器由装配处注入
+  //   （index.ts `setFeedbackEventEmitter`）；未注入时摄取照写、emitterMissing=true 如实上告。
+  //   单飞 + 30min 一跳（反馈要新鲜： scan 6h 一跳吃不到「刚打回就改」的时效，摄取必须更勤）。
+  let _feedbackIngestRunning = false;
+  scheduler.register('feedback-ingest', async () => {
+    if (_feedbackIngestRunning) return;
+    _feedbackIngestRunning = true;
+    try {
+      const r = ingestFeedback({ db, memory: feedbackMemoryApiOf(memory) });
+      if (r.collected > 0 || r.emitterMissing) {
+        logger.info(
+          { collected: r.collected, ingested: r.ingested, skipped: r.skipped.length, memoryIds: r.memoryIds.length, emitterMissing: r.emitterMissing },
+          '反馈摄取：已写入反省记忆（待自省扫描消费）',
+        );
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '反馈摄取失败（不影响主流程）');
+    } finally {
+      _feedbackIngestRunning = false;
+    }
+  });
+  // 启动后 30s 首跑（等库/事件总线装配完），此后每 30min 一跳。
+  setTimeout(() => { scheduler.enqueue('feedback-ingest', {}).catch(() => {}); }, 30_000);
+  setInterval(() => { scheduler.enqueue('feedback-ingest', {}).catch(() => {}); }, 30 * 60_000);
 
   // ===== zx_20261128_2 B3b：模型候选改进方案（RSI-2） =====
   //   开关 `engine.self_evolve_propose_on`（**缺省关**）：关 ⇒ 连模型都不选。

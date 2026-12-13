@@ -24,6 +24,11 @@ import { recordNotifyIntent, finishNotifyIntent } from './im-notify-log.js';
 import { sendImText, sendImMedia } from './im-send.js';
 import { enqueueImOutbox } from './im-outbox.js';
 import { planPrimaryPush, describePrimaryPushOutcome, describePrimaryPushFile } from '../im-primary-push.js';
+// zx_20261208_4 S3：「需要你确认」是四类跃迁里**唯一会挡住用户**的一类——照旧要发，但
+//   "发不发、说过没有、这个任务总共说了几条"统一由 `../im-progress-push.ts` 判。
+//   ⚠ 本模块只被接线层**引进去**、不反过来引接线层，故无引用环（`progress-push` 只碰
+//   `im-notify-log` 与纯判据）。
+import { pushTaskProgress, dbProgressPushDeps } from './progress-push.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('im-notify');
@@ -404,7 +409,17 @@ export function markPauseNeeded(db: ImDb, taskId: string, reason: string): void 
     if (Date.now() - last < PAUSE_NOTIFY_COOLDOWN_MS) return;
     pauseNotifiedAt.set(taskId, Date.now());
     // P0-4：文案由单一构造器出（标题/状态词现查 `wa_tasks`，本处只给句框架与原因）
-    void pushImNotify(db, taskId, buildTaskNotice(db, taskId, 'paused', { detail: reason }).message, 'pause_needed');
+    // zx_20261208_4 S3：改经阶段推送判据——`kind` 仍是 `pause_needed`（既有门控与聚并照旧），
+    //   `reason` 进**去重键**：同一次暂停的两跳只说一遍；换了因由的下一次暂停照说。
+    //   上面那句 `PAUSE_NOTIFY_COOLDOWN_MS` 的逐任务冷却**保留**（它管的是"同一次停"），
+    //   两道理由不同、互不替代。
+    pushTaskProgress(
+      dbProgressPushDeps(db, (tid, msg, kind) => pushImNotify(db, tid, msg, kind)),
+      taskId,
+      'need_confirm',
+      reason,
+      { message: buildTaskNotice(db, taskId, 'paused', { detail: reason }).message },
+    );
   } catch (err) {
     // zx_20261013_2 批一（毛选·实事求是）: 同族第三处——`void pushImNotify(...)` 之前的**构造/取设置**那一跳
     //   若抛（`boolSetting`/`settingOf`/`buildTaskNotice`），此前同样是裸 `catch {}` 静默。

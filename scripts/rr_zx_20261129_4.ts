@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins } from './lib/rr-pins.js';
+import { withImSubareas } from './lib/rr-im-surface.js';
 import {
   approveIntentPlan,
   rejectIntentPlan,
@@ -359,7 +360,8 @@ async function sectionA45(): Promise<void> {
     const idx = RD(`${A}/src/main/index.ts`);
     ok(idx.includes('onApprovalRequired') && idx.includes('buildIntentApprovalNotice'),
       'A4-31 装配层推 IM 通知');
-    const imPage = RD(`${A}/renderer/src/pages/IMPage.tsx`);
+    // S_final（zx_20261211_5）：路由词表已随会话区搬进 `components/im/`（S7 拆分）——按"页面 + 子区"合计判。
+    const imPage = withImSubareas(RD(`${A}/renderer/src/pages/IMPage.tsx`));
     ok(imPage.includes("intent_approval: '设备计划确认'"), 'A4-32 路由词表第二落点已补');
   } finally {
     try { db.close(); } catch { /* ignore */ }

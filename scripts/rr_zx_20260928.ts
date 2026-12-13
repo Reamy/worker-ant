@@ -330,9 +330,10 @@ async function main(): Promise<void> {
       const i = src.indexOf(a); const j = src.indexOf(b, i + a.length);
       return i >= 0 && j > i ? src.slice(i, j) : '';
     };
-    const finBody = between(exeSrc, 'fctx.cost_estimate = fce;', 'blockFailedChildrenCompletion(db, taskId)');
+    // zx_20261205_2：收口记账搬进 `exec-usage-persist.ts`；锚点改为同一出口的 `persistMainUsage` 调用。
+    const finBody = between(exeSrc, 'ctxJson: fctx,', 'blockFailedChildrenCompletion(db, taskId)');
     const pausedBody = between(exeSrc, "'任务 finalize 低分收口，已置 paused 待人工'", "'[未达交付] finalize_task 收口分未达交付标准");
-    const closeBody = between(exeSrc, 'ctxJson.cost_estimate = ce;', 'syncQualityColumn(db, taskId);');
+    const closeBody = between(exeSrc, 'const sideAtFirstPersist = ctx.sideTokens || 0;', 'syncQualityColumn(db, taskId);');
     ok(finBody.includes('writeExecutionMetrics(db, taskId, {'), 'E-1 `finalize_completed` 支经唯一写口补写');
     ok(pausedBody.includes('writeExecutionMetrics(db, taskId, {'), 'E-2 `finalize_paused` 支经唯一写口补写（本轮的暂停出口）');
     ok(closeBody.includes('writeExecutionMetrics(db, taskId, {'), 'E-3 run_close 支经唯一写口补写（既有）');

@@ -36,10 +36,16 @@ import { stepCapRemainingText, quotaKeyOfTask } from './step-budget.js';
 // zx_20261127_4 B3-b：新代码直连新模块（不经执行体转手，见 agent-executor 的搬迁注记）。
 import { isExplicitSingleFileRead } from './exec-strategy.js';
 import { pauseTask } from './pause-task.js';
+import { BUDGET_HARD_PAUSE_RATIO_KEY } from './settings-keys.js';
 import { PAUSE_REASON_NO_PROGRESS, PAUSE_REASON_POLICY_PAUSED, PAUSE_REASON_TOOL_LOOP } from './pause-reason.js';
 // zx_20261108_1 B5：预算策略在**执行中**按真实累计评估（成本条件此前只在 `taskTokens: 0` 处评 ⇒ 永不触发）。
 import { evaluateBudgetPolicies } from './policy-engine.js';
 import { loadPolicies } from './policy-config.js';
+// zx_20261205_3「真·停」：策略硬闸与 band 共用同一把门值；真值/旧口径只在这里选一次。
+import { selectBudgetGateMetrics, shouldWarnBudgetMigration, shouldWarnCostMigration, shouldHardPauseBudget } from './budget-gate.js';
+import { BUDGET_GRACE_CTX_KEY, shouldGraceFinalize } from './budget-grace.js';
+// zx_20261205_3 D2：用户附言恢复的探索补额（每次 +12、累计 ≤24）。
+import { readExplorationGrant } from './exploration-grant.js';
 import { pushImNotify } from './im/im-notify.js';
 import { stepStopVerdict } from './stop-signals.js';
 import { recordToolUsage, type ProjectThresholds } from './feedback-engine.js';
@@ -48,7 +54,9 @@ import { reassessComplexityDuringExecution, type ComplexityLevel, type TaskArche
 // zx_20261105_1 M1：工具**抛出的**异常入运行证据。shell 类工具走/被拒/失败由 `tools/shell.ts`
 //   自己记账（那里才有退出码与输出尾），此处只补"工具整个没跑成"这一支，避免同一次调用记两条。
 import { recordRuntimeEvidence } from './runtime-evidence.js';
-import { readBoolSetting } from './settings-bool.js';
+import { readBoolSetting, readBoolSettingDefaultOff } from './settings-bool.js';
+// zx_20261205_4 B2/C1：分段检查点（达阈值先收口，不一次跑满 max_steps）。
+import { segmentCheckpointVerdict } from './segment-checkpoint.js';
 // zx_20261120_2 M2「通」：逐调用探索拒绝的人话与 A3/D3 两处共用同一纯函数（只改怎么说，不改判据）。
 import { explorationDenialReason } from './tool-guards.js';
 import { countActiveChildren, MAX_CHILD_BREADTH, goalDeviationCapReached } from './task-accounting.js';
@@ -59,6 +67,9 @@ import { createLogger } from './logger.js';
 import { enqueueBilling } from './billing-reporter.js';
 // zx_20261012_3 批二（「算得真」）：本步 token 增量的**唯一**口径（真值差分 or usage 缺席时的字符估）。
 import { stepTokenDelta, estimateTokensFromChars } from './token-estimate.js';
+import { suggestBudgetRaise } from './effective-budget.js';
+import { clearModelAvoidForTask } from './model-avoid.js';
+import { contextWaterOf } from './usage-accounting.js';
 import {
   BUDGET_HARD_STOP_TOOLS,
   BUDGET_WARN_TOOLS,
@@ -97,6 +108,19 @@ import {
 const logger = createLogger('exec-step');
 
 /**
+ * zx_20261212_2 B1（F18）：看门狗 abort 的调用可能已被 provider 计费，但不会产生 step_finished。
+ * 单独记一笔**估算**（不混进 tokens_used、不冒充实测），供与控制台对账时解释差额。
+ */
+export function noteAbortedCallEstimated(db: Database.Database, taskId: string, promptChars: number): void {
+  try {
+    const c = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined)?.context_json || '{}') as Record<string, unknown>;
+    c.tokens_aborted_est = (Number(c.tokens_aborted_est) || 0) + estimateTokensFromChars(promptChars);
+    c.aborted_calls = (Number(c.aborted_calls) || 0) + 1;
+    db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(c), taskId);
+  } catch { /* 记账失败不阻断中止 */ }
+}
+
+/**
  * `onStepFinish` 载荷的**最小结构面**——本段只读 `text` 与 `usage` 两个字段，其余一概不用。
  * 刻意不引 `ai` 的内部类型（`StepResult` 未导出）：结构上 `ai` 的 `StepResult` 可赋给本型，
  * 而本模块不必随 SDK 类型改名而改。
@@ -123,6 +147,8 @@ export interface StepScope {
   get complexityLevel(): ComplexityLevel;
   get ansClient(): { getOptimalModel: (params: Record<string, unknown>) => Promise<Record<string, unknown>>; };
   get modelName(): string;
+  /** zx_20261212_2 B9（F26）：ANS 模型行 UUID（缺省/旧夹具 ⇒ 记账回退模型名）。 */
+  readonly modelId?: string;
   get inputPricePer1k(): number;
   get outputPricePer1k(): number;
   get ctxWindowForWater(): number;
@@ -132,6 +158,12 @@ export interface StepScope {
   get maxCost(): number;
   get costSrc(): "task" | "project" | "none";
   get ctxAssembledChars(): number;
+  /** zx_20261213_2 B3（F9）：本 run 的模型端点 baseUrl（成功一步即解除避让）。 */
+  readonly modelBaseUrl?: string;
+  /** zx_20261213_1 F24：连续只读探索步数（写入类工具/收尾步归零）。 */
+  readOnlySteps?: number;
+  /** zx_20261212_2 B1（F18）：本 run 新增消息的字符量——估算基数随对话增长，不再恒用开局快照。 */
+  addAssembledChars?: (n: number) => void;
   get estTokens(): number;
   get toolMap(): Record<string, unknown>;
   get savedTools(): Record<string, unknown>;
@@ -184,6 +216,17 @@ export interface StepScope {
   set totalPromptTokens(v: number);
   get totalCompletionTokens(): number;
   set totalCompletionTokens(v: number);
+  // zx_20261205_2 A5：旧口径计数器（只供迁移宽限期的闸；展示/账单用真值）。
+  get legacyPromptTokens(): number;
+  set legacyPromptTokens(v: number);
+  get legacyCompletionTokens(): number;
+  set legacyCompletionTokens(v: number);
+  get legacyTokensUsed(): number;
+  set legacyTokensUsed(v: number);
+  get legacyCostUsed(): number;
+  set legacyCostUsed(v: number);
+  get usageAccountingV2(): boolean;
+  get tokenGateOnReal(): boolean;
   get prevPrompt(): number;
   set prevPrompt(v: number);
   get prevComp(): number;
@@ -200,6 +243,23 @@ export interface StepScope {
  * 造步回调。执行体在 `streamText({ onStepFinish: … })` 处以 `createStepHandler(stepScope)` 接入；
  * `stepScope` 是一组**活访问器**（读写落到 `executeTask` 的那些绑定本身），不是快照。
  */
+/**
+ * zx_20261205_3 A3：把「只留产出/收尾工具」的禁用逻辑收成一处——band 5 与预算宽限共用。
+ * 这样生产只有**一份** `new Set<string>(BUDGET_HARD_STOP_TOOLS)`，静态接线判据仍只认导出的真名单。
+ */
+function disableToHardStopTools(d: StepScope): { removed: string[]; outputOnly: Set<string> } {
+  const outputOnly = new Set<string>(BUDGET_HARD_STOP_TOOLS);
+  const removed: string[] = [];
+  for (const key of Object.keys(d.toolMap)) {
+    if (!outputOnly.has(key) && !d.disabledTools.has(key)) {
+      d.disabledTools.add(key);
+      d.disableToolGracefully(key, `工具 ${key} 已禁用，请立即 finalize_task 结束任务。`);
+      removed.push(key);
+    }
+  }
+  return { removed, outputOnly };
+}
+
 /** 载荷的字符量（估算 token 用）；非串/循环引用 ⇒ 退回 0，**不抛**（估算不该弄崩执行）。 */
 function safeJsonLen(v: unknown): number {
   if (v == null) return 0;
@@ -223,26 +283,37 @@ export function createStepHandler(d: StepScope) {
     }
     // R3: 心跳——每步刷新 updated_at，防止长任务被超时检测误杀
     try { d.db.prepare("UPDATE wa_tasks SET updated_at = datetime('now') WHERE id = ?").run(d.taskId); } catch {}
-    // zx_20260904_7 统计修复 (2026-09-04): provider 可能返回"累计" usage → 用 prev 差算逐步增量，
-    // 避免每步把运行累计重复计入（预算 ratio / 运维趋势 token 曾虚高，如 53M/日 vs ANS 记账 5M/30天）
-    // zx_20261012_3 批二（「算得真」）：本步增量改由 `stepTokenDelta`（一处真源，见 core/token-estimate.ts）
-    //   算——usage **在场** ⇒ 逐字沿用上面的累计差分（口径分毫不动）；usage **缺席** ⇒ 按字符估
-    //   （字÷4，与 prelude_usage／旁路／output-validator 同一分度）。此前缺席即 0 ⇒ `totalTokensUsed`
-    //   恒 0 ⇒ Token 闸（`max_tokens`）永不触发——某项目 4,000,000 预算的闸形同虚设。
-    //   估出来的数**标"估"**（`estimated`）：不冒充真值，事后可辨这一笔是测量还是推算。
+    // zx_20261205_2「账」：`ai` SDK v4 的 `onStepFinish` usage 是**本步**用量，不是累计；
+    //   旧实现按 `cur − prev` 求增量，等价于把累计输入压成"最后一步的 prompt"（实测少报 10–30 倍，
+    //   预算/费用闸因此失效）。现改为**逐字采用本步值**（`stepTokenDelta` 一处真源）；
+    //   `prevPrompt/prevComp` 只保留给水位/诊断，不再参与差值。
+    // zx_20261012_3 批二（「算得真」）：usage **缺席** ⇒ 仍按字符估（字÷4，与 prelude_usage／旁路／
+    //   output-validator 同一分度），并标 `estimated`，不冒充真值。
     const curPrompt = (event.usage as { promptTokens?: number } | undefined)?.promptTokens ?? 0;
     const curComp = (event.usage as { completionTokens?: number; outputTokens?: number } | undefined)?.completionTokens ?? (event.usage as { outputTokens?: number } | undefined)?.outputTokens ?? 0;
     const evLoad = event as { text?: string; toolCalls?: unknown[]; toolResults?: unknown[] };
     const outChars = (evLoad.text?.length ?? 0)
       + safeJsonLen(evLoad.toolCalls) + safeJsonLen(evLoad.toolResults);
+    // zx_20261205_2 A5：旧口径（cur−prev；usage 缺席则字符估）——只供 `token_gate_on_real_usage=false`
+    //   的迁移宽限期闸；展示/账单/`cost_estimate` 用下面的真值。
+    const hasUsageNow = curPrompt > 0 || curComp > 0;
+    const legacyPrompt = hasUsageNow ? Math.max(0, curPrompt - d.prevPrompt) : estimateTokensFromChars(d.ctxAssembledChars);
+    const legacyComp = hasUsageNow ? Math.max(0, curComp - d.prevComp) : estimateTokensFromChars(outChars);
+    d.legacyPromptTokens += legacyPrompt;
+    d.legacyCompletionTokens += legacyComp;
+    d.legacyTokensUsed += legacyPrompt + legacyComp;
     const stepDelta = stepTokenDelta({
       usage: event.usage, prevPrompt: d.prevPrompt, prevComp: d.prevComp,
       inChars: d.ctxAssembledChars, outChars,
     });
     d.prevPrompt = curPrompt; d.prevComp = curComp;
-    const stepPrompt = stepDelta.prompt;
-    const stepComp = stepDelta.completion;
-    const stepTokens = stepDelta.total;
+    // zx_20261212_2 B1（F18）：把本步新增的 assistant/tool 内容计入下一步的上下文估算基数。
+    //   必须放在 stepDelta 之后——本步估算用的是"送入本步的 prompt"，不含本步自己的产出。
+    try { d.addAssembledChars?.(outChars); } catch { /* 估算失败不阻断执行 */ }
+    // zx_20261205_2 A5：`usage_accounting_v2=false` ⇒ 真回旧口径（total* 也用 legacy，续跑不混两套尺）。
+    const stepPrompt = d.usageAccountingV2 ? stepDelta.prompt : legacyPrompt;
+    const stepComp = d.usageAccountingV2 ? stepDelta.completion : legacyComp;
+    const stepTokens = stepPrompt + stepComp;
     if (stepDelta.estimated) estimatedStep = true;
     d.totalTokensUsed += stepTokens;
     d.totalPromptTokens += stepPrompt;
@@ -255,7 +326,11 @@ export function createStepHandler(d: StepScope) {
         // zx_20260910_5 M1: 费用闸累计——复用与 ANS 记账完全相同的折算与舍入，保证闸内累计与账单账实相符
         const stepCostCny = Math.round(stepCost * cnyFactor(d.modelName) * 1_000_000) / 1_000_000;
         d.totalCostUsed += stepCostCny;
-        const rec = { endpoint_id: 'agent-step', model_id: d.modelName, project_id: d.projectId, tokens_in: stepPrompt, tokens_out: stepComp, cost: stepCostCny, currency: 'CNY' };
+        // zx_20261205_2 A5：旧口径费用（与旧 token 同一差分尺），只供宽限期闸。
+        const legacyStepCost = (legacyPrompt / 1000) * d.inputPricePer1k + (legacyComp / 1000) * d.outputPricePer1k;
+        d.legacyCostUsed += Math.round(legacyStepCost * cnyFactor(d.modelName) * 1_000_000) / 1_000_000;
+        // zx_20261212_2 B9（F26）：优先按 ANS 模型行 UUID 归因；旧路径无 UUID 才回退模型名。
+        const rec = { endpoint_id: 'agent-step', model_id: d.modelId || d.modelName, project_id: d.projectId, tokens_in: stepPrompt, tokens_out: stepComp, cost: stepCostCny, currency: 'CNY' };
         const ac = (await d.ctx.getAnsClient()) as { post?: (p: string, b: unknown) => Promise<unknown> };
         // zx_20261116_3 M1「限」：入批量队列（key 含 task/run/step，同一步只报一次）。
         //   429 由 `AnsClient` 按 Retry-After 重试；仍失败则留在队列等下一轮，最多 5 次后如实丢弃。
@@ -303,19 +378,92 @@ export function createStepHandler(d: StepScope) {
     //   `engine.policy_check` 关 ⇒ 不评估（一键回退到"无策略检查"的旧行为，非删代码）。
     if (stepTokens > 0 && !d.controller.signal.aborted && readBoolSetting(d.db, 'engine.policy_check')) {
       try {
-        const budget = evaluateBudgetPolicies(
-          { taskTokens: d.totalTokensUsed, taskCost: d.totalCostUsed },
-          loadPolicies(d.db),
-        );
+        const policies = loadPolicies(d.db);
+        // zx_20261205_3 A1：策略硬闸与 band 用**同一把门值**——未切真值时一律 legacy。
+        const gate = selectBudgetGateMetrics({
+          totalTokens: d.totalTokensUsed,
+          totalCost: d.totalCostUsed,
+          legacyTokens: d.legacyTokensUsed,
+          legacyCost: d.legacyCostUsed,
+          tokenGateOnReal: d.tokenGateOnReal,
+        });
+        const budget = evaluateBudgetPolicies(gate, policies);
+        const tokenThreshold = policies
+          .flatMap((p) => p.conditions)
+          .find((c) => c.type === 'cost' && c.metric === 'tokens')?.threshold;
+        // 真值已超、门值未超 ⇒ 只写一条迁移告警（每任务一次），提醒复核预算后再切真实硬闸。
+        //   这里只做阈值比较，不再二次调用 `evaluateBudgetPolicies`（成本条件只保留执行循环一处评估）。
+        if (shouldWarnBudgetMigration({
+          tokenGateOnReal: d.tokenGateOnReal,
+          realTriggered: tokenThreshold != null && d.totalTokensUsed >= tokenThreshold,
+          gateTriggered: budget.triggered,
+        })) {
+          const seen = d.db.prepare(
+            "SELECT 1 AS x FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content LIKE '[预算迁移]%' LIMIT 1",
+          ).get(d.taskId);
+          if (!seen) {
+            const line = `[预算迁移] 真实口径已用 ${d.totalTokensUsed.toLocaleString()}（旧口径 ${d.legacyTokensUsed.toLocaleString()}），已达策略上限；当前 engine.token_gate_on_real_usage=false，按迁移宽限未硬停。请复核预算后决定是否开启真实硬闸。`;
+            try {
+              d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+                .run(crypto.randomUUID(), d.taskId, line);
+            } catch { /* 记不上不阻断执行 */ }
+            logger.warn({ taskId: d.taskId.slice(0, 8), real: d.totalTokensUsed, legacy: d.legacyTokensUsed }, line);
+          }
+        }
+        // zx_20261205_3 A1 补：费用侧也写迁移告警——S2 真实费用 125% 预算但旧口径只 10.4%，此前静默。
+        if (shouldWarnCostMigration({
+          tokenGateOnReal: d.tokenGateOnReal,
+          costGateActive: d.costGateActive,
+          costUsed: d.totalCostUsed,
+          maxCost: d.maxCost,
+        })) {
+          const seenCost = d.db.prepare(
+            "SELECT 1 AS x FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content LIKE '[预算迁移·费用]%' LIMIT 1",
+          ).get(d.taskId);
+          if (!seenCost) {
+            const pct = Math.round((d.totalCostUsed / d.maxCost) * 100);
+            const oldPct = Math.round((d.legacyCostUsed / d.maxCost) * 100);
+            const line = `[预算迁移·费用] 真实费用已用 ¥${d.totalCostUsed.toFixed(4)} / 上限 ¥${d.maxCost.toFixed(2)}（${pct}%；旧口径 ¥${d.legacyCostUsed.toFixed(4)}，${oldPct}%）；当前 engine.token_gate_on_real_usage=false，按迁移宽限未硬停。请复核预算后决定是否开启真实硬闸。`;
+            try {
+              d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+                .run(crypto.randomUUID(), d.taskId, line);
+            } catch { /* 记不上不阻断执行 */ }
+            logger.warn({ taskId: d.taskId.slice(0, 8), cost: d.totalCostUsed, legacyCost: d.legacyCostUsed, maxCost: d.maxCost }, line);
+          }
+        }
         for (const action of budget.actions) {
           if (action.type === 'pause_task') {
-            const line = `[策略] ${action.message || '策略触发，任务暂停'}`;
+            // zx_20261205_3 A3：有产出时先给**一步** finalize-only 收尾（只一次），无产出照旧直接停。
+            let graceCtx: Record<string, unknown> | null = null;
+            try {
+              graceCtx = JSON.parse((d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json?: string } | undefined)?.context_json || '{}') as Record<string, unknown>;
+            } catch { graceCtx = null; }
+            const graceUsed = graceCtx?.[BUDGET_GRACE_CTX_KEY] === true;
+            const hasOutputs = d.writeToolCount > 0;
+            if (graceCtx && shouldGraceFinalize({
+              enabled: readBoolSetting(d.db, 'engine.budget_grace_finalize'),
+              graceUsed,
+              hasOutputs,
+            })) {
+              const { removed, outputOnly } = disableToHardStopTools(d);
+              graceCtx[BUDGET_GRACE_CTX_KEY] = true;
+              d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(graceCtx), d.taskId);
+              const line = `[预算收尾] ${action.message || '预算触发'}（已用 ${gate.taskTokens.toLocaleString()} / 上限 ${tokenThreshold?.toLocaleString() ?? '未知'}，口径 ${d.tokenGateOnReal ? '真值' : '旧口径'}）。已禁用: ${removed.join(', ') || '无'}。保留仅: ${[...outputOnly].join(', ')}。请立即 write_file 产出结果并 finalize_task 收尾；下一步仍超预算将暂停。`;
+              try {
+                d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+                  .run(crypto.randomUUID(), d.taskId, line);
+              } catch { /* 记不上不阻断收尾 */ }
+              logger.warn({ taskId: d.taskId.slice(0, 8), gateTokens: gate.taskTokens, legacy: d.legacyTokensUsed }, line);
+              break;
+            }
+            const note = `${action.message || '策略触发，任务暂停'}（已用 ${gate.taskTokens.toLocaleString()} / 上限 ${tokenThreshold?.toLocaleString() ?? '未知'}，口径 ${d.tokenGateOnReal ? '真值' : '旧口径'}）`;
+            const line = `[策略] ${note}`;
             try {
               d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
                 .run(crypto.randomUUID(), d.taskId, line);
             } catch { /* 记不上不阻断暂停 */ }
-            logger.warn({ taskId: d.taskId.slice(0, 8), tokens: d.totalTokensUsed, cost: d.totalCostUsed }, line);
-            pauseTask(d.db, { taskId: d.taskId, reason: PAUSE_REASON_POLICY_PAUSED, note: action.message });
+            logger.warn({ taskId: d.taskId.slice(0, 8), gateTokens: gate.taskTokens, real: d.totalTokensUsed, legacy: d.legacyTokensUsed }, line);
+            pauseTask(d.db, { taskId: d.taskId, reason: PAUSE_REASON_POLICY_PAUSED, note: note });
             try { d.controller.abort(new Error('策略暂停')); } catch {}
             break;
           }
@@ -325,7 +473,7 @@ export function createStepHandler(d: StepScope) {
               d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
                 .run(crypto.randomUUID(), d.taskId, line);
             } catch { /* 记不上不阻断执行 */ }
-            logger.warn({ taskId: d.taskId.slice(0, 8), tokens: d.totalTokensUsed, cost: d.totalCostUsed }, line);
+            logger.warn({ taskId: d.taskId.slice(0, 8), gateTokens: gate.taskTokens, real: d.totalTokensUsed }, line);
             void pushImNotify(d.db, d.taskId, line, 'admin_notify');
           }
         }
@@ -404,10 +552,13 @@ export function createStepHandler(d: StepScope) {
       // zx_20260910_5 M1b (X5): 单计数器（totalTokensUsed 恢复时已含历史），band 改用单一真源 budgetBandOf
       const budgetRatioCum = d.maxTokens > 0 ? d.totalTokensUsed / d.maxTokens : 0;
       const budgetBandNow = budgetBandOf(budgetRatioCum);
-      // zx_20260904_4 T5 (2026-09-04): 水位随步骤实时刷新（近似=首部字符/4 + 已用 token）——零新事件
-      // zx_20261012_3 批二：分度走一处真源 `estimateTokensFromChars`（值不变，只是不再手写 `/4`）。
-      const liveApproxTokens = estimateTokensFromChars(d.ctxAssembledChars) + d.totalTokensUsed;
-      const contextWaterPct = Math.min(100, Math.round((liveApproxTokens / d.ctxWindowForWater) * 100));
+      // zx_20261205_2 A5：闸比例/档位单列（迁移宽限期可能仍按旧口径；展示用真值）。
+      const gateRatioCum = d.maxTokens > 0 ? (d.tokenGateOnReal ? d.totalTokensUsed : d.legacyTokensUsed) / d.maxTokens : 0;
+      // zx_20261205_2 A4「衡」：水位 = **最后一步的 promptTokens**（provider 实测整段 prompt）；
+      //   usage 缺席才回退开局消息字符÷4。旧式「初始快照 + 累计 token」在累计修好后会重复相加。
+      const water = contextWaterOf({ lastPromptTokens: d.prevPrompt, initialChars: d.ctxAssembledChars, windowTokens: d.ctxWindowForWater });
+      const liveApproxTokens = water.tokens;
+      const contextWaterPct = water.pct;
       eventBus.emit('task.step_finished', {
         taskId: d.taskId, task_id: d.taskId, projectId: d.projectId,
         step: d.stepCount,
@@ -422,13 +573,21 @@ export function createStepHandler(d: StepScope) {
         totalTokens: d.totalTokensUsed,
         budgetRatio: Number(budgetRatioCum.toFixed(4)),
         budgetBand: budgetBandNow,
+        // zx_20261205_2 A5：闸实际所用的比例/档位（宽限期=legacy；展示仍看上面真值）。
+        budgetGateRatio: Number(gateRatioCum.toFixed(4)),
+        budgetGateBand: budgetBandOf(gateRatioCum),
+        budgetGateMode: d.tokenGateOnReal ? 'real' : 'legacy',
         budgetMaxTokens: d.maxTokens,
         contextWaterPct,
+        // zx_20261205_2 A4：水位来源（prompt=provider 实测 / estimate=usage 缺席时字符估）。
+        contextWaterSource: water.source,
         // zx_20260904_7 I1 (2026-09-04): 实际 vs 预估 token 偏差%（跨 resume 累计，与预算 ratio 同源；无预估则空）
         estBiasPct: d.estTokens > 0 ? Math.round((d.totalTokensUsed / d.estTokens - 1) * 100) : undefined,
       }).catch(() => {});
       d.lastStepTs = now;
     } catch { /* 实时推送失败不影响执行主流程 */ }
+    // zx_20261213_2 B3（F9）：本步模型调用成功（响应已到）⇒ 立即解除该端点的避让。
+    try { if (d.modelBaseUrl) clearModelAvoidForTask(d.db, d.taskId, d.modelBaseUrl); } catch { /* 清理失败不阻断 */ }
 
     // 「令」的每步判据（zx_20261023_3 批一）：`ask_user` 软收尾；`paused` / 终态 ⇒ **真中止**。
     //   zx_20261021_2 D1 只认终态；`paused` 此前仅置 `askUserCalled` 旗标，要等整个多步循环结束才消费——
@@ -517,7 +676,7 @@ export function createStepHandler(d: StepScope) {
       if (continuousSame < toolLoopHard) {
         if (!d.flowState.inFlow) {
           d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-            .run(crypto.randomUUID(), d.taskId, `[A3降级·级别1] 已连续${continuousSame}步重复同一调用(${hitCall})。结果不会改变，请改用其他策略或直接产出。`);
+            .run(crypto.randomUUID(), d.taskId, `[A3降级·级别1] 已连续${continuousSame}步重复同一调用(${hitCall})。结果不会改变，请改用其他策略或直接产出（可改用 read_file/search_content，或改写命令）。`);
         }
       }
       // 级别2: 安全暂停（≥hard）——硬暂停不受流模式影响
@@ -527,7 +686,7 @@ export function createStepHandler(d: StepScope) {
         d.degradationLevel = 3;
         // zx_20260909_1 M1(A1 空性·如实/王阳明·该说必说到): 需人工介入暂停→通知创建人(im.notify_pause_needed 门控; 用户主动暂停不经此)。
         //   zx_20260917 M1: 状态/因/事件/告知由 `pauseTask` 一次写全，`note` 即原告知文案。
-        pauseTask(d.db, { taskId: d.taskId, reason: PAUSE_REASON_TOOL_LOOP, note: `连续${continuousSame}步重复同一调用(${hitCall})，疑似工具循环` });
+        pauseTask(d.db, { taskId: d.taskId, reason: PAUSE_REASON_TOOL_LOOP, note: `连续${continuousSame}步重复同一调用(${hitCall})，疑似工具循环；请改用 read_file/search_content 或改写命令，不要重复同一调用` });
         // 真正中止运行中的 generateText（复用 interrupt 的 AbortController 链路）
         try { d.controller.abort(new Error('工具循环硬暂停')); } catch {}
       }
@@ -535,6 +694,13 @@ export function createStepHandler(d: StepScope) {
       d.degradationLevel = 0;
     }
 
+    // zx_20261213_1 F24：连续只读探索步——连续 20 步仍无写入时提示落笔，别等到步数触顶。
+    const readOnlyNow = toolCalls.length > 0 && toolCalls.every((tc) => isExplorationCall(tc.toolName, tc.args));
+    d.readOnlySteps = readOnlyNow ? (Number(d.readOnlySteps) || 0) + 1 : 0;
+    if (d.readOnlySteps === 20) {
+      d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+        .run(crypto.randomUUID(), d.taskId, `[只读提示] 已连续 ${d.readOnlySteps} 步只读探索且未写入；请直接用 write_file 写出产出/改动，或按现有信息收口，不要等步数触顶。`);
+    }
     // zx_20261105_1 M6：探索配额/收敛闸的**逐调用拒绝**发生在工具桩内、不经过 `tools/shell.ts`，
     //   故在这里补一条运行证据（`ok:0` + `deny_kind=exploration_limit`）。判据与桩同源
     //   （`isExplorationCall`），工具回给模型的 JSON 仍由桩产出、逐字节不变。
@@ -555,6 +721,22 @@ export function createStepHandler(d: StepScope) {
               command: typeof cmd === 'string' ? cmd : undefined,
               ok: false, denyReason: reason, denyKind: 'exploration_limit',
             });
+            // zx_20261207_2 S3「闸」：探索配额耗尽后模型仍反复 grep（S6 254 步 / S7 102 步空转）。
+            //   同一 run 内第 5 次探索拒绝 ⇒ 暂停并 abort，避免继续烧步数/token；新 run 从 0 起。
+            //   不抬配额、不改预算默认值；只把“已经证明无效的继续试”停掉。
+            //   计数在 `ExploreQuotaLedger`（实例每 run 新建；额度续算、拒绝计数不续）——执行体不增行。
+            if (d.quotaLedger.noteDenial() === 5) {
+              try {
+                d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+                  .run(crypto.randomUUID(), d.taskId, '[配额熔断] 本 run 已连续 5 次探索配额拒绝（grep/ls 等探索类调用）。请改用 read_file / search_content / list_files，或缩小范围后再恢复。任务已暂停，避免继续空转。');
+              } catch { /* 留痕失败不阻断暂停 */ }
+              pauseTask(d.db, {
+                taskId: d.taskId,
+                reason: PAUSE_REASON_POLICY_PAUSED,
+                note: '连续 5 次探索配额拒绝：请改用 read_file / search_content / list_files，或缩小范围后再恢复（配额不会因继续重试而恢复）。',
+              });
+              try { d.controller.abort(new Error('探索配额连续拒绝熔断')); } catch { /* abort 失败仍已暂停 */ }
+            }
           }
           return out;
         },
@@ -568,13 +750,27 @@ export function createStepHandler(d: StepScope) {
     // zx_20261204_9 S9「度」：探索配额派生键由**一处**决定（规划父任务的子任务按 `plan_profile` 派生）。
     //   本步所有工具共用同一键，避免 574/622 两处各写一份判定；父任务只读一次。
     const exploreQuotaKey = quotaKeyOfTask(d.db, d.taskId, d.planProfile, d.archetype);
+    // zx_20261205_3 D2：附言恢复补额（只读 context，不写；写口在 task:resume）。
+    const exploreGrant = (() => {
+      try {
+        const row = d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json?: string } | undefined;
+        return readExplorationGrant(JSON.parse(row?.context_json || '{}'));
+      } catch { return 0; }
+    })();
+    // zx_20261213_1 F22：探索硬上限可配（engine.exploration_hard_cap；0/缺省 = 按步数派生）。
+    const exploreHardCap = (() => {
+      try {
+        const r = d.db.prepare("SELECT value FROM wa_settings WHERE key = 'engine.exploration_hard_cap'").get() as { value?: string } | undefined;
+        return Math.max(0, Math.floor(Number(r?.value) || 0));
+      } catch { return 0; }
+    })();
     for (const tc of toolCalls) {
       const baseLimit = toolRegistry.getQuota(tc.toolName);
       if (!baseLimit) continue;
       // zx_20261104_1 M4（G4 取于民有度）：探索配额**按本次总步数派生**，不再读静态 12/20——
       //   唯一派生口在 tool-registry（比例表在 step-budget 纯函数）。其余工具照旧读 meta 配额。
       const limit = toolRegistry.quotaKeyOf(tc.toolName) === SHELL_EXPLORE_QUOTA_KEY
-        ? deriveShellExploreQuota(d.maxSteps, exploreQuotaKey)
+        ? deriveShellExploreQuota(d.maxSteps, d.archetype, exploreQuotaKey, exploreGrant, exploreHardCap)
         : baseLimit;
       const action = d.quotaLedger.gate(toolRegistry.quotaKeyOf(tc.toolName), limit);
       if (action.softMsg) {
@@ -622,7 +818,7 @@ export function createStepHandler(d: StepScope) {
     //   只能 `ask_user` 请"特权执行"——38 秒往返，且须人在电脑前（§1.4-Ⅱ）。
     const cmdN = d.exploreCmdN;
     // zx_20261113_2 M10：D3 硬线与 A3 配额**同源派生**——不再手写 15，避免「软 12 / 硬 15 / A3 硬 20」三本账。
-    const convergeHard = deriveShellExploreQuota(d.maxSteps, exploreQuotaKey).hard;
+    const convergeHard = deriveShellExploreQuota(d.maxSteps, d.archetype, exploreQuotaKey, exploreGrant, exploreHardCap).hard;
     if (cmdN >= convergeHard) {
       const pureKeys = D3_GATE_TOOLS.filter((k) => d.toolMap[k] && isExplorationToolAlways(k) && !d.disabledTools.has(k));
       const cappedKeys = D3_GATE_TOOLS.filter((k) => d.toolMap[k] && !isExplorationToolAlways(k) && !d.cappedTools.has(k));
@@ -862,29 +1058,45 @@ export function createStepHandler(d: StepScope) {
     // 预算追踪 + 强制执行
     try {
       const ctxJson = JSON.parse((d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json: string })?.context_json || '{}');
-      ctxJson.tokens_used = d.totalTokensUsed;
+      // zx_20261205_2 A5：展示/账单用真值（`usage_accounting_v2` 缺省开）；关闭时回旧口径。
+      //   旧口径另落 `legacy_usage`，供续跑宽限期闸恢复（不参与展示）。
+      const accTokens = d.usageAccountingV2 ? d.totalTokensUsed : d.legacyTokensUsed;
+      const accPrompt = d.usageAccountingV2 ? d.totalPromptTokens : d.legacyPromptTokens;
+      const accComp = d.usageAccountingV2 ? d.totalCompletionTokens : d.legacyCompletionTokens;
+      const accCost = d.usageAccountingV2 ? d.totalCostUsed : d.legacyCostUsed;
+      ctxJson.tokens_used = accTokens;
+      ctxJson.legacy_usage = { prompt: d.legacyPromptTokens, completion: d.legacyCompletionTokens, tokens: d.legacyTokensUsed, cost: d.legacyCostUsed };
       // zx_20261012_3 批二（「算得真」）：若本步数字是"估"的（provider 未回 usage），累计一步计数——
       //   事后据 `tokens_estimated_steps` 即可辨"这笔 tokens_used 里有多少是推算，而非测量"（只增，不覆盖）。
       if (estimatedStep) ctxJson.tokens_estimated_steps = (Number(ctxJson.tokens_estimated_steps) || 0) + 1;
       // Phase (2026-08-28 zx_4 修复): 每步写回 input/output token，跨执行累计正确（避免超时失败后 cost_estimate 丢失 input/output token 导致成本低估）
       if (!ctxJson.cost_estimate) ctxJson.cost_estimate = {};
-      ctxJson.cost_estimate.inputTokens = d.totalPromptTokens;
-      ctxJson.cost_estimate.outputTokens = d.totalCompletionTokens;
+      ctxJson.cost_estimate.inputTokens = accPrompt;
+      ctxJson.cost_estimate.outputTokens = accComp;
       // D1 (2026-09-04) → zx_20260910_5 M1b (X5) 订正：累计口径改为**单计数器**。
       // 原实现 `budgetAccumStart(← budget_accum 历史) + totalTokensUsed(恢复时已含历史)` 跨 resume 双计，
       // 真库实测 budget_usage_ratio 最高 20.96（2096%），令恢复过的任务开头即可能落 band 5 被禁工具
       // （疑为「反复恢复反复暂停」的成因之一）。现 totalTokensUsed 即唯一累计源，与费用侧同口径。
-      const cumUsed = d.totalTokensUsed;
+      // zx_20261205_2 A5：闸按 `token_gate_on_real_usage` 选值（缺省关 ⇒ 仍按旧口径，迁移宽限）；
+      //   展示/落账的 `budget_usage_ratio` / `cost_usage_ratio` 始终是真值。
+      const gateOnReal = d.tokenGateOnReal;
+      const cumUsed = gateOnReal ? d.totalTokensUsed : d.legacyTokensUsed;
+      const realUsed = d.totalTokensUsed;
       const ratio = d.maxTokens > 0 ? (cumUsed / d.maxTokens) : 0;
-      ctxJson.budget_usage_ratio = ratio;
-      // budget_accum 保留写回（下游 legacy 版本探测 2861 行仍在读），但语义订正为「本次执行累计」
-      ctxJson.budget_accum = cumUsed;
-      // zx_20260910_5 M1: 费用累计——同为**单计数器**（totalCostUsed 从 cost_used 恢复为跨 resume 累计），
-      // 与 token 侧同口径，不引入第二套累计语义。
-      const cumCost = d.totalCostUsed;
+      const realRatio = d.maxTokens > 0 ? (realUsed / d.maxTokens) : 0;
+      ctxJson.budget_usage_ratio = realRatio;
+      ctxJson.budget_gate_ratio = ratio;
+      ctxJson.budget_gate_mode = gateOnReal ? 'real' : 'legacy';
+      // budget_accum 保留写回（下游 legacy 版本探测仍在读），语义为「本次执行累计（真值）」。
+      ctxJson.budget_accum = realUsed;
+      // zx_20260910_5 M1: 费用累计——同一开关选真值/旧值；`cost_used` 始终写真值。
+      const cumCost = gateOnReal ? d.totalCostUsed : d.legacyCostUsed;
+      const realCost = d.totalCostUsed;
       const costRatio = d.costGateActive && d.maxCost > 0 ? (cumCost / d.maxCost) : 0;
-      ctxJson.cost_usage_ratio = costRatio;
-      ctxJson.cost_used = d.totalCostUsed;
+      const realCostRatio = d.costGateActive && d.maxCost > 0 ? (realCost / d.maxCost) : 0;
+      ctxJson.cost_usage_ratio = realCostRatio;
+      ctxJson.cost_gate_ratio = costRatio;
+      ctxJson.cost_used = realCost;
       ctxJson.cost_gate_active = d.costGateActive;
       // zx_20260910_6 M1: 来源随步进一并回写（M1 起 GUI 三分支判据之一）
       ctxJson.cost_budget_src = d.costSrc;
@@ -917,23 +1129,49 @@ export function createStepHandler(d: StepScope) {
           "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
         ).run(crypto.randomUUID(), d.taskId, text);
       };
+
+      // zx_20261210_2 S5（毛选·知止）：可配置预算硬闸——token/费用取严后超过阈值即**真暂停**
+      //   （既有 band 4/5 只禁工具不停止运行，真库曾出现 4M 预算跑到 9.45M/236%）。0=关。
+      // zx_20261210_3 S2（同一把尺）：硬闸输入取**真实用量**（`realRatio/realCostRatio`），
+      //   不再用迁移宽限的 legacy 口径（`ratio/costRatio`）。病根：`engine.token_gate_on_real_usage=false`
+      //   时两者可差两个数量级（真库 `71615725` 真实 ¥20.02/¥20（100%）、旧口径 3%），
+      //   而本闸的语义是「真实用量知止」——`zx_20261210_1` 登记的 9.45M/4M（236%）标本
+      //   正是被旧口径放过的那一类。band/工具禁用的迁移宽限**不动**（那是另一件事）。
+      //   ⚠ 如实：`71615725` 的 token 暴涨主因是暂停后作业自启（S1 修），不是本闸在该时刻该停——
+      //     它到 100% 时本就未到 2 倍阈值；本条修的是「真值 236% 时闸仍按 3% 判」这一口径错位。
+      try {
+        const rawHard = (d.db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(BUDGET_HARD_PAUSE_RATIO_KEY) as { value?: string } | undefined)?.value;
+        const overRatio = Math.max(realRatio, realCostRatio);
+        // 文案的来源与用量同取真值——判据用什么口径，话就说什么口径（不把 Token 触发说成费用）。
+        const hardSrc = realCostRatio > realRatio ? '费用' : realRatio > realCostRatio ? 'Token' : 'Token/费用';
+        const hard = shouldHardPauseBudget(overRatio, rawHard);
+        if (hard.pause) {
+          const usageBits = [`真实 token ${realUsed}/${d.maxTokens}`];
+          if (d.costGateActive) usageBits.push(`真实费用 ¥${realCost.toFixed(2)}/${d.maxCost}`);
+          const line = `[预算硬闸] ${hardSrc}已用 ${Math.round(overRatio * 100)}%（阈值 ${Math.round(hard.threshold * 100)}%；${usageBits.join('，')}）。任务已暂停；调整预算或恢复后可续跑。`;
+          insertBudgetMsg(line);
+          pauseTask(d.db, { taskId: d.taskId, reason: PAUSE_REASON_POLICY_PAUSED, note: line });
+          // zx_20261213_2 B2（F34）：留建议值，首屏可「抬到建议值并恢复」（只建议，不自动改）。
+          try {
+            const row = d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json?: string } | undefined;
+            const c = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
+            c.budget_pause = { used: Math.round(realUsed), max: Math.round(d.maxTokens), suggested: suggestBudgetRaise(realUsed, d.maxTokens), at: new Date().toISOString() };
+            d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(c), d.taskId);
+          } catch { /* 建议值写失败不阻断暂停 */ }
+          try { d.controller.abort(new Error('budget_hard_pause')); } catch { /* 无可中止句柄 */ }
+          return;
+        }
+      } catch { /* 硬闸读取/落暂停失败不阻断本步 */ }
       if (band >= 5 && prevBand < 5) {
         // B2 (2026-09-03_3): 硬上限仅保留产出/收尾工具——禁 read/execute(避免大输出回传继续膨胀 context)，强制 write_file+finalize
         // zx_20260922_1 M6（F10）: 名单见 `BUDGET_HARD_STOP_TOOLS`（`escalate_to_human` 已补入）。
-        const OUTPUT_ONLY_TOOLS = new Set<string>(BUDGET_HARD_STOP_TOOLS);
-        const removed: string[] = [];
-        for (const key of Object.keys(d.toolMap)) {
-          if (!OUTPUT_ONLY_TOOLS.has(key) && !d.disabledTools.has(key)) {
-            d.disabledTools.add(key);
-            d.disableToolGracefully(key, `工具 ${key} 已禁用，请立即 finalize_task 结束任务。`);
-            removed.push(key);
-          }
-        }
+        // zx_20261205_3 A3：与预算宽限共用唯一禁用实现（生产仍只有一份 new Set）。
+        const { removed, outputOnly } = disableToHardStopTools(d);
         // zx_20260922_1 M6（挂账 G）: `edit_file` 不在白名单，上面的通用循环已把它加进 `removed`——
         //   原写法再手工补一次 `'edit_file'` 拼文案，于是同一名字出现两次（真库标本原文可见）。
         //   此处若 `edit_file` 因**其它**闸已禁而不在 `removed`，才补进名单（只补名单、不重复拼）。
         if (d.toolMap['edit_file'] && !removed.includes('edit_file')) removed.push('edit_file');
-        insertBudgetMsg(`[预算超限] ${bandSrc}已用${bandPct}(硬上限)。已禁用: ${removed.join(', ') || '无'}。保留仅: ${[...OUTPUT_ONLY_TOOLS].join(', ')}。请立即 write_file 产出结果并 finalize_task 收尾（不再允许读取/执行回传大上下文）。`);
+        insertBudgetMsg(`[预算超限] ${bandSrc}已用${bandPct}(硬上限)。已禁用: ${removed.join(', ') || '无'}。保留仅: ${[...outputOnly].join(', ')}。请立即 write_file 产出结果并 finalize_task 收尾（不再允许读取/执行回传大上下文）。`);
       } else if (band >= 4 && prevBand < 4) {
         const OUTPUT_ONLY_TOOLS = new Set<string>(BUDGET_WARN_TOOLS);
         const removed: string[] = [];
@@ -959,6 +1197,25 @@ export function createStepHandler(d: StepScope) {
       } else if (band >= 2 && prevBand < 2) {
         insertBudgetMsg(`[预算预警] ${bandSrc}已用${bandPct}。请压缩对既有步骤的理解、聚焦核心产出，避免继续无界探索。`);
       }
+      // zx_20261205_4 B2/C1：分段检查点（缺省关）。到阈值 ⇒ 只留产出/收尾工具 + 一句收口提示；
+      //   模型下一步会 finalize 本段，剩余工作按里程碑/子任务继续，而不是一次跑满 max_steps。
+      try {
+        const verdict = segmentCheckpointVerdict({
+          enabled: readBoolSettingDefaultOff(d.db, 'engine.segment_checkpoint'),
+          planProfile: d.planProfile === true,
+          stepCount: d.stepCount,
+          maxSteps: d.maxSteps,
+          tokensUsed: d.totalTokensUsed,
+          maxTokens: d.maxTokens,
+          alreadyAdvised: ctxJson.segment_checkpoint_advised === true,
+        });
+        if (verdict.hit) {
+          const { removed } = disableToHardStopTools(d);
+          ctxJson.segment_checkpoint_advised = true;
+          ctxJson.segment = { reason: verdict.reason, at: new Date().toISOString(), step: d.stepCount, tokens: d.totalTokensUsed, threshold: verdict.label };
+          insertBudgetMsg(`[分段检查点] 本 run 已用 ${d.stepCount} 步 / ${d.totalTokensUsed.toLocaleString()} token（${verdict.label}）。已禁用: ${removed.join(', ') || '无'}；请先把当前原子目标收口并 finalize_task，剩余工作按里程碑/子任务继续，不要一次跑满 ${d.maxSteps} 步。`);
+        }
+      } catch { /* 分段提示 best-effort，不阻断执行 */ }
       d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), d.taskId);
     } catch {}
   };

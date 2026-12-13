@@ -772,18 +772,51 @@ export function collectMilestones(text: string | null | undefined): Set<string> 
   const out = new Set<string>();
   if (!t) return out;
   const scheme = parseMilestoneScheme(t);
+  // A_20261205_7：无声明时**从文档自身推断号段**——标题 `### S3 …` 或排期表 `| S3 | … |`
+  //   才是本方案的里程碑；正文里引用旧方案的 `M9` 不是。旧实现无声明即默认 M、扫全文，
+  //   于是 A_20261205_1 的 S6 章节「与 M9 daily_cap…」被登记成假 M9。
+  let inferred = '';
+  // zx_20261206_1 S19：无声明时，**只认标题行 / 排期表行里的号**；正文引用（如「接既有 S1–S9」）
+  //   不是本方案的里程碑。旧实现推断出前缀后仍扫全文，于是恢复稿里那句「S1–S9」会被登记成 8 个假里程碑。
+  //   没有任何结构性号（标题/表行）时保留旧行为（默认 M、扫全文）——无结构证据时不擅自清空。
+  let structuralAllowed: Set<string> | null = null;
+  // zx_20261212_1 P4（A-F20）：**始终**收集结构化号（标题 / 排期表行里的 S/M+n）——
+  //   点号 token（如「§4 S4.1」正文交叉引用）只有在真作为标题/表行出现时才算里程碑；否则视为引用跳过。
+  //   旧病：有声明行（`> 里程碑编号：S1–S6`）时走 scheme 分支、结构过滤被跳过 ⇒ 「§4 S4.1」被误登成伪里程碑 S4.1。
+  let sHits = 0;
+  let mHits = 0;
+  const sNums = new Set<string>();
+  const mNums = new Set<string>();
+  for (const line of t.split(/\r?\n/)) {
+    const h = /^#{1,6}\s+([SM])(\d{1,2}(?:\.\d)?)\b/i.exec(line) || /^\|\s*([SM])(\d{1,2}(?:\.\d)?)\s*\|/i.exec(line);
+    if (!h) continue;
+    const ref = `${h[1]!.toUpperCase()}${h[2]}`;
+    if (h[1]!.toUpperCase() === 'S') { sHits++; sNums.add(ref); }
+    else { mHits++; mNums.add(ref); }
+  }
+  const structuralSeen = new Set<string>([...sNums, ...mNums]);
+  if (!scheme) {
+    if (sHits > 0 && sHits >= mHits) { inferred = 'S'; structuralAllowed = sNums; }
+    else if (mHits > 0) { inferred = 'M'; structuralAllowed = mNums; }
+  }
   // 声明行本身**不参与取号**：`里程碑编号：S0–S4` 里那两枚端点不是"文中用到的阶段"。
   // 用等长空格替换以保住索引（轮次引用的回看窗口按位置算）。
   const scanText = /里程碑编号/.test(t) ? t.replace(/^.*里程碑编号.*$/gm, (line) => ' '.repeat(line.length)) : t;
-  const prefix = scheme?.prefix ?? 'M';
+  const prefix = scheme?.prefix ?? (inferred || 'M');
   const re = new RegExp(`\\b${prefix}(\\d{1,2}(?:\\.\\d)?)\\b`, 'g');
   for (const m of scanText.matchAll(re)) {
     const num = Number(m[1]);
     if (!Number.isFinite(num)) continue;
     if (scheme && (num < scheme.min || num > scheme.max)) continue;
     if (isMilestoneRoundRef(scanText, m.index ?? 0)) continue;
+    if (structuralAllowed && !structuralAllowed.has(String(m[0]).toUpperCase())) continue;
+    // zx_20261212_1 P4（A-F20）：点号 token（`Sx.y`）非结构化（不在标题/表行）⇒ 正文小节交叉引用，跳过。
+    if (String(m[1] ?? '').includes('.') && structuralSeen.size > 0 && !structuralSeen.has(String(m[0]).toUpperCase())) continue;
     out.add(m[0]);
   }
+  // zx_20261208_6 S2-1：`S_final` 不是 `S+数字`，单独认——只认**结构性写法**（heading / 表行），
+  //   不认正文引用（与 `structuralAllowed` 同一纪律）。别名 `S_F` 归一为 `S_final`。
+  if (prefix === 'S' && /^(?:#{1,6}\s+|\|\s*)S_(?:final|F)\b/im.test(t)) out.add('S_final');
   return out;
 }
 /**
@@ -797,23 +830,71 @@ export function collectMilestones(text: string | null | undefined): Set<string> 
  *   下钻全部后代子任务，取它们的 doc 交付物一并扫描。子树遍历复用 `task-family.collectDescendants`
  *   （防环 + 深度上限），本函数不另写一份。
  *
+ * zx_20261207_5 S1：显式 `includeDescendants: true` 时返回「自有 ∪ 后代」并集（自有在前、按 file_path
+ *   去重）——给「按方案文档建实施任务」用：方案终稿常由子任务产出、父任务只登记附录，只看自有会漏主方案。
+ *   缺省 false，逐字保上述用户裁定，其它 caller 不受影响。
+ *
  * 返回行形状与旧 SQL 一致（仅 `file_path`）；读文件 + 统一取号口 `collectMilestones` 仍由调用方做。
  */
-export function resolvePlanDocRows(db: AccountingDb, planTaskId: string): Array<{ file_path: string | null }> {
+/**
+ * zx_20261206_3 S1「板」：**顶层终稿**判据。
+ *
+ * 病根：中间稿统一放在 `plans/improve/zx_YYYYMMDD_N/` 子目录，各自带着不同的里程碑声明
+ * （`research.md` 声明 S10–S16、`task_detail.md` 声明 S11.1–S12.4）；父任务无自有文档时
+ * `resolvePlanDocRows` 把后代全部 doc 并集扫进来，19 枚里 12 枚是中间稿的号段。
+ *
+ * 口径：只有**直接位于** `plans/improve/` 或 `plans/project/` 下的 `.md|.markdown|.txt` 才是终稿；
+ * 子目录里的中间稿不参与**登板**取号（仍可被 `plan:milestoneBrief` 默认读到，供人查证）。
+ *
+ * zx_20261207_5 S1（泛化）：终稿目录不止 `plans/improve/`——A股项目把终稿放 `plans/project/`、
+ *   中间稿才放 `plans/improve/<轮次>/`。只认一处会把另一处的终稿判成「没有顶层稿」，
+ *   顶层优先随之失效。两处并列，口径仍是「直接位于该目录下、无更深子目录」。
+ */
+export function isTopLevelPlanDocPath(filePath: string | null | undefined): boolean {
+  const p = String(filePath ?? '').replace(/\\/g, '/').toLowerCase();
+  return /(?:^|\/)plans\/(?:improve|project)\/[^/]+\.(?:md|markdown|txt)$/.test(p);
+}
+
+/**
+ * `opts.topLevelOnly`：有顶层终稿时**只返回顶层终稿**；一份都没有时回退全量
+ * （兼容旧方案把终稿放子目录；零顶层稿 ≠ 无稿可扫）。
+ */
+export function resolvePlanDocRows(
+  db: AccountingDb,
+  planTaskId: string,
+  opts: { topLevelOnly?: boolean; includeDescendants?: boolean } = {},
+): Array<{ file_path: string | null }> {
   const selfDocs = db.prepare(
     "SELECT file_path FROM wa_deliverables WHERE task_id = ? AND type = 'doc'",
   ).all(planTaskId) as Array<{ file_path: string | null }>;
-  if (selfDocs.length > 0) return selfDocs;
-  const descendants = collectDescendants<{ id: string }>(
-    (parentId) => db.prepare('SELECT id FROM wa_tasks WHERE parent_task_id = ?').all(parentId) as Array<{ id: string }>,
-    planTaskId,
-  );
-  if (descendants.length === 0) return [];
-  const ids = descendants.map((d) => d.id);
-  const placeholders = ids.map(() => '?').join(', ');
-  return db.prepare(
-    `SELECT file_path FROM wa_deliverables WHERE task_id IN (${placeholders}) AND type = 'doc'`,
-  ).all(...ids) as Array<{ file_path: string | null }>;
+  const descendantDocs = (): Array<{ file_path: string | null }> => {
+    const descendants = collectDescendants<{ id: string }>(
+      (parentId) => db.prepare('SELECT id FROM wa_tasks WHERE parent_task_id = ?').all(parentId) as Array<{ id: string }>,
+      planTaskId,
+    );
+    if (descendants.length === 0) return [];
+    const ids = descendants.map((d) => d.id);
+    const placeholders = ids.map(() => '?').join(', ');
+    return db.prepare(
+      `SELECT file_path FROM wa_deliverables WHERE task_id IN (${placeholders}) AND type = 'doc'`,
+    ).all(...ids) as Array<{ file_path: string | null }>;
+  };
+  let rows: Array<{ file_path: string | null }>;
+  if (opts.includeDescendants === true) {
+    const seen = new Set<string>();
+    rows = [...selfDocs, ...descendantDocs()].filter((r) => {
+      const key = String(r.file_path ?? '');
+      if (!key) return true;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  } else {
+    rows = selfDocs.length > 0 ? selfDocs : descendantDocs();
+  }
+  if (!opts.topLevelOnly) return rows;
+  const top = rows.filter((r) => isTopLevelPlanDocPath(r.file_path));
+  return top.length > 0 ? top : rows;
 }
 /** 前缀形态（标题/行首）：`M2. 设计` 里的点不算小数段（其后无数字），仍取 `M2`。 */
 export const MILESTONE_PREFIX_SOURCE = String.raw`^(${MILESTONE_NUM_SOURCE})(?!\d)`;
@@ -978,11 +1059,47 @@ export function declaredMilestones(
   allowed?: readonly string[],
 ): string[] {
   const own = milestoneOwnLabel(title, allowed);
+  // A_20261205_6：`**依赖**：S4` 是**前置**，不是本任务承诺拆子任务的里程碑（S5 真标本：
+  //   题面含「依赖：S4」，收尾缺口核查误报「声明含 S4 但尚无子任务」）。取号前剥掉依赖行。
+  const stripDepLines = (t: string | null | undefined): string =>
+    String(t ?? '').split(/\r?\n/).filter((line) => !/\*\*\s*依赖\s*\*\*/.test(line)).join('\n');
   // zx_20261130_4 S1：调用方已从板上确定号段（S/M…）时按该前缀集取号；缺省仍走 `milestoneRefsIn`（只认 M）。
   const refs = allowed && allowed.length > 0
-    ? milestoneRefsInPrefixes(allowed, title, description)
-    : milestoneRefsIn(title, description);
+    ? milestoneRefsInPrefixes(allowed, stripDepLines(title), stripDepLines(description))
+    : milestoneRefsIn(stripDepLines(title), stripDepLines(description));
   return [...refs].filter((m) => m !== own).sort();
+}
+
+/**
+ * A_20261205_7：重扫对账——删掉板上「pending + 无落地任务 + 不在本次文档取号集」的假里程碑。
+ *
+ * 真标本 M9：方案正文 S6 章节引用了旧方案的「M9 daily_cap」，旧扫描器无声明时默认 M、扫全文，
+ * 把它登记进板；重扫只 `INSERT OR IGNORE`、从不清除，于是 M9 永久 pending。
+ * 只删这一窄类：doing/done、有 implemented_by_task_id 的一律不碰；`found` 为空时调用方**不得**调用
+ * （无证据不清理，返回空表即可）。
+ */
+export function pruneUndeclaredPendingMilestones(
+  db: AccountingDb,
+  planTaskId: string,
+  found: Iterable<string>,
+): string[] {
+  const keep = new Set(Array.from(found));
+  const pruned: string[] = [];
+  try {
+    const pending = db.prepare(
+      "SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ? AND status = 'pending' AND (implemented_by_task_id IS NULL OR implemented_by_task_id = '')",
+    ).all(planTaskId) as Array<{ milestone?: unknown }>;
+    const del = db.prepare(
+      "DELETE FROM wa_plan_milestones WHERE plan_task_id = ? AND milestone = ? AND status = 'pending' AND (implemented_by_task_id IS NULL OR implemented_by_task_id = '')",
+    );
+    for (const r of pending) {
+      const ms = String(r.milestone ?? '');
+      if (!ms || keep.has(ms)) continue;
+      const d = del.run(planTaskId, ms);
+      if ((d?.changes ?? 0) > 0) pruned.push(ms);
+    }
+  } catch { /* 对账失败不阻断回填 */ }
+  return pruned;
 }
 
 /**
@@ -1231,6 +1348,23 @@ export function resolveTaskMilestoneLink(
 }
 
 /**
+ * zx_20261207_4 S2：本板的「关联任务」集合——后代（含多层）+ 显式 `scheme_ref.plan_task_id` 指向本板的任务。
+ * 反向解析与跨板自愈共用这一份判据（不再各写各的 SQL）。
+ */
+function collectPlanRelatedTaskIds(db: AccountingDb, planTaskId: string): Set<string> {
+  const ids = new Set<string>();
+  // 子树遍历复用既有唯一真源 `collectSubtreeIds`（含截断/环保护），不另写递归 SQL。
+  for (const id of collectSubtreeIds(db, planTaskId)) ids.add(id);
+  try {
+    const rows = db.prepare(
+      "SELECT id FROM wa_tasks WHERE json_extract(context_json, '$.scheme_ref.plan_task_id') = ?",
+    ).all(planTaskId) as Array<{ id: string }>;
+    for (const r of rows) ids.add(r.id);
+  } catch { /* 无 JSON1/无 context_json ⇒ 空集（不猜） */ }
+  return ids;
+}
+
+/**
  * 反向唯一入口：某方案板的里程碑 `M{n}` 由**哪个已完成任务**落地（"持有里程碑的实施者是谁"）。
  *
  * 与正向的 resolveTaskMilestoneLink 方向相反，故不能复用同一个函数体；但**标题判据必须同一份**——
@@ -1239,20 +1373,113 @@ export function resolveTaskMilestoneLink(
  *
  * 取数加 `ORDER BY updated_at DESC`：原读法无 ORDER BY + `LIMIT 1`，命中多条时取哪条不定
  * ⇒ 同一输入两次回填可能连到不同任务（回填结果不可复现）。
+ *
+ * zx_20261207_4 S2：传 `planTaskId` 时先认本板（后代 / 显式 scheme_ref），多板同号不猜；
+ *   不传时逐字节保持旧行为（既有 rr / 外部调用不变）。
  */
 export function resolveMilestoneImplementer(
   db: AccountingDb,
   projectId: string,
   milestone: string,
+  planTaskId?: string,
 ): string | null {
   try {
     const rows = db.prepare(
       "SELECT id, title FROM wa_tasks WHERE project_id = ? AND status = 'completed' ORDER BY updated_at DESC",
     ).all(projectId) as Array<{ id: string; title: string | null }>;
-    for (const r of rows) if (milestoneFromTitle(r.title) === milestone) return r.id;
+    // zx_20261207_2 S2（L1）：按**请求的里程碑前缀**解析标题——此前 `milestoneFromTitle(title)` 未传
+    //   `allowed`，`milestoneOwnLabel` 缺省只认 `['M']`，于是 `S6 工具返回入口即折` 这类 S 前缀实施任务
+    //   永远解析不到，重扫不回填 done（S6 实测）。`M` 前缀保持旧行为。
+    const prefix = String(milestone ?? '').replace(/\d.*$/, '').toUpperCase() || 'M';
+    const matches = rows.filter((r) => milestoneFromTitle(r.title, [prefix]) === milestone);
+    if (matches.length === 0) return null;
+    // zx_20261207_4 S2：未传 planTaskId ⇒ 逐字节保持旧行为（既有 rr / 外部调用不受影响）。
+    if (!planTaskId) return matches[0].id;
+    // 先认本板：后代任务或显式 scheme_ref 指向本板者——**不得**拿别板同名号的实施任务顶替。
+    // 复现实例：新板 53c24d9b 的 S1–S9 被上一块板 d592b71b 的 9 个实施任务误认（标题同号）。
+    const related = collectPlanRelatedTaskIds(db, planTaskId);
+    const own = matches.find((r) => related.has(r.id));
+    if (own) return own.id;
+    // 歧义护栏：项目内持有该号的板去重 >1 ⇒ 不猜（方案文档的「编号纪律」由引擎执行）。
+    const boards = db.prepare(
+      'SELECT COUNT(DISTINCT plan_task_id) AS n FROM wa_plan_milestones WHERE project_id = ? AND milestone = ?',
+    ).get(projectId, milestone) as { n?: number } | undefined;
+    if (Number(boards?.n ?? 0) > 1) return null;
+    // 单板项目（历史形态）才回落旧的全项目标题启发式——不误伤旧数据。
+    return matches[0].id;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * zx_20261212_1 P1-e（A-F19，用户拍板「本板同名子任务任意状态算已建」）：
+ * 某里程碑**是否已有**本板同名实施者——**任意状态**、**只读**、**只认本板**（后代 / 显式 scheme_ref）。
+ *
+ * 与 `resolveMilestoneImplementer` 互补：后者只认 completed 且会写库关联；本函数不写库、放宽状态，
+ * 供看板能把"已建但未登记 implemented_by_task_id"的行标「已建」并让批量建单跳过，避免重复建单。
+ * 绝不跨板猜（沿用 `collectPlanRelatedTaskIds` 的本板护栏）。
+ */
+export function resolveExistingMilestoneImpl(
+  db: AccountingDb, projectId: string, milestone: string, planTaskId: string,
+): { id: string; title: string | null; status: string } | null {
+  try {
+    const ms = String(milestone ?? '').trim();
+    if (!ms) return null;
+    const related = collectPlanRelatedTaskIds(db, planTaskId);
+    if (related.size === 0) return null;
+    const prefix = ms.replace(/\d.*$/, '').toUpperCase() || 'M';
+    const rows = db.prepare(
+      "SELECT id, title, status FROM wa_tasks WHERE project_id = ? AND status NOT IN ('archived') ORDER BY updated_at DESC",
+    ).all(projectId) as Array<{ id: string; title: string | null; status: string }>;
+    for (const r of rows) {
+      if (r.id === planTaskId || !related.has(r.id)) continue;
+      if (milestoneFromTitle(r.title, [prefix]) === ms) return { id: r.id, title: r.title, status: r.status };
+    }
     return null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * zx_20261207_4 S2：跨板同名错误链接自愈（窄判据）。
+ *
+ * 只回退同时满足两条件的 done 行：
+ *   ① 实施者不属于本板（后代 / scheme_ref 皆无）；
+ *   ② 同项目**另一块板**的同号里程碑也以同一任务为实现者（一任务两板同号 ⇒ 明确错配）。
+ * 人工在别处指定、未被它板占用的链接**不动**。返回被回退的里程碑号。
+ */
+export function repairCrossBoardMilestoneLinks(db: AccountingDb, planTaskId: string): string[] {
+  try {
+    const t = db.prepare('SELECT id, project_id FROM wa_tasks WHERE id = ?').get(planTaskId) as
+      { id: string; project_id: string } | undefined;
+    if (!t) return [];
+    const related = collectPlanRelatedTaskIds(db, planTaskId);
+    const rows = db.prepare(
+      `SELECT milestone, implemented_by_task_id AS impl FROM wa_plan_milestones
+       WHERE plan_task_id = ? AND status = 'done'
+         AND implemented_by_task_id IS NOT NULL AND implemented_by_task_id <> ''`,
+    ).all(planTaskId) as Array<{ milestone: string; impl: string }>;
+    const dup = db.prepare(
+      `SELECT 1 AS x FROM wa_plan_milestones
+       WHERE project_id = ? AND milestone = ? AND plan_task_id <> ? AND implemented_by_task_id = ?
+       LIMIT 1`,
+    );
+    const reset = db.prepare(
+      `UPDATE wa_plan_milestones SET status = 'pending', implemented_by_task_id = NULL, updated_at = datetime('now')
+       WHERE plan_task_id = ? AND milestone = ? AND implemented_by_task_id = ?`,
+    );
+    const repaired: string[] = [];
+    for (const r of rows) {
+      if (related.has(r.impl)) continue;
+      if (!dup.get(t.project_id, r.milestone, planTaskId, r.impl)) continue;
+      reset.run(planTaskId, r.milestone, r.impl);
+      repaired.push(r.milestone);
+    }
+    return repaired;
+  } catch {
+    return [];
   }
 }
 

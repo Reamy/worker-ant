@@ -32,6 +32,8 @@ import {
 } from './self-evolve-impact.js';
 // zx_20261204_9 S5「方·待」：方案任务完成后的 P/Q 待确认项（只读；读不到 ≠ 0）。
 import { listPlanPending, type PlanPendingItem } from './plan-pending.js';
+// zx_20261208_1 S6「口径上屏」：未适配厂商的「申请适配」待办（只读读模型；写口在 provider-requests）。
+import { listProviderRequests, type ProviderRequest } from './provider-requests.js';
 
 /** 本模块用到的库窄面（只读）——rr 传内存库即可跑真实现。 */
 export interface InboxDb {
@@ -143,6 +145,12 @@ export interface KnowledgeInbox {
    * 不是知识资产——不进上面的知识待办计数；读不到同样如实 `error`，不冒充「没有」。
    */
   planPending: InboxGroup<PlanPendingItem>;
+  /**
+   * zx_20261208_1 S6「口径上屏」：**「申请适配」待办**（未适配厂商的申请落点，G8 的真实缺口）。
+   * `note` 是厂商目录原文 / `unsupportedProviderResult().result`——本组**不另写文案**。
+   * 读不到同样如实 `error`（缺表 ≠ 没有申请）；不计入知识待办计数（它问的是厂商适配，不是知识资产）。
+   */
+  providerRequests: InboxGroup<ProviderRequest>;
   /**
    * zx_20261130_2 S5：改进账汇总（四类分布 + 按类摊开）。
    * 读不到 ⇒ `status:'error'`，**不回落成「全 0」**（全 0 的意思是「查过了，确实一条都没有」）。
@@ -366,6 +374,22 @@ function groupProposals(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
   );
 }
 
+/**
+ * ④ 组的**只取一个数**的读口（S2 用：侧栏「总览」徽标「N 件自进化提案待批」）。
+ *
+ * 与 ④ 组同一张表、同一条 `status='pending'` 判据——不另开第二套口径；
+ * 差别只在「只回数」：④ 组为了上屏按 `limit` 截条目（列表有界），本函数用 `COUNT(*)` **精确计数不截断**。
+ * 表缺失/读失败 ⇒ 0（徽标不显示），不冒充「有」，也不冒充「已确认为 0」。
+ */
+export function pendingProposalCount(db: InboxDb): number {
+  if (!tableExists(db, 'wa_self_evolve_proposals')) return 0;
+  try {
+    return countOf(db, "SELECT COUNT(*) AS c FROM wa_self_evolve_proposals WHERE status = 'pending'");
+  } catch {
+    return 0;
+  }
+}
+
 /** 已生效/已回滚的 rule 提案：给「影响复盘」一个上屏处（不是待办，不进待办计数）。 */
 function groupRulesInEffect(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
   if (!tableExists(db, 'wa_self_evolve_proposals')) return errGroup(new Error('缺少表 wa_self_evolve_proposals'));
@@ -462,6 +486,8 @@ export function buildKnowledgeInbox(db: InboxDb, opts: KnowledgeInboxOpts = {}):
     rulesInEffect: safe(() => groupRulesInEffect(db, limit)),
     // zx_20261204_9 S5「方·待」：方案任务完成后仍未裁定的 P/Q 条目（只读；独立失败，不影响其余组）。
     planPending: safe(() => listPlanPending(db, { limit })),
+    // zx_20261208_1 S6「口径上屏」：「申请适配」待办（只读；独立失败，不影响其余组）。
+    providerRequests: safe(() => listProviderRequests(db as unknown as Parameters<typeof listProviderRequests>[0], { limit })),
     // zx_20261130_2 S5：三类同尺的一张改进账（只读；建议回滚也是只读标记）。
     improvements: safe(() => groupImprovements(db, limit)),
     impactSummary: readImpactSummary(db),

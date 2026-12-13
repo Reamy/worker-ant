@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { initDatabase } from '../apps/worker-ant-desktop/src/main/database.js';
 
 let pass = 0;
@@ -218,7 +219,7 @@ function runE(): void {
 
   const rIpc = codeOf(`${A}/renderer/src/lib/ipc.ts`);
   ok(rIpc.includes("'license:founder'") && rIpc.includes("'license:founderSet'"), '渲染层 ipc 暴露 founder/founderSet');
-  const page = codeOf(`${A}/renderer/src/pages/SettingsPage.tsx`);
+  const page = stripKeepingLines(readSettingsSource(root)).join('\n');
   ok(page.includes('founder?.available') && page.includes('licenseApi.founderSet('), '设置页 dev 栏由可用性派生且开关接写通道');
 }
 

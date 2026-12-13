@@ -33,6 +33,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins } from './lib/rr-pins.js';
 // A · M1：通道判据/文案派生一律调**生产导出**（G-1：不自造一份等价实现再拿它自证）
@@ -96,7 +98,11 @@ const eq = (a: unknown, b: unknown, l: string): void =>
 
 const root = path.join(__dirname, '..');
 const A = 'apps/worker-ant-desktop';
-const RD = (f: string) => fs.readFileSync(path.join(root, f), 'utf-8');
+const RD = (f: string) => {
+  const txt = fs.readFileSync(path.join(root, f), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return f.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 
 // ══════════════════════════════════════════════════════════════════
 // 【A】M1 IM 跨页提醒可达
@@ -306,8 +312,12 @@ function groupB(): void {
     'B9-a ★反证旧路径：IMPage **挂载不再清零**（打开 /im 停在渠道列表 ⇒ 红点仍在）');
   // zx_20261003 M12：该处 markRead 现**随后刷新逐渠道红点**（`…then(() => refreshUnreadByChannel()).catch(…)`）
   //   ——钉的是同一条更强的真源：仍**带渠道**清、且清完把红点账一并刷新（不是放宽，是钉住新形状）。
-  ok(/void im\.markRead\(channelId\)\.then\(\(\) => refreshUnreadByChannel\(\)\)\.catch\(\(\) => \{\}\)/.test(page),
+  // S_final（zx_20261211_5）：会话区已拆进 `ConversationPanel`（S7），红点刷新改由 `onUnreadChange`
+  //   回调回页面 ⇒ 仍钉**同一条链**：带渠道清（收 cid，零无参）+ 页面把回调接到 `refreshUnreadByChannel()`。
+  ok(/void im\.markRead\(cid\)\.then\(\(\) => onUnreadChange\(\)\)\.catch\(\(\) => \{\}\)/.test(page),
     'B9-b 打开**该渠道**对话 ⇒ 清该渠道未读，并随即刷新逐渠道红点（zx_20261003 M12 后仍**带渠道**、零无参）');
+  ok(/onUnreadChange=\{\(\)=>void refreshUnreadByChannel\(\)\}/.test(page),
+    'B9-b2 红点刷新接回页面 `refreshUnreadByChannel()`（拆分后职责仍落在页面）');
   ok(/document\.visibilityState === 'visible' && cid\) void im\.markRead\(cid\)/.test(page),
     'B9-c 窗口转回可见时，若正开着某渠道 ⇒ 只清**该渠道**');
   ok(/document\.visibilityState === 'visible' && cid === convChannelRef\.current\) \{[\s\S]{0,80}?im\.markRead\(cid\)/.test(page),
@@ -375,7 +385,12 @@ function groupC(): void {
     'C4-d 每条会话都有**指定回话对象**入口（旧对象也可主动点名，不再只有"发给最新一条"一个口）');
   ok(/peerView\.selected&&/.test(page) && /peerNotice&&/.test(page),
     'C4-e 标签**上屏**：显式选定有徽标、且"不在筛选结果仍将发给他"如实提示');
-  const closeBtn = /setConvChannel\(null\);setConvs\(\[\]\);setReplyPeer\(null\);/.test(page);
+  // S_final（zx_20261211_5）：`convs` / `replyPeer` 已随会话区搬进 `ConversationPanel` 的私有 state，
+  //   关闭面板 = 卸载该组件 ⇒ 状态随组件销毁（比"手写三行 setX(null)"更强）；页面只需把 `onClose`
+  //   接成 `setConvChannel(null)`。判据钉这两件事（组件私有 state + 关闭接线），不放宽。
+  const closeBtn = /onClose=\{\(\)=>setConvChannel\(null\)\}/.test(page)
+    && /const \[convs, setConvs\] = useState<Conversation\[\]>\(\[\]\)/.test(page)
+    && /const \[replyPeer, setReplyPeer\] = useState<string \| null>\(null\)/.test(page);
   ok(closeBtn, 'C4-f 关闭对话面板一并清选定（否则重开别的渠道会短暂继承上一个人）');
   // 出站契约不变（只改绑定来源）——发件仍走 `im.sendMedia(convChannel, peer, …)`
   ok(/im\.sendMedia\(convChannel, peer,/.test(page), 'C4-g 出站契约未变：发件仍 `im.sendMedia(convChannel, peer, …)`（只改绑定来源）');

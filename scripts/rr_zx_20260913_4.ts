@@ -147,8 +147,11 @@ console.log('\n[S0 M4 五处接线（源码级；反证＝旧写法喂同一判�
     'M4-3 反证：三处「只传文本」的旧写法已除');
 
   // M4-4 / M4-5：判据外置为纯函数（使回归跑真实现）
-  ok(ae.includes('const { kept, dropped } = truncateHistoryTail(replay, CTX_HISTORY_TAIL_MAX_CHARS);'),
-    'M4-4 历史裁剪走外置纯函数 `truncateHistoryTail`（回归可跑真实现，非复刻）');
+  // zx_20261206_1 S16：裁剪前多了一道按问折叠，入参由 `replay` 变为 `prunedReplay`；
+  //   判据按更强的新形状：仍走 `truncateHistoryTail`，且折叠步骤在册。
+  ok(ae.includes('const { kept, dropped } = truncateHistoryTail(prunedReplay, CTX_HISTORY_TAIL_MAX_CHARS);')
+    && ae.includes('pruneHistoryByQuestion(replay'),
+    'M4-4 历史裁剪走外置纯函数 `truncateHistoryTail`（S16 后入参为按问裁剪后的 prunedReplay）');
   ok(!/while \(dropCount < replay\.length - 1 && total > CTX_HISTORY_TAIL_MAX_CHARS\)/.test(ae),
     'M4-4 反证：旧内联裁剪循环已除（不再各写一份）');
   // zx_20261027_1 M4：分页结果改为先落 `page`（截断事实要入册留痕），锚点按新形状重定向并**加强**：

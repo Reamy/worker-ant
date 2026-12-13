@@ -114,7 +114,9 @@ export function computeScorecard(db: Database.Database, opts: { windowDays?: num
     try {
       const rows = db.prepare('SELECT id, kind, target, status FROM wa_self_evolve_proposals').all() as Array<{ id: string; kind?: string; target?: string; status?: string }>;
       // 计数型：读得到就是真 0（"还没有提案"本身就是 0 条），不是"未采集"。
-      const applied = rows.filter((r) => String(r.status) === 'applied').length;
+      // S4：`unverified` 也是"已生效"（只是没绑校验命令）——单列在 drill 文案里如实标状态，
+      //   不把"生效"说成"通过"，也不把它当没发生过（否则未验证的改进在成绩单上消失）。
+      const applied = rows.filter((r) => String(r.status) === 'applied' || String(r.status) === 'unverified').length;
       return {
         key: 'proposals' as const, label: '提案数 / 生效数', value: applied, unit: '条生效', sample: rows.length,
         drill: rows.slice(0, DRILL_MAX).map((r) => ({ kind: 'proposal' as const, id: r.id, title: `${r.target ?? ''}（${r.status ?? ''}）` })),

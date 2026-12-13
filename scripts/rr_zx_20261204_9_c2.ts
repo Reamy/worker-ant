@@ -26,6 +26,7 @@ import { shellTools } from '../apps/worker-ant-desktop/src/main/core/tools/shell
 import { writeTools } from '../apps/worker-ant-desktop/src/main/core/tools/write.js';
 import { RUNTIME_EVIDENCE_DDL } from '../apps/worker-ant-desktop/src/main/core/runtime-evidence.js';
 import { BACKGROUND_JOBS_DDL } from '../apps/worker-ant-desktop/src/main/core/background-jobs.js';
+import { readSettingsSource } from './lib/settings-src.js';
 
 let pass = 0;
 let fail = 0;
@@ -244,7 +245,7 @@ function sectionF(): void {
   const write = read('apps/worker-ant-desktop/src/main/core/tools/write.ts');
   const shell = read('apps/worker-ant-desktop/src/main/core/tools/shell.ts');
   const settings = read('apps/worker-ant-desktop/src/main/core/settings-bool.ts');
-  const settingsPage = read('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+  const settingsPage = readSettingsSource(root);
   const tasksPage = read('apps/worker-ant-desktop/renderer/src/pages/TasksPage.tsx');
   const detailPage = read('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
 

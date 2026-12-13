@@ -1,0 +1,370 @@
+/**
+ * zx_20261205_4 A0/A3：把「外层逐步循环 + run 内压缩」接到 AI SDK 的**唯一适配器**。
+ *
+ * 为什么不改 SDK：AI SDK 4.3.19 的 `experimental_prepareStep` 只在 `generateText` 有，
+ *   `streamText` 没有；故用「每次 `streamText({maxSteps:1})` + 外层 `runSteppedLoop`」。
+ *
+ * 只做接线，不做判据：
+ *   · 每步消费 `fullStream`（`onChunk` / `onTextDelta` 交给执行体做实时推送与看门狗）；
+ *   · 每步取 `result.response.messages` 作为新增消息；
+ *   · 每步取 `result.usage` 求和；
+ *   · 步间用 `compactRunHistory` 压缩（`shadow` 不替换，`on` 替换）。
+ */
+import { streamText, type CoreMessage, type LanguageModel, type StepResult, type Tool } from 'ai';
+import { compactRunHistory, type RunCompactMode, type RunCompactStats, type RunCompactStore } from './run-compact.js';
+import { runSteppedLoop } from './run-step-loop.js';
+import { getToolFoldRun } from './tool-result-fold-wire.js';
+// zx_20261206_2 S7：每一步的 provider usage 喂给入口折叠器（折前算账）+ 落 `provider_usage_raw` 供收口读 cache 三字段。
+import { noteEntryFoldUsage } from './entry-fold-run.js';
+import { ToolOutputStore } from './tool-output-store.js';
+import { makeRetrieveTool } from './tools/tool-output.js';
+
+export interface SteppedStreamInput {
+  mode: Exclude<RunCompactMode, 'off'>;
+  model: LanguageModel;
+  messages: CoreMessage[];
+  tools: Record<string, Tool>;
+  maxSteps: number;
+  temperature: number;
+  maxOutputTokens: number;
+  abortSignal: AbortSignal;
+  onStepFinish: (step: StepResult<Record<string, Tool>>) => void | Promise<void>;
+  onChunk: (type: string) => void;
+  onTextDelta: (delta: string) => void;
+  /** zx_20261211_1 S1：工具调用增量（生成中"正在调用 <tool>"上屏）；不传则行为不变。 */
+  onToolDelta?: (toolName: string, argsDelta: string) => void;
+  onStepEnd: () => void;
+  /**
+   * zx_20261209_2 S4「恒」：**逐步**模型调用的首包窗口回调（每步各一对，finally 保证结束）。
+   * 不传则行为与旧版逐字相同。
+   */
+  onModelCallStart?: () => void;
+  onModelCallFirstToken?: () => void;
+  onModelCallEnd?: () => void;
+  store?: RunCompactStore;
+  handle: (seq: number) => string;
+  keepToolMessages?: number;
+  minChars?: number;
+  maxReplace?: number;
+  /** zx_20261211_2 ②：旧历史用「一行摘要+句柄」的激折叠（温和窗口，保留最近 keep 条完整）。 */
+  aggressive?: boolean;
+}
+
+export interface SteppedStreamResult {
+  text: string;
+  lastText: string;
+  usage: { promptTokens: number; completionTokens: number };
+  messages: CoreMessage[];
+  stats: RunCompactStats;
+  steps: number;
+  aborted: boolean;
+}
+
+function emptyStats(mode: Exclude<RunCompactMode, 'off'>): RunCompactStats {
+  return {
+    mode, messages: 0, toolMessages: 0, protectedToolMessages: 0,
+    eligible: 0, compressed: 0, applied: 0, rawChars: 0, foldedChars: 0, storeEntries: 0,
+  };
+}
+
+function acc(dst: RunCompactStats, src: RunCompactStats): void {
+  dst.messages = Math.max(dst.messages, src.messages);
+  dst.toolMessages += src.toolMessages;
+  dst.protectedToolMessages += src.protectedToolMessages;
+  dst.eligible += src.eligible;
+  dst.compressed += src.compressed;
+  dst.applied += src.applied;
+  dst.rawChars += src.rawChars;
+  dst.foldedChars += src.foldedChars;
+  dst.storeEntries += src.storeEntries;
+  if (src.skippedReason) dst.skippedReason = src.skippedReason;
+  // zx_20261212_1 P1-d（A-F3）：skippedReason 与 compressed 同真源派生——只要本轮真折过（dst.compressed>0），
+  //   就不再保留早期步"无候选(below_min_chars)"的粘滞理由；否则出现「compressed:83 却 below_min_chars」的误导。
+  if (dst.compressed > 0) dst.skippedReason = undefined;
+}
+
+export async function runSteppedStream(input: SteppedStreamInput): Promise<SteppedStreamResult> {
+  const stats = emptyStats(input.mode);
+  let seq = 0;
+  const compact = (messages: CoreMessage[]): CoreMessage[] => {
+    const r = compactRunHistory(messages, {
+      mode: input.mode,
+      keepToolMessages: input.keepToolMessages,
+      minChars: input.minChars,
+      maxReplace: input.maxReplace,
+      aggressive: input.aggressive,
+      store: input.mode === 'on' ? input.store : undefined,
+      handle: (n) => input.handle(++seq || n),
+    });
+    acc(stats, r.stats);
+    return r.messages;
+  };
+
+  const loop = await runSteppedLoop({
+    messages: input.messages,
+    maxSteps: input.maxSteps,
+    shouldStop: () => input.abortSignal.aborted,
+    compact,
+    runStep: async (messages) => {
+      // zx_20261209_2 S4「恒」：**每步**各起一次首包窗口——首包宽限按本次调用算，不只看整 run 第一次。
+      try { input.onModelCallStart?.(); } catch { /* 记账失败不影响执行 */ }
+      try {
+        const result = await streamText({
+          model: input.model,
+          messages,
+          tools: input.tools,
+          maxSteps: 1,
+          temperature: input.temperature,
+          maxTokens: input.maxOutputTokens,
+          maxRetries: 3,
+          abortSignal: input.abortSignal,
+          onStepFinish: input.onStepFinish,
+        });
+        let firstChunk = true;
+        for await (const chunk of result.fullStream) {
+          if (firstChunk) {
+            firstChunk = false;
+            try { input.onModelCallFirstToken?.(); } catch { /* 记账失败不影响执行 */ }
+          }
+          input.onChunk(chunk.type);
+          if (chunk.type === 'text-delta' && chunk.textDelta) input.onTextDelta(chunk.textDelta);
+          // zx_20261211_1 S1：工具调用增量上屏（生成中即可见"正在调用 <tool>"）。
+          else if (chunk.type === 'tool-call-streaming-start') input.onToolDelta?.(chunk.toolName, '');
+          else if (chunk.type === 'tool-call-delta') input.onToolDelta?.(chunk.toolName, chunk.argsTextDelta);
+          else if (chunk.type === 'tool-call') input.onToolDelta?.(chunk.toolName, '');
+        }
+        input.onStepEnd();
+        const response = await result.response;
+        const text = await result.text;
+        const usage = await result.usage;
+        const finishReason = await result.finishReason;
+        return {
+          newMessages: (response.messages ?? []) as CoreMessage[],
+          text: text ?? '',
+          usage: { promptTokens: Number(usage?.promptTokens) || 0, completionTokens: Number(usage?.completionTokens) || 0 },
+          finishReason: String(finishReason ?? ''),
+          aborted: input.abortSignal.aborted,
+        };
+      } finally {
+        try { input.onModelCallEnd?.(); } catch { /* 记账失败不影响执行 */ }
+      }
+    },
+  });
+
+  return {
+    text: loop.text,
+    lastText: loop.lastText,
+    usage: loop.usage,
+    messages: loop.messages,
+    stats,
+    steps: loop.steps,
+    aborted: loop.aborted,
+  };
+}
+
+export interface StreamCallbacks {
+  onChunk: () => void;
+  onTextDelta: (delta: string) => void;
+  /** zx_20261211_1 S1：工具调用增量（已节流）。 */
+  onToolDelta: (toolName: string, argsDelta: string) => void;
+  onStepEnd: () => void;
+}
+
+/**
+ * 实时推送的 ~80ms 合帧缓冲（从执行体搬出，过 R-75a 行数棘轮）。
+ * `emit` 的异常由调用方自行 catch（与旧 `flushStepStream` 的 `.catch(()=>{})` 同口径）。
+ */
+export function makeStreamCallbacks(opts: {
+  touchWd: () => void;
+  emit: (delta: string) => void;
+  /** zx_20261211_1 S1：工具调用增量（生成中"正在调用 <tool>"上屏，已节流）；不传则行为不变。 */
+  emitTool?: (toolName: string, argsDelta: string) => void;
+  throttleMs?: number;
+  /**
+   * zx_20261209_2 S4：首个流式分片到达时回调**一次**（看门狗据此结束首包宽限）。
+   * 不传则行为与旧版逐字相同。
+   */
+  onFirstToken?: () => void;
+}): StreamCallbacks {
+  let buf = '';
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let toolBuf = '';
+  let toolName = '';
+  let toolTimer: ReturnType<typeof setTimeout> | null = null;
+  let sawFirstChunk = false;
+  const noteFirstChunk = (): void => {
+    if (sawFirstChunk) return;
+    sawFirstChunk = true;
+    try { opts.onFirstToken?.(); } catch { /* 记账失败不影响流 */ }
+  };
+  const flush = (): void => {
+    if (!buf) return;
+    const delta = buf;
+    buf = '';
+    opts.emit(delta);
+  };
+  const flushTool = (): void => {
+    toolTimer = null;
+    if (!toolName) return;
+    const args = toolBuf;
+    toolBuf = '';
+    opts.emitTool?.(toolName, args);
+  };
+  const throttle = Math.max(0, Math.floor(Number(opts.throttleMs ?? 80) || 0));
+  return {
+    onChunk: () => {
+      opts.touchWd();
+      noteFirstChunk();
+    },
+    onTextDelta: (delta: string) => {
+      buf += delta;
+      if (!timer) timer = setTimeout(() => { timer = null; flush(); }, throttle);
+    },
+    onToolDelta: (name: string, argsDelta: string) => {
+      toolName = name;
+      toolBuf = (toolBuf + argsDelta).slice(-400);
+      if (!toolTimer) toolTimer = setTimeout(flushTool, throttle);
+    },
+    onStepEnd: () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      flush();
+      if (toolTimer) { clearTimeout(toolTimer); toolTimer = null; }
+      toolBuf = '';
+    },
+  };
+}
+
+export interface LegacyStreamInput {
+  model: LanguageModel;
+  messages: CoreMessage[];
+  tools: Record<string, Tool>;
+  maxSteps: number;
+  temperature: number;
+  maxOutputTokens: number;
+  abortSignal: AbortSignal;
+  onStepFinish: (step: StepResult<Record<string, Tool>>) => void | Promise<void>;
+  onChunk: () => void;
+  onTextDelta: (delta: string) => void;
+  /** zx_20261211_1 S1：工具调用增量（生成中"正在调用 <tool>"上屏）。 */
+  onToolDelta?: (toolName: string, argsDelta: string) => void;
+  onStepEnd: () => void;
+}
+
+/** 旧单次 `streamText({maxSteps})` 分支（搬出执行体，行为逐字不变）。 */
+export async function runLegacyStream(input: LegacyStreamInput): Promise<{
+  finalContent: string;
+  officialUsage: { promptTokens?: number; completionTokens?: number } | undefined;
+  aborted: boolean;
+}> {
+  const result = await streamText({
+    model: input.model,
+    messages: input.messages,
+    tools: input.tools,
+    maxSteps: input.maxSteps,
+    temperature: input.temperature,
+    maxTokens: input.maxOutputTokens,
+    maxRetries: 3,
+    abortSignal: input.abortSignal,
+    onStepFinish: input.onStepFinish,
+  });
+  for await (const chunk of result.fullStream) {
+    input.onChunk();
+    if (chunk.type === 'text-delta' && chunk.textDelta) input.onTextDelta(chunk.textDelta);
+    // zx_20261211_1 S1：工具调用增量上屏（生成中即可见"正在调用 <tool>"）。
+    else if (chunk.type === 'tool-call-streaming-start') input.onToolDelta?.(chunk.toolName, '');
+    else if (chunk.type === 'tool-call-delta') input.onToolDelta?.(chunk.toolName, chunk.argsTextDelta);
+    else if (chunk.type === 'tool-call') input.onToolDelta?.(chunk.toolName, '');
+  }
+  input.onStepEnd();
+  const finalContent = await result.text;
+  const usage = await result.usage;
+  // zx_20261206_2 S7：本步 usage 喂给入口折叠器（`cache_read_tokens` = 会被折叠失效的稳定前缀规模），
+  //   原文留到 `context_json.provider_usage_raw` 供收口落 cache 三字段（不可得 ⇒ null，不补 0）。
+  noteEntryFoldUsage(input.tools, usage);
+  return {
+    finalContent,
+    officialUsage: usage as { promptTokens?: number; completionTokens?: number } | undefined,
+    aborted: input.abortSignal.aborted,
+  };
+}
+
+/** 只读结构型 DB 接口：本模块不必拉 better-sqlite3 类型。 */
+export interface SteppedBranchDb {
+  prepare(sql: string): { get(...args: unknown[]): unknown; run(...args: unknown[]): unknown };
+}
+
+export interface SteppedBranchInput {
+  mode: Exclude<RunCompactMode, 'off'>;
+  db: SteppedBranchDb;
+  taskId: string;
+  model: LanguageModel;
+  messages: CoreMessage[];
+  tools: Record<string, Tool>;
+  maxSteps: number;
+  temperature: number;
+  maxOutputTokens: number;
+  abortSignal: AbortSignal;
+  onStepFinish: (step: StepResult<Record<string, Tool>>) => void | Promise<void>;
+  onChunk: () => void;
+  onTextDelta: (delta: string) => void;
+  /** zx_20261211_1 S1：工具调用增量（原样转发给 `runSteppedStream`）。 */
+  onToolDelta?: (toolName: string, argsDelta: string) => void;
+  onStepEnd: () => void;
+  /** zx_20261209_2 S4：逐步模型调用的首包窗口（原样转发给 `runSteppedStream`）。 */
+  onModelCallStart?: () => void;
+  onModelCallFirstToken?: () => void;
+  onModelCallEnd?: () => void;
+}
+
+/**
+ * A3 的执行体分支（搬出 `agent-executor`，过 R-75a 行数棘轮）：
+ * 取 fold 仓/补 retrieve_tool_output、跑 stepped、写 `run_compact` 账。
+ * 返回官方 usage 与最后一步文本；中止/异常仍由调用方统一 catch。
+ */
+export async function runSteppedBranch(input: SteppedBranchInput): Promise<{
+  officialUsage: { promptTokens: number; completionTokens: number };
+  finalContent: string;
+  aborted: boolean;
+}> {
+  const foldRun = getToolFoldRun(input.tools as Record<string, unknown>);
+  let store = foldRun?.store;
+  if (input.mode === 'on') {
+    if (!store) store = new ToolOutputStore();
+    if (!input.tools.retrieve_tool_output) input.tools.retrieve_tool_output = makeRetrieveTool(store);
+  }
+  const stepped = await runSteppedStream({
+    mode: input.mode,
+    model: input.model,
+    messages: input.messages,
+    tools: input.tools,
+    maxSteps: input.maxSteps,
+    temperature: input.temperature,
+    maxOutputTokens: input.maxOutputTokens,
+    abortSignal: input.abortSignal,
+    onStepFinish: input.onStepFinish,
+    onChunk: input.onChunk,
+    onTextDelta: input.onTextDelta,
+    onToolDelta: input.onToolDelta,
+    onStepEnd: input.onStepEnd,
+    onModelCallStart: input.onModelCallStart,
+    onModelCallFirstToken: input.onModelCallFirstToken,
+    onModelCallEnd: input.onModelCallEnd,
+    store: input.mode === 'on' ? store : undefined,
+    handle: (seq) => `h-run-${input.taskId.slice(0, 8)}-${seq}`,
+    keepToolMessages: 6,
+    minChars: 400,
+    maxReplace: 12,
+    aggressive: true,
+  });
+  try {
+    const row = input.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(input.taskId) as { context_json?: string } | undefined;
+    const cctx = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
+    cctx.run_compact = { ...stepped.stats, steps: stepped.steps };
+    // zx_20261206_2 S7：provider 原始 usage 留痕（收口 `persistMainUsage` 据此落 cache 三字段；
+    //   读不到字段就写 null + 标注，绝不补 0）。同时喂给入口折叠器做"折前算账"。
+    cctx.provider_usage_raw = stepped.usage;
+    input.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(cctx), input.taskId);
+  } catch { /* 账写失败不阻断执行 */ }
+  noteEntryFoldUsage(input.tools, stepped.usage);
+  return { officialUsage: stepped.usage, finalContent: stepped.lastText, aborted: stepped.aborted };
+}

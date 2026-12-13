@@ -20,6 +20,7 @@ import {
   retrieveContextPayload,
   storeContextPayload,
 } from '../apps/worker-ant-desktop/src/main/core/context-payloads.js';
+import { readSettingsSource } from './lib/settings-src.js';
 
 let pass = 0;
 let fail = 0;
@@ -90,7 +91,7 @@ function groupD(): void {
   const dts = read('apps/worker-ant-desktop/renderer/src/types/electron.d.ts');
   ok(dts.includes('clearContextPayloads(): Promise<{ cleared: number }>'), 'D5 renderer 类型在册');
 
-  const page = read('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+  const page = readSettingsSource(ROOT);
   ok(page.includes('async function clearPayloads()'), 'D6 设置页有清理处理器');
   ok(page.includes('await confirmDialog('), 'D7 清理走确认框');
   ok(page.includes('clearContextPayloads()'), 'D8 处理器真调 preload');

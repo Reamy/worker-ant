@@ -66,6 +66,10 @@ function docName(p: string): string {
   return s.split(/[\\/]/).pop() || s;
 }
 
+/** zx_20261210_1 S2：可靠性维度的人话/比率（与自省页同口径，纯展示）。 */
+const REL_VERDICT_LABEL: Record<string, string> = { down: '向好', up: '变差', flat: '持平', insufficient: '证据不足' };
+const ratePct = (r: number | null | undefined): string => (r == null ? '未采集' : `${(r * 100).toFixed(1)}%`);
+
 export default function InboxPage() {
   const navigate = useNavigate();
   const q = useLiveQuery(() => approvalApi.inbox(), [], {
@@ -578,6 +582,48 @@ export default function InboxPage() {
                   )}
                 </div>
 
+                {/* ⑤·b 申请适配（zx_20261208_1 S6「口径上屏」）：未适配厂商的申请**落得住**——
+                    不是弹一个 toast 就消失。条目文案是厂商目录原文 / unsupportedProviderResult().result，
+                    本页**不改写**（P8）；「已受理」即撤回该条，不承诺工期。 */}
+                <div>
+                  <h4 className="text-xs font-semibold text-ink-soft">
+                    申请适配（{ki.providerRequests.status === 'ok' ? ki.providerRequests.count : '—'}）
+                  </h4>
+                  {ki.providerRequests.status === 'error' ? (
+                    <p className="mt-1 text-xs text-bad">读取失败：{ki.providerRequests.error}（不当作「没有」）</p>
+                  ) : ki.providerRequests.count === 0 ? (
+                    <p className="mt-1 text-xs text-ink-mute">还没有申请适配的厂商（设备页 ›「厂商目录（三态）」可就地申请）。</p>
+                  ) : (
+                    <div className="mt-1.5 space-y-1.5">
+                      {ki.providerRequests.items.map((r) => (
+                        <div key={r.id} className="rounded bg-paper px-2 py-1.5 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="flex-1 min-w-0 text-ink break-words">{r.providerLabel}</span>
+                            <span className="shrink-0 text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn">未适配</span>
+                            <span className="shrink-0 font-mono text-micro text-ink-mute">{r.code}</span>
+                            <button
+                              type="button"
+                              disabled={kbusy !== null}
+                              onClick={() => void kact(`prq:${r.id}`, () => devices.providerRequestDelete(r.id))}
+                              title="已受理 / 不再需要：从待办移除（不删厂商目录）"
+                              className="shrink-0 px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper disabled:opacity-50"
+                            >
+                              已受理
+                            </button>
+                          </div>
+                          <p className="mt-0.5 text-mini text-ink-mute break-words">{r.note}</p>
+                          <p className="mt-0.5 text-micro text-ink-mute">申请于 {r.createdAt}（UTC）· 不承诺工期</p>
+                        </div>
+                      ))}
+                      {ki.providerRequests.count > ki.providerRequests.items.length && (
+                        <p className="text-mini text-ink-mute">
+                          仅显示前 {ki.providerRequests.items.length} 条（共 {ki.providerRequests.count} 条）。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {/* ⑥ 已生效的自省规则：不是待办，只做「批准前后同类拒绝」复盘 */}
                 <div>
                   <h4 className="text-xs font-semibold text-ink-soft">生效过 / 已隔离的自省规则（{groupCount(ki.rulesInEffect) ?? 0}）</h4>
@@ -594,8 +640,8 @@ export default function InboxPage() {
                           <div key={p.id} className="rounded bg-paper px-2 py-1.5 text-xs">
                             <div className="flex items-center gap-2">
                               <span className="flex-1 min-w-0 text-ink break-words">{p.note || p.target}</span>
-                              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${p.status === 'rolled_back' ? 'bg-line text-ink-soft' : p.status === 'quarantined' ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
-                                {p.status === 'rolled_back' ? '已回滚' : p.status === 'quarantined' ? '已隔离' : '已生效'}
+                              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${p.status === 'rolled_back' ? 'bg-line text-ink-soft' : p.status === 'quarantined' || p.status === 'unverified' ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
+                                {p.status === 'rolled_back' ? '已回滚' : p.status === 'quarantined' ? '已隔离' : p.status === 'unverified' ? '未验证' : '已生效'}
                               </span>
                               {p.status === 'applied' && i?.verdict === 'worse' && (
                                 <button type="button" disabled={kbusy !== null}
@@ -643,6 +689,15 @@ export default function InboxPage() {
                       </span>
                     </p>
                   ) : null}
+                  {impSummary?.reliability && (
+                    <p className="mt-1 text-xs text-ink-soft" data-eval-reliability>
+                      可靠性（v{impSummary.reliability.version}）：失败率趋势 {REL_VERDICT_LABEL[impSummary.reliability.failureTrend.verdict] ?? impSummary.reliability.failureTrend.verdict}
+                      （{ratePct(impSummary.reliability.failureTrend.before.rate)} → {ratePct(impSummary.reliability.failureTrend.after.rate)}）
+                      · 重试成本 {impSummary.reliability.retryCost.retrySteps} 步
+                      {impSummary.reliability.retryCost.costTotal == null ? '（成本未知价）' : ` / ¥${impSummary.reliability.retryCost.costTotal.toFixed(4)}`}
+                      · 打回率 {ratePct(impSummary.reliability.reworkRate.rate)}
+                    </p>
+                  )}
                   {ki.improvements.status === 'error' ? (
                     <p className="mt-1 text-xs text-bad">读取失败：{ki.improvements.error}（不当作「没有改进」）</p>
                   ) : otherImprovements.length === 0 ? (
@@ -661,8 +716,8 @@ export default function InboxPage() {
                             <div className="flex items-center gap-2">
                               <span className="shrink-0 text-micro px-1.5 py-0.5 rounded bg-line text-ink-soft font-mono">{p.kind}</span>
                               <span className="flex-1 min-w-0 text-ink break-words">{p.note || p.target}</span>
-                              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${p.status === 'rolled_back' ? 'bg-line text-ink-soft' : p.status === 'quarantined' ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
-                                {p.status === 'rolled_back' ? '已回滚' : p.status === 'quarantined' ? '已隔离' : '已生效'}
+                              <span className={`shrink-0 text-micro px-1.5 py-0.5 rounded ${p.status === 'rolled_back' ? 'bg-line text-ink-soft' : p.status === 'quarantined' || p.status === 'unverified' ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
+                                {p.status === 'rolled_back' ? '已回滚' : p.status === 'quarantined' ? '已隔离' : p.status === 'unverified' ? '未验证' : '已生效'}
                               </span>
                               {p.status === 'applied' && p.recommendRollback && (
                                 <button type="button" disabled={kbusy !== null}

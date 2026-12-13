@@ -117,8 +117,11 @@ function sectionD(): void {
   console.log('\n【D】接线');
   const cf = readSrc('core/tools/control-finalize.ts');
   const admin = readSrc('ipc/admin.ipc.ts');
+  const bf = readSrc('core/plan-milestone-backfill.ts');
   ok(cf.includes('for (const ms of collectMilestones(c)) found.add(ms)'), 'D1 收口侧文档扫描走统一取号口');
-  ok(admin.includes('for (const ms of collectMilestones(c)) found.add(ms)'), 'D2 手工回填侧同样走统一取号口');
+  // zx_20261206_1 S19：手工回填抽到唯一实现；断言按符号重定向到新真源。
+  ok(bf.includes('for (const ms of collectMilestones(c)) found.add(ms)'), 'D2 手工回填侧同样走统一取号口');
+  ok(admin.includes('backfillPlanMilestones'), 'D2b 手工回填委托唯一实现');
   ok(readSrc('core/task-accounting.ts').includes('export function collectMilestones'), 'D3 取号口只有一处实现');
   ok(!/const re = milestoneTokenRegex\(\);\s*let mm;/.test(cf) && !/const re = milestoneTokenRegex\(\);\s*let mm;/.test(admin),
     'D4 两处不再各自 `new RegExp` 循环');
@@ -137,7 +140,7 @@ function sectionE(): void {
     + '\n' + fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/renderer/src/hooks/useMilestoneBoard.ts'), 'utf-8');
   eq(((td + tm).match(/重新扫描方案/g) ?? []).length >= 2, true, 'E1 卡片两态都给了入口（已登板 / 未登板）');
   // zx_20261130_3：回填返回值加 docCount（分因文案需要）——E2 重钉新形，仍钉"走既有 IPC、不新造通道"。
-  ok(/invoke<\{ registered: string\[\]; linked: number; docCount: number \}>\('plan:backfill'/.test(td), 'E2 走既有 IPC plan:backfill（不新造通道；回传 docCount）');
+  ok(/invoke<\{ registered: string\[\]; linked: number; docCount: number; pruned\?: string\[\] \}>\('plan:backfill'/.test(td), 'E2 走既有 IPC plan:backfill（不新造通道；回传 docCount + pruned 对账）');
   // zx_20261130_3：单句"未检出里程碑号"已按文档数拆成两支——E3 重钉双支（无文档 / 有文档无号），强于旧单串。
   ok(td.includes('均未挂任何方案文档') && td.includes('未检出里程碑号'), 'E3 扫不到时分因如实说（无文档 / 有文档无号，不是静默空转）');
   ok(td.includes('> 里程碑编号：S0–S4'), 'E4 提示里给出声明式写法（与 B2 的声明语法同源）');

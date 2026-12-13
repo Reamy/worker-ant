@@ -76,6 +76,10 @@ const EXACT_CLASS: Record<string, AppEventType> = {
   'model.advisor.changed': 'approval.needed',
   'im.unread': 'approval.needed',
   'prospective.due': 'approval.needed',
+  // S2（zx_20261208_4 §5）：导航徽标四数（`/tasks` 需你管 · `/inbox` 待审 · `/` 自进化待批 · `/im` 未读）
+  //   ——**都属「要你管」域**（每一个数就是一句「有这几件等你」），故归 approval.needed。
+  //   由 `core/nav-badges.ts` 一处算好、只在**值跃迁**时推；renderer 只 setState，绝不自算。
+  'nav.badges': 'approval.needed',
   // 在场域：主进程每 20s 聚合的执行在场快照
   'presence.update': 'node.presence',
   // 任务域：记忆沉淀会改变任务详情的"已注入记忆"面（同屏同源）

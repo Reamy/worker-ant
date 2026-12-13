@@ -45,11 +45,21 @@ export interface ToolMeta {
  * ⇒ 阈值与文案**一处定义**，两条 meta 引用同一个对象（连对象身份都相同，不是"抄得一样"）。
  * 归一后执行体实际可用的探索量 = **20**（原为 12 + 20 = 32）——收紧是 D4 裁定的代价③，见方案 §10.1。
  */
+/**
+ * zx_20261209_2 S3（F3「度」· 道德经「知止不殆」）：**软告警就点明免费替代**，不必等撞到硬墙才看见。
+ *
+ * 病根（任务 33f3efdc S1）：软告警只喊"停止探索、去写产出"，模型仍继续狂 grep，四分钟打满 40 次
+ * 撞硬拒后才看到 `read_file` / `search_content` 不占本账。等撞墙再改搜法 = 一次往返白花。
+ * 故静态 meta 与 `deriveShellExploreQuota` 的软文案**共用这一句**（同源同义，不在两处各抄一份）。
+ */
+const EXPLORE_FREE_ALT_SOFT = '替代出路：read_file / search_content 不占本配额（盘点优先它们，而不是 grep -r），成果用 write_file 直接写入。';
+
 export const SHELL_EXPLORE_QUOTA_KEY = 'shell_explore';
 export const SHELL_EXPLORE_QUOTA: ToolQuota = {
   soft: 12,
   hard: 20,
-  softMsg: '[探索配额] 探索类命令已调用 12 次（bash 与 execute_command 共用这一本账；跑测试/构建/git 提交等收尾命令不计入）。硬线 20 次；立即停止探索——用 write_file 直接写入产出文件。',
+  // 无步数上下文的 meta 声明也带免费替代句（与派生口同口径；配额数值不动）。
+  softMsg: '[探索配额] 探索类命令已调用 12 次（bash 与 execute_command 共用这一本账；跑测试/构建/git 提交等收尾命令不计入）。硬线 20 次；立即停止探索——用 write_file 直接写入产出文件。' + EXPLORE_FREE_ALT_SOFT,
   hardMsg: '[探索配额告警] 探索类命令已调用 20 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。',
 };
 
@@ -64,17 +74,37 @@ export const SHELL_EXPLORE_QUOTA: ToolQuota = {
  * 静态 `SHELL_EXPLORE_QUOTA` 仍保留给 meta 声明（无步数上下文时用它）；`maxSteps >= 40` 时**不再一律相同**：
  * `code`/`configuration` 按 `EXPLORATION_HARD_CAP` 到 30，其余仍到 20（真源在 `step-budget.ts`）。
  */
-export function deriveShellExploreQuota(maxSteps: number, archetype?: string): ToolQuota {
-  const { soft, hard } = resolveExplorationQuota(maxSteps, archetype);
+export function deriveShellExploreQuota(maxSteps: number, archetype?: string, extraKey?: string, bonus = 0, hardCapOverride = 0): ToolQuota {
+  let { soft, hard } = resolveExplorationQuota(maxSteps, archetype);
+  // zx_20261213_1 F22：用户显式抬硬的探索上限（`engine.exploration_hard_cap`；0/缺省 = 派生值）。
+  const override = Math.max(0, Math.floor(Number(hardCapOverride) || 0));
+  if (override > 0) hard = Math.max(hard, override);
+  // zx_20261205_3 D1：规划子档只能**抬高**，不能压低子任务自有 archetype 的配额。
+  //   S1（code / 75 步）：自有 hard 38，父 plan_profile 36；取 max ⇒ 38，不再被反向压到 36。
+  if (extraKey && extraKey !== archetype) {
+    const extra = resolveExplorationQuota(maxSteps, extraKey);
+    soft = Math.max(soft, extra.soft);
+    hard = Math.max(hard, extra.hard);
+  }
+  // zx_20261205_3 D2：用户附言恢复的有界补额（每次 +12、累计 ≤24；自动续跑不补）。
+  const grant = Math.max(0, Math.floor(Number(bonus) || 0));
+  if (grant > 0) { soft += grant; hard += grant; }
+  const grantNote = grant > 0 ? `（含用户附言恢复补额 ${grant}）` : '';
+  // zx_20261209_2 S3：规划/研究派生键的**软**告警也带「宽搜优先 search_content」注记——
+  //   与既有 hardMsg 的那句**同源**（一处变量，两句共用），不在软硬文案里各写一份。
+  const wideSearchNote = archetype === 'plan_profile' || archetype === 'research'
+    ? '规划子任务按 plan_profile 派生；宽搜优先 search_content，不占本账。'
+    : '';
   return {
     soft,
     hard,
-    softMsg: `[探索配额] 探索类命令已调用 ${soft} 次（bash 与 execute_command 共用这一本账；跑测试/构建/git 提交等收尾命令不计入）。硬线 ${hard} 次；立即停止探索——用 write_file 直接写入产出文件。`,
+    // zx_20261209_2 S3（F3）：软告警即点明免费替代——不必等撞硬墙才看见（与静态 meta 共用同一句）。
+    softMsg: `[探索配额] 探索类命令已调用 ${soft} 次（bash 与 execute_command 共用这一本账；跑测试/构建/git 提交等收尾命令不计入）。硬线 ${hard} 次${grantNote}；立即停止探索——用 write_file 直接写入产出文件。${EXPLORE_FREE_ALT_SOFT}${wideSearchNote}`,
     // zx_20261119_1 M4「通」：点名**免费替代**——探索配额只管 shell，`read_file` / `search_content` 不占这本账。
     //   旧文案只说"去写产出"，模型随后仍反复用 grep 碰壁（真库标本：同一任务链路 18 次 exploration_limit）。
     // zx_20261127_4 B3-c「度」：加一句"未复核须标注"——真标本 `06f9ecf0` 配额耗尽后凭记忆写了
     //   "自写 spinner 只有 SkillsPage 1 页"（实测 16 页 31 处），产出因此带过时数字而不自知。
-    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。${archetype === 'plan_profile' || archetype === 'research' ? '规划子任务按 plan_profile 派生；宽搜优先 search_content，不占本账。' : ''}`,
+    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次${grantNote}（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。${wideSearchNote}`,
   };
 }
 
@@ -90,6 +120,13 @@ export function deriveShellExploreQuota(maxSteps: number, archetype?: string): T
 export class ExploreQuotaLedger {
   private readonly counts = new Map<string, number>();
   private readonly softWarned = new Set<string>();
+  /**
+   * zx_20261207_2 S3「闸」：本 run 内探索配额被拒次数（熔断用）。
+   * 实例每 run `new` 一个 ⇒ 从 0 起；**不**随 `shell_explore` 持久化（额度跨恢复续算，拒绝计数不续）。
+   */
+  private denials = 0;
+  /** 记一次探索配额拒绝，返回本 run 的累计拒绝数。 */
+  noteDenial(): number { this.denials += 1; return this.denials; }
 
   /** 计入一次"吃额度"的调用；返回计入后该账的计数 */
   add(quotaKey: string): number {

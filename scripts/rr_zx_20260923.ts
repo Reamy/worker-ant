@@ -113,6 +113,8 @@ const EXEC_SRC = path.join(root, A, 'src/main/core/agent-executor.ts');
 // zx_20261109_1 B6：验收判卷（含其 provider 调用点）原样搬至 `core/exec-acceptance.ts`。
 //   "四处内联全部收编"的本意是**整条执行体侧都经那座工厂**，落点搬家不改语义 ⇒ 两文件合看。
 const ACCEPT_SRC = path.join(root, A, 'src/main/core/exec-acceptance.ts');
+// zx_20261205_2：目标偏离判定器搬到 exec-deviation.ts（仍在执行体侧扫描面内）。
+const DEV_SRC = path.join(root, A, 'src/main/core/exec-deviation.ts');
 const AITASK_SRC = path.join(root, A, 'src/main/core/jobs/ai-task.ts');
 const INCIDENT_SRC = path.join(root, A, 'src/main/core/sdk-incident.ts');
 const VALIDATOR_SRC = path.join(root, A, 'src/main/core/output-validator.ts');
@@ -217,6 +219,7 @@ const SPECIMEN_SECOND_AT = '2026-09-23T03:34:42.000Z';
 async function main(): Promise<void> {
   const execCode = strip(EXEC_SRC);
   const acceptCode = strip(ACCEPT_SRC);
+  const devCode = strip(DEV_SRC);
   const aiTaskCode = strip(AITASK_SRC);
   const incidentCode = strip(INCIDENT_SRC);
   // 扫描面规模（**行数**）——「零处 / 恰好一处」类断言的**自证**（承 `zx_20260920_1 §G-1`）。
@@ -747,11 +750,13 @@ async function main(): Promise<void> {
     //    链路末端 `flushTaskCommandWrites` 仍调 `ensureDocDeliverable`。断言因此改为**跨界钉死**：
     //    全仓该取数口恰 1 处、且执行体里 0 处（避免"搬走后旧口还留着"或"两边各写一份"）。
     const wq5 = strip(path.join(root, A, 'src/main/core/command-write-queue.ts'));
+    // zx_20261212_1 P1-d（A-F5，用户 2026-12-12 拍板）：命令写窗口 **不再** 末端补登记 doc 交付物 ⇒
+    //   执行体内 `ensureDocDeliverable(db, {` 由「≥1」改钉「=== 0」（正面断"已停用"）；取数口唯一性不变（仍跨文件钉死）。
     crit('M5', countOcc(wq5, 'await listFilesWrittenSince(') === 1
       && countOcc(exec5, 'await listFilesWrittenSince(') === 0
-      && countOcc(exec5, 'ensureDocDeliverable(db, {') >= 1,
-      'M5-C 链路在场：命令窗口盘点的取数口**唯一**（`command-write-queue.ts` 恰 1 处、执行体 0 处）'
-      + '且末端仍调 `ensureDocDeliverable` ⇒ 采样面收窄**确实**传到了"补登记"这一端，而不是只改了快照那一路',
+      && countOcc(exec5, 'ensureDocDeliverable(db, {') === 0,
+      'M5-C 链路在场（A-F5 调整）：命令窗口盘点取数口**唯一**（`command-write-queue.ts` 恰 1 处、执行体 0 处）；'
+      + '执行体命令窗口末端**不再**调 `ensureDocDeliverable` ⇒ 采样面收窄仍成立、命令窗口自动登记已停用',
       `队列取数口 ${countOcc(wq5, 'await listFilesWrittenSince(')} 处 · 执行体 ${countOcc(exec5, 'await listFilesWrittenSince(')} 处 · 登记调用 ${countOcc(exec5, 'ensureDocDeliverable(db, {')} 处`);
   }
 
@@ -1062,15 +1067,20 @@ async function main(): Promise<void> {
       'M7-C 后端**零改动**自证：renderer 里恢复调用 4 处（无附言 1 + 有附言 2 + 已完成续跑 1），'
       + '而主进程 `task:resume` 处理器仍**恰 1 处** ⇒ 新增这些都没有多开一个 IPC 口',
       `tasks.resume( ${countOcc(detail7m, 'tasks.resume(')} 处 · task:resume handler ${countOcc(ipc7m, "ipcMain.handle('task:resume'")} 处`);
+    // zx_20261208_4 S1 重定向：已完成判定由裸比 `status === 'completed'` 改取状态呈现唯一真源
+    //   `presentTaskStatus(status).flags.isCompleted`（handleInject 的「已完成续跑」一支）。语义不变、载体更强。
     crit('M7', /function handleResume[\s\S]{0,160}?tasks\.resume\(taskId\)/.test(detail7m)
       && /function handleReply[\s\S]{0,160}?tasks\.resume\(taskId, text\)/.test(detail7m)
       && /function handleResumeWithNote[\s\S]{0,160}?tasks\.resume\(taskId, text\)/.test(detail7m)
-      && /if \(status === 'completed'\)[\s\S]{0,160}?tasks\.resume\(taskId, text\)/.test(detail7m),
+      && /if \(presentTaskStatus\(status\)\.flags\.isCompleted\)[\s\S]{0,160}?tasks\.resume\(taskId, text\)/.test(detail7m),
       'M7-C 四成员逐一在场（无附言 / 模态框附言 / 横幅附言 / 已完成续跑）——数对上还不够，得每个都叫得出名字');
     // zx_20261113_2 M14：暂停横幅新增分型标题 +「查看验收块」按钮，条件块到 `bannerReply` 的距离变长。
-    //   仍用「同一条件块」的判据，只把字符窗按新布局放宽到 3000（不换成"全文出现即算"）。
-    crit('M7', /\{task\.status==='paused' && !awaitingInput && [\s\S]{0,3000}?bannerReply/.test(detail7m),
-      'M7-C 输入框**确在暂停横幅内**（同一个 `status===\'paused\' && !awaitingInput` 条件块），不是另起一处孤岛');
+    // zx_20261206_1 S12：暂停横幅抽成 `const pauseBanner = task.status === 'paused' && !awaitingInput ? (...) : null`，
+    //   再在动作区前渲染。判据仍按「同一条件块」，只把载体从内联 JSX 重定向到 `pauseBanner` 变量（不是放宽）。
+    // zx_20261208_4 S1 重定向：暂停判定由裸比 `task.status === 'paused'` 改取状态呈现唯一真源
+    //   `statusView.flags.isPaused`（同一条件块语义不变，只换承载符号）。
+    crit('M7', /const pauseBanner = statusView\.flags\.isPaused && !awaitingInput[\s\S]{0,3000}?bannerReply/.test(detail7m),
+      'M7-C 输入框**确在暂停横幅内**（同一个 paused && !awaitingInput 条件块），不是另起一处孤岛');
 
     try { fs.rmSync(tree, { recursive: true, force: true }); } catch { /* 清理 best-effort */ }
   }
@@ -1156,12 +1166,15 @@ async function main(): Promise<void> {
     // zx_20261110_2 B5：压缩那一处的**落点**从执行体搬进 `core/context-compaction-run.ts`（仍在执行体侧扫描面内）。
     //   判据随之订到**扫描面**（`engineExecSideFiles()`：执行体 ∪ `exec-*.ts` ∪ 迁出模块）——
     //   数量不降（仍 5 处），且额外钉住"执行体本身 3 处"这一搬出事实：搬出去不是搬没了。
-    crit('M2', countOcc(execSideCode, 'createSafeProvider(') === 5
+    // zx_20261209_1 S4：flash 档 provider 在 `exec-step-routing.ts` 新开一处（合法新调用点——
+    //   与主 provider 不同 baseURL/apiKey 的独立工厂）⇒ 扫描面总数 5 → 6；其余分布不变。
+    crit('M2', countOcc(execSideCode, 'createSafeProvider(') === 6
       && countOcc(acceptCode, 'createSafeProvider(') === 1
-      && countOcc(execCode, 'createSafeProvider(') === 3,
-      'M2-c 四处内联（主聊天路/验收/目标偏离/压缩）+ 原先那一处（需求卡）**全部收编**：执行体侧扫描面（执行体 ∪ `exec-*.ts` ∪ 迁出模块）恰 5 处调用，'
-      + '其中验收那处在 `exec-acceptance.ts` 且恰 1 处、执行体本身 3 处（压缩那一处随 B5 搬进 `context-compaction-run.ts`，仍在同一扫描面内）',
-      `createSafeProvider( 执行体侧 ${countOcc(execSideCode, 'createSafeProvider(')} 处（执行体 ${countOcc(execCode, 'createSafeProvider(')} + 验收 ${countOcc(acceptCode, 'createSafeProvider(')}）`);
+      && countOcc(devCode, 'createSafeProvider(') === 1
+      && countOcc(execCode, 'createSafeProvider(') === 2,
+      'M2-c 四处内联（主聊天路/验收/目标偏离/压缩）+ 原先那一处（需求卡）**全部收编**：执行体侧扫描面（执行体 ∪ `exec-*.ts` ∪ 迁出模块）恰 6 处调用，'
+      + '其中验收在 `exec-acceptance.ts`、目标偏离在 `exec-deviation.ts` 各 1 处，执行体本身 2 处（压缩搬进 `context-compaction-run.ts`；S4 flash 档在 `exec-step-routing.ts`）',
+      `createSafeProvider( 执行体侧 ${countOcc(execSideCode, 'createSafeProvider(')} 处（执行体 ${countOcc(execCode, 'createSafeProvider(')} + 验收 ${countOcc(acceptCode, 'createSafeProvider(')} + 偏离 ${countOcc(devCode, 'createSafeProvider(')}）`);
     crit('M2', /probe:\s*\{ dir: path\.join\(ctx\.dataDir, 'reasoning-probe'\), tag: taskId \}/.test(execCode),
       'M2-a 接线：主聊天路把探针挂上，落 `data/reasoning-probe/<taskId>.jsonl`（`dir` 由调用方注入，模块自己不解析 dataDir）');
     crit('M2', /onReasoningDelta:\s*pushReason/.test(execCode),

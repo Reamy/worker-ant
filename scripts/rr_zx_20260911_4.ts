@@ -516,12 +516,14 @@ async function m2(): Promise<void> {
     //   判据的**位置关系**（接住结果 → 「!r.ok」分支内落账 → 分支收口）逐字不变，只换变量名。
     // zx_20261106_1 M1：入口由 im.ipc 的 `sendImCompletionNotice` 下沉为 core/`sendImText`（同名薄委托仍在）；
     //   判据的**位置关系**不变，只换载体名。外层 catch 已有具名参数（异常按天日志留痕）。
-    const okIdx = idx.indexOf('const r = await sendImText(ch.id, toUser, taskId, question)');
+    // zx_20261210_1 S1：目标变量改为 chId/to（统一解析后），且成功也落 sent、失败落 error+outbox。
+    const okIdx = idx.indexOf('const r = await sendImText(chId, to, taskId, question)');
     const notOkIdx = idx.indexOf('if (!r.ok) {', okIdx);
-    const enqIdx = idx.indexOf('enqueueImOutbox(db, { channelId: ch.id', notOkIdx);
+    const enqIdx = idx.indexOf('enqueueImOutbox(db, { channelId: chId', notOkIdx);
+    const sentIdx = idx.indexOf("kind: 'ask_user', outcome: 'sent'", notOkIdx);
     const blkEnd = idx.indexOf('} catch (err) {', notOkIdx);
-    ok(okIdx > 0 && notOkIdx > okIdx && enqIdx > notOkIdx && blkEnd > notOkIdx && enqIdx < blkEnd,
-      'M2-1: index 接住发送结果，落账在「!ok」分支内（成功不落 / 失败才落）');
+    ok(okIdx > 0 && notOkIdx > okIdx && enqIdx > notOkIdx && blkEnd > notOkIdx && enqIdx < blkEnd && sentIdx > notOkIdx,
+      'M2-1: index 接住发送结果——失败落 error+outbox、成功落 sent（两态均有账）', `sent@${sentIdx}`);
     ok((idx.match(/enqueueImOutbox\(/g) || []).length === 1, 'index 仅一处落账（无重复接线）', String((idx.match(/enqueueImOutbox\(/g) || []).length));
     ok(idx.includes('EXISTS (SELECT 1 FROM wa_im_conversations v WHERE v.channel_id = c.id AND v.external_user_id = ?)'),
       'M2-1: 渠道选取优先"该用户确在此渠道有过会话"的那一个');
@@ -559,14 +561,21 @@ async function m2(): Promise<void> {
     // 改钉（zx_20261110_2 B5）：原先钉的是**幻数 4**。B5 把"完成播报"的两处（ai-task 与 resume 各一）
     //   收进后置作业**一处** ⇒ 总数 3。幻数只会随形状变化而红，抓不住"悄悄多出第三类播报"。
     //   改为**逐类枚举**：播报点只能属于这两类，且各自的条数点得清（比"总数等于 4"更强、更可读）。
-    const noticeTotal = (ai.match(/ctx\.sendImNotification\(/g) || []).length;
+    // zx_20261208_4 S3 重定向：完成后置账那处不再裸调 `ctx.sendImNotification(`，而是包进
+    //   `pushTaskProgress` 的发送回调（`ctx.sendImNotification?.(…)`，多了可选链）——语义仍是那一条完成推送。
+    //   故把"直呼"与"包装回调"两形态都算进 total，完成那类改从 pushTaskProgress(stage='completed') 数。
+    const directNotices = (ai.match(/ctx\.sendImNotification\(/g) || []).length;
+    const wrappedNotices = (ai.match(/ctx\.sendImNotification\?\.\(/g) || []).length;
+    const noticeTotal = directNotices + wrappedNotices;
     const pausedNotices = (ai.match(/ctx\.sendImNotification\([\s\S]{0,200}?'paused'/g) || []).length;
-    const completedNotices = (ai.match(/ctx\.sendImNotification\([\s\S]{0,200}?'completed'/g) || []).length;
+    const completedNotices = (ai.match(/pushTaskProgress\([\s\S]{0,400}?'completed'/g) || []).length;
     ok(noticeTotal === pausedNotices + completedNotices,
       'D2 播报点只有两类（失败/账户级故障、完成），没有第三类悄悄新增',
       `total=${noticeTotal} paused=${pausedNotices} completed=${completedNotices}`);
     ok(pausedNotices === 2, 'D2 失败播报仍是两处（账户级故障：主路 + 备用供应商路）', String(pausedNotices));
-    ok(completedNotices === 1, 'D2 完成播报收成一处（B5 后置作业：两处合一，不在关键路径上重复说）', String(completedNotices));
+    ok(completedNotices === 1 && wrappedNotices === 1,
+      'D2 完成播报收成一处（B5 后置作业经 pushTaskProgress 单点，不在关键路径上重复说）',
+      `completed=${completedNotices} wrapped=${wrappedNotices}`);
   }
 }
 

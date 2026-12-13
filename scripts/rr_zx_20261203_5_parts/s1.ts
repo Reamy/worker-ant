@@ -48,7 +48,11 @@ export function runS1(h: RrHarness): void {
     '详情页仍用 ageMsOf(lastProgressAt, nowTick) 计算进展时长',
   );
   h.ok(
-    detailCode.includes("runningChildren: familyChildren.filter((c) => c.status === 'executing' || c.status === 'running').length"),
+    detailCode.includes('const runningChildrenCount = familyChildren.filter((c) => presentTaskStatus(c.status).flags.isRunningNow).length'),
+    '详情页把在跑子任务数按呈现真源 isRunningNow 算一处',
+  );
+  h.ok(
+    /runningChildren: runningChildrenCount,/.test(detailCode),
     '详情页把在跑子任务数喂给 nextActionForTask',
   );
 

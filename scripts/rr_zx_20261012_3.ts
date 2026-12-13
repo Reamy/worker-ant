@@ -316,8 +316,9 @@ async function main(): Promise<void> {
       'A-7d 通道在册：`project:projectsDir`（删弹窗据此显示**真实**将清路径）');
     ok(/export function initProjectIpc\(db: Database\.Database, dataDir: string,/.test(projIpc),
       'A-7e `initProjectIpc` 收 `dataDir`（与 `initImIpc`/`initSetupIpc` 同形）');
-    ok(/initProjectIpc\(db, dataDir, \(\) => memory\)/.test(RD(`${A}/src/main/index.ts`)),
-      'A-7f 启动处**真传** `dataDir`（不传则清盘指向错处）');
+    // A_20261205_5 B：initProjectIpc 新增第 4 参（ANS 客户端，供人工收口补验收）；仍须真传 dataDir。
+    ok(/initProjectIpc\(db, dataDir, \(\) => memory, \(\) => getAnsClient\(\)\)/.test(RD(`${A}/src/main/index.ts`)),
+      'A-7f 启动处**真传** `dataDir` + ANS 客户端（不传则清盘指向错处 / 人工收口无法判卷）');
 
     const sampleSrc = CODE(`${A}/src/main/core/sample-project.ts`);
     ok(/removeProjectDataDir\(dataDir, SAMPLE_PROJECT_ID\)/.test(sampleSrc),
@@ -352,11 +353,12 @@ async function main(): Promise<void> {
   // ═══ B｜批二 · 主步进 token 字符兜底（「算得真」）══════════════════════════════════
   console.log('\n【B】批二 · 主步进 token 字符兜底（「算得真」）');
   {
-    // ── B-1 ★该命中：usage **在场** ⇒ 逐字沿用累计差分，且**不叠加**字符估 ─────────────
+    // ── B-1 ★该命中：usage **在场** ⇒ 本步值逐字采用（zx_20261205_2 起不再做 cur−prev 差分）──
     //   喂一个巨大的 inChars/outChars 作诱饵：若实现"真值 + 估算"叠加，这里必露。
+    //   prev* 仍传入但**不得**参与差值：否则这里会退回旧的 200/100。
     eq(stepTokenDelta({ usage: { promptTokens: 1200, completionTokens: 300 }, prevPrompt: 1000, prevComp: 200, inChars: 999_999, outChars: 999_999 }),
-      { prompt: 200, completion: 100, total: 300, estimated: false },
-      'B-1a ★该命中：有 usage ⇒ 真值差分（1200-1000=200 / 300-200=100），`estimated:false`，**不掺**字符估');
+      { prompt: 1200, completion: 300, total: 1500, estimated: false },
+      'B-1a ★该命中：有 usage ⇒ **本步值逐字采用**（1200/300/1500），`estimated:false`，不掺字符估、不减去 prev');
     eq(stepTokenDelta({ usage: { promptTokens: 500, outputTokens: 80 }, prevPrompt: 0, prevComp: 0, inChars: 0, outChars: 0 }),
       { prompt: 500, completion: 80, total: 580, estimated: false },
       'B-1b ★该命中：`outputTokens` 形（另一字段名）同样按真值取，`estimated:false`');
@@ -376,10 +378,25 @@ async function main(): Promise<void> {
       { prompt: 0, completion: 0, total: 0, estimated: true },
       'B-3 边界：空输入 ⇒ 0（估也要有"估的对象"，不凭空造 1 个 token）');
 
-    // ── B-4 累计差分**下溢归零**（provider 偶回小于 prev 的值时不产生负数）──────────────
+    // ── B-4 prev 不再参与差值：本步值小于 prev 也如实采用（不产生负数）──────────────
     eq(stepTokenDelta({ usage: { promptTokens: 30 }, prevPrompt: 100, prevComp: 500, inChars: 0, outChars: 0 }),
-      { prompt: 0, completion: 0, total: 0, estimated: false },
-      'B-4 差分下溢 ⇒ 归 0（不产生负 token），仍标 `estimated:false`（这是真值域的钳位，非估算）');
+      { prompt: 30, completion: 0, total: 30, estimated: false },
+      'B-4 本步值 30 小于 prev(100) ⇒ 如实采用 30（不再差分下溢归 0）；completion 缺省 0，仍标 `estimated:false`');
+
+    // ── B-9 ★多步累加 = 各步之和（zx_20261205_2：不再用差分，累计必须等于页面总数）──
+    {
+      const steps = [
+        { promptTokens: 1200, completionTokens: 300 },
+        { promptTokens: 1300, completionTokens: 200 },
+        { promptTokens: 900, completionTokens: 100 },
+      ];
+      const sum = steps.reduce((a, u) => {
+        const d = stepTokenDelta({ usage: u, prevPrompt: 0, prevComp: 0, inChars: 0, outChars: 0 });
+        return { prompt: a.prompt + d.prompt, completion: a.completion + d.completion, total: a.total + d.total };
+      }, { prompt: 0, completion: 0, total: 0 });
+      eq(sum, { prompt: 3400, completion: 600, total: 4000 },
+        'B-9 ★多步累加 = 各步之和（3 步 1500+1500+1000=4000，不被差分压成最后一步 1000）');
+    }
 
     // ── B-5 分度纯函数：唯一口径，边界逐点 ───────────────────────────────────────────
     ok(TOKEN_CHARS_PER_UNIT === 4,

@@ -841,10 +841,14 @@ function groupE(): void {
       'E-30 ★★`decide` 内**再判红线**（与写口两处同判据——只判一处，绕一处即全线失守）');
 
     // zx_20261204_4 S5：状态机新增 `quarantined`（自动停效、可解除）；决策新增 `release`。
+    // zx_20261208_1 S4：再增 `unverified`（生效但未绑校验命令）——排在 `applied` 之后，
+    //   与「离生效多远」的观感排序一致。
+    //   这里仍按**真源数组逐项**核对（不吞成 includes），只把新态纳入同一把尺。
+    // zx_20261208_4 S4：再增第八态 `retired`（人工确认后退役；与 `rolled_back` 是两条终态路径）。
     //   这里仍按**真源数组逐项**核对（不吞成 includes），只把新态纳入同一把尺。
     eq([...PROPOSAL_DECISIONS], ['approve', 'reject', 'rollback', 'release'], 'E-31 决策词表四态（IPC 与面板同引此份）');
-    eq([...SELF_EVOLVE_STATUSES], ['pending', 'approved', 'rejected', 'applied', 'quarantined', 'rolled_back'],
-      'E-32 状态词表六态（renderer 的观感表按它穷举，加态即类型报错）');
+    eq([...SELF_EVOLVE_STATUSES], ['pending', 'approved', 'rejected', 'applied', 'unverified', 'quarantined', 'rolled_back', 'retired'],
+      'E-32 状态词表八态（renderer 的观感表按它穷举，加态即类型报错）');
     ok(ev.includes('export function quarantineProposal('), 'E-31b 自动隔离的真源函数在册');
     eq([...SOURCE_TREE_PREFIXES], ['apps/', 'packages/', 'scripts/', '.github/'],
       'E-33 红线前缀表（改目录结构须同步此表——它是这条红线的唯一真源）');

@@ -47,7 +47,12 @@ function groupB(): void {
   const createAt = hook.indexOf('tasks.create(', refusalAt);
   ok(refusalAt >= 0 && createAt > refusalAt, 'B3 拒绝判定在 tasks.create 之前', `${refusalAt} < ${createAt}`);
   ok(/if\s*\(\s*refusal\s*\)/.test(hook), 'B4 有拒绝理由时提前返回');
-  ok(/setCreateMsg\(/.test(hook.slice(refusalAt, createAt)), 'B5 拒绝理由写进可见回执（不是静默失败）');
+  // zx_20261206_1 S18：拒绝判定抽进 `createOneImplTask`，回执由调用方（单条/批量）统一上屏。
+  //   断言按更强的新形状：拒绝理由以 `skipped.reason` 返回，且调用方把它写进可见回执。
+  // zx_20261209_2 F6：拒因仍以 skipped.reason 返回，且附候选诊断（取文档/候选数），不静默失败。
+  ok(/return \{ kind: 'skipped', milestone: m, reason: `\$\{refusal\}/.test(hook)
+    && hook.includes('pickedDoc') && hook.includes('docCount'), 'B5 拒绝理由以 skipped.reason 返回（含候选诊断）');
+  ok(/kind === 'skipped'[\s\S]{0,160}setCreateMsg\(/.test(hook), 'B5b 单条入口把 skipped.reason 写进可见回执');
 }
 
 function groupC(): void {
@@ -88,9 +93,10 @@ function groupG(): void {
   ok(sql.length > 0, 'G1 抽得出 plan:milestones SQL');
   const db = new DatabaseSync(':memory:') as any;
   db.exec('CREATE TABLE wa_plan_milestones (plan_task_id TEXT, milestone TEXT, status TEXT, implemented_by_task_id TEXT, updated_at TEXT)');
-  db.exec('CREATE TABLE wa_tasks (id TEXT, title TEXT, context_json TEXT, acceptance_criteria TEXT)');
+  // A_20261205_5：读模型新增 t.status（里程碑 doing ≠ 任务在跑）；夹具按生产列补齐。
+  db.exec('CREATE TABLE wa_tasks (id TEXT, title TEXT, context_json TEXT, acceptance_criteria TEXT, status TEXT)');
   db.prepare('INSERT INTO wa_plan_milestones VALUES (?,?,?,?,?)').run('p', 'S1', 'done', 't', '2026');
-  db.prepare('INSERT INTO wa_tasks VALUES (?,?,?,?)').run('t', '坏行', '{broken json', '');
+  db.prepare('INSERT INTO wa_tasks VALUES (?,?,?,?,?)').run('t', '坏行', '{broken json', '', 'executing');
   let rows: Array<Record<string, unknown>> | null = null;
   let threw = '';
   try { rows = db.prepare(sql).all('p') as Array<Record<string, unknown>>; } catch (e) { threw = (e as Error).message; }

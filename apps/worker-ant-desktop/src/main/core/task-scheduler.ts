@@ -8,6 +8,7 @@
  */
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import cron, { type ScheduledTask } from 'node-cron';
 import { createLogger } from './logger.js';
 import { eventBus } from './event-bus.js';
@@ -25,7 +26,7 @@ import { isTerminalTask } from './task-jobs.js';
 import { withJobSource } from './job-enqueuer.js';
 import { shouldAutoResumeOnStepCap, stepCapContinuationOf } from './step-budget.js';
 import { chainBlockReason } from './task-chain.js';
-import { backgroundWaitVerdict } from './background-jobs.js';
+import { backgroundWaitVerdict, probeLeftovers, blockingBackgroundJobs } from './background-jobs.js';
 // zx_20260929 M5-d（管子·度量衡）：项目并发口径取既有真源（`task-accounting.resolveProjectConcurrency`），
 // 与硬闸 `jobs/ai-task.ts` 读**同一函数、同一数**——此前本处写 `rhythm.maxConcurrency ?? 2` 且只数 executing。
 // zx_20260930 M11-7: 「该不该扫这个项目」同取真源（`projectScanVerdict`：项目状态 + 活跃时段窗口两条件合一）。
@@ -42,6 +43,11 @@ import { dbTimeMs } from './memory-decay.js';
 // zx_20261110_2 B2（老子·功遂身退 / 帕累托·先治大头）：在途键是否**真有执行体**由这一处回答——
 //   事故 339ef167 的 73 分钟里，55 分钟压在"键在、run 早没了"这件事上。
 import { hasTaskRun } from './task-run-registry.js';
+// zx_20261208_1 D9：code 形态同工作目录串行闸——形态判定取既有真源（题面分类 + 手动/节点指定），
+//   工作目录解析取认领处同一口（`resolveTaskWorkingDir`），不另造第二套。
+import { classifyArchetypeDetailed } from './task-archetype.js';
+import { resolvePinnedArchetype } from './agent-executor.js';
+import { resolveTaskWorkingDir } from './exec-task-dir.js';
 
 const logger = createLogger('scheduler');
 
@@ -360,8 +366,12 @@ export class TaskScheduler {
     // 的 running 任务(如 GUI「执行」后进程重启、或裸插作业已被空转消费)在此重新入队 ai-task 真正执行。
     // 否则 running 既不被 scanReadyTasks(只扫 pending)拉、也无作业消费,成为永久僵尸"运行中"。
     // zx_20261022_2 批三: 启动对账与周期对账**共用一个查找器**（宽限期不同），逻辑不再各写一份。
+    // zx_20261208_1 D4b: 进程刚起、内存里没有任何执行体 ⇒ 上一进程崩溃遗留的执行态也是僵尸，一并重排。
+    //   生产里它们已被 `initDatabase()` 的启动清扫改写成 `paused + startup_sweep`，故查找器同时认
+    //   那个扫后形态（叶子限定，避免父+子并发）；此处 includeExecuting 只对**启动**这一跳开——
+    //   等价用户手点「继续」。
     try {
-      const n = this.reconcileOrphanRunningTasks(0, 'startup_reconcile_running');
+      const n = this.reconcileOrphanRunningTasks(0, 'startup_reconcile_running', { includeExecuting: true });
       if (n > 0) logger.info({ orphanRunning: n }, '孤立的 running 任务已重新入队 ai-task');
     } catch (e) { logger.warn({ err: e }, '恢复孤立 running 任务失败'); }
 
@@ -378,6 +388,8 @@ export class TaskScheduler {
       this.scanReadyTasks();
       this.reapGhostExecutionJobs();
       try {
+        // zx_20261208_1 D4b: 周期路**不传** includeExecuting——运行期执行体可能在跑，
+        //   纳入 executing 即误判双跑；防双跑意图保持不变，只认 running。
         const n = this.reconcileOrphanRunningTasks(2, 'periodic_reconcile_running');
         if (n > 0) logger.info({ orphanRunning: n }, '周期对账：孤立的 running 任务已重新入队 ai-task');
       } catch (e) { logger.warn({ err: e }, '周期核对孤立 running 任务失败'); }
@@ -394,9 +406,15 @@ export class TaskScheduler {
   /**
    * 把「孤立刻 running」的任务重新入队 ai-task（写库 + 入本调度器内存队列，两者同形）。
    * 启动路宽限 0（进程刚起，时间不是判据）；周期路宽限 2 分钟（刚置 running、作业在途者不动）。
+   * zx_20261208_1 D4b: `opts.includeExecuting` 透传查找器——只启动路开（无内存执行体 ⇒ 无双跑），
+   *   周期路缺省（只认 running，运行期不碰 executing）。
    */
-  private reconcileOrphanRunningTasks(graceMinutes: number, source: string): number {
-    const orphans = findOrphanRunningTasks(this.db, graceMinutes);
+  private reconcileOrphanRunningTasks(
+    graceMinutes: number,
+    source: string,
+    opts: { includeExecuting?: boolean } = {},
+  ): number {
+    const orphans = findOrphanRunningTasks(this.db, graceMinutes, opts);
     for (const t of orphans) {
       const payload = { taskId: t.id, projectId: t.project_id, source };
       const jid = randomUUID();
@@ -606,8 +624,14 @@ export class TaskScheduler {
    * `leftover/stopped/unsupported` 也恢复，但文案如实说明「未正常结束」，让模型自己读输出并处置。
    */
   private watchBackgroundJobs(): void {
+    // zx_20261207_1 S1：`leftover` 的进程组可能早已散掉，而 probeLeftovers 只在启动/开面板时跑 ⇒
+    //   任务会无限等一个陈旧状态（S5 实测卡 16h+）。每轮先对账一次，把“命令已返回但组已散”的
+    //   leftover 落成 exited，下面的三重一致恢复逻辑才能接手。
+    try {
+      probeLeftovers(this.db as unknown as Parameters<typeof probeLeftovers>[0]);
+    } catch { /* 对账失败不阻断调度；下一轮再试 */ }
     const rows = this.db.prepare(
-      `SELECT j.id AS job_id, j.task_id, j.status, j.exit_code, j.command,
+      `SELECT j.id AS job_id, j.task_id, j.status, j.exit_code, j.command, j.run_id,
               t.project_id, t.context_json
          FROM wa_background_jobs j
          JOIN wa_tasks t ON t.id = j.task_id
@@ -615,7 +639,7 @@ export class TaskScheduler {
           AND t.status = 'paused'
           AND json_extract(t.context_json, '$.pause_reason') = 'waiting_background_job'
           AND json_extract(t.context_json, '$.background_wait.jobId') = j.id`,
-    ).all() as Array<{ job_id: string; task_id: string; status: string; exit_code: number | null; command: string | null; project_id: string; context_json: string | null }>;
+    ).all() as Array<{ job_id: string; task_id: string; status: string; exit_code: number | null; command: string | null; run_id: string | null; project_id: string; context_json: string | null }>;
     for (const r of rows) {
       let ctx: Record<string, unknown>;
       try { ctx = JSON.parse(r.context_json || '{}') as Record<string, unknown>; } catch { continue; }
@@ -638,7 +662,7 @@ export class TaskScheduler {
       }
       if (verdict !== 'resume') continue;
       delete ctx.background_wait;
-      ctx.background_wait_done = { jobId: r.job_id, status: r.status, exitCode: r.exit_code, at: new Date().toISOString() };
+      ctx.background_wait_done = { jobId: r.job_id, runId: r.run_id, status: r.status, exitCode: r.exit_code, at: new Date().toISOString() };
       // zx_20261203_5 S5「净」：停摆说明写的是“不会自动恢复”，但这次调度确实自动恢复了——
       //   把**当前**说明改写为已恢复，避免用户读着过期结论；`[停摆]` 历史会话不删。
       {
@@ -652,9 +676,17 @@ export class TaskScheduler {
       ).run(JSON.stringify(ctx), r.task_id).changes;
       if (!changed) continue;
       const ok = r.status === 'exited' && r.exit_code === 0;
+      // zx_20261212_2 B7（F31）：恢复消息带上**证据 run:<id>**——此前只给 jobId，agent 只能引
+      //   wait_background_job 的只读 run，验收判「非执行证据」，于是反复重跑全量。
+      const runRef = r.run_id ? `；证据 run:${r.run_id}（可直接放进 evidence_refs）` : '';
+      // zx_20261212_2 B10（F12）：leftover 探针收敛时拿不到退出码，如实说“已退出但未取到”，
+      //   不再只写一个笼统的“未知”。
+      const codeText = r.exit_code != null
+        ? `exit_code=${r.exit_code}`
+        : r.status === 'exited' ? '已退出但未取到退出码（leftover 探针收敛）' : 'exit_code=未知';
       const message = ok
-        ? `[后台作业完成] ${r.job_id} 已退出（exit_code=0）。请用 wait_background_job 读取结果并继续；如已收口请 finalize_task。`
-        : `[后台作业结束] ${r.job_id} 状态=${r.status}，exit_code=${r.exit_code ?? '未知'}。请用 wait_background_job 读取输出并如实处置（失败则报告，不假装成功）。`;
+        ? `[后台作业完成] ${r.job_id} 已退出（exit_code=0）${runRef}。请用 wait_background_job 读取结果并继续；如已收口请 finalize_task。`
+        : `[后台作业结束] ${r.job_id} 状态=${r.status}，${codeText}${runRef}。请用 wait_background_job 读取输出并如实处置（失败则报告，不假装成功）。`;
       eventBus.emit('task.execution_signal', {
         taskId: r.task_id, task_id: r.task_id, projectId: r.project_id,
         signalType: 'background_job_done', message,
@@ -664,6 +696,85 @@ export class TaskScheduler {
       });
       logger.info({ taskId: r.task_id.slice(0, 8), jobId: r.job_id, status: r.status, exitCode: r.exit_code }, '后台作业已退出，任务已入队恢复');
     }
+  }
+
+  /**
+   * zx_20261208_1 D9（老子·知止 / 管子·度量衡）：**同一工作目录下 code 形态任务并发 = 1**。
+   *
+   * 病根：一次「开始实施」由调度器**并行**拉起多个 code 里程碑，它们在同一棵工作树里改同一批文件——
+   *   各自的 typecheck / git status 读到别人的半成品，于是出现「假 typecheck 通过」或「假暂停」。
+   * 治法（引擎兜底，不依赖用户写 `depends_on`）：从 pending 挑任务时，若该任务是 code 形态，且
+   *   **同一工作目录**下已有 `status='executing'` 的 code 任务，则本轮跳过（保持 pending，下一跳再看）。
+   *
+   * 边界（如实，不假装是全闸）：
+   *   · 只数 `executing`——`paused/completed/failed` 不占位（否则一条暂停会永久堵死后续）；
+   *   · 非 code 形态完全不受此闸（文档/调研/分析照旧并行）；
+   *   · 本闸只约束**调度器自动拉起**这一路。用户手点「执行」/ IM 明确恢复属显式意志，不经本闸
+   *     （与 `depends_on` 不拦人工入口同一条纪律）；显式入口仍受项目/机器并发闸约束。
+   */
+
+  /** D9：形态判定短缓存——同题面不重复分类（`classifyArchetypeDetailed` 会打一条「任务类型」日志，
+   *  被串行闸挡住的待办每 10s 重扫一次，不缓存会把日志刷成噪声）。 */
+  private formCache = new Map<string, boolean>();
+
+  /**
+   * D9：该任务是否 **code 形态**。取值优先级与执行体同序：
+   *   ① 手动/节点指定（`archetype_override` / `node_archetype`，真源 `resolvePinnedArchetype`）；
+   *   ② 执行体写回的 `context_json.archetype`（含语义/校准后的最终档）；
+   *   ③ 题面现算（`classifyArchetypeDetailed`，与执行体同一分类器）。
+   * 判不出 ⇒ `false`（不挡）——串行是增益，不是正确性前提；宁可不串行，也不误锁。
+   */
+  private isCodeFormTask(row: { id?: unknown; title?: unknown; description?: unknown; context_json?: unknown }): boolean {
+    const title = String(row.title ?? '');
+    const description = String(row.description ?? '');
+    const raw = row.context_json;
+    const ctxText = typeof raw === 'string' ? raw : raw && typeof (raw as Buffer).toString === 'function' ? (raw as Buffer).toString('utf8') : '';
+    let ctx: Record<string, unknown> = {};
+    try { ctx = ctxText ? (JSON.parse(ctxText) as Record<string, unknown>) : {}; } catch { ctx = {}; }
+    const memoKey = `${String(row.id ?? '')}|${title}|${description}|${String(ctx.archetype ?? '')}|${String(ctx.archetype_override ?? '')}|${String(ctx.node_archetype ?? '')}`;
+    const cached = this.formCache.get(memoKey);
+    if (cached !== undefined) return cached;
+    let isCode = false;
+    try {
+      const pinned = resolvePinnedArchetype(ctxText || null);
+      if (pinned) isCode = pinned.archetype === 'code';
+      else if (typeof ctx.archetype === 'string' && ctx.archetype) isCode = ctx.archetype === 'code';
+      else isCode = classifyArchetypeDetailed(`${title} ${description}`).archetype === 'code';
+    } catch { isCode = false; }
+    if (this.formCache.size >= 1000) this.formCache.clear();
+    this.formCache.set(memoKey, isCode);
+    return isCode;
+  }
+
+  /**
+   * D9：任务的工作目录键——与认领处**同一解析**（`resolveTaskWorkingDir`：远端只读工作区 / 项目
+   * `working_dir`）。无目录（项目也没配）⇒ 按项目分组（认领时落 `data/projects/<id>`，本就一项目一目录）。
+   * 归一化用 `path.resolve`，避免 `/a/b/` 与 `/a/b` 被当成两个目录而漏串。
+   */
+  private workKeyOf(row: { id?: unknown; project_id?: unknown }): string {
+    let dir = '';
+    try { dir = resolveTaskWorkingDir(this.db, String(row.id ?? '')).dir; } catch { dir = ''; }
+    if (dir) {
+      try { return `dir:${path.resolve(dir)}`; } catch { return `dir:${dir}`; }
+    }
+    return `project:${String(row.project_id ?? '')}`;
+  }
+
+  /**
+   * D9：**在跑**（`status='executing'`，状态精确匹配）的 code 任务占用的工作目录键集合。
+   * 读不到库 ⇒ 空集（不挡）——不因为一次读失败把整轮调度冻住。
+   */
+  private codeBusyWorkKeys(): Set<string> {
+    const keys = new Set<string>();
+    try {
+      const rows = this.db.prepare(
+        "SELECT id, project_id, title, description, context_json FROM wa_tasks WHERE status = 'executing'",
+      ).all() as Array<{ id: string; project_id: string; title: string; description: string; context_json: string | null }>;
+      for (const r of rows) {
+        if (this.isCodeFormTask(r)) keys.add(this.workKeyOf(r));
+      }
+    } catch { /* 读不到 ⇒ 不挡 */ }
+    return keys;
   }
 
   /** 9.6: 扫描所有项目的就绪任务，自动入队并行执行（每项目上限见 `resolveProjectConcurrency`） */
@@ -676,6 +787,10 @@ export class TaskScheduler {
       //   叠加后：项目一被暂停/完成/归档，其 `pending` 任务就**永久悬空且无人知晓**（界面照旧假装"排队中"）。
       //   现在不扫的一律带**显式理由**落日志，且该类待办会被 `healthViews.manager.parkedTaskCount` 计数上屏。
       const projects = this.db.prepare('SELECT id, status, context_json FROM wa_projects').all() as Array<{ id: string; status: string; context_json: string | null }>;
+      // zx_20261208_1 D9：**本轮开始前**在跑的 code 任务占住的工作目录键（一次快照，跨项目共用——
+      //   两个项目共用同一 `working_dir` 时也要互挡）。本批已选中的 code 任务在选中处补进这个集合，
+      //   于是同一次扫描里两个 code 任务不会双双入队。
+      const busyCodeKeys = this.codeBusyWorkKeys();
       for (const proj of projects) {
         try {
           const verdict = projectScanVerdict(proj, now);
@@ -734,6 +849,14 @@ export class TaskScheduler {
               logger.debug({ taskId, reason: chainBlock }, '链上已有在途任务，跳过本轮自动拉起');
               continue;
             }
+            // zx_20261208_1 D9：**code 形态同工作目录串行**——同一工作目录已有 code 任务在跑
+            //   （或本批已选）⇒ 本轮跳过，任务保持 pending；等那条完成/暂停（status 离开 executing）后
+            //   下一跳自然放行。非 code 任务 `codeWorkKey` 为空，不受此闸。
+            const codeWorkKey = this.isCodeFormTask(task) ? this.workKeyOf(task) : '';
+            if (codeWorkKey && busyCodeKeys.has(codeWorkKey)) {
+              logger.debug({ taskId, workKey: codeWorkKey }, '同工作目录已有 code 任务在执行，串行闸跳过本轮');
+              continue;
+            }
             // zx_20260916_1 M5 (#6): 本路径**不写 `wa_jobs`**（只是内存 `pending`），故作业类型全由此定——
             //   此前一律标 `resume-ai-task`，于是**从没跑过**的任务首跑也被当"恢复"：处理器会合成
             //   "你之前的任务已恢复…检查已有文件的进度"（对没跑过的任务是假话），并把恢复账虚增一次。
@@ -744,6 +867,7 @@ export class TaskScheduler {
             ).get(taskId, ...EXECUTION_TRACE_ROLES) as { c: number }).c;
             this.pending.set(taskId, { type: autoPullJobType(prevRunCount), payload: { taskId, projectId: proj.id } });
             selectedThisPass.add(taskId);
+            if (codeWorkKey) busyCodeKeys.add(codeWorkKey);
           }
         } catch { /* skip malformed project config */ }
       }
@@ -881,6 +1005,26 @@ export class TaskScheduler {
       //   软闸（scanReadyTasks）那条路**不写 wa_jobs**，其条目无 jobId ⇒ 下列三条 UPDATE 一律跳过，
       //   不再假装"有作业行可更新"（此前用 taskId 当 id 去更新，恒 0 行、沉默空转）。
       const jobId = (job as { jobId?: string }).jobId;
+      // zx_20261210_3 S1（I16，同一把尺）：**内存条目只是缓存，作业行才是真源**。
+      //   病根（真库事故 `71615725`）：用户暂停时 `supersedeExecutionJobs` 把 `wa_jobs` 行置 done，
+      //   而 `pending` 里的内存条目无人清理 ⇒ 下一跳照样取走、无条件把行改回 running 并执行——
+      //   06:55:32 用户暂停，06:55:46 同一条 resume 作业又把任务拉回 executing，烧掉 10.2M tokens。
+      //   治法：消费前回读真源；行已不在 `pending`/`running`（被 supersede / 终态清理 / 已失败）即丢弃
+      //   该条目：不执行 handler、不写 inflight、不改行。软闸条目无 jobId，不受影响。
+      //   回读失败按原行为执行——不因一次库读异常让调度停摆（真实在跑的 run 仍有 handler 内的 CAS 兜底）。
+      if (jobId) {
+        try {
+          const live = this.db.prepare('SELECT status FROM wa_jobs WHERE id = ?').get(jobId) as { status?: string } | undefined;
+          if (!live || (live.status !== 'pending' && live.status !== 'running')) {
+            this.pending.delete(key);
+            logger.warn(
+              { key, jobId, type: job.type, status: live?.status ?? 'missing' },
+              '待执行条目对应的作业行已作废（supersede/终态），丢弃该条目不执行',
+            );
+            return;
+          }
+        } catch { /* 回读失败：按原行为执行 */ }
+      }
       // zx_20261110_2 B2：本次处理持有**自己的** runToken——`finally` 只删自己那一把（旧 run 不得删新键）。
       const runToken = randomUUID();
       this.inflight.set(key, {
@@ -989,7 +1133,20 @@ export class TaskScheduler {
     let released = 0;
     for (const [key, e] of Array.from(this.inflight.entries())) {
       if (e.taskId && hasTaskRun(e.taskId)) continue;
+      // zx_20261208_6 S3-3：有**活后台作业**（命令已返回但进程组仍活）时不得重排——
+      //   重排会再起一份同名长作业（rr:all 并发），且任务只是在等它退出。
+      if (e.taskId && blockingBackgroundJobs(this.db, e.taskId).length > 0) continue;
       if (now - e.startedAt < this.orphanMsOf(e.type, !!e.taskId)) continue;
+      // zx_20261210_5 S1「知止不殆」：任务已被**暂停/终态**（典型：看门狗判孤儿后落
+      //   `ai_sdk_unavailable` 暂停，或用户 `user_interrupt` 暂停）时**绝不重排**——
+      //   旧实现只按 `hasTaskRun` 判，看门狗 `unregisterTaskRun` 后即判"无真实执行体"而
+      //   重排，把刚判死暂停的任务 9s 后又拉起，形成 `挂起→中止→孤儿→暂停→重排→重启`
+      //   无限循环（2026-12-10 b25f02bb 真实标本，≈220s/轮）。此处如实收尾作业为 done。
+      if (e.taskId && this.taskNotRunnable(e.taskId)) {
+        this.releaseInflight(key, 'skip_requeue_task_not_running', { requeue: false });
+        released++;
+        continue;
+      }
       const requeues = Math.max(e.requeues, this._requeues.get(key) ?? 0);
       this.inflight.set(key, { ...e, requeues });
       this.releaseInflight(key, 'inflight_orphan_reconcile', { requeue: true });
@@ -997,6 +1154,22 @@ export class TaskScheduler {
     }
     if (released > 0) logger.warn({ released }, '周期对账：在途键无真实执行体，已释放并重排');
     return released;
+  }
+
+  /**
+   * zx_20261210_5 S1：任务状态是否「不可再跑」（暂停/终态）。
+   *
+   * 只认明确不可跑的状态；**行缺失、状态未知或读库异常一律当作可跑**（保持旧行为——
+   * 不能因一次读库失败就把合法的孤儿恢复掐死）。
+   */
+  private taskNotRunnable(taskId: string): boolean {
+    try {
+      const row = this.db.prepare('SELECT status FROM wa_tasks WHERE id = ?').get(taskId) as { status?: string } | undefined;
+      const st = String(row?.status ?? '').toLowerCase();
+      return st === 'paused' || st === 'completed' || st === 'failed' || st === 'cancelled';
+    } catch {
+      return false;
+    }
   }
 
   /**

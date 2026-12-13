@@ -3,7 +3,7 @@
  *
  * 为什么抽成 hook：两处表单都要同一套「仅读/仅方案」预填，且任务详情页有 2405 行棘轮
  * （`rr_zx_20261128_1`/`_3`），把这段逻辑留在页面里会把页面顶过闸。词表仍由
- * `core/task-scope.ts` 的 `suggestPermissionScope` 一处给出；本 hook 只做“何时预填”。
+ * `core/task-scope.ts` 的 `suggestPermissionScopeFromFields` 一处给出（验收标准优先于描述）；本 hook 只做“何时预填”。
  *
  * 纪律：
  *   · 只在字段为空且本次表单会话首次命中时预填；用户手动填写/清空后不再覆盖；
@@ -11,7 +11,7 @@
  *   · 不改变提交逻辑，不静默写库。
  */
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
-import { suggestPermissionScope } from '../../../src/main/core/task-scope.js';
+import { suggestPermissionScopeFromFields } from '../../../src/main/core/task-scope.js';
 
 export interface ScopePrefillTask {
   description: string;
@@ -28,7 +28,11 @@ export function useScopePrefill<T extends ScopePrefillTask>(
   useEffect(() => {
     if (!showCreate) { prefilledRef.current = false; return; }
     if (prefilledRef.current || newTask.permissionScope.trim()) return;
-    const suggestion = suggestPermissionScope(`${newTask.description} ${newTask.acceptance_criteria}`);
+    // zx_20261208_2 S1：验收标准优先——长描述里的「只读扫描仓库」不再压掉显式的「不动代码」。
+    const suggestion = suggestPermissionScopeFromFields({
+      description: newTask.description,
+      acceptance: newTask.acceptance_criteria,
+    });
     if (!suggestion) return;
     prefilledRef.current = true;
     setNewTask((prev) => (prev.permissionScope.trim() ? prev : { ...prev, permissionScope: suggestion }));

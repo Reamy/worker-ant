@@ -580,6 +580,34 @@ export function matchesWaivedCriterion(issue: string, criterion: string): boolea
   return short.length >= 8 && long.includes(short);
 }
 
+/**
+ * zx_20261208_6 S3-4：自动修复立项的**闸门**（纯函数）。
+ *
+ * 病根（zx_20261208_5 F20）：引擎在收口提交后仍按核实发现自动立项 `verification_fix`，并修改产品源码；
+ *   用户"本轮不改代码"的裁定未被读取。
+ *
+ * 规则：只有 `userConfirmed` 或 `autoFixEnabled` 且未被 `respectNoCodeChange` / `closureCommitted` 否决时才立项。
+ *   默认 `autoFixEnabled=false`（proposal-only）：只登记待确认，不自动建任务。
+ */
+export interface VerificationFixGateInput {
+  /** 设置 `verification_fix.auto`（缺省 false） */
+  autoFixEnabled?: boolean;
+  /** 用户/方案显式裁定本轮不改代码 */
+  respectNoCodeChange?: boolean;
+  /** 收口批次已提交（之后不得再自动改产品源码） */
+  closureCommitted?: boolean;
+  /** 用户已在本次显式确认要修 */
+  userConfirmed?: boolean;
+}
+
+export function verificationFixGate(input: VerificationFixGateInput): { allow: true } | { allow: false; reason: string } {
+  if (input.userConfirmed) return { allow: true };
+  if (input.respectNoCodeChange) return { allow: false, reason: '用户/方案裁定本轮不改代码：只登记待确认，不自动立项' };
+  if (input.closureCommitted) return { allow: false, reason: '收口批次已提交：不得再自动改产品源码' };
+  if (!input.autoFixEnabled) return { allow: false, reason: '自动修复缺省 proposal-only（verification_fix.auto 未开）：只登记待确认，不自动立项' };
+  return { allow: true };
+}
+
 export function createVerificationFixTask(opts: CreateVerificationFixOptions): VerificationFixTask {
   const { db, taskId, projectId, issues } = opts;
   // 前置：报告任务 + 在途兄弟（去重、去空）。旧行为（不传 extraDependsOn）逐字不变。

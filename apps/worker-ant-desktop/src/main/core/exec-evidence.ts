@@ -41,7 +41,7 @@ export interface EvidenceBundle {
    */
   runtimeEvidence: RuntimeEvidenceRow[];
   /** zx_20261116_2 M2：本任务的贡献说明（`wa_task_files` 文件 + finalize/update 摘要）。 */
-  contribution?: { files: string[]; summary: string; source?: string; at?: string } | null;
+  contribution?: { files: string[]; summary: string; source?: string; at?: string; stale?: boolean; after_files?: number } | null;
   /**
    * zx_20261116_2 M2：doc 文件的归属面——owner、`wa_task_files` 写者、本任务是否参与、是否共享。
    * `isShared`：contributors >1 或 owner 不是本任务（单任务自有文件为 false，渲染逐字不加新块）。
@@ -449,15 +449,55 @@ function collectChildRuntimeEvidence(
   }
 }
 
+/** A_20261205_5 D：[本任务自测] —— 测试文件最近一次执行 rc/时间（陈旧/未运行/红跑如实标）。
+
+病根：S2 交付了 `test_*.py`，最后一次绿跑在最后一次编辑之前；验收只看见"有这条绿记录"，
+没看见"绿完之后又改了"。本块把「文件 mtime 之后是否真跑过、rc 是否 0」摆到判卷证据面。
+只有**本任务运行证据**参与（不拿兄弟任务的记录替它作证）。 */
+const SELF_TEST_FILE_RE = /^(?:test_.*\.py|.*\.test\.(?:ts|tsx|js|jsx)|.*\.spec\.(?:ts|tsx|js|jsx))$/;
+
+function renderSelfTests(bundle: EvidenceBundle, latestEditAt?: string): string {
+  const files = [
+    ...(bundle.contribution?.files ?? []),
+    ...((bundle.fileAttribution ?? []).map((a) => a.file)),
+  ];
+  const tests = Array.from(new Set(files.filter((f) => SELF_TEST_FILE_RE.test(path.basename(String(f || ''))))));
+  if (tests.length === 0) return '';
+  const latestMs = (() => {
+    const t = Date.parse(String(latestEditAt || ''));
+    return Number.isFinite(t) ? t : NaN;
+  })();
+  const lines = tests.map((f) => {
+    const base = path.basename(f);
+    const rows = (bundle.runtimeEvidence ?? []).filter((r) => String(r.command || '').includes(base));
+    if (rows.length === 0) return `- ${base}：未运行（本任务账上无执行记录）`;
+    const last = rows.slice().sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).at(-1)!;
+    const ranMs = Date.parse(String(last.created_at || '').includes('T')
+      ? String(last.created_at)
+      : String(last.created_at || '').replace(' ', 'T') + 'Z');
+    const stale = Number.isFinite(latestMs) && Number.isFinite(ranMs) && ranMs < latestMs;
+    const red = last.ok !== 1;
+    return `- ${base}：最后运行 at=${last.created_at} ok=${last.ok ? 1 : 0} exit=${last.exit_code ?? '-'}`
+      + (stale ? '（陈旧：早于最后交付修改）' : '')
+      + (red ? ' —— rc≠0，不能作为通过证据' : '');
+  });
+  return `[本任务自测]\n${lines.join('\n')}`;
+}
+
 /** 证据面 → 判卷提示词里那一整段（**唯一一处**渲染；`collectEvidence` 的纯函数收口） */
-export function renderEvidence(bundle: EvidenceBundle, readFile: (p: string) => string | null): string {
+export function renderEvidence(
+  bundle: EvidenceBundle,
+  readFile: (p: string) => string | null,
+  opts?: { latestEditAt?: string },
+): string {
   const fileBits: string[] = [];
   const attrByPath = new Map((bundle.fileAttribution ?? []).map((a) => [a.file, a]));
   const sharedAny = (bundle.fileAttribution ?? []).some((a) => a.isShared);
   // zx_20261116_2 M2：只在共享面出现时加“贡献声明/本任务写入”两块；单任务自有文件逐字不加（旧证据面不退）。
-  const contributionBlock = sharedAny && bundle.contribution
-    ? `[本任务贡献声明] ${bundle.contribution.summary || '（未写摘要）'}\n`
-      + `[本任务写入] ${bundle.contribution.files.map((p) => path.basename(p)).join('、') || '（无）'}`
+  const contrib = bundle.contribution;
+  const contributionBlock = sharedAny && contrib
+    ? `[本任务贡献声明${contrib.stale ? `（写于 ${contrib.at || '未记'}；其后又写入 ${contrib.after_files ?? '若干'} 件，非最终状态）` : ''}] ${contrib.summary || '（未写摘要）'}\n`
+      + `[本任务写入] ${contrib.files.map((p) => path.basename(p)).join('、') || '（无）'}`
     : '';
   // zx_20261021_4 批三: 先剔失效件，**再**计入上限——旧实现先切 4 份再读，失效件会挤掉有效件。
   for (const fp of bundle.docFiles) {
@@ -485,7 +525,8 @@ export function renderEvidence(bundle: EvidenceBundle, readFile: (p: string) => 
     ...fileBits,
     // zx_20261105_1 M1：运行证据段（会话/产出之后、仓库状态之前）。判卷条目的 `evidence_refs`
     //   要引用这里的 `run:<id>`；没有这一段的"执行过"只是模型自述。
-    renderRuntimeEvidence(bundle.runtimeEvidence),
+    renderRuntimeEvidence(bundle.runtimeEvidence, { staleBefore: opts?.latestEditAt }),
+    renderSelfTests(bundle, opts?.latestEditAt),
     // B9：暂停/答复与审计——闸门类判据的唯一可核验落点；两段空则逐字不加。
     renderPauseAnswers(bundle.pauseAnswers),
     renderAuditLines(bundle.auditLines),

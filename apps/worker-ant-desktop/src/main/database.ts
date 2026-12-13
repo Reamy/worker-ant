@@ -169,6 +169,12 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
       is_exemplar INTEGER DEFAULT 0, exemplar_type TEXT, exemplar_context TEXT, updated_at TEXT,
       created_at TEXT DEFAULT (datetime('now'))
     );
+    -- zx_20261206_1 S15「记忆回执（shadow）」：只记录、不生效（不参与强度/召回排序）。
+    --   独立表，不挂在 wa_memories 上——回执可以被回滚/忽略而不动记忆本体。
+    CREATE TABLE IF NOT EXISTS wa_memory_feedback (
+      id TEXT PRIMARY KEY, memory_id TEXT NOT NULL, task_id TEXT NOT NULL,
+      verdict TEXT NOT NULL, created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS wa_im_channels (
       id TEXT PRIMARY KEY, channel_type TEXT NOT NULL, name TEXT DEFAULT '',
       config TEXT NOT NULL DEFAULT '{}', status TEXT DEFAULT 'active',
@@ -334,6 +340,9 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     CREATE INDEX IF NOT EXISTS idx_wa_conv_task ON wa_task_conversations(task_id);
     CREATE INDEX IF NOT EXISTS idx_wa_memories_project ON wa_memories(project_id);
     CREATE INDEX IF NOT EXISTS idx_wa_memories_importance ON wa_memories(importance);
+    -- zx_20261206_1 S15：回执按记忆 / 按任务两条读法各一索引（shadow 观察口径）。
+    CREATE INDEX IF NOT EXISTS idx_wa_memory_feedback_memory ON wa_memory_feedback(memory_id);
+    CREATE INDEX IF NOT EXISTS idx_wa_memory_feedback_task ON wa_memory_feedback(task_id);
     CREATE INDEX IF NOT EXISTS idx_wa_jobs_status ON wa_jobs(status);
     CREATE INDEX IF NOT EXISTS idx_wa_jobs_scheduled ON wa_jobs(scheduled_at);
     CREATE INDEX IF NOT EXISTS idx_wa_kg_project ON wa_knowledge_triples(project_id);
@@ -813,6 +822,22 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   )`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_device_cloud_accounts_pid ON wa_device_cloud_accounts(provider_id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_device_cloud_accounts_provider ON wa_device_cloud_accounts(provider)`);
+
+  // ===== 「申请适配」待办（zx_20261208_1 S6「口径上屏」: 未适配厂商的申请**留得住**）=====
+  //   语义单一真源在 `core/provider-requests.ts`（写口/幂等/文案来源都在那里），此处只建表。
+  //   · `provider_id` UNIQUE ⇒ 同一厂商只留一行（重复点"申请适配"回既有那条，不刷重复待办）。
+  //   · `note` 存**目录原文**（或 `unsupportedProviderResult().result`）——界面/待办页原样上屏，
+  //     本表不生产新文案（P8：同一句话只有一处真源）。
+  //   · 不记"预计工期"列：申请适配**不承诺工期**（方案 §4.4 原文），表结构即口径。
+  db.exec(`CREATE TABLE IF NOT EXISTS wa_provider_requests (
+    id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL,
+    provider_label TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    code TEXT NOT NULL DEFAULT 'E_PROVIDER_UNSUPPORTED',
+    created_at TEXT DEFAULT (datetime('now'))
+  )`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_provider_requests_pid ON wa_provider_requests(provider_id)`);
 
   // zx_20261014_4 批二（罗尔斯·无知之幕）: **外部 AI 终端**的配对与凭据台账。
   //   `status` 三态之后：pending（已申请待批）→ approved / rejected；approved 之后可 → revoked（吊销）。

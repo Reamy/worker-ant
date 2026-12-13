@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 
 let pass = 0;
 let fail = 0;
@@ -30,7 +31,7 @@ function main(): void {
   const auto = readCode('apps/worker-ant-desktop/src/main/auto-updater.ts');
   const idx = readCode('apps/worker-ant-desktop/src/main/index.ts');
   const pre = readCode('apps/worker-ant-desktop/src/preload/index.ts');
-  const settings = readCode('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+  const settings = stripKeepingLines(readSettingsSource(root)).join('\n');
 
   console.log('\n【P1】main：进度与完成状态');
   {
@@ -67,7 +68,7 @@ function main(): void {
     ok(/data\.status === 'downloaded'/.test(settings), 'P4-3 处理 downloaded 状态');
     ok(/data\.status === 'error'/.test(settings), 'P4-4 处理 error 状态');
     ok(/role="progressbar"/.test(settings), 'P4-5 进度条有 progressbar 语义');
-    ok(/style=\{\{\s*width:\s*`\$\{updatePercent\}%`\s*\}\}/.test(settings), 'P4-6 宽度绑定 updatePercent');
+    ok(/style=\{\{\s*width:\s*`\$\{p\.updatePercent\}%`\s*\}\}/.test(settings), 'P4-6 宽度绑定 updatePercent');
   }
 
   console.log('\n【Z】build pins');

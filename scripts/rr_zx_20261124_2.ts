@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   POSITIONS_DDL,
   POSITION_CROSS_PROJECT_PROMOTE_MIN,
@@ -286,7 +287,7 @@ function sectionF(): void {
   console.log('\n【F】开关与接线在册');
   const sb = readSrc('apps/worker-ant-desktop/src/main/core/settings-bool.ts');
   ok(sb.includes("'position.suggest_on'"), 'F1 开关在 BOOL_SETTING_KEYS（判据白名单）');
-  const sp = readSrc('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+  const sp = readSettingsSource(root);
   ok(/['"]position\.suggest_on['"]\s*:\s*['"][^'"]+['"]/.test(sp), 'F2 设置页有中文名（承诺开关点得到）');
   const jobs = readSrc('apps/worker-ant-desktop/src/main/core/jobs/index.ts');
   ok(!jobs.includes('position-lifecycle-scan'), 'F3 未新增岗位周期作业（只读派生，无后台改写）');

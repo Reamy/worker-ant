@@ -29,31 +29,80 @@ import crypto from 'node:crypto';
 export interface ReasoningTurn {
   text: string;
   reasoning: string;
+  /**
+   * zx_20261210_7：本回合产物的**稳定身份键**（tool_call id 串 / 正文哈希）。
+   * 有键 ⇒ 按身份回填（交错安全，不受 pro/flash 混跑或续跑影响）；
+   * 无键（旧调用/测试）⇒ 退回位置对齐（条数不等时不补）。
+   */
+  key?: string;
+}
+
+/**
+ * 出网 assistant 消息的身份键：优先 tool_call id（排序去重），否则正文哈希。
+ * 与捕获侧 `ReasoningTurn.key` **同源同形**（同一套 `tc:` / `txt:` 前缀与拼接规则）。
+ */
+export function reasoningKeyOfMessage(m: Record<string, unknown>): string {
+  const tcs = Array.isArray(m.tool_calls) ? (m.tool_calls as Array<Record<string, unknown>>) : [];
+  const ids = tcs
+    .map((tc) => (tc && typeof tc.id === 'string' ? tc.id : ''))
+    .filter((x): x is string => x.length > 0);
+  if (ids.length) return 'tc:' + [...new Set(ids)].sort().join(',');
+  const content = typeof m.content === 'string' ? m.content : '';
+  return content ? 'txt:' + sha8(content) : '';
 }
 
 /**
  * 把**本回合累计的** `reasoning_content` 回填进**出网请求体**的 assistant 消息（返回是否改动）。
  *
- * 对齐规则：请求体里的 assistant 消息由 SDK **按步追加** ⇒ 第 k 条 assistant 消息就是第 k 回合的产物。
- * 只回填**确实产出过 reasoning 的回合**——非 thinking 模型永不产出 `reasoning_content`，
- * 于是这条路对它们**零改动**（"该不命中"那一半；"该命中"那一半由 rr 用真 SDK 往返钉）。
+ * ## 为什么"按身份"而不是"按位置"（zx_20261210_7 根治 zx_20261209_1 S4 回归）
+ * S4「步级模型路由」把同一 run 拆成 **pro（deepseek-flash，thinking）/ flash（deepseek-chat，
+ * 非 thinking）两个 provider**，各有自己的 `turns`。位置回填（第 k 回合↔第 k 条 assistant）只在
+ * **单 provider** 时成立；混跑时 pro 请求的历史里混着 flash 产出的 assistant 消息，位置整体错位 ⇒
+ * reasoning 贴错/漏贴 ⇒ deepseek thinking 端点回
+ * `400 The reasoning_content ... must be passed back`（2026-12-10 b25f02bb：asst=3 但 pro 仅 2 回合）。
  *
- * 每次请求都重新回填，不"改一次就记住"：SDK 自己持有 messages，我们的改写只作用于**出网那一份** ⇒
- * 重来一遍既必要、又天然幂等。
+ * 本实现：每个 assistant 消息按 `tool_call id`（或正文哈希）算稳定键，与回合的键逐一匹配 ⇒
+ * **pro 的 reasoning 精确落回它自己的 pro 消息**；flash 消息无键、天然不被动到。交错/续跑都安全。
+ *
+ * 兼容：回合全无 `key`（旧调用 / rr 直接构造的 turns）⇒ 退回旧位置语义（条数不等则一条都不补）。
+ * 只回填**确实产出过 reasoning 的回合**——非 thinking 模型永不产出 `reasoning_content`，零改动。
+ * 每次请求都重新回填（SDK 持有 messages，我们只改**出网那一份**），既必要又幂等。
  */
 export function backfillReasoningContent(body: unknown, turns: readonly ReasoningTurn[]): boolean {
   if (!turns.length) return false;
   if (!body || typeof body !== 'object') return false;
   const messages = (body as { messages?: unknown }).messages;
   if (!Array.isArray(messages)) return false;
-  let k = 0;
-  let changed = false;
+  const asst: Array<Record<string, unknown>> = [];
   for (const raw of messages) {
-    if (!raw || typeof raw !== 'object') continue;
-    const msg = raw as Record<string, unknown>;
-    if (msg.role !== 'assistant') continue;
-    const turn = turns[k++];
+    if (raw && typeof raw === 'object' && (raw as Record<string, unknown>).role === 'assistant') {
+      asst.push(raw as Record<string, unknown>);
+    }
+  }
+  let changed = false;
+
+  // ① 身份模式：所有回合都带 key ⇒ 按 tool_call id / 正文哈希精确匹配（交错安全）。
+  if (turns.every((t) => typeof t.key === 'string' && t.key.length > 0)) {
+    const byKey = new Map<string, string>();
+    for (const t of turns) if (t.key && t.reasoning) byKey.set(t.key, t.reasoning);
+    if (byKey.size === 0) return false;
+    for (const msg of asst) {
+      if (msg.reasoning_content !== undefined) continue; // 已有 ⇒ 不覆盖
+      const k = reasoningKeyOfMessage(msg);
+      if (!k) continue;
+      const r = byKey.get(k);
+      if (r) { msg.reasoning_content = r; changed = true; }
+    }
+    return changed;
+  }
+
+  // ② 位置模式（旧调用/测试，无 key）：条数不等则不补（避免部分回填），相等则按序补。
+  if (turns.length !== asst.length) return false;
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
     if (!turn?.reasoning) continue;
+    const msg = asst[i];
+    if (!msg) continue;
     if (msg.reasoning_content !== undefined) continue; // 服务端/SDK 自己带了 ⇒ 不覆盖
     msg.reasoning_content = turn.reasoning;
     changed = true;
@@ -157,11 +206,30 @@ export function createReasoningAwareFetch(options: {
     if (!res.body) return res; // 无 body（非流式/错误）直接透传
 
     const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    // zx_20261210_5 S2「恒」：abort 必须能到底层 body。
+    //   旧实现只把 `init`（含 signal）转给底座 fetch，body 建立后若服务端不再吐字节，
+    //   `reader.read()` 会一直挂着 ⇒ `pull` 不 settle ⇒ 下游 `for await` 永不返回 ⇒
+    //   执行体到不了 `finally`（`abort_not_observed`），看门狗只能判孤儿。
+    //   这里把 signal 直接接到 `reader.cancel()`：中止即收束 body，让 pull 以 done 结束、流关闭，
+    //   执行体随既有 `controller.signal.aborted` 分支收尾。
+    const abortSignal = init?.signal ?? null;
+    let abortWired = false;
+    /** 收尾时摘掉监听器——否则一步一个 fetch 会在同一个 run 的 signal 上越积越多（长任务泄漏）。 */
+    const cleanupAbort = (): void => {
+      if (abortSignal && abortWired) { try { abortSignal.removeEventListener('abort', cancelReader); } catch { /* ignore */ } abortWired = false; }
+    };
+    const cancelReader = (): void => { cleanupAbort(); void reader.cancel().catch(() => { /* 已断/已关的 cancel 不抛 */ }); };
+    if (abortSignal) {
+      if (abortSignal.aborted) cancelReader();
+      else { abortSignal.addEventListener('abort', cancelReader, { once: true }); abortWired = true; }
+    }
     // 旁路解析的跨 chunk 行缓冲（仅保留不完整尾行，避免长回复内存累积）
     let buf = '';
     // 本回合的产出（正文用于与下一条 assistant 消息对齐，思考用于回填）
     let turnText = '';
     let turnReasoning = '';
+    /** zx_20261210_7：本回合产出的 tool_call id 集合（用于身份键，交错安全回填）。 */
+    const turnToolIds: string[] = [];
     /** 见过 `choices` 才算"真产出了一回合"——错误体/非流式 JSON 不占位，否则后续对齐会整体错位一位 */
     let sawChoices = false;
 
@@ -169,11 +237,16 @@ export function createReasoningAwareFetch(options: {
     // 每次转发前旁路解析已完成的 SSE data 行，提取 reasoning_content。
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        const chunk = await reader.read().catch((err: unknown) => { controller.error(err); return null; });
+        const chunk = await reader.read().catch((err: unknown) => { cleanupAbort(); controller.error(err); return null; });
         if (chunk === null) return;
         if (chunk.done) {
+          cleanupAbort();
           // ⚠ 在 `close()` **之前**入账：下游拿到 done 就会去发下一轮请求，那一轮要读这份 turns
-          if (sawChoices) turns.push({ text: turnText, reasoning: turnReasoning });
+          if (sawChoices) {
+            // zx_20261210_7：身份键（与 `reasoningKeyOfMessage` 同源同形）——tool_call id 优先，否则正文哈希。
+            const key = turnToolIds.length ? 'tc:' + [...turnToolIds].sort().join(',') : (turnText ? 'txt:' + sha8(turnText) : '');
+            turns.push({ text: turnText, reasoning: turnReasoning, ...(key ? { key } : {}) });
+          }
           controller.close();
           return;
         }
@@ -189,7 +262,7 @@ export function createReasoningAwareFetch(options: {
           const payload = t.slice(5).trim();
           if (!payload || payload === '[DONE]') continue;
           try {
-            const obj = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: unknown; reasoning_content?: unknown } }> };
+            const obj = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: unknown; reasoning_content?: unknown; tool_calls?: Array<{ id?: unknown }> } }> };
             if (!obj?.choices) continue;
             sawChoices = true;
             const delta = obj.choices[0]?.delta;
@@ -197,12 +270,19 @@ export function createReasoningAwareFetch(options: {
             if (typeof r === 'string' && r) { turnReasoning += r; options.onReasoningDelta?.(r); }
             const c = delta?.content;
             if (typeof c === 'string' && c) turnText += c;
+            // zx_20261210_7：收集本回合 tool_call id（并行调用多个、首个分片带 id）——身份键用。
+            if (Array.isArray(delta?.tool_calls)) {
+              for (const tc of delta.tool_calls) {
+                if (tc && typeof tc.id === 'string' && tc.id && !turnToolIds.includes(tc.id)) turnToolIds.push(tc.id);
+              }
+            }
           } catch { /* 非 JSON 或解析失败静默（不影响透传） */ }
         }
       },
       // SDK abort（如 agent 中断）→ 取消原始 body 读取，避免泄漏/挂起
       cancel(reason?: unknown) {
-        void reader.cancel(typeof reason === 'string' ? reason : undefined);
+        cleanupAbort();
+        void reader.cancel(typeof reason === 'string' ? reason : undefined).catch(() => { /* 已断/已关的 cancel 不抛 */ });
       },
     });
 

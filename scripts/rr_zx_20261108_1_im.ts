@@ -34,6 +34,7 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/im/im-intent-audit.js';
 import { LICENSE_SETTING_KEYS, type LicenseSettingDb } from '../apps/worker-ant-desktop/src/main/core/license.js';
 import { buildNotOlderThan, checkBuildPins, deriveBuildTag, stripKeepingLines } from './lib/rr-pins.js';
+import { withImSubareas } from './lib/rr-im-surface.js';
 
 const SELF_ROUND = /^rr_(zx_\d{8}(?:_\d+)?)/.exec(path.basename(__filename, '.ts'))?.[1] ?? '';
 const ROOT = path.join(__dirname, '..');
@@ -541,7 +542,9 @@ function sectionH(): void {
   ok(rendererIpc.includes("intentAudit:") && rendererIpc.includes("'im:intentAudit'"), 'H9 renderer IPC 暴露理解账读取');
   ok(rendererIpc.includes("intentAuditExport:") && rendererIpc.includes("'im:intentAuditExport'"), 'H10 renderer IPC 暴露理解账导出');
 
-  const pageSrc = fs.readFileSync(path.join(DESKTOP, 'renderer/src/pages/IMPage.tsx'), 'utf-8');
+  // S_final（zx_20261211_5）：IM 页已拆分为「页面 + components/im/*」（S7）——读页面时把子区拼回，
+  //   旧断言的扫描口径（"IM 页面上确实有这些词表/跳转"）不变。
+  const pageSrc = withImSubareas(fs.readFileSync(path.join(DESKTOP, 'renderer/src/pages/IMPage.tsx'), 'utf-8'));
   ok(pageSrc.includes('INTENT_LABEL') && pageSrc.includes('ROUTE_LABEL'), 'H11 面板：意图/路由徽标词表');
   ok(pageSrc.includes('im.intentAudit(') && pageSrc.includes('im.intentAuditExport('), 'H12 面板真的调了读取/导出接口');
   ok(pageSrc.includes('理解账'), 'H13 面板有理解账区块');

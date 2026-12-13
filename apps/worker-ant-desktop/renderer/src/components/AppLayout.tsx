@@ -1,21 +1,21 @@
 import { useState, useEffect } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
-import { LogOut, BellRing, AlertTriangle, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { LogOut, BellRing, AlertTriangle, PanelLeftClose, PanelLeftOpen, ChevronDown, ChevronRight } from 'lucide-react';
 // zx_20261013_1 批三: 导航表提为**一处真源**（`lib/navConfig`）——侧栏与首启导览消费同一个数组，
 //   不再各自持有入口清单（导览词表由此派生，见 `tourEntries()`）。
 import { NAV_GROUPS } from '../lib/navConfig';
 // zx_20261204_8 S2「左栏两态」：状态真源在 settingsStore 的单一 key（`ui.sidebar.collapsed`），
 //   表现派生（标题补偿/宽度类/按钮文案）在 lib/sidebarLayout 的纯函数里——组件只做「读 + 渲染 + 写回」。
-import { useSettings, isSidebarCollapsed, setSidebarCollapsed } from '../lib/settingsStore';
+// zx_20261209_1 S2「导航组级折叠」：5 组各自的折叠真源同在 settingsStore（key 由组名派生），
+//   本组件只经 isNavGroupCollapsed/setNavGroupCollapsed 读写，零字面 key——单真源不破。
+import { useSettings, isSidebarCollapsed, setSidebarCollapsed, isNavGroupCollapsed, setNavGroupCollapsed } from '../lib/settingsStore';
 import { SIDEBAR_NAV_ID, sidebarAsideClass, sidebarItemName, sidebarToggleLabel } from '../lib/sidebarLayout';
 import brandLogo from '../assets/worker-ant-logo.png';
-import { approvalApi, engine, im, license, type EngineBuildInfo } from '../lib/ipc';
+import { engine, license, nav, type EngineBuildInfo } from '../lib/ipc';
+// S2（zx_20261208_4 §5）「可计数即计数，不造数」：导航徽标四数的形状取 **main 侧唯一真源**
+//   （`core/nav-badges.ts`；仅类型引用，打包期整条擦除）。renderer 不持有任何计数判据。
+import type { NavBadges } from '../../../src/main/core/nav-badges.js';
 import { useActivity } from '../lib/activity';
-// zx_20261104_3 M3: 授权台角标——与 `/inbox` 页同一份取数（`approval:inbox`）与同一份保鲜词表。
-import { useLiveQuery } from '../lib/useLiveQuery';
-import { APPROVAL_LIVE_TYPES } from '../lib/approval-live';
-// S6（方案 §4.3.4）：授权台角标的兜底轮询已删——改事件订阅 + 全局唯一 60s 兜底。
-import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 import { imReminderChannel, isImRoute, imInboundNotice } from '../lib/im-reminder';
 import NotificationBell from './NotificationBell';
 import ActionNeeded from './ActionNeeded';
@@ -47,9 +47,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<{ email?: string; role?: string }>({});
   // zx_20260905 批6: 前瞻记忆「到期」提醒浮出——main 已推 prospective.due（此前 renderer 无消费被丢弃），这里全局消费：横幅浮出可点定位
   const [prospective, setProspective] = useState<{ content: string; projectId?: string } | null>(null);
-  // zx_20260914 M1-3(海德格尔·在场): IM 导航红点——未读只在 main 算一次（`computeImUnread`），
-  //   这里**只接收 main 推来的那一个数**（`im.unread`），绝不自己加减。见方案 §批 M1-B.1（方案①有竞态）。
-  const [imUnread, setImUnread] = useState(0);
+  // S2（zx_20261208_4 §5）「可计数即计数，不造数」——侧栏四个徽标的数**只在这一个 state 里**：
+  //   · 真值只在 main（`core/nav-badges.ts`）：`/tasks` 需你管 · `/inbox` 待审 · `/` 自进化待批 · `/im` 未读；
+  //   · 起步用 `nav.badges` IPC 自取一次（启动首推可能早于本进程订阅），之后一律收 `nav.badges` 事件；
+  //   · **这里不自算、不自增、不自减**（P1/P2：第二处算法＝第二把尺）。键与 `navConfig` 的四处徽标一一对应。
+  const [navBadges, setNavBadges] = useState<NavBadges>({ tasks: 0, inbox: 0, selfEvolve: 0, im: 0 });
   // 侧栏版本号**不写死**：走 `app:version`（main 侧 `app.getVersion()` 唯一真源），
   //   写死的字面量每次发版就过期（0.2.0 就曾把首启崩溃版显示成"已更新"的样子）。
   const [appVersion, setAppVersion] = useState('');
@@ -83,23 +85,31 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!window.electronAPI?.onTaskEvent) return;
     return window.electronAPI.onTaskEvent((event) => {
-      // zx_20260914 M1-3: 未读推送（入站到达 / 标记已读 / 启动对账时由 main 的单点 `refreshImUnread` 发出）。
-      if (event.type === 'im.unread') { setImUnread(Number(event.unread) || 0); return; }
+      // S2（zx_20261208_4 §5）：四个徽标的数**只收 main 推来的这一份**（`nav.badges`，由 `core/nav-badges.ts`
+      //   算好；值没变时 main 不推，故这里不必再比对）。renderer 绝不自己加减——
+      //   `/im` 未读也由此抵达（main 侧 `im-unread` 的 sink 会顺带重算一次导航徽标）。
+      if (event.type === 'nav.badges') {
+        // 载荷形状 `{ type: 'nav.badges', badges: NavBadges }`（main 侧 `core/nav-badges.ts` 的 sink 决定）；
+        //   这里**只做一次防御性取值**，不做任何加减/推算（四项缺一即 0 ⇒ 该项不显示徽标）。
+        const b = ((event as { badges?: Partial<NavBadges> }).badges) ?? {};
+        setNavBadges({
+          tasks: Number(b.tasks) || 0,
+          inbox: Number(b.inbox) || 0,
+          selfEvolve: Number(b.selfEvolve) || 0,
+          im: Number(b.im) || 0,
+        });
+        return;
+      }
       if (event.type !== 'prospective.due') return;
       setProspective({ content: String(event.content ?? '').slice(0, 140), projectId: event.projectId ? String(event.projectId) : undefined });
     });
   }, []);
-  // zx_20260914 M1-3: 初值自取一次——启动那次推送早于渲染进程订阅（窗口还没建好），不自取则红点永为 0。
-  useEffect(() => { void im.unread().then(r => setImUnread(Number(r?.unread) || 0)).catch(() => {}); }, []);
-  // zx_20261104_3 M3: 授权台角标——数由 `approval:inbox` 一处派生（页面与角标不分家）；
-  //   事件驱动刷新 + 15s 兜底（与 `/inbox` 页同引 `approval-live` 的常量）。
-  const inbox = useLiveQuery(() => approvalApi.inbox(), [], { liveTypes: APPROVAL_LIVE_TYPES, debounceMs: 700 });
-  // S6（方案 §4.3.4「每迁一处，删一处 setInterval，不并存」）：原 15s `inbox.reload()` 兜底轮询已删。
-  //   角标与 `/inbox` 页同源（`approval:inbox` 一处派生），快路径走 `approvals` 键事件，
-  //   漏事件由全局唯一 60s 兜底补（不再由导航栏自己开表）。
-  useAppEvent('approvals', () => { void inbox.reload(); });
-  useAppEventRefresher(() => { void inbox.reload(); });
-  const inboxCount = inbox.data?.counts.total ?? 0;
+  // S2：初值自取一次——启动那次推送早于渲染进程订阅（窗口还没建好），不自取则徽标要等下一跳事件才亮。
+  //   ⚠ 这只是「同一个数的另一条取法」（同走 `core/nav-badges.ts`），不是第二个算法。
+  useEffect(() => { void nav.badges().then((b) => {
+    if (!b) return;
+    setNavBadges({ tasks: Number(b.tasks) || 0, inbox: Number(b.inbox) || 0, selfEvolve: Number(b.selfEvolve) || 0, im: Number(b.im) || 0 });
+  }).catch(() => { /* 通道未注册时留 0：宁缺不造数 */ }); }, []);
   // 自动收起（新前瞻到期会重置）
   useEffect(() => {
     if (!prospective) return;
@@ -151,13 +161,64 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </button>
         </div>
         <nav id={SIDEBAR_NAV_ID} className="flex-1 overflow-y-auto p-2">
-          {NAV_GROUPS.map(group => (
+          {NAV_GROUPS.map(group => {
+            /*
+              zx_20261209_1 S2「导航组级折叠」：5 组各自独立收起/展开。
+              · 折叠态真源在 settingsStore（key 由组名派生，本组件零字面 key——单真源不破）；
+                key 缺失/非法 ⇒ 展开（「下达」组首屏展开由缺省语义天然满足，不写 key 即展开）；
+              · 组收起 ⇒ 条目不渲染，但该组徽标上移组头行——「有事」的事实不随收纳消失（圆点带
+                title/aria-label 真值计数，画法与整栏收起态同款）；展开组的徽标仍在各自条目上（原逻辑不动）；
+              · 整栏收起态组头不渲染、无从点折叠 ⇒ 组级折叠只在整栏展开态生效（条目照常渲染，
+                徽标仍是整栏收起态的圆点画法）——两态独立记账，互不清对方的账。
+            */
+            const groupCollapsed = isNavGroupCollapsed(settings, group.label);
+            const showItems = !groupCollapsed || sidebarCollapsed;
+            const handleToggleGroup = (): void => {
+              // 先本地热更（界面即时生效），再落 DB；写库失败不吞选择（与整栏两态同一取舍）。
+              void setNavGroupCollapsed(group.label, !groupCollapsed).catch(() => { /* 落库失败：界面已生效，下次启动回默认展开 */ });
+            };
+            return (
             <div key={group.label} className="mb-4">
-              {/* 收起态只隐藏组名一行：条目一个不删（两态入口数量恒等 24）。 */}
+              {/* 整栏收起态只隐藏组头一行：条目一个不删（两态入口数量恒等 24）。 */}
               {!sidebarCollapsed && (
-                <p className="pl-3.5 pr-3 mb-1.5 font-display text-micro font-medium tracking-[0.18em] text-sidebar-ink/40 uppercase">{group.label}</p>
+                <button
+                  type="button"
+                  onClick={handleToggleGroup}
+                  aria-expanded={!groupCollapsed}
+                  aria-label={groupCollapsed ? `展开「${group.label}」组` : `收起「${group.label}」组`}
+                  title={groupCollapsed ? `展开「${group.label}」组` : `收起「${group.label}」组`}
+                  className="w-full flex items-center gap-1 pl-2 pr-3 mb-1.5 font-display text-micro font-medium tracking-[0.18em] text-sidebar-ink/40 uppercase hover:text-sidebar-ink/70 transition-colors"
+                >
+                  {groupCollapsed ? <ChevronRight className="w-3 h-3 shrink-0" /> : <ChevronDown className="w-3 h-3 shrink-0" />}
+                  <span className="truncate flex-1 text-left">{group.label}</span>
+                  {/*
+                    组收起态的徽标（S2 / 承 nav-badges「可计数即计数」）：条目收进了组头，数还在——
+                    该组每个 n>0 的口径一个圆点，title/aria-label 带 `${n} ${label}` 真值
+                    （「有未读/有事等你」不隐藏）。数仍只从 navBadges（main 推来的那一份）里取，
+                    本组件不自算；口径仍由 navConfig 的 badge 字段声明——同一处画法至此覆盖
+                    三种态（整栏展开 / 整栏收起 / 组收起），IM 红点仍用唯一的 cinnabar 强调。
+                  */}
+                  {groupCollapsed && (
+                    <span className="flex items-center gap-1 shrink-0 pr-1">
+                      {group.items.map(({ badge }) => badge && (() => {
+                        const n = Number(navBadges[badge.key]) || 0;
+                        if (n <= 0) return null;
+                        const truth = `${n} ${badge.label}`;
+                        const accent = badge.key === 'im';
+                        return (
+                          <span
+                            key={badge.key}
+                            className={`w-1.5 h-1.5 rounded-full ${accent ? 'bg-cinnabar' : 'bg-sidebar-ink/50'}`}
+                            title={truth}
+                            aria-label={truth}
+                          />
+                        );
+                      })())}
+                    </span>
+                  )}
+                </button>
               )}
-              {group.items.map(({ to, icon: Icon, label }) => (
+              {showItems && group.items.map(({ to, icon: Icon, label, badge }) => (
                 <NavLink key={to} to={to} end={to === '/'} data-tour={to}
                   title={sidebarItemName(group.label, label)}
                   aria-label={sidebarItemName(group.label, label)}
@@ -165,29 +226,40 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   <Icon className="w-4 h-4 shrink-0" />
                   {/* 收起态**只隐藏文字节点**（NavLink 本身照常渲染 ⇒ 两态可达性一致）。 */}
                   {!sidebarCollapsed && <span className="truncate">{label}</span>}
-                  {/* zx_20260914 M1-3: IM 未读红点——数与托盘角标同源（都来自 main 那一次计算），
-                      这里不自增、不自减；上限 99+ 只是显示收敛，不改真值。
-                      S2：收起态改圆点，`title` 仍保留真值文案——「有未读」这一事实不隐藏。 */}
-                  {to === '/im' && imUnread > 0 && (sidebarCollapsed ? (
-                    <span className="absolute right-1.5 top-1.5 w-1.5 h-1.5 rounded-full bg-cinnabar" title={`${imUnread} 条未读消息`} />
-                  ) : (
-                    <span className="ml-auto min-w-[18px] px-1 rounded-full bg-cinnabar text-paper text-micro leading-[18px] text-center tnum" title={`${imUnread} 条未读消息`}>
-                      {imUnread > 99 ? '99+' : imUnread}
-                    </span>
-                  ))}
-                  {/* zx_20261104_3 M3: 待办角标（三类合计；数来自 approval:inbox，不在此自算）。
-                      S2：收起态改圆点 + `title` 保留真值文案（与 IM 红点同一口径）。 */}
-                  {to === '/inbox' && inboxCount > 0 && (sidebarCollapsed ? (
-                    <span className="absolute right-1.5 top-1.5 w-1.5 h-1.5 rounded-full bg-sidebar-ink/50" title={`${inboxCount} 件授权待办（知识待办见待办页）`} />
-                  ) : (
-                    <span className="ml-auto min-w-[18px] px-1 rounded-full bg-sidebar-ink/15 text-sidebar-ink text-micro leading-[18px] text-center tnum" title={`${inboxCount} 件授权待办（知识待办见待办页）`}>
-                      {inboxCount > 99 ? '99+' : inboxCount}
-                    </span>
-                  ))}
+                  {/*
+                    徽标（S2 / zx_20261208_4 §5「可计数即计数，不造数」）——**一处画法，四处数据**：
+                      · 数只从 `navBadges`（main 推来的那一个）里取，本组件不自算（第二处算法＝第二把尺）；
+                      · 哪几个入口有徽标、文案的量词与落点，全由 `navConfig` 的 `badge` 字段声明（唯一真源）；
+                      · 收起态只剩一个圆点，但 `title`/`aria-label` **照旧带真值文案**——「有未读/有事等你」不隐藏；
+                      · 上限 99+ 只是显示收敛，不改真值（真值仍是 main 那个数）。
+                      · IM 红点原样式（`bg-cinnabar`）保留：它是本侧栏唯一的「另一端在说话」信号，其余用中性色。
+                  */}
+                  {badge && (() => {
+                    const n = Number(navBadges[badge.key]) || 0;
+                    if (n <= 0) return null;
+                    const truth = `${n} ${badge.label}`;
+                    const accent = badge.key === 'im';
+                    return sidebarCollapsed ? (
+                      <span
+                        className={`absolute right-1.5 top-1.5 w-1.5 h-1.5 rounded-full ${accent ? 'bg-cinnabar' : 'bg-sidebar-ink/50'}`}
+                        title={truth}
+                        aria-label={truth}
+                      />
+                    ) : (
+                      <span
+                        className={`ml-auto min-w-[18px] px-1 rounded-full text-micro leading-[18px] text-center tnum ${accent ? 'bg-cinnabar text-paper' : 'bg-sidebar-ink/15 text-sidebar-ink'}`}
+                        title={truth}
+                        aria-label={truth}
+                      >
+                        {n > 99 ? '99+' : n}
+                      </span>
+                    );
+                  })()}
                 </NavLink>
               ))}
             </div>
-          ))}
+            );
+          })}
         </nav>
         {/* S2：底部账户区在收起态只留「退出登录」图标（补 aria-label/title 名称补偿），
             邮箱与版本号只在展开态显示——收起是「窄」，不是「少一个能点的东西」。 */}

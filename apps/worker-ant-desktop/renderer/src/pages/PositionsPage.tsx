@@ -158,6 +158,8 @@ export default function PositionsPage() {
   const [cardSaving, setCardSaving] = useState(false);
   const [cardMsg, setCardMsg] = useState('');
   const [skills, setSkills] = useState<PositionSkill[]>([]);
+  // zx_20261210_1 S2：技能执行侧反馈统计（与技能账同管道；只读展示，不编命中率/收益）。
+  const [skillFeedbackStats, setSkillFeedbackStats] = useState<Array<{ name: string; scope: string; feedbackCount: number; lastFeedbackAt: string }>>([]);
   const [skillError, setSkillError] = useState('');
   const [skillSaving, setSkillSaving] = useState(false);
   const [skillForm, setSkillForm] = useState({ name: '', description: '', steps: '' });
@@ -263,9 +265,11 @@ export default function PositionsPage() {
       try {
         const sk = await positionsIpc.skills(id);
         setSkills(sk.skills);
+        setSkillFeedbackStats(sk.feedbackStats ?? []);
         setSkillError('');
       } catch (e) {
         setSkills([]);
+        setSkillFeedbackStats([]);
         setSkillError((e as Error).message);
       }
       void loadRoutines(id, d.projects.filter((p) => p.enabled).map((p) => p.id));
@@ -752,6 +756,7 @@ export default function PositionsPage() {
               icon={<Briefcase className="w-8 h-8" />}
               title="暂无岗位"
               description="长期在岗的知识载体：说明 / 规范 / 技能 / 知识四段常驻，任务可指派，收口经验需人工确认。"
+              action={<Button variant="primary" size="sm" onClick={() => { setCreateForm(EMPTY_FORM); setShowCreate(true); }}>新建岗位</Button>}
             />
           )}
           {rows.map((p) => (
@@ -778,7 +783,13 @@ export default function PositionsPage() {
 
         <div className="lg:col-span-2">
           {!detail ? (
-            <EmptyState title="选择左侧岗位查看详情" />
+            <EmptyState
+              title="选择左侧岗位查看详情"
+              description="点左侧任一岗位，这里显示它的说明、规范、技能与知识。"
+              action={rows.length > 0
+                ? <Button variant="secondary" size="sm" onClick={() => setSelectedId(rows[0].id)}>打开第一个岗位</Button>
+                : <Button variant="primary" size="sm" onClick={() => { setCreateForm(EMPTY_FORM); setShowCreate(true); }}>新建岗位</Button>}
+            />
           ) : (
             <>
             {/* zx_20261120_3 M6「能力」页签：本机积累全档可用；带走/共享是 Pro/Team 的另一道闸。 */}
@@ -1269,6 +1280,12 @@ export default function PositionsPage() {
                             <span className="font-medium">{s.name}</span>
                             <span className={`text-micro px-1.5 py-0.5 rounded ${s.status === 'approved' ? 'bg-ok-soft text-ok' : s.status === 'rejected' ? 'bg-line text-ink-mute' : 'bg-warn-soft text-warn'}`}>{POSITION_SKILL_STATUS_LABEL[s.status]}</span>
                             <span className="text-micro text-ink-mute">用过 {s.useCount} 次{s.lastUsedAt ? ` · 最近 ${s.lastUsedAt}` : ''}</span>
+                            {(() => {
+                              const f = skillFeedbackStats.find((x) => x.scope === 'position' && x.name === s.name);
+                              return f && f.feedbackCount > 0
+                                ? <span className="text-micro text-ink-mute">· 反馈提及 {f.feedbackCount} 次{f.lastFeedbackAt ? ` · 最近 ${f.lastFeedbackAt}` : ''}</span>
+                                : null;
+                            })()}
                           </div>
                           {s.description && <p className="text-ink-mute truncate" title={s.description}>{s.description}</p>}
                           <p className="text-micro text-ink-mute truncate" title={s.steps.join(' → ')}>{s.steps.join(' → ')}</p>

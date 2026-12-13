@@ -210,6 +210,38 @@
  */
 
 /*
+ * zx_20261207_4 S1「折」——折叠箭头只看**本** `<details>`。
+ *
+ * 此前 `group-open/fold:rotate-90` 编译为 `:where(.group\/fold)[open] *`，会命中**任意祖先**的
+ * 同名 group；一级段默认展开时，二级折叠（方案里程碑/相似任务/…）的箭头被外层 [open] 永久点亮。
+ * 这里用 `details[open] > summary` 的**直接子级**锚定：嵌套 details 的箭头不在外层 summary 子树内，
+ * 故各层只看自己的开合。按钮形折叠头不产 `.fold-arrow`，仍由 `open` prop 控制。
+ */
+details[open] > summary .fold-arrow { rotate: 90deg; }
+
+/*
+ * zx_20261208_4 S6「设置可直达」——搜索命中项的**高亮**（`SettingsPage` 打的 `data-settings-hit`）。
+ *
+ * 为什么用属性选择器而不是给每个区块加类：设置区块的 id 已是唯一真源（`blockAnchor`），
+ * 页面按 id 找到节点、标一个属性即可；样式在这里一处定义，六个分区组件一个字都不用改
+ * （P8 易简：命中样式只有一份）。
+ *
+ * 只用既有 token（`--color-accent` 语义色），不加新色、不加阴影：这是一次「指出它在这儿」的
+ * 淡底 + 描边，不是装饰；`prefers-reduced-motion` 下不动画（滚动已用 smooth，浏览器自行降级）。
+ *
+ * zx_20261211_5 S8：圆角只用两档（`--radius-card` 10px / `--radius-control` 4px），此处原写
+ * `0.5rem`（8px）属第三档且与命中块自身的 `rounded-control` 不一致，现改为引用控制档 token。
+ */
+[data-settings-hit='1'] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+  background-color: var(--color-accent-soft);
+  transition: background-color 160ms ease-out;
+}
+
+
+/*
  * zx_20261202_5 S7：5 个高频页「结构线归零」作用域（Dashboard / TaskDetail / Peers / Deliverables / Inbox）。
  *
  * 方案 §4.3.2 第 4 条：单屏承载信息的分隔实线 ≤3 —— 本轮把**中性结构线**收到 0，

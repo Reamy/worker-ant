@@ -93,7 +93,9 @@ function groupB(): void {
   ok(noRun.state === 'open' && noRun.missing.includes('verify_evidence'), 'B3 有命令但无实跑证据 ⇒ open');
 
   const noCmd = closureOf(row({ payload_json: JSON.stringify({ text: '规则 A' }) }));
-  ok(noCmd.state === 'open' && noCmd.missing.includes('verify_evidence'), 'B4 没绑命令 ⇒ 永不计闭环（不制造假证据）');
+  // zx_20261208_1 S4：没绑命令与「有命令没跑」**不同名**了——缺件码由 verify_evidence 细化为 verify_cmds，
+  //   语义未放松（两种都仍是 open、都不计闭环），只是界面能说清到底缺命令还是缺跑。
+  ok(noCmd.state === 'open' && noCmd.missing.includes('verify_cmds'), 'B4 没绑命令 ⇒ 永不计闭环（不制造假证据）');
 
   const noCounter = closureOf(row({ counter_evidence: null, counter_required: 0 }));
   ok(noCounter.state === 'open' && noCounter.missing.includes('counter_evidence'), 'B5 缺反例 ⇒ open');

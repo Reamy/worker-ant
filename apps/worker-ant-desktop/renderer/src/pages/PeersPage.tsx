@@ -1985,7 +1985,11 @@ export default function PeersPage() {
 
       {/* zx_20261115_2 M5：读不到台账（`data==null` / IPC 抛错）或 ANS 明确回错时，不把空 `others` 说成「暂无其他工蚁节点」。 */}
       {data && !data.error && !q.error && (groups.length === 0
-        ? <EmptyState title="暂无其他工蚁节点" />
+        ? <EmptyState
+            title="暂无其他工蚁节点"
+            description="同一局域网内其他工蚁入网后会出现在这里。"
+            action={<Button variant="secondary" size="sm" onClick={() => void q.reload()}>刷新台账</Button>}
+          />
         : groups.map(g => (
           <div key={g.role} className="mb-5">
             <p className="text-mini font-semibold text-ink-mute uppercase tracking-wider mb-1.5">{NODE_ROLE_LABEL[g.role]}（{g.peers.length}）</p>

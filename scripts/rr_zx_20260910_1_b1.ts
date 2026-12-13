@@ -46,17 +46,21 @@ console.log('S1 M1 渲染层收敛：横幅唯一化');
 ok(!fs.existsSync(path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/components/DecisionCard.tsx')), 'DecisionCard 组件已删（重复的第二块来源）');
 ok(!/import[^\n]*DecisionCard/.test(tdp) && !/<DecisionCard/.test(tdp),
   'TaskDetailPage 不再 import/渲染 DecisionCard（注释里的历史说明不算）');
-ok(tdp.includes('awaiting_input?: { question?: string; options?: string[]; decision_type?: string }'), '横幅真源=ctxJson.awaiting_input（结构化）');
+ok(tdp.includes('awaiting_input?: { question?: string; options?: string[]; decision_type?: string; recommendation?: string }'), '横幅真源=ctxJson.awaiting_input（结构化，D7 起含 recommendation）');
 ok(tdp.includes("c.content || '').startsWith('[等待用户输入]')") && tdp.includes('hits[hits.length - 1]'), 'DB 标记仅作兼容回落且取最后一条（原取最旧→旧问题顶横幅）');
 ok(tdp.includes('text-warn whitespace-pre-wrap break-words'), '问题正文换行呈现（重复块不换行的观感缺陷已消）');
 ok(tdp.includes('AWAIT_TYPE_LABEL') && tdp.includes('pending_confirmation'), '决策类型标签随横幅呈现（原 DecisionCard 能力上移）');
 
 console.log('S2 M2 main 侧真源唯一化');
-ok(exe.includes('export function persistAwaitingInput'), 'persistAwaitingInput 已抽出并导出');
+// zx_20261209_1 S4 收口（R-75a）：实现从执行体搬至 `pause-task.ts`（同属暂停域）；
+//   执行体只保留同名再导出。断言按**新落点**重定向：实现必须在 pause-task，且再导出仍在（调用点不裂）。
+const pauseTaskSrc = read('apps/worker-ant-desktop/src/main/core/pause-task.ts');
+ok(pauseTaskSrc.includes('export function persistAwaitingInput'), 'persistAwaitingInput 实现已落在 pause-task.ts 并导出');
+ok(exe.includes("export { persistAwaitingInput } from './pause-task.js'"), '执行体保留同名再导出（既有调用点不裂）');
 // zx_20260915 P0-5(d) 同步：asked_at 由内联字面量改为先取 `const askedAt = …` 再整体覆盖写，
 // 使「事件载荷的 asked_at」与「ctx.awaiting_input.asked_at」同源（此前各算一次、微秒级必不相等）。
 // 原断言按单语句字面匹配，改判「同一次写里两处都在场」——语义（每次暂停整体覆盖）未变。
-ok(exe.includes('const askedAt = new Date().toISOString()') && exe.includes('actx.awaiting_input = { ...payload, asked_at: askedAt }'),
+ok(pauseTaskSrc.includes('const askedAt = new Date().toISOString()') && pauseTaskSrc.includes('actx.awaiting_input = { ...payload, asked_at: askedAt }'),
   '每次暂停整体覆盖写 asked_at（M4 判据依赖此语义；事件与 ctx 同源取自 askedAt）');
 // ask_user 与门禁两条路径都必须落到同一处真源
 const persistCalls = execSurface.split('persistAwaitingInput(db, taskId').length - 1;

@@ -354,17 +354,21 @@ export const SUFFICIENCY_WINDOW_DEFAULTS = { headChars: 6000, tailChars: 4000, o
 /**
  * zx_20261028_2 M3「等」：一次内容校验的**等待上限**与**并发上限**——各自一处真源。
  * 病根（怡寿里标本）：finalize 逐文件串行问辅助模型、每份等 30s，5 份文件即 150s 卡在关键路径上；
- * 超时后又把"未核"写成"充分"。改法：成批有界并发 + 12s 上限 + 三态如实（见 `validateOutputs`）。
+ * 超时后又把"未核"写成"充分"。改法：成批有界并发 + 有界等待上限 + 三态如实（见 `validateOutputs`）。
+ *
+ * zx_20261213_4 B4（F9）：12s → 20s。真标本：2026-12-13 一份 18K 字的规划方案在 finalize 时
+ *   12s 超时熔断（任务与校验同机同时跑，端点排队变慢；不加载时实测 5.6s 可回）。
+ *   20s 仍是**有界**等待（旧病根是"5 份串行 × 30s = 150s"，有界并发不变），且给冷启动留余量。
  */
-export const LLM_VALIDATION_TIMEOUT_MS = 12_000;
+export const LLM_VALIDATION_TIMEOUT_MS = 20_000;
 /**
  * zx_20261109_1 B3：一次**成批**内容校验的**总预算**（ms）。
  *
  * 病根：有界并发 3 + 每份 12s 只能保证"单份不超"，六份文件在模型恒慢时仍可能要 24s（两批串起来）。
  * 现在整批共用一个截止时刻：到点后未开始的条目立刻记"未核"，不再等第二批。
- * 与单份上限等值（12s）是刻意的——最坏等待从 N/3×12s 收敛到 12s，且不放宽任何判定。
+ * 与单份上限等值（现为 20s）是刻意的——最坏等待从 N/3×单份 收敛到单份，且不放宽任何判定。
  */
-export const LLM_VALIDATION_BUDGET_MS = 12_000;
+export const LLM_VALIDATION_BUDGET_MS = 20_000;
 export const VALIDATION_CONCURRENCY = 3;
 
 /** zx_20261109_1 B3：run 级校验预算 + 熔断器（调用方持有；**不放在模块级可变全局**）。 */
@@ -591,14 +595,31 @@ async function llmSufficiencyCheck(
     }
     const { system, prompt, window: win } = buildSufficiencyPrompt(filePath, archetype, content);
     const provider = createSafeProvider({ baseURL: modelResult.url, apiKey: modelResult.api_key });
-    const result = await generateText({
-      model: provider(modelResult.model_name),
-      system,
-      prompt,
-      temperature: 0,
-      maxTokens: 2000,
-      abortSignal: AbortSignal.timeout(waitMs),
-    });
+    // zx_20261213_4 B4（F9）：辅助模型可能**不接受 `temperature`**（如 kimi-k3.1-pro 只允许 1）。
+    //   旧行为：整次校验报 `http_error`、「未核」。现识别该拒参，**去参重试一次**（仍在同一有界等待内）；
+    //   并记录真实耗时，供后续判断"超时是端点慢还是阈值紧"。
+    const genStartedAt = Date.now();
+    const model = provider(modelResult.model_name);
+    let result: Awaited<ReturnType<typeof generateText>>;
+    try {
+      result = await generateText({
+        model, system, prompt, temperature: 0, maxTokens: 2000,
+        abortSignal: AbortSignal.timeout(waitMs),
+      });
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? '');
+      const remaining = waitMs - (Date.now() - genStartedAt);
+      if (/temperature/i.test(msg) && remaining > 3_000) {
+        logger.info({ filePath: path.basename(filePath), model: modelResult.model_name }, '内容校验模型拒绝 temperature 参数，已去参重试');
+        result = await generateText({
+          model, system, prompt, maxTokens: 2000,
+          abortSignal: AbortSignal.timeout(remaining),
+        });
+      } else {
+        throw err;
+      }
+    }
+    logger.info({ filePath: path.basename(filePath), model: modelResult.model_name, ms: Date.now() - genStartedAt }, '内容充分性校验完成');
     reportAuxLlmResult(ansClient, modelResult.model_name, result);
 
     const text = result.text.trim().replace(/^```json\s*/, '').replace(/```\s*$/, '');

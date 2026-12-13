@@ -11,6 +11,8 @@ import DeleteProjectDialog from '../components/DeleteProjectDialog';
 import { PROJECT_STATUS_LABEL, statusText } from '../lib/status-view';
 // zx_20261107_1 B9: token 展示与详情页同尺
 import { formatTokens } from '../lib/format';
+// zx_20261205_3 修：Cron 多行表达式与后端同一分段口径（换行/分号，每行一条 5 段）。
+import { cronScheduleValid } from '../lib/cron-schedule';
 import { Plus, Edit, Trash2, Play, Pause, Check, Archive, FolderKanban, Copy, Brain, Search } from 'lucide-react';
 // zx_20261121_3 M5：页头 / 按钮 / 三态统一走共用原语（一处形状），逻辑与文案保持原样。
 import { PageHeader, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
@@ -56,6 +58,8 @@ export default function ProjectsPage() {
   const [editing, setEditing] = useState<Project | null>(null);
   const emptyForm = { name: '', description: '', cron_schedule: '', cron_timezone: 'Asia/Shanghai', working_dir: '', cron_task_title: '', cron_task_desc: '', cron_run_command: '', sandbox_mode: 'workspace', autonomous_mode: 'off', backlog: '', budget_tokens: '', budget_cost: '', rhythm_start: '0', rhythm_end: '24', rhythm_conc: '2' };
   const [form, setForm] = useState({ ...emptyForm });
+  // zx_20261205_3 修：空 = 未设；否则按换行/分号分段，每行一条 5 段。
+  const cronValid = cronScheduleValid(form.cron_schedule);
 
   // A1/A2 (2026-09-04_2): useLiveQuery 统一保鲜——loader 返回增强项目列表；
   // 实时类命中即自动刷新（无常·保鲜：数据变化事件驱动，超 90s 无事件才提示 stale）
@@ -94,6 +98,10 @@ export default function ProjectsPage() {
   const upgradeGains = usage ? [...usage.upgrade.quotas, ...usage.upgrade.capabilities] : [];
 
   async function handleSave() {
+    if (!cronValid) {
+      setError('Cron 每行需 5 段（分 时 日 月 周），可写多行，每行一条；先改对再保存。');
+      return;
+    }
     try {
       const budget = (form.budget_tokens || form.budget_cost) ? { max_tokens_per_task: form.budget_tokens ? parseInt(form.budget_tokens) : undefined, max_cost_usd_per_task: form.budget_cost ? parseFloat(form.budget_cost) : undefined } : undefined;
       const rhythm = (form.rhythm_start !== '0' || form.rhythm_end !== '24' || form.rhythm_conc !== '2') ? { activeHourStart: parseInt(form.rhythm_start) || 0, activeHourEnd: parseInt(form.rhythm_end) || 24, maxConcurrency: parseInt(form.rhythm_conc) || 2 } : undefined;
@@ -270,7 +278,8 @@ export default function ProjectsPage() {
           <EmptyState
             icon={<FolderKanban className="w-10 h-10" />}
             title="暂无项目"
-            description={'点击"新建项目"创建第一个项目'}
+            description="一个项目圈住一摊事：目标、记忆、产出都归它管。"
+            action={<Button variant="primary" size="sm" onClick={openCreate}>新建项目</Button>}
           />
         )
       ) : (
@@ -342,7 +351,8 @@ export default function ProjectsPage() {
             <div className="space-y-3">
               <div><label className="block text-sm font-medium mb-1">名称 *</label><input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="项目名称" /></div>
               <div><label className="block text-sm font-medium mb-1">描述</label><textarea value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={2} placeholder="项目描述（可选）" /></div>
-              <div><label className="block text-sm font-medium mb-1">定时调度 (cron)</label><div className="flex flex-wrap gap-1.5 mb-2">{CRON_PRESETS.map(p => <button key={p.expr} type="button" onClick={() => setForm({ ...form, cron_schedule: form.cron_schedule === p.expr ? '' : p.expr })} className={`px-2 py-1 rounded text-xs border ${form.cron_schedule === p.expr ? 'bg-accent text-paper border-accent' : 'bg-surface text-ink-soft border-line-strong hover:bg-paper'}`}>{p.label}</button>)}</div><input value={form.cron_schedule} onChange={e => setForm({ ...form, cron_schedule: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono" placeholder="或手动输入: 分 时 日 月 周（可选）" /></div>
+              <div><label className="block text-sm font-medium mb-1">定时调度 (cron)</label><div className="flex flex-wrap gap-1.5 mb-2">{CRON_PRESETS.map(p => <button key={p.expr} type="button" onClick={() => setForm({ ...form, cron_schedule: form.cron_schedule === p.expr ? '' : p.expr })} className={`px-2 py-1 rounded text-xs border ${form.cron_schedule === p.expr ? 'bg-accent text-paper border-accent' : 'bg-surface text-ink-soft border-line-strong hover:bg-paper'}`}>{p.label}</button>)}</div><textarea value={form.cron_schedule} onChange={e => setForm({ ...form, cron_schedule: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent font-mono" rows={4} placeholder="每行一条：分 时 日 月 周（可选）；可写多行，如 0 9 * * 1-5" /></div>
+              {form.cron_schedule && !cronValid && <p className="text-xs text-bad mt-1">Cron 每行需 5 段（分 时 日 月 周），可写多行，每行一条；例如 `0 9 * * 1-5`。</p>}
               {form.cron_schedule && <>
                 <div><label className="block text-sm font-medium mb-1">时区</label><select value={form.cron_timezone} onChange={e => setForm({ ...form, cron_timezone: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent">{COMMON_TIMEZONES.map(tz => <option key={tz} value={tz}>{tz}</option>)}</select></div>
                 <div><label className="block text-sm font-medium mb-1">定时任务标题（可选，设置后 cron 自动创建该任务）</label><input value={form.cron_task_title} onChange={e => setForm({ ...form, cron_task_title: e.target.value })} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="如：定时刷新最新数据" /></div>
@@ -358,7 +368,7 @@ export default function ProjectsPage() {
             </div>
             <div className="flex justify-end gap-2 mt-6">
               <button onClick={() => setShowModal(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
-              <button onClick={handleSave} disabled={!form.name} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button>
+              <button onClick={handleSave} disabled={!form.name || !cronValid} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button>
             </div>
           </div>
         </div>

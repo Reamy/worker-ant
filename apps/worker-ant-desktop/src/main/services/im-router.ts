@@ -26,6 +26,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseBlockedReason } from './im-blocked.js';
 // zx_20260921 M6: 拆解器从 `task-archetype.ts` 抽到 `task-decompose.ts`（依赖可注入）。本处**只换调用形状**：
 //   仍用同一条"直连 ANS"的取模型路（`makeEnvDecomposeDeps`），超时/请求体/默认模型一字未改。
 import { resolveChatCompletionsUrl } from '@worker-ant/ans-client';
@@ -1722,7 +1723,14 @@ async function tryImCommand(ctx: ImContext, toUser: string, msgText: string): Pr
           const errMsg = (execErr as Error).message;
           imLogger.error({ label, error: errMsg, stdoutTail: stdoutBuf.slice(-500), stderrTail: stderrBuf.slice(-2000) }, '[IMRouter] IM命令执行失败');
           console.error(`[IMRouter] IM命令执行失败: ${label}`, errMsg);
-          await ctx.sendReply(toUser, `❌ ${label}生成失败，请稍后重试。`);
+          // zx_20261208_1 D-A3：命令"被出口闸挡下"不等于"生成失败"——如实报"被挡"（先核对冲突、重试无用），
+          //   别把"被挡"误导成"稍后重试可解"。a-stock 被挡时往 stdout 落 {"status":"blocked","reason":"…"}。
+          const blockedReason = parseBlockedReason(stdoutBuf);
+          if (blockedReason) {
+            await ctx.sendReply(toUser, `❌ ${label}被出口闸挡下：${blockedReason}（先核对冲突，重试无用；拦截明细见出口拦截账）`);
+          } else {
+            await ctx.sendReply(toUser, `❌ ${label}生成失败，请稍后重试。`);
+          }
         }
         return true; // 短路：第一个匹配即返回
       }

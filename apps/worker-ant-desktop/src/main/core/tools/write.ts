@@ -59,6 +59,73 @@ function deliverableRoots(workingDir: string, dataDir: string | undefined): stri
 }
 
 /**
+ * zx_20261206_1 S20：跨任务同名成果覆盖守卫。
+ *
+ * 病根（本任务标本）：规划任务的 `plans/improve/zx_20261205_7.md` 被另一轮用同名整篇覆盖，
+ *   成果行仍指向旧任务，终稿随后只剩文件系统。写入前先问：这个路径是否已登记为**另一任务**的成果？
+ *   是 ⇒ 明确拒绝（含两任务 id），不静默覆盖；同任务仍按既有流程走。
+ * 查询失败不阻断（不把“查不到”当成“无主”的断言，只在这一跳静默）。
+ */
+export function crossTaskDeliverableRefusal(
+  db: Database.Database,
+  projectId: string,
+  fp: string,
+  taskId: string,
+): { error: string; ownerTaskId: string } | null {
+  try {
+    const existing = findDeliverableByPath(db, { projectId, filePath: fp });
+    const owner = String(existing?.task_id ?? '');
+    if (owner && owner !== taskId) {
+      // zx_20261206_5 S1「同父续写」：同一父方案下的兄弟任务（S1–S7 串行实施）必须能续写同一批文件，
+      //   否则每换一个任务都要人工把成果 task_id 转一次（会夺原属主、打断整条链）。
+      //   口径：owner 与 writer 的 parent_task_id **非空且相等** ⇒ 放行；父关系查不到/为空/不同父 ⇒ 仍拒。
+      let sameParent = false;
+      let historicalHandover = false;
+      try {
+        const rows = db.prepare('SELECT id, parent_task_id, status, context_json FROM wa_tasks WHERE id IN (?, ?)')
+          .all(owner, taskId) as Array<{ id: string; parent_task_id?: string | null; status?: string | null; context_json?: string | null }>;
+        if (rows.length === 2) {
+          const byId = new Map(rows.map((r) => [r.id, r]));
+          const o = byId.get(owner);
+          const w = byId.get(taskId);
+          const po = String(o?.parent_task_id ?? '');
+          const pt = String(w?.parent_task_id ?? '');
+          sameParent = po !== '' && po === pt;
+          if (!sameParent) {
+            // zx_20261207_2 S5（I1「承」）：旧方案**已完成**任务的成果，新方案的**实施任务**（带 `scheme_ref`）
+            //   必须能续写——否则每轮实施都要人工到成果页删旧归属（S6 实测）。owner 仍不变、`changed_by` 留痕。
+            let hasSchemeRef = false;
+            try {
+              const c = JSON.parse(String(w?.context_json ?? '{}')) as { scheme_ref?: { plan_task_id?: unknown } };
+              hasSchemeRef = !!c?.scheme_ref?.plan_task_id;
+            } catch { hasSchemeRef = false; }
+            historicalHandover = String(o?.status ?? '') === 'completed' && hasSchemeRef;
+          }
+        }
+      } catch { sameParent = false; historicalHandover = false; /* 表/列缺失 ⇒ fail-closed，保持旧夹具的拒绝 */ }
+      if (!sameParent && !historicalHandover) {
+        return {
+          error: `该文件已登记为任务 ${owner.slice(0, 8)} 的成果${existing?.name ? `（${existing.name}）` : ''}；跨任务覆盖已被拒绝。请先改名，或在成果页解除归属后再写。同一父方案下的兄弟任务、以及旧方案已完成的成果（当前任务带 scheme_ref）可直接续写，其它跨任务覆盖仍拒绝。`,
+          ownerTaskId: owner,
+        };
+      }
+    }
+  } catch { /* 读不到归属不阻断写 */ }
+  return null;
+}
+
+/**
+ * zx_20261206_5 S2「续写留痕」：哪些文件在更新时入版本快照（`changed_by` 由此可回溯）。
+ *
+ * 旧口径只记 `.md/.txt/.py`；S1–S7 改的是 `.ts/.tsx`，兄弟续写在版本表里看不到——
+ * “还有谁写过”只剩 git，不再有成果侧的痕。快照仍由 `snapshotForVersion` 截断（≤50KB 原样）。
+ */
+const VERSION_SNAPSHOT_EXTS = new Set(['.md', '.txt', '.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
+function isVersionSnapshotPath(fp: string): boolean {
+  return VERSION_SNAPSHOT_EXTS.has(path.extname(fp).toLowerCase());
+}
+
+/**
  * zx_20261125_2 B5「根」：**agent 侧交付物写口的唯一根围栏**。
  *
  * 病根：`register_deliverable` 早已判根（zx_20261116_1 M6），但 `create_deliverable` 没有——
@@ -116,6 +183,13 @@ export function isForeignDocPath(
   }
 }
 
+/**
+ * zx_20261208_2 S3「口」：任务级 scope 拒绝的**可执行出路**。
+ * 真标本：任务卡在「仅读」，模型让用户回复 A「放开写权限」——但对话回复不写
+ * `wa_tasks.permission_scope`，用户回两次仍被同一把闸拒绝。这里只说真出路。
+ */
+const TASK_SCOPE_HINT = '任务级权限边界（仅读/仅方案）由建单时的「权限边界」决定；对话回复不会改变它。请在任务详情页或任务管理页的编辑弹窗把「权限边界」改成「仅方案」/「可写」后重试（任务未结束时）；只出方案请选「仅方案」。';
+
 export function writeTools(deps: ToolDeps) {
   const { ctx, db, taskId, projectId, workingDir, approvePathWrite, ensureDocDeliverable, ARTIFACT_WRITE_TOOLS, logger } = deps;
   return {
@@ -143,7 +217,7 @@ export function writeTools(deps: ToolDeps) {
           const taskScopeVerdict = checkWriteScope(taskScope, realOrResolved(fp), realOrResolved(workingDir));
           if (!taskScopeVerdict.ok) {
             recordRuntimeEvidence(db, { taskId, tool: 'write_file', command: fp, ok: false, denyReason: taskScopeVerdict.reason, denyKind: 'scope' });
-            return JSON.stringify({ error: taskScopeVerdict.reason, deny_kind: 'scope' });
+            return JSON.stringify({ error: taskScopeVerdict.reason, deny_kind: 'scope', hint: TASK_SCOPE_HINT });
           }
         }
         // 沙箱路径围栏：软边界(工作目录外普通路径)可审批，硬边界(敏感/TOCTOU)拒绝
@@ -165,6 +239,10 @@ export function writeTools(deps: ToolDeps) {
             return JSON.stringify({ error: scope.reason || '路径被沙箱拦截' });
           }
         }
+        const crossOwnerRefusal = crossTaskDeliverableRefusal(db, projectId, fp, taskId);
+        if (crossOwnerRefusal) {
+          return JSON.stringify({ error: crossOwnerRefusal.error, cross_task_deliverable: true, ownerTaskId: crossOwnerRefusal.ownerTaskId });
+        }
         const dir = path.dirname(fp);
         // zx_20260916_2 M2: 本执行块内零同步 I/O（原 `existsSync`+`mkdirSync`/`readFileSync`/`writeFileSync`/`statSync`）。
         //   `mkdir({recursive})` 本就幂等（目录已在时不抛），无须先探存在；存在性判定仍与旧 `existsSync(fp)` 同尺。
@@ -179,8 +257,9 @@ export function writeTools(deps: ToolDeps) {
             // zx_20261124_3 批6：「超 50KB 就不写快照」是版本断档的病灶——改为**始终**写快照，
             //   由 `snapshotForVersion` 决定截断；≤50KB 时它原样返回，行为逐字节不变。
             if (prevContent !== args.content) {
-              // 交付物版本快照仍仅针对文档类文件，避免过度落盘；diff 对所有文本文件生效
-              isUpdate = fp.endsWith('.md') || fp.endsWith('.txt') || fp.endsWith('.py');
+              // zx_20261206_5 S2：代码文件（.ts/.tsx/…）更新也入版本快照，让 changed_by 可回溯；
+              //   快照仍由 snapshotForVersion 截断（≤50KB 原样）。
+              isUpdate = isVersionSnapshotPath(fp);
             }
           } catch {}
         }
@@ -309,7 +388,7 @@ export function writeTools(deps: ToolDeps) {
           const taskScopeVerdict = checkWriteScope(taskScope, realOrResolved(fp), realOrResolved(workingDir));
           if (!taskScopeVerdict.ok) {
             recordRuntimeEvidence(db, { taskId, tool: 'edit_file', command: fp, ok: false, denyReason: taskScopeVerdict.reason, denyKind: 'scope' });
-            return JSON.stringify({ error: taskScopeVerdict.reason, deny_kind: 'scope' });
+            return JSON.stringify({ error: taskScopeVerdict.reason, deny_kind: 'scope', hint: TASK_SCOPE_HINT });
           }
         }
         // 沙箱路径围栏：软边界可审批，硬边界拒绝（与 write_file 一致）
@@ -329,6 +408,11 @@ export function writeTools(deps: ToolDeps) {
           } else {
             return JSON.stringify({ error: scope.reason || '路径被沙箱拦截' });
           }
+        }
+        // zx_20261206_1 S20：跨任务同名成果覆盖守卫（与 write_file 同一判据）。
+        const crossOwnerEdit = crossTaskDeliverableRefusal(db, projectId, fp, taskId);
+        if (crossOwnerEdit) {
+          return JSON.stringify({ error: crossOwnerEdit.error, cross_task_deliverable: true, ownerTaskId: crossOwnerEdit.ownerTaskId });
         }
         // zx_20260916_2 M2: 同上——本块零同步 I/O。回话形状逐字保真：`ENOENT` 走旧 `existsSync` 那条回话，
         //   **其余读错误照旧向上抛**（旧实现 `readFileSync` 亦然，不能把权限错说成"文件不存在"）。
@@ -378,7 +462,7 @@ export function writeTools(deps: ToolDeps) {
           // 把修改前全文写入 wa_deliverable_versions(版本号递增)，并 bump updated_at 如实"最近变更"(原两者皆缺→"多次编辑却无版本历史")
           // zx_20261124_3 批6：去掉 `<50KB` 写入门，改由 `snapshotForVersion` 截断（≤50KB 逐字节不变）；
           //   `size` 仍落修改前全文长度，GUI 据此判「快照已截断」。
-          if (newContent !== content && (fp.endsWith('.md') || fp.endsWith('.txt') || fp.endsWith('.py'))) {
+          if (newContent !== content && isVersionSnapshotPath(fp)) {
             try {
               const exDeliv = db.prepare('SELECT id FROM wa_deliverables WHERE project_id = ? AND file_path = ? LIMIT 1').get(projectId, fp) as { id: string } | undefined;
               if (exDeliv) {

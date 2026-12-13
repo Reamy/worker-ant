@@ -49,6 +49,8 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 // G-1：本轮判据引用的生产符号，**全部静态导入** ⇒ 被删/改名即**编译期失败**（而非"扫了个空、静默假绿"）。
 import {
   isGateArtifact,
@@ -145,7 +147,12 @@ const R_IPC_SRC = path.join(root, A, 'renderer/src/lib/ipc.ts');
 const IM_MEDIA_VIEW_SRC = path.join(root, A, 'src/main/core/im/im-media-view.ts');
 const IM_BUBBLE_SRC = path.join(root, A, 'renderer/src/components/ImMediaBubble.tsx');
 /** 扫源码一律**去注释**：承 `zx_20260921_1`——"注释里写着有、代码里没被用上"正是要防的形态。 */
-const strip = (p: string) => stripKeepingLines(fs.readFileSync(p, 'utf-8')).join('\n');
+const strip = (p: string) => {
+  const txt = fs.readFileSync(p, 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  const full = p.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+  return stripKeepingLines(full).join('\n');
+};
 
 /** 子串**出现次数**（"零处/恰好一处"类判据用；须配扫描面规模自证，防空扫恒绿）。 */
 function countOcc(hay: string, needle: string): number {
@@ -886,7 +893,9 @@ CREATE TABLE wa_project_profiles (
 
     // M11-C 接线那一跳：IMPage 真引 `ClampText` **并**在正文分支真渲染它（建组件不接 = 白建，承
     //   feedback_equivalence_needs_wiring_criterion）。乐观气泡与文本正文分支各一处。
-    crit('M11', /import\s*\{[^}]*\bClampText\b[^}]*\}\s*from\s*'\.\.\/components\/ClampText'/.test(im)
+    // S_final（zx_20261211_5）：会话区拆进 `components/im/ConversationPanel.tsx`（S7）⇒ import 相对路径
+    //   由 `../components/ClampText` 变 `../ClampText`（同一文件、同一符号）；判据只改路径解析，不放松渲染处数。
+    crit('M11', /import\s*\{[^}]*\bClampText\b[^}]*\}\s*from\s*'(?:\.\.\/components|\.\.)\/ClampText'/.test(im)
       && countOcc(im, '<ClampText') >= 2,
       'M11-C **接线那一跳（语句形状）**：`IMPage.tsx` 真 `import` `ClampText` 且在**乐观气泡**与**文本正文分支**'
       + '两处真渲染（`<ClampText` ≥2）——只建组件不接，长文照样铺满整个 55vh 滚动区。',

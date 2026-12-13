@@ -194,6 +194,7 @@ const CONTROL_SRC = path.join(root, A, 'src/main/core/tools/control-finalize.ts'
 const OV_SRC = path.join(root, A, 'src/main/core/output-validator.ts');
 const AITASK_SRC = path.join(root, A, 'src/main/core/jobs/ai-task.ts');
 const MSEL_SRC = path.join(root, A, 'src/main/core/exec-model-select.ts');
+const SDKI_SRC = path.join(root, A, 'src/main/core/sdk-incident.ts');
 const WS_SRC = path.join(root, A, 'src/main/core/world-snapshot.ts');
 /** 扫源码一律**去注释**：承 `zx_20260921_1`——"注释里写着有、代码里没被用上"正是要防的形态。 */
 const strip = (p: string) => stripKeepingLines(fs.readFileSync(p, 'utf-8')).join('\n');
@@ -977,12 +978,17 @@ CREATE INDEX idx_order_payment_trade_no ON t_order_payment (trade_no);
     crit('M4', execCode.includes('已自动重试一次'),
       'M4-D **真相在场**（而非只断言假话离场）：`[AI引擎失败]` 文案改说机器真做过的事——"已自动重试一次"',
       '');
-    const declMsg = countOcc(aiTaskCode, 'const SDK_RETRY_RESUME_MSG');
-    const useMsg = countOcc(aiTaskCode, 'SDK_RETRY_RESUME_MSG');
+    // zx_20261213_4 B3（F5）就地改钉：回队文案的真源从 `ai-task.ts` 的常量搬到
+    //   `sdk-incident.ts` 的 `sdkRetryResumeMessage(ctx)`（按真因成文）。判据本意不变——
+    //   **一处定义 + 恰好两处引用**——只把两侧落点指到新真源；两个 handler 仍各只引一次。
+    const sdkCode = strip(SDKI_SRC);
+    const declMsg = countOcc(sdkCode, 'export const SDK_RETRY_RESUME_MSG');
+    const useMsg = countOcc(aiTaskCode, 'sdkRetryResumeMessage');
     crit('M4', declMsg === 1 && useMsg === 3,
-      'M4-E **单源**：回队文案在 `ai-task.ts` **一处**定义（`const SDK_RETRY_RESUME_MSG`）、**恰好**两处引用'
-      + '（首轮入队 + resume 回队）——两条路径分处两个 handler，各写一版就是原病（两版话术各自超纲）',
-      `定义 ${declMsg} 处 · 出现 ${useMsg} 次（=1 定义 + 2 引用）`);
+      'M4-E **单源**：回队文案在 `sdk-incident.ts` **一处**定义（`export const SDK_RETRY_RESUME_MSG`）'
+      + '、经 `sdkRetryResumeMessage(` 在 `ai-task.ts` **恰好**两处引用（首轮入队 + resume 回队）'
+      + '——两条路径分处两个 handler，各写一版就是原病',
+      `定义 ${declMsg} 处 · ai-task 引用 ${useMsg} 次（=1 import + 2 调用）`);
     // 两条互相打架的注释必须订正到**同一句话**——故在**原文**上断"那句话在场"（不在场就说不清订正了什么）
     const ONE_SENTENCE = '本次重试不换模型。';
     crit('M4', execRaw.includes(ONE_SENTENCE) && aiTaskRaw.includes(ONE_SENTENCE),
@@ -1112,12 +1118,15 @@ CREATE INDEX idx_order_payment_trade_no ON t_order_payment (trade_no);
     //   判法不变（每类恰 1 + 总数恰等于类别数）：新增两支都得点名，任一支重复或旁路仍会破。
     const wsScanUnavailable = wsPushLines.filter((l) => l.includes("'[INFO] 世界模型审计：工作目录扫描不可用，本轮未做命令窗口盘点'")).length;
     const wsScanTruncated = wsPushLines.filter((l) => l.includes('[INFO] 世界模型审计：工作目录过大')).length;
+    // A_20261205_5 E：新增「项目 data/ 非沙箱写入」WARN（S3 探针写生产产物目录的可见化）。
+    //   仍按"每类各恰 1、总数恰等于类别数"判：多一行即旁路，少一行即漏派。
+    const wsDataWarn = wsPushLines.filter((l) => l.includes('[WARN] 世界模型审计：本任务写入了项目 data/')).length;
     crit('M5', wsWarnDispatch === 1 && wsInfoDispatch === 1 && wsFixedInfo === 1 && wsSecondChannel === 1
-      && wsScanUnavailable === 1 && wsScanTruncated === 1 && wsPushLines.length === 6,
-      'M5-S2 **两级各一处落点 + 四类如实说明各一处**：warn/info 分派行各恰 1（按插值形状判，合并即破）；'
-      + '不可读旁支、第二通道、扫描不可用、大仓截断各恰 1（固定/半固定句，不接 issues/infos）；此类 push 行总数恰 6（不重复、不漏、无旁路）',
+      && wsScanUnavailable === 1 && wsScanTruncated === 1 && wsDataWarn === 1 && wsPushLines.length === 7,
+      'M5-S2 **两级各一处落点 + 五类如实说明各一处**：warn/info 分派行各恰 1（按插值形状判，合并即破）；'
+      + '不可读旁支、第二通道、扫描不可用、大仓截断、data/ 非沙箱写入各恰 1（固定/半固定句，不接 issues/infos）；此类 push 行总数恰 7（不重复、不漏、无旁路）',
       `分派 WARN ${wsWarnDispatch} · INFO ${wsInfoDispatch} · 旁支 ${wsFixedInfo} · 第二通道 ${wsSecondChannel}`
-      + ` · 扫描不可用 ${wsScanUnavailable} · 大仓截断 ${wsScanTruncated} · 总数 ${wsPushLines.length}`);
+      + ` · 扫描不可用 ${wsScanUnavailable} · 大仓截断 ${wsScanTruncated} · data/ 写入 ${wsDataWarn} · 总数 ${wsPushLines.length}`);
     crit('M5', countOcc(wsCode, 'if (warns.length > 0)') === 2 && wsCode.includes('{ taskId, issues: warns }'),
       'M5-S3 **分派真接上**：入 checks 与写会话两条路各由 `warns.length > 0` 把门，且日志记的是 `warns` 不是全量',
       `守卫 ${countOcc(wsCode, 'if (warns.length > 0)')} 处`);

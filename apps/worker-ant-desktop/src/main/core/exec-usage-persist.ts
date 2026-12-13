@@ -1,0 +1,101 @@
+/**
+ * zx_20261205_2「账」— 主循环 usage 的**落账出口**（从 `agent-executor.ts` 抽出，压回 R-75a < 4000 行）。
+ *
+ * 只做一件事：把真值/旧值、四源分账、全口径费用、预算比例与迁移 WARN 写到 `ctxJson`。
+ * 两个收口出口（正常 run_close / finalize 提前终止）共用同一实现，避免两处各拼一份。
+ */
+import { buildUsageBreakdown, priceUsage, usagePairFromRaw, type UsagePair } from './usage-accounting.js';
+import { readCacheReadings } from './fold-cache-math.js';
+
+export interface UsagePersistInput {
+  ctxJson: Record<string, unknown>;
+  main: { prompt: number; completion: number; tokens: number; cost: number };
+  side?: UsagePair;
+  sideTokens?: number;
+  legacy: { prompt: number; completion: number; tokens: number; cost: number };
+  accountingV2: boolean;
+  tokenGateOnReal: boolean;
+  usageReconciled: 'ok' | 'mismatch' | 'fallback';
+  pricing: { inputPricePer1k: number; outputPricePer1k: number; cnyRate: number; inUsd: boolean };
+  modelName: string;
+  maxTokens: number;
+  maxCost: number;
+  costGateActive: boolean;
+  runId?: string | null;
+  mergeChecks: (prev: unknown, fresh: string[], runId?: string | null) => string[];
+}
+
+/** 写 `cost_estimate` / `usage_breakdown` / 预算比例 / 迁移 WARN（只写 ctxJson，不碰 DB）。 */
+export function persistMainUsage(input: UsagePersistInput): void {
+  const { ctxJson, pricing } = input;
+  const accPrompt = input.accountingV2 ? input.main.prompt : input.legacy.prompt;
+  const accComp = input.accountingV2 ? input.main.completion : input.legacy.completion;
+  const accTokens = input.accountingV2 ? input.main.tokens : input.legacy.tokens;
+  const accCost = input.accountingV2 ? input.main.cost : input.legacy.cost;
+  // zx_20261212_1 P2（A-F10，用户拍板「对齐逐步真值」）：`cost_estimate.cost` 改用**逐步真实入账** `input.main.cost`
+  //   （Σ 各步按各步模型价累加的 CNY），不再用"累计 token × 末模型单价"重算——换模型时后者把便宜模型跑的 token
+  //   也按末模型价算，偏高 10–31%（真标本 S1 68.19 vs 52.16、75d9203b 114.02 vs 100.89）。与 `cost_used`（硬闸读它）同源。
+  const rawCost = (accPrompt / 1000) * pricing.inputPricePer1k + (accComp / 1000) * pricing.outputPricePer1k; // 仅作单价/旁路分解
+  const costCny = rawCost * pricing.cnyRate;
+  const trueCny = Number(input.main.cost) || 0;
+  const ce: Record<string, unknown> = {
+    cost: Math.round(trueCny * 1_000_000) / 1_000_000,
+    currency: 'CNY',
+    tokens: accTokens,
+    inputTokens: accPrompt,
+    outputTokens: accComp,
+    inputPricePer1k: pricing.inputPricePer1k,
+    outputPricePer1k: pricing.outputPricePer1k,
+    model: input.modelName,
+  };
+  if (pricing.inUsd) { ce.cost_usd = Math.round((trueCny / (Number(pricing.cnyRate) > 0 ? Number(pricing.cnyRate) : 1)) * 1_000_000) / 1_000_000; ce.cny_rate = pricing.cnyRate; }
+  if (input.usageReconciled !== 'fallback') ce.usage_reconciled = input.usageReconciled;
+  if (input.sideTokens && input.sideTokens > 0) { ce.tokens = accTokens + input.sideTokens; ce.sideTokens = input.sideTokens; }
+  // zx_20261206_2 S7「cache 三读数入账」：读 `context_json.provider_usage_raw`（run 每步由 `run-stream-sdk` 留痕）。
+  //   病根（反例 7-1）：此前账本只有"省了多少字"，没有"是不是缓存更贵"的反面。
+  //   纪律：provider 没返回 cache 计数 ⇒ 三项一律 **null** + `cache_readings_source` 标注，
+  //   **绝不补 0**（0 = 真的没有命中，null = 我们不知道，两者不可混）。
+  const cacheReadings = readCacheReadings(ctxJson.provider_usage_raw);
+  ce.cache_read_tokens = cacheReadings.cache_read_tokens;
+  ce.cache_write_tokens = cacheReadings.cache_write_tokens;
+  ce.cache_hit_rate = cacheReadings.cache_hit_rate;
+  ce.cache_readings_source = cacheReadings.cache_readings_source;
+  const breakdown = buildUsageBreakdown({
+    main: { input: accPrompt, output: accComp },
+    side: input.side ?? { input: 0, output: 0 },
+    prelude: usagePairFromRaw(ctxJson.prelude_usage),
+    bg_review: usagePairFromRaw(ctxJson.bg_review_usage),
+  });
+  ce.all_in_tokens = breakdown.total.input + breakdown.total.output;
+  // zx_20261212_1 P2（A-F10）：主账已对齐 trueCny；旁路/预演/后台成本仍是估算（无逐步真值），
+  //   故全口径成本 = 逐步真值主账 + 「旧全口径 − 旧主账估算」的旁路部分，避免把主账又按末模型单价重算回去。
+  const allInOld = priceUsage(breakdown.total, pricing.inputPricePer1k, pricing.outputPricePer1k, pricing.cnyRate);
+  ce.all_in_cost = Math.round((trueCny + Math.max(0, allInOld - costCny)) * 1_000_000) / 1_000_000;
+  ctxJson.cost_estimate = ce;
+  ctxJson.usage_breakdown = breakdown;
+  ctxJson.last_model = input.modelName;
+
+  const realTokens = input.main.tokens;
+  const realCost = input.main.cost;
+  ctxJson.budget_usage_ratio = input.maxTokens > 0 ? realTokens / input.maxTokens : 0;
+  ctxJson.budget_gate_ratio = input.maxTokens > 0 ? (input.tokenGateOnReal ? realTokens : input.legacy.tokens) / input.maxTokens : 0;
+  ctxJson.budget_gate_mode = input.tokenGateOnReal ? 'real' : 'legacy';
+  ctxJson.budget_accum = realTokens;
+  ctxJson.cost_usage_ratio = input.costGateActive && input.maxCost > 0 ? realCost / input.maxCost : 0;
+  ctxJson.cost_gate_ratio = input.costGateActive && input.maxCost > 0 ? (input.tokenGateOnReal ? realCost : input.legacy.cost) / input.maxCost : 0;
+  ctxJson.cost_used = realCost;
+
+  if (!input.tokenGateOnReal && input.maxTokens > 0) {
+    const realRatio = realTokens / input.maxTokens;
+    if (realRatio >= 0.6) {
+      ctxJson.finalize_checks = input.mergeChecks(ctxJson.finalize_checks, [
+        `[WARN] 记账口径已修正：本次真实用量 ${realTokens}（旧口径 ${input.legacy.tokens}），已${realRatio >= 1 ? '超过' : '接近'}项目预算 ${input.maxTokens}（${Math.round(realRatio * 100)}%）；未硬停，请复核预算后开启真实硬闸`,
+      ], input.runId);
+    }
+  }
+  if (input.usageReconciled === 'mismatch') {
+    try {
+      ctxJson.finalize_checks = input.mergeChecks(ctxJson.finalize_checks, ['[WARN] usage 对账不一致：逐步累加与 result.usage 不同，已以官方值为准'], input.runId);
+    } catch { /* 留痕失败不阻断收口 */ }
+  }
+}

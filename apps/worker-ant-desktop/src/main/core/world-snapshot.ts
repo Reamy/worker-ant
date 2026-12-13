@@ -663,6 +663,35 @@ export async function auditWorldConsistency(
         } else {
           checks.push(tagWithRun(`[INFO] 世界模型审计第二通道：本任务命令窗口写入 ${names.length} 个文件${shown.length ? `：${shown.join(', ')}${tail}` : ''}${diff}（这是本任务写过的，不是世界全量）`, opts.runId));
         }
+          // A_20261205_5 E：本任务写进项目 `data/` 的**非沙箱、非交付**文件 → 升 WARN（只可见、不阻断）。
+          //   真事故：S3 的探针用生产 publish 写了两张假卡到 data/sent_payloads/20261205/，
+          //   旧审计只把它们混在 INFO 文件清单里，用户/验收都看不出这是生产产物目录被改写。
+          try {
+            const declared = new Set<string>();
+            const rows = db.prepare('SELECT file_path FROM wa_deliverables WHERE task_id = ?').all(taskId) as Array<{ file_path?: string | null }>;
+            for (const r of rows) {
+              const fp = String(r.file_path || '').trim();
+              if (fp) declared.add(path.relative(workingDir, fp).replace(/\\/g, '/'));
+            }
+            const dataWrites = names.filter((raw) => {
+              const n = String(raw || '').replace(/\\/g, '/');
+              if (!/(^|\/)data\//.test(n)) return false;
+              if (/(^|\/)data\/_sandbox\//.test(n)) return false;
+              // 方案/备份/隔离/基线是证据与归档，不是生产产物目录
+              if (/(^|\/)data\/(?:plans|backups?|quarantine|baseline[^/]*)\//.test(n)) return false;
+              // A_20261205_6：探针输出/日志/WAL 旁文件/字节码缓存不是生产产物（S4 实测 8 条里 3 条是噪声）。
+              if (/(^|\/)_probe[^/]*[\/]/.test(n)) return false;
+              if (/(^|\/)logs[\/]/.test(n)) return false;
+              if (/\.db-(?:shm|wal)$/.test(n)) return false;
+              if (/(^|\/)__pycache__\//.test(n)) return false;
+              return !declared.has(n);
+            });
+            if (dataWrites.length > 0) {
+              const show = dataWrites.slice(0, SNAPSHOT_LIST_LIMIT);
+              const more = dataWrites.length > show.length ? ` …（共 ${dataWrites.length} 个）` : '';
+              checks.push(tagWithRun(`[WARN] 世界模型审计：本任务写入了项目 data/ 下的非沙箱文件 ${dataWrites.length} 个：${show.join(', ')}${more}（验证/探针请使用项目沙箱；生产产物目录不应被验证任务改写）`, opts.runId));
+            }
+          } catch { /* 交付物/路径读取失败 ⇒ 不加这条 WARN（不因审计本身失败改结论） */ }
         ctx.finalize_checks = checks;
         db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), taskId);
       } catch { /* 第二通道 best-effort：盘点失败不阻断审计 */ }

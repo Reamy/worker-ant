@@ -42,8 +42,6 @@ export default function TaskCost({
   showContext,
   onToggleContext,
   ctxForm,
-  setCtxForm,
-  onSaveContext,
   archetypeOverride,
   onArchetypeOverride,
   archetypeOptions,
@@ -66,8 +64,6 @@ export default function TaskCost({
   showContext: boolean;
   onToggleContext: () => void;
   ctxForm: TaskCtxForm;
-  setCtxForm: (v: TaskCtxForm) => void;
-  onSaveContext: () => void;
   archetypeOverride: string;
   onArchetypeOverride: (next: string) => void;
   archetypeOptions: Array<{ value: TaskArchetype; label: string }>;
@@ -149,13 +145,9 @@ export default function TaskCost({
             </select>
             <p className="text-micro text-ink-mute mt-0.5">仅对下一次运行生效，不影响本轮已落的账。</p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div><label className="text-xs font-medium">Token 预算</label><input type="number" value={ctxForm.max_tokens_per_task} onChange={e => setCtxForm({ ...ctxForm, max_tokens_per_task: e.target.value })} className="w-full px-2 py-1 border rounded text-xs mt-0.5" placeholder="如 100000" /></div>
-            <div><label className="text-xs font-medium">费用预算（¥ 人民币/任务）</label><input type="number" step="0.01" value={ctxForm.max_cost_usd_per_task} onChange={e => setCtxForm({ ...ctxForm, max_cost_usd_per_task: e.target.value })} className="w-full px-2 py-1 border rounded text-xs mt-0.5" placeholder="留空 = 不设金额闸" /></div>
-          </div>
+          {/* zx_20261211_5 S3：Token / 费用预算编辑入口已移到首屏 TaskBudgetSeat；此处编辑表单仅保留形态覆盖（随选随写）。 */}
           <div className="flex justify-end gap-2">
-            <button onClick={() => onToggleContext()} className="px-2 py-1 border rounded text-xs hover:bg-paper">取消</button>
-            <button onClick={onSaveContext} className="px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent/90"><Check className="w-3 h-3 inline" /> 保存</button>
+            <button onClick={() => onToggleContext()} className="px-2 py-1 border rounded text-xs hover:bg-paper"><Check className="w-3 h-3 inline" /> 完成</button>
           </div>
         </div>
       )}

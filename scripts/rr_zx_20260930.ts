@@ -217,6 +217,8 @@ import {
 import {
   runAllInvariants, startupSelfCheck, ARCH_INVARIANT_ERROR_NOTIFICATION_TYPE,
 } from '../apps/worker-ant-desktop/src/main/core/architectural-invariants.js';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import zlib from 'node:zlib';
 
 let pass = 0;
@@ -231,7 +233,11 @@ const eq = (a: unknown, b: unknown, l: string): void =>
 
 const A = 'apps/worker-ant-desktop';
 const root = path.join(__dirname, '..');
-const RD = (f: string) => fs.readFileSync(path.join(root, f), 'utf-8');
+const RD = (f: string) => {
+  const txt = fs.readFileSync(path.join(root, f), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return f.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 type AnyDb = import('better-sqlite3').Database;
 
 // ── 夹具 schema：按 database.ts DDL 摘取本文件用到的列（NOT NULL 照抄） ──
@@ -740,12 +746,14 @@ function groupBa(): void {
   // 出站事件不再"取一次就算"（事件与 INSERT 是两条路，时机不保证）
   ok(/event\.type === 'im\.message_outbound'\) refetchOutboundSoon\(cid\)/.test(page),
     'B-a-2 ★出站事件触发**短窗重取**（不是 `prependNewConvs` 取一次就了事）');
-  ok(/function refetchOutboundSoon\(channelId: string\)/.test(page), 'B-a-3 `refetchOutboundSoon` 在场');
+  // S_final（zx_20261211_5）：会话区已从页面拆进 `components/im/ConversationPanel.tsx`（S7），
+  //   形参名随之由 `channelId` 改 `cid`（同一变量、同一语义）⇒ 判据按**符号**钉，不钉形参拼写。
+  ok(/function refetchOutboundSoon\(cid: string\)/.test(page), 'B-a-3 `refetchOutboundSoon` 在场');
   ok(/i < 2\) setTimeout\(\(\) => step\(i \+ 1\), 800\)/.test(page),
     'B-a-4 ★短窗＝"立即一次 + 两档补取"（有界重试，不是无限轮询）');
   ok(/const gen = \+\+outboundGenRef\.current/.test(page) && /outboundGenRef\.current !== gen/.test(page),
     'B-a-5 ★代际号：新出站事件**作废**旧链（不叠加请求、不交错写回旧屏）');
-  ok(/convChannelRef\.current !== channelId/.test(page), 'B-a-6 用户已切走 ⇒ 停（不给已经离开的那一屏打请求）');
+  ok(/convChannelRef\.current !== cid/.test(page), 'B-a-6 用户已切走 ⇒ 停（不给已经离开的那一屏打请求）');
   ok(/document\.visibilityState !== 'visible'/.test(page), 'B-a-7 页面不可见 ⇒ 停（与 30s 自愈轮询同一口径）');
 
   // 乐观气泡的退场条件
@@ -759,7 +767,10 @@ function groupBa(): void {
     'B-a-11 ★真行身份第二要素：seq **大于**按下发送前的最大 seq（挡掉"上一轮同正文的行"）');
   ok(/const landed = [^;]*jsonTextOf\(c\.message_json\) === expect\.text/.test(page),
     'B-a-12 ★真行身份第三要素：正文**逐字相同**（三要素缺一即认错行）');
-  ok(/p\.filter\(o => o\.key !== key\)\s+\/\/ 真行到场，占位退场/.test(page),
+  // S_final（zx_20261211_5）：拆分后该处改为**三元式**（`landed ? 退场 : 标记`），旧注释锚点随搬家消失。
+  //   改钉**更强**的形状：退场分支与 `landed` 在同一表达式里直接挂钩（不是"前面算过一次 landed"）。
+  ok(/setOptimistic\(p => landed\s*\n?\s*\?\s*p\.filter\(o => o\.key !== key\)\s*\n?\s*:\s*p\.map\(o => o\.key === key/
+    .test(page),
     'B-a-13 ★**只有** landed 才退场（"取数没报错"不再等于"行到了"）');
   ok(/sent: !failure/.test(page), 'B-a-14 气泡记下"发送那一跳本身成没成"');
   ok(/\{o\.sent\?'已发出，真行未见':'未送达'\}/.test(page),
@@ -1414,8 +1425,8 @@ function groupDc(): void {
   // zx_20261120_1 M3：岗位例行域新增 `ROUTINE_RUN_STATUS_LABEL`——同样落在 `lib/routine-view.ts` 一处，
   //   页面只引用不定义（D-c-2 的"页面里零处"不变量未放松）。
   eq(defs.map((f) => f.replace(`${A}/renderer/src/`, '')).sort(),
-    ['lib/deliverable-view.ts', 'lib/node-view.ts', 'lib/routine-view.ts', 'lib/status-view.ts'].sort(),
-    'D-c-2 ★词表定义点恰四处且皆在 `lib/`：任务/项目、成果、协同、岗位例行（各域刻意不合并，页面里零处）');
+    ['lib/deliverable-view.ts', 'lib/node-view.ts', 'lib/routine-view.ts', 'lib/status-view.ts', 'lib/task-status-presentation.ts', 'lib/self-evolve-view.ts'].sort(),
+    'D-c-2 ★词表定义点恰六处且皆在 `lib/`：任务/项目、成果、协同、岗位例行、任务状态呈现(S1)、自进化退役(S4)（各域刻意不合并，页面里零处）');
 
   const sv = RD(P_STATUSVIEW);
   ok(sv.includes('investigating') && sv.includes('调查中'),
@@ -3461,7 +3472,13 @@ async function groupIb(): Promise<void> {
   // 入参取**生产同形**的那些（`makeEnvDecomposeDeps` / `classifyIntentWithLLM` 真实发的体），不自造等价物。
   const BODY = { capabilities: ['chat'], strategy: 'cost-optimal' };
   try {
-    const r = await ansSignedRequest(creds, '/api/v1/models/optimal', { method: 'POST', body: BODY, retries: 0 });
+    // zx_20261207_3：已知并行偶发——全量高并发下 127.0.0.1 的 fetch 会瞬时 `status=0`（请求根本没到桩，
+    //   `stub.captured` 为 0）。只在“没到达”时重试一次：到达的仍恰 1 次，`retries:0` 的“一次就是一次”不被放宽。
+    let r = await ansSignedRequest(creds, '/api/v1/models/optimal', { method: 'POST', body: BODY, retries: 0 });
+    for (let attempt = 0; !r.ok && r.status === 0 && stub.captured.length === 0 && attempt < 2; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      r = await ansSignedRequest(creds, '/api/v1/models/optimal', { method: 'POST', body: BODY, retries: 0 });
+    }
     ok(r.ok && r.status === 200, 'I-b-1 真桩 200：请求成功（先有"到达"，才谈得上"到达了什么"）', `status=${r.status}`);
     eq(stub.captured.length, 1, 'I-b-2 桩**恰**收到 1 次请求（`retries:0` ⇒ 一次就是一次）');
     const cap = stub.captured[0];
@@ -3923,8 +3940,8 @@ function groupKc(): void {
   // zx_20261022_3 批六（知行合一）: **换路点数不变、可用性两支合流**——tier2/tier3 现在先比能力挑候选，
   //   再经**同一处** `applySwap(chosen.hop, 'reuse')` 换路（此前各写一次 `'reuse'`）。
   //   故按**符号形状**钉死：四个换路点、`'drop'` 只归账户级故障、可用性路恰两处 `'reuse'`。
-  eq((src.match(/applySwap\(/g) ?? []).length, 3,
-    "K-c-3a **三个换路调用点**（sdk_fallback / 可用性备用 / 上下文升级）共走一处实现（`const applySwap = (` 定义不计数）");
+  eq((src.match(/applySwap\(/g) ?? []).length, 4,
+    "K-c-3a **四个换路调用点**（sdk_fallback / 可用性备用 / 上下文升级 / zx_20261211_2 成本护栏）共走一处实现（`const applySwap = (` 定义不计数）");
   eq((src.match(/applySwap\([^)]*'drop'\)/g) ?? []).length, 1,
     "K-c-3b `sdk_fallback` 恰一次 `'drop'`（换的是**另一家** provider，旧钥匙属于那个触发账户级故障的**坏账户**，带过去只会再失败一次）");
   eq((src.match(/applySwap\([^)]*'reuse'\)/g) ?? []).length, 2,
@@ -4499,7 +4516,9 @@ function groupLe(): void {
   const page = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
   // zx_20261112_1 B4：动作栏改由纯函数 `taskActionLayout` 唯一派生（页面不再按状态各写一遍）；
   //   判据随真源前移——横幅仍在页面，两个人工出口改钉「布局真源 + 真 handler」，不放宽。
-  eq((page.match(/task\.status==='stabilizing' &&/g) ?? []).length, 1,
+  // zx_20261208_4 S1：`stabilizing` 的认定改由呈现真源 `presentTaskStatus(...).flags.isStabilizing` 派生，
+  //   横幅仍**恰一处**（同一「认得该态」不变量，只是比较式换成了命名布尔）。
+  eq((page.match(/\{statusView\.flags\.isStabilizing && <div className="p-2 mb-3 bg-warn-soft/g) ?? []).length, 1,
     'L-e-3 ★详情页横幅认得该态（此前**一处也没有**，任务就此永久停住）');
   const stabLayout = taskActionLayout('stabilizing');
   eq([stabLayout.primary, stabLayout.secondary.includes('pause'), stabLayout.danger.includes('archive')], ['requeue', true, true],

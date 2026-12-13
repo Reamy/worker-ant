@@ -31,9 +31,9 @@ export interface StepUsageLike {
 }
 
 export interface StepTokenDelta {
-  /** 本步 prompt 增量（真值差分，或 usage 缺席时的字符估）。 */
+  /** 本步 prompt 用量（usage 在场）或按字符估的值。 */
   prompt: number;
-  /** 本步 completion 增量。 */
+  /** 本步 completion 用量（usage 在场）或按字符估的值。 */
   completion: number;
   total: number;
   /** true ⇒ 本步数字是**估**的（provider 没回 usage），下游须标注，不得冒充真值。 */
@@ -41,25 +41,32 @@ export interface StepTokenDelta {
 }
 
 /**
- * 算**这一步**的 token 增量——主步进记账的真源（`exec-step.ts` 的 `onStepFinish` 调它）。
+ * 算**这一步**的 token 用量——主步进记账的真源（`exec-step.ts` 的 `onStepFinish` 调它）。
  *
- * · usage **在场**（`promptTokens` 或 `completionTokens/outputTokens` > 0）⇒ 逐字沿用既有口径：
- *   provider 可能回"累计"值 ⇒ 用 `prev` 差算逐步增量（zx_20260904_7）。
+ * zx_20261205_2「账」：`ai` SDK v4 的 `StepResult.usage` 是**本次调用**的用量（不是累计）；
+ *   整个 `streamText` 的 `result.usage` 才是"所有步之和"（见 `node_modules/ai/dist/index.d.ts`
+ *   的 `StreamTextResult.usage` 注释）。旧实现按 `cur − prev` 求增量，等价于把"累计输入"
+ *   压成"最后一步的 prompt"（实测少报 10–30 倍，预算/费用闸因此失效）。
+ *
+ * · usage **在场**（`promptTokens` 或 `completionTokens/outputTokens` > 0）⇒ **逐字采用本步值**，
+ *   `estimated:false`；`prevPrompt/prevComp` 仅保留给水位/诊断，不再参与差值。
  * · usage **缺席** ⇒ `estimated:true`，按字符估：prompt 取本步送入上下文的字符数 `inChars`，
- *   completion 取本步产出字符数 `outChars`。
+ *   completion 取本步产出字符数 `outChars`（字÷4，同一分度）。
  */
 export function stepTokenDelta(input: {
   usage?: StepUsageLike;
-  prevPrompt: number;
-  prevComp: number;
+  /** @deprecated zx_20261205_2 起不再参与差值；保留入参只为兼容旧调用/回归夹具。 */
+  prevPrompt?: number;
+  /** @deprecated 同上。 */
+  prevComp?: number;
   inChars: number;
   outChars: number;
 }): StepTokenDelta {
   const curPrompt = input.usage?.promptTokens ?? 0;
   const curComp = input.usage?.completionTokens ?? input.usage?.outputTokens ?? 0;
   if (curPrompt > 0 || curComp > 0) {
-    const prompt = curPrompt > 0 ? Math.max(0, curPrompt - input.prevPrompt) : 0;
-    const completion = curComp > 0 ? Math.max(0, curComp - input.prevComp) : 0;
+    const prompt = Math.max(0, curPrompt);
+    const completion = Math.max(0, curComp);
     return { prompt, completion, total: prompt + completion, estimated: false };
   }
   const prompt = estimateTokensFromChars(input.inChars);

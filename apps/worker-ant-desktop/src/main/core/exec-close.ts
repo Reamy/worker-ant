@@ -37,6 +37,7 @@ import { budgetCapReached, stepCapContinuationOf, buildStepContinuationNote } fr
 import { childrenPendingAttention } from './children-gate.js';
 import { createLogger } from './logger.js';
 import { finalizeRunClose } from './exec-finalize.js';
+import { markContributionStale } from './deliverable-attribution.js';
 // zx_20261018_1 批七：旁路 token 并账也收进唯一写口，不再在收尾段手改两处 JSON。
 import { reconcileExecutionTokens } from './exec-metrics.js';
 import { buildEstimateDelta } from './estimate-delta.js';
@@ -45,9 +46,10 @@ import type { SufficiencyBreaker } from './output-validator.js';
 import type { AgentContext } from './agent-executor.js';
 import {
   docValidationTargets, cachedOutputValidation, fileSig, archetypeForFile,
-  assessCompletionQuality, syncQualityColumn, addSideTokens, formatInsufficiencyReasons,
+  assessCompletionQuality, syncQualityColumn, addSideUsage, formatInsufficiencyReasons,
   checkAcceptanceCriteria,
 } from './agent-executor.js';
+import { usagePairOf } from './usage-accounting.js';
 
 const logger = createLogger('exec-close');
 
@@ -98,6 +100,32 @@ export async function runCloseSection(o: {
     ctxJson.estimate_delta = estimateDelta;
     try { db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), taskId); } catch { /* 落账失败不阻断收口 */ }
   }
+
+  // A_20261205_5 G：真实口径已超预算、但门值仍走 legacy（`engine.token_gate_on_real_usage=false`）
+  //   ⇒ 落一个**只读投影** `budget_real_over`，任务详情据此显示「真实预算 127%（闸未开）」。
+  //   不改任何门值；本轮未超/闸已开则清掉旧投影（避免上一轮的数字挂着）。
+  try {
+    const legacyCost = Number((ctxJson.legacy_usage as { cost?: unknown } | undefined)?.cost) || 0;
+    const cgRatio = Number(ctxJson.cost_gate_ratio) || 0;
+    const maxCost = cgRatio > 0 && legacyCost > 0 ? legacyCost / cgRatio : 0;
+    const legacyGate = String(ctxJson.budget_gate_mode || '') === 'legacy';
+    const tokenOver = legacyGate && maxTokens > 0 && totalTokensUsed > maxTokens;
+    const costOver = legacyGate && maxCost > 0 && rawCost > maxCost;
+    if (tokenOver || costOver) {
+      ctxJson.budget_real_over = {
+        tokens: totalTokensUsed,
+        maxTokens: maxTokens > 0 ? maxTokens : null,
+        tokenRatio: maxTokens > 0 ? Number((totalTokensUsed / maxTokens).toFixed(4)) : null,
+        cost: rawCost,
+        maxCost: maxCost > 0 ? Number(maxCost.toFixed(4)) : null,
+        costRatio: maxCost > 0 ? Number((rawCost / maxCost).toFixed(4)) : null,
+        gate: 'legacy',
+      };
+    } else if ('budget_real_over' in ctxJson) {
+      delete ctxJson.budget_real_over;
+    }
+    db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), taskId);
+  } catch { /* 投影失败不阻断收口 */ }
 
   // zx_20260904_3 批4 (2026-09-04): 内容充分性门禁——目标集(声明产出∪注册文档交付物)已落盘但校验不充分 → 不得标 completed
   //（产出物"存在"不等于"充分"；status==='unknown'(LLM不可用)不判不充分，仅记录，避免误卡）
@@ -154,7 +182,7 @@ export async function runCloseSection(o: {
       const results = await validateOutputs(ansClient as never, missTargets, { breaker: sufficiencyBreaker, budgetMs: LLM_VALIDATION_BUDGET_MS });
       results.forEach((r, k) => {
         // 省耗账实(1a): 收口内容校验(未命中缓存)为旁路子 LLM——usage 记入执行期账本（逐条累加）
-        addSideTokens(ctx, r.usage);
+        addSideUsage(ctx, usagePairOf({ usage: r.usage as { promptTokens?: number; completionTokens?: number } | undefined }));
         const sig = fileSig(r.file);
         // zx_20260911_1 M2: 快检诊断(issues) 一并落库——此前唯一有用的判据被算出来却丢弃，拒收文案成了空话
         ov[missAt[k]!] = { file: r.file, archetype: r.archetype, status: r.status, sufficient: r.sufficient, confidence: r.confidence, issues: r.quickCheck?.issues ?? [], missingAspects: r.llmCheck?.missingAspects ?? [], suggestion: r.llmCheck?.suggestion ?? '', reason: r.reason, criteriaVersion, size: sig?.size ?? null, mtimeMs: sig?.mtimeMs ?? null };
@@ -339,6 +367,27 @@ export async function runCloseSection(o: {
     ? `[已完成·未经验收] 预算/步数已到顶但本轮已有产出，按完成收口（目标达成因被迫收尾不宣告）。`
     : undefined;
 
+  // A_20261205_5 F：撞顶后再给一条**收口复核**，让「最后一条消息说截断/未完成」与
+  //   「状态 completed」之间有可核对的结论账（验收 X/Y + 完成分 + 按哪条路收口）。
+  //   同一 run 只写一次（恢复重跑不刷屏）。
+  if (prematureEnd) {
+    try {
+      const runTag = ctx.runId ? ` [run ${String(ctx.runId).slice(0, 8)}]` : '';
+      const seen = db.prepare(
+        "SELECT 1 AS x FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content LIKE ? LIMIT 1",
+      ).get(taskId, `[收口复核]${runTag}%`);
+      if (!seen) {
+        const capWord = budgetCapReached(ctxJson) ? '预算' : '步数';
+        const pathWord = qualityScore.score < 60 ? '按未达标准暂停' : '按完成收口';
+        const accTxt = closeTotal > 0
+          ? `验收 ${closeVerdict}（${closeTotal - closeFailedN}/${closeTotal}）`
+          : '验收未记账';
+        db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+          .run(crypto.randomUUID(), taskId, `[收口复核]${runTag} 撞${capWord}上限后${pathWord}：${accTxt}；完成分 ${qualityScore.score}。步数上限不是终局，以本账为准。`);
+      }
+    } catch { /* 留痕失败不阻断收口 */ }
+  }
+
   if (prematureEnd && qualityScore.score < 60) {
     // zx_20260916 M1(A1): 低分的**成因**须如实点名——第 4 条压降落账后，45 分可能是"验收未通过"压出来的，
     //   此时只写"质量 N 分<60"会让人以为是产出不足。判据仍取 `acceptanceVerdictOf` 那一处（不另判一遍）。
@@ -379,9 +428,12 @@ export async function runCloseSection(o: {
   //   ⚠ zx_20260929 M9: 本模块整体又是 `executeTask` 收尾段（两道产出闸之后 → `finalizeRunClose` 之前）的
   //     外移，`finalizeRunClose` 的调用点随之落到本文件末尾。上方 D1「过早结束」闸与陈旧标记清理**同在本段内**，
   //     按搬迁前的先后排在本调用之前——顺序与搬迁前逐字一致（不得把本调用提到它们之前）。
-  return finalizeRunClose({
+  const closeResult = await finalizeRunClose({
     db, ctx, taskId, projectId, workingDir, archetype, adaptiveStrategy, fileMutationCount, finalContent,
     stepCount, qualityScore, closeVerdict, closeTotal, closeFailedN, closeAcceptance,
     title, modelName, maxSteps, totalTokensUsed, toolCallCount, rawCost, prematureNote,
   });
+  // A_20261205_6：收口后再看一眼贡献声明是否停在 finalize 时刻（其后仍有写入 ⇒ 标 stale）。
+  try { markContributionStale(db, taskId); } catch { /* 标记失败不阻断收口 */ }
+  return closeResult;
 }

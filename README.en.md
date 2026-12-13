@@ -28,18 +28,29 @@ Deliverables are registered as first-class artifacts. And when you're away from 
 
 ## Core capabilities
 
-- **One sentence is enough (v0.11.0)**: speak a sentence on your phone (or send an IM message) and it becomes a
-  task; the phone can pair, inspect tasks, approve, and collect results, with the same state as the desktop.
+- **Auto-update resume (v0.12.0)**: an interrupted download resumes from `.part` with exponential backoff and
+  survives an app restart; sha512 is verified locally before handing off to the updater. The source still has to
+  be reachable — resume is not a guarantee that a weak network will succeed
+- **Real usage ledger & one-click budget pause (v0.12.0)**: token / cost is shown cumulatively (calls / reruns
+  included); when a budget pause hits, the first screen offers "raise to the suggested value and resume" in one
+  click. The real hard gate (`token_gate_on_real_usage`) is off by default and can be enabled in Settings
+- **Steadier execution, one-screen clarity (v0.12.0)**: the watchdog scales with context size (capped at 3x); a
+  failing endpoint is avoided for 10 minutes and cleared on the next success; paused jobs are no longer restarted;
+  thinking models no longer mix with non-thinking fallbacks (HTTP 400); the task detail answers three questions on
+  the first screen and shows the current model in plain language, refreshed during execution
+- **One sentence is enough (since v0.11.0)**: speak a sentence on your phone (or send an IM message) and it becomes
+  a task; the phone can pair, inspect tasks, approve, and collect results, with the same state as the desktop.
   Long/dialect voice input is not validated; failed transcription falls back to text honestly
-- **Team bundles v2 (Team, v0.11.0)**: a declarative bundle = workflow templates + role slots + positions; after
-  install, enable positions explicitly (**install ≠ enable**), and a missing role falls back to "inherit / auto"
-  with the fallback visible on the task
-- **Cross-machine artifacts (Team, v0.11.0)**: a completed remote task returns artifacts; landing validates sha1 /
-  bytes, fences paths, and is idempotent for same-name-same-hash files. Bounded to 5 text/code files, ≤256 KiB
-  each, ≤512 KiB total; missing pieces are reported (e.g. 2/3, with the oversized name), not counted as complete
-- **Tool-output folding & context ledger (v0.11.0, shadow)**: long output folds and the original is retrievable;
-  Settings shows how many rows the compression layer scanned / could fold / how many characters were saved
-  (character-based; no token or percentage claims). Shadow by default — it does not change model input
+- **Team bundles v2 (Team, since v0.11.0)**: a declarative bundle = workflow templates + role slots + positions;
+  after install, enable positions explicitly (**install ≠ enable**), and a missing role falls back to
+  "inherit / auto" with the fallback visible on the task
+- **Cross-machine artifacts (Team, since v0.11.0)**: a completed remote task returns artifacts; landing validates
+  sha1 / bytes, fences paths, and is idempotent for same-name-same-hash files. Bounded to 5 text/code files,
+  ≤256 KiB each, ≤512 KiB total; missing pieces are reported (e.g. 2/3, with the oversized name), not counted as
+  complete
+- **Tool-output folding & context ledger (since v0.11.0, shadow)**: long output folds and the original is
+  retrievable; Settings shows how many rows the compression layer scanned / could fold / how many characters were
+  saved (character-based; no token or percentage claims). Shadow by default — it does not change model input
 - **72 tools across 8 categories**: shell, file I/O, git, memory, search, MCP, subagents, device control…
 - **Multi-agent**: automatic task decomposition; subagents (deploy / explorer / builder / verifier), debate, and swarm modes
 - **Positions (roles)**: a position library with built-ins; tasks can be assigned to a position — and reassigned
@@ -61,9 +72,9 @@ Deliverables are registered as first-class artifacts. And when you're away from 
 - **Browser publishing**: acts inside **your already-signed-in** browser (Zhihu / Juejin / Jike). Three permission
   gates default to off, and the third gate still asks for **per-publish confirmation**; captchas, sliders, identity
   checks and login walls stop it and hand control back. Every action and screenshot is audited
-- **Auto-update**: from v0.10.0 the app checks GitHub Releases; `latest*.yml`, installers and blockmaps live in the
-  same release, and the in-package update manifest is the gate (no manifest, no check). v0.9.0 and earlier need one
-  manual reinstall
+- **Auto-update**: from v0.10.0 the app checks GitHub Releases; from v0.12.0 downloads resume after interruption
+  (across app restarts); `latest*.yml`, installers and blockmaps live in the same release, and the in-package update
+  manifest is the gate (no manifest, no check). v0.9.0 and earlier need one manual reinstall
 - **Multi-machine collaboration** (Team): dispatch criteria are decided per task (only work that truly needs your local
   directory / attachments stays local) and offline peers are skipped; peers are scored against each task's required
   capabilities; remote progress is visible and failed parents cascade a stop to children
@@ -72,7 +83,7 @@ Deliverables are registered as first-class artifacts. And when you're away from 
   knowledge and lessons still never leave the local machine
 - **Generic AI terminal access** (Team): discover and negotiate standard A2A agent cards, intent first with invoke fallback
 - **Multi-account device clouds**: multiple Tuya accounts + Home Assistant + Midea / Mi Home provider descriptors
-  with multi-field credentials (v0.11.0; marked `[needs real-account verification]` in the UI — not claimed as
+  with multi-field credentials (since v0.11.0; marked `[needs real-account verification]` in the UI — not claimed as
   supported until tested against a real account), with desired / actual / unknown read-back states
 - **Bring your own model**: BYO key, point it at any OpenAI-compatible endpoint or your own gateway; the model page
   uses two rulers (usable / what it is missing); the catalog is aligned to November 2026 (86 models) and a
@@ -92,13 +103,13 @@ Deliverables are registered as first-class artifacts. And when you're away from 
 
 ### Option 1: Installer (macOS / Windows / Linux)
 
-Download the installer for your platform from [GitHub Releases v0.11.0](https://github.com/Reamy/worker-ant/releases/tag/v0.11.0); SHA-256 checksums are on the Release page:
+Download the installer for your platform from [GitHub Releases v0.12.0](https://github.com/Reamy/worker-ant/releases/tag/v0.12.0); SHA-256 checksums are on the Release page:
 
-- **macOS 13+ (Apple Silicon)**: `worker-ant-0.11.0-mac-arm64.dmg` (or `.zip`). Developer ID signed and Apple-notarized, so it opens without right-click workarounds.
-- **Windows 10/11 (x64)**: `worker-ant-0.11.0-win-x64.exe`. **Not code-signed**; SmartScreen may warn about an unknown publisher — choose "More info → Run anyway".
-- **Linux (x86_64)**: `worker-ant-0.11.0-linux-x86_64.AppImage` or `.deb`. **Not signed**; `chmod +x` the AppImage first.
+- **macOS 13+ (Apple Silicon)**: `worker-ant-0.12.0-mac-arm64.dmg` (or `.zip`). Developer ID signed and Apple-notarized, so it opens without right-click workarounds.
+- **Windows 10/11 (x64)**: `worker-ant-0.12.0-win-x64.exe`. **Not code-signed**; SmartScreen may warn about an unknown publisher — choose "More info → Run anyway".
+- **Linux (x86_64)**: `worker-ant-0.12.0-linux-x86_64.AppImage` or `.deb`. **Not signed**; `chmod +x` the AppImage first.
 
-**New in v0.11.0**: one sentence becomes a task (voice / phone / IM, same state across devices, phone approval and results); Team bundles v2 (workflow templates + role slots, install ≠ enable, honest fallback); cross-machine artifacts (sha1 / byte validation, missing pieces reported); tool-output folding and a context-compression ledger (shadow by default; no unmeasured "X% saving"); Midea / Mi Home provider descriptors (marked `[needs real-account verification]`).
+**New in v0.12.0**: auto-update resume (across restarts, sha512 verified; the source must still be reachable); real cumulative token / cost accounting (calls / reruns shown) plus one-click budget-pause raise-and-resume; steadier execution (context-scaled watchdog, 10-minute endpoint avoidance, no auto-restart of paused jobs, thinking/non-thinking 400 fix); a first-screen three-question task detail with a live current-model chip. **Already since v0.11.0**: one sentence becomes a task (voice / phone / IM, same state across devices, phone approval and results); Team bundles v2 (workflow templates + role slots, install ≠ enable, honest fallback); cross-machine artifacts (sha1 / byte validation, missing pieces reported); tool-output folding and a context-compression ledger (shadow by default; no unmeasured "X% saving"); Midea / Mi Home provider descriptors (marked `[needs real-account verification]`).
 
 **v0.10.2 fix**: update download progress is shown in Settings (and mirrored to the macOS Dock); the restart path now finishes bounded cleanup before handing off to Squirrel, fixing "Restart now does nothing". **v0.10.1 fix**: the packaged ANS now falls back to `dist/data` for the recommended catalog, fixing the `500` when opening AI Models.
 
@@ -183,7 +194,7 @@ The desktop app has an on-demand auto-start, but **it does not work in source mo
 | **Team (package)**           | ¥599/mo · ¥5990/yr (per package, ≤20 nodes) | 20 local accounts, up to 20 collaboration nodes; device discovery & control, AI terminal intent access, audit view & CSV export, shared team library, project-profile sharing                              |
 | **Enterprise (self-hosted)** | Custom (planned — not yet available)        | Air-gapped deploy + SLA                                                                                                                                                                                    |
 
-> **Buy**: [Mianbaoduo shop](https://mbd.pub/o/author-bW2ZlHFtZg==/work) — Pro monthly / annual / early-bird lifetime; Team package monthly / annual. Enterprise is not on sale yet. Team packages are provisioned manually (collect up to 20 machine fingerprints, then issue; every Team license carries an expiry date). The macOS app is now **Developer ID signed** (Team XRZNWLDU86) **and notarized** by Apple (notarytool `Accepted`, ticket stapled; the app inside the DMG and ZIP reports `accepted / Notarized Developer ID` to `spctl`). **It is now published**: [download v0.11.0](https://github.com/Reamy/worker-ant/releases/tag/v0.11.0) — macOS, Windows, and Linux installers are on that Release, with SHA-256 checksums listed there. From v0.10.0 the app can check for updates in-app; v0.9.0 and earlier have no update manifest and need one manual reinstall. The Windows and Linux builds are unsigned, so the OS may warn on first launch; no Intel Mac build yet. A 14-day Team-tier trial ships with the desktop app.
+> **Buy**: [Mianbaoduo shop](https://mbd.pub/o/author-bW2ZlHFtZg==/work) — Pro monthly / annual / early-bird lifetime; Team package monthly / annual. Enterprise is not on sale yet. Team packages are provisioned manually (collect up to 20 machine fingerprints, then issue; every Team license carries an expiry date). The macOS app is now **Developer ID signed** (Team XRZNWLDU86) **and notarized** by Apple (notarytool `Accepted`, ticket stapled; the app inside the DMG and ZIP reports `accepted / Notarized Developer ID` to `spctl`). **It is now published**: [download v0.12.0](https://github.com/Reamy/worker-ant/releases/tag/v0.12.0) — macOS, Windows, and Linux installers are on that Release, with SHA-256 checksums listed there. From v0.10.0 the app can check for updates in-app; from v0.12.0 downloads resume after interruption; v0.9.0 and earlier have no update manifest and need one manual reinstall. The Windows and Linux builds are unsigned, so the OS may warn on first launch; no Intel Mac build yet. A 14-day Team-tier trial ships with the desktop app.
 >
 > Every capability above **is available in the desktop app today** (the tier gates ship in this repo and can be verified). Each edition also has seven-dimension capacity caps (registered devices / external terminals / A2A servers / knowledge cards per project / shared team memories / IM channels / task templates): Community 5 / 1 / 1 / 8 / 200 / 2 / 5, Pro 30 / 3 / 3 / 24 / 2000 / 5 / 30, Team 200 / 20 / 10 / 60 / unlimited / unlimited / unlimited — **new additions only; existing records are never removed**. The cloud collaboration service is not released yet and this table will be updated when it is — no unreleased capability is advertised as a selling point. **This repository (desktop + engine) stays open source.** Prices are in CNY (¥).
 

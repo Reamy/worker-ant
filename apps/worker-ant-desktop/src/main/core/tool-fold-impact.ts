@@ -28,6 +28,8 @@ export interface ToolFoldImpact {
   on: ToolFoldImpactBucket;
   shadow: ToolFoldImpactBucket;
   off: { tasks: number };
+  /** zx_20261205_3 C2：暂停/失败任务的折叠账（不计入 completed 的省比，如实单列）。 */
+  partial: { tasks: number; on: number; shadow: number };
   /** 坏 JSON / 缺字段被跳过的行数（不补 0）。 */
   skipped: number;
   /** 扫描上界（最近多少个任务）。 */
@@ -48,11 +50,12 @@ function finalize(b: ToolFoldImpactBucket): ToolFoldImpactBucket {
 export function toolFoldImpact(db: ToolFoldImpactDb, opts: { limit?: number } = {}): ToolFoldImpact {
   const limit = Math.max(1, Math.min(5000, Math.floor(Number(opts.limit) || 500)));
   const rows = db
-    .prepare('SELECT context_json FROM wa_tasks WHERE context_json IS NOT NULL ORDER BY rowid DESC LIMIT ?')
-    .all(limit) as Array<{ context_json?: string }>;
+    .prepare('SELECT status, context_json FROM wa_tasks WHERE context_json IS NOT NULL ORDER BY rowid DESC LIMIT ?')
+    .all(limit) as Array<{ status?: string | null; context_json?: string }>;
 
   const on = emptyBucket();
   const shadow = emptyBucket();
+  const partial = { tasks: 0, on: 0, shadow: 0 };
   let offTasks = 0;
   let tasks = 0;
   let skipped = 0;
@@ -82,6 +85,13 @@ export function toolFoldImpact(db: ToolFoldImpactDb, opts: { limit?: number } = 
       offTasks++;
       continue;
     }
+    // zx_20261205_3 C2：暂停/失败样本单列 partial——不把 partial 的省比混进 completed 结论。
+    if (String(row.status ?? '') !== 'completed') {
+      partial.tasks++;
+      if (mode === 'on') partial.on++;
+      else partial.shadow++;
+      continue;
+    }
     const bucket = mode === 'on' ? on : shadow;
     bucket.tasks++;
     bucket.rawChars += rawChars;
@@ -94,6 +104,7 @@ export function toolFoldImpact(db: ToolFoldImpactDb, opts: { limit?: number } = 
     on: finalize(on),
     shadow: finalize(shadow),
     off: { tasks: offTasks },
+    partial,
     skipped,
     scanned: rows.length,
   };

@@ -46,6 +46,13 @@ export interface ProviderDescriptor {
   testMode: 'probe' | 'list';
   /** 界面/回执的一句说明；未联调者必须带 `[需真账号验证]`。 */
   note: string;
+  /**
+   * zx_20261212_1 P1-c（A-F15）：一句话"这些凭据去哪拿"——新增账号弹窗在凭据字段旁展示。
+   *   只做静态指引，不回显任何凭据值（secret 永不回渲染层）。菜单以厂商平台当前版本为准。
+   */
+  credentialHint?: string;
+  /** 可选：凭据获取入口。 */
+  docsUrl?: string;
 }
 
 /** 全量描述符——**只有已适配厂商**（未适配登记表仍在 `provider-catalog.ts`，两者语义不同）。 */
@@ -63,6 +70,8 @@ export const PROVIDER_DESCRIPTORS: readonly ProviderDescriptor[] = [
     ],
     testMode: 'probe',
     note: '请求只发涂鸦官方区域端点。',
+    credentialHint: '涂鸦 IoT 开发平台 iot.tuya.com → 云开发 → 项目 Overview 取 Access ID / Access Secret；区域(cn/us/eu/in)须与数据中心一致。',
+    docsUrl: 'https://iot.tuya.com',
   },
   {
     id: 'homeassistant',
@@ -76,6 +85,7 @@ export const PROVIDER_DESCRIPTORS: readonly ProviderDescriptor[] = [
     ],
     testMode: 'probe',
     note: '连你自己的地址，只认 http/https，不收 URL 内嵌账号密码。',
+    credentialHint: 'Home Assistant 用户资料页 →「长期访问令牌」→ 新建并复制。',
   },
   {
     id: 'midea',
@@ -87,6 +97,7 @@ export const PROVIDER_DESCRIPTORS: readonly ProviderDescriptor[] = [
     ],
     testMode: 'list',
     note: '只发美的官方固定域名；协议字段 [需真账号验证]，未联调前不宣称已支持。',
+    credentialHint: '美的云/美居开放平台申请开发者后获取 access_token（[需真账号验证]）。',
   },
   {
     id: 'miot',
@@ -99,6 +110,7 @@ export const PROVIDER_DESCRIPTORS: readonly ProviderDescriptor[] = [
     ],
     testMode: 'list',
     note: '账号云（HTTPS），与局域网 miio 是两条路；协议字段 [需真账号验证]。',
+    credentialHint: '小米账号云登录态导出 serviceToken/ssecurity（属敏感抓取，谨慎；[需真账号验证]）。',
   },
 ] as const;
 

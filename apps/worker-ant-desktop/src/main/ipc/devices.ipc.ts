@@ -127,6 +127,19 @@ import {
   missingCredentialFields,
   type ProviderDescriptor,
 } from '../core/providers/provider-descriptors.js';
+// zx_20261208_1 S6「口径上屏」：厂商目录（已适配 + 未适配登记）与未适配的**唯一答复**——
+//   界面拿 `PROVIDER_CATALOG` 分三态渲染，未识别厂商的错误文案**只此一处**（`unsupportedProviderResult`）。
+import {
+  PROVIDER_CATALOG,
+  unsupportedProviderResult,
+  type ProviderCatalogEntry,
+} from '../core/providers/provider-catalog.js';
+// zx_20261208_1 S6：申请适配的写口/读口（待办页 `providerRequests` 组同源）。
+import {
+  deleteProviderRequest,
+  listProviderRequests,
+  requestProviderAdaptation,
+} from '../core/provider-requests.js';
 import { probeHaRest, registerHaAccountProvider, type HaRestConfig } from '../core/providers/homeassistant-rest.js';
 // zx_20261202_5 S6：首批云厂商（美的 / 小米 miot）生产装配——未配置账号时如实拒，不发请求。
 import { createMideaProvider, defaultMideaTransport } from '../core/providers/midea-cloud.js';
@@ -179,6 +192,8 @@ import { probeTuya } from '../core/providers/tuya-cloud.js';
 // zx_20261016_2 批三: 留痕要认得出来"是哪台外部终端按的"——读时现查终端名（与 `taskRefsOf` 同一把尺）。
 import { terminalNamesOf, type TerminalDb } from '../core/external-terminals.js';
 import { eventBus } from '../core/event-bus.js';
+// zx_20261208_1 S6：申请适配落库后发 `knowledge.changed`（待办页订阅即刷，不开第二次轮询）。
+import { emitKnowledgeChanged } from '../core/refresh-events.js';
 import { resolveTeamGate, teamFeatureRefusal, type TeamGate } from '../core/team-gate.js';
 // zx_20261029_2 M6: 发现/渠道接入归 Pro（`device_discovery`）；控制仍归 Team——两档各读各的闸。
 import { resolveProGate, proFeatureRefusal, type ProGate } from '../core/pro-gate.js';
@@ -789,8 +804,53 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
           gate: resolveProGate(licDb),
           /** 已适配厂商的公开描述（无凭据）——渲染层据此渲染按钮与表单，不再手抄两份词表。 */
           providers: PROVIDER_DESCRIPTORS as readonly ProviderDescriptor[],
+          /**
+           * zx_20261208_1 S6「口径上屏」：**全量厂商目录**（已适配在前、未适配登记在后）。
+           * 界面按 `status` + `note` 里的 `[需真账号验证]` 分**三态**渲染——名单不在渲染层另抄一份。
+           */
+          catalog: PROVIDER_CATALOG as readonly ProviderCatalogEntry[],
         },
       };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  // zx_20261208_1 S6「口径上屏」（G8 的真实缺口）：**「申请适配」落成待办**。
+  //   · 读口 `devices:provider_requests` —— 待办页/设备页共用（`note` 是目录原文或
+  //     `unsupportedProviderResult().result`，本处不生产文案）。
+  //   · 写口 `devices:provider_request` —— 幂等：同一厂商只留一行（`created:false` = 已申请过）。
+  //   · 撤回 `devices:provider_request_delete` —— 用户显式动作（已受理 / 不再需要）。
+  //   ⚠ 不挂档位闸：申请适配是**反馈**，不是已付费能力；也不触网、不写设备/账号任何行。
+  ipcMain.handle('devices:provider_requests', async (_event, { limit }: { limit?: number } = {}) => {
+    try {
+      return { data: listProviderRequests(ddb as unknown as Parameters<typeof listProviderRequests>[0], { limit }) };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('devices:provider_request', async (_event, payload: { providerId?: string; note?: string } = {}) => {
+    try {
+      const r = requestProviderAdaptation(
+        ddb as unknown as Parameters<typeof requestProviderAdaptation>[0],
+        { providerId: payload?.providerId, note: payload?.note },
+      );
+      if (!r.ok) return { error: { code: r.code, message: r.message } };
+      // 待办页订阅 `knowledge.changed` 即刷（真相在 `wa_provider_requests`，这里只发瞬态）。
+      emitKnowledgeChanged('devices.provider_request', { providerId: r.request.providerId, created: r.created });
+      return { data: { request: r.request, created: r.created } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  ipcMain.handle('devices:provider_request_delete', async (_event, { id }: { id?: string } = {}) => {
+    try {
+      const r = deleteProviderRequest(ddb as unknown as Parameters<typeof deleteProviderRequest>[0], id);
+      if (!r.ok) return { error: { code: r.code, message: r.message } };
+      emitKnowledgeChanged('devices.provider_request_delete', { id: r.id });
+      return { data: { id: r.id } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }
@@ -833,10 +893,16 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
       }
 
       if (!isCloudAccountProvider(p.provider)) {
-        return { error: { code: 'INVALID_REQUEST', message: `未知的设备云厂商：${String(p.provider)}` } };
+        // zx_20261208_1 S6（P8：不写第二份文案）：未识别/未适配厂商的答复**直接复用**
+        //   `unsupportedProviderResult()` 的 `code` + `result`——界面拿到就能原样上屏并挂「申请适配」。
+        const refusal = unsupportedProviderResult(String(p.provider ?? ''));
+        return { error: { code: refusal.code, message: refusal.result } };
       }
       const descriptor = descriptorOf(p.provider);
-      if (!descriptor) return { error: { code: 'INVALID_REQUEST', message: `厂商「${String(p.provider)}」未适配` } };
+      if (!descriptor) {
+        const refusal = unsupportedProviderResult(String(p.provider ?? ''));
+        return { error: { code: refusal.code, message: refusal.result } };
+      }
       const legacy = typeof p.secret === 'string' && p.secret.trim()
         ? { [primaryCredentialKey(p.provider)]: p.secret.trim() }
         : {};
@@ -913,7 +979,11 @@ export function initDevicesIpc(db: Database.Database, getAnsClient?: DevicesAnsC
       const account = getCloudAccount(ddb, id);
       if (!account) return { error: { code: 'NOT_FOUND', message: `设备云账号不存在：${id}` } };
       const descriptor = descriptorOf(account.provider);
-      if (!descriptor) return { error: { code: 'INVALID_REQUEST', message: `厂商「${account.provider}」未适配` } };
+      if (!descriptor) {
+        // zx_20261208_1 S6：同一份未适配答复（不在此另写"未适配"四个字以外的第二套文案）。
+        const refusal = unsupportedProviderResult(String(account.provider ?? ''));
+        return { error: { code: refusal.code, message: refusal.result } };
+      }
       if (descriptor.testMode === 'probe') {
         if (account.provider === 'tuya') {
           const config = tuyaConfigOf(account);

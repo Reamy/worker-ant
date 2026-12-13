@@ -280,7 +280,9 @@ function groupG6(): void {
   const page = fs.readFileSync(path.join(root, RENDERER, 'pages/TaskDetailPage.tsx'), 'utf-8');
   ok(page.includes("import TaskCompletionDigest from '../components/task/TaskCompletionDigest'"),
     'G6-5 任务详情页已引入完成态摘要组件');
-  ok(/task\.status === 'completed' && \(\s*<TaskCompletionDigest/.test(page),
+  // zx_20261208_4 S1：任务状态呈现收敛为 `statusView.flags`（`isCompleted = at('completed')`，唯一真源）。
+  //   判据不变：仍在 completed 分支才渲染（执行期不受影响）。
+  ok(/statusView\.flags\.isCompleted && \(\s*<TaskCompletionDigest/.test(page),
     'G6-6 仅在 completed 分支渲染（执行期不受影响）');
   // 位置：完成态摘要须在任务头部（TaskHeader）之前 ⇒ 「首屏第一眼」
   const iDigest = page.indexOf('<TaskCompletionDigest');

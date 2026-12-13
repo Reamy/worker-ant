@@ -212,7 +212,8 @@ const fnEnd = acceptSrc.length;
 const fnBody = acceptSrc.slice(fnStart, fnEnd > fnStart ? fnEnd : undefined);
 ok(fnStart > -1 && fnEnd > fnStart, '切片定位成功（函数体边界以内，不越界到相邻函数）');
 ok(fnBody.includes('recordAcceptanceOutcome(db, taskId, decided)'), 'checkAcceptanceCriteria 经 recordAcceptanceOutcome 落账（四出口归一）');
-ok(/^\s{2}const payload = recordAcceptanceOutcome\(db, taskId, decided\);/m.test(fnBody), '落账调用**无条件**（缩进 2 空格、前面无 if——四出口共用一笔）');
+// A_20261205_5 C：落账带 errorDetail（仅 reason==='error' 时落）；仍须无条件、2 空格缩进。
+ok(/^\s{2}const payload = recordAcceptanceOutcome\(db, taskId, decided, \{ errorDetail: errDetail \}\);/m.test(fnBody), '落账调用**无条件**（缩进 2 空格、前面无 if——四出口共用一笔）');
 ok(!/if\s*\([^)]*\)\s*\{?\s*\n?\s*recordAcceptanceOutcome/.test(fnBody), '落账未被任何 if 包住（防"只有真通过才落库"复发）');
 ok(fnBody.includes("kind = 'no_model';") && fnBody.includes("kind = 'exception';"), '四出口成因在取数段被显式标名（不再吞成一个 null）');
 ok(exe.includes('} = await checkAcceptanceCriteria('), '调用方解构 { outcome, block }（不再只有一个裸 block）');
@@ -354,7 +355,10 @@ ok(decideAcceptanceOutcome({ kind: 'ok', text: '模型认为无法判断' }).out
 
 // 超时静态（本函数此前无 abortSignal，可无限挂起）
 const accFn = acceptSrc.slice(fnStart);
-ok(/abortSignal: AbortSignal\.timeout\(30_000\)/.test(accFn), '★补超时：checkAcceptanceCriteria 现带 abortSignal 30s（此前无，可无限挂起）');
+// A_20261205_5 C：30s → 60s（S3 证据包在 30s 超时），超时/网络类重试一次。
+// zx_20261212_1 P0：验收超时由写死 60s 改为可配（默认 180s，读 engine.acceptance_timeout_ms）。
+ok(/abortSignal: AbortSignal\.timeout\(acceptanceTimeoutMs\)/.test(accFn), '★补超时：checkAcceptanceCriteria 现带 abortSignal（P0：可配、默认 180s，不再写死 60s；此前无，可无限挂起）');
+ok(/_retryableAcceptanceErr\(e1\)/.test(accFn), '★超时/网络类重试一次（业务失败不重试）');
 ok(/abortSignal: AbortSignal\.timeout\(15_000\)/.test(exe.slice(exe.indexOf('async function checkGoalDeviation'))), '对照：checkGoalDeviation 仍为 15s（未误改）');
 
 // ─────────────────────────────────────────────────────────────

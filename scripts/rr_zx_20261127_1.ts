@@ -19,6 +19,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   BROWSER_TOOL_NAMES,
   browserOrigins,
@@ -374,7 +375,7 @@ async function main(): Promise<void> {
   {
     const keys = ['publish.browser_enabled', 'publish.browser_act', 'publish.browser_publish'];
     for (const k of keys) ok(BOOL_SETTING_KEYS.includes(k), `D1 ${k} 在 BOOL_SETTING_KEYS`);
-    const page = fs.readFileSync(path.join(RENDERER, 'pages/SettingsPage.tsx'), 'utf-8');
+    const page = readSettingsSource(root);
     for (const k of keys) ok(page.includes(`'${k}'`), `D2 ${k} 在设置页有落点`);
     ok(page.includes('浏览器代发'), 'D3 设置页有「浏览器代发」分组/文案');
   }

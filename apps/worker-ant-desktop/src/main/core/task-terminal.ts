@@ -52,6 +52,9 @@ import type { TaskOutcomeDb } from './task-outcome.js';
 import { markGoalNotAchieved } from './task-outcome.js';
 import { buildTaskNotice } from './task-notice.js';
 import { pushImNotify } from './im/im-notify.js';
+// zx_20261208_4 S3：失败＝四类跃迁之一。**发不发、说几遍**统一由 `im-progress-push` 判
+//   （同一因由的双跳只推一次、单任务条数有上限），发信仍是 `pushImNotify` 那一条老路。
+import { pushTaskProgress, dbProgressPushDeps } from './im/progress-push.js';
 // zx_20261202_2 O5：失败路也把 updated_at 写成 SQLite 口径（`opts.at` 可能是事件 ISO）。
 import { toSqlTs } from './db-compat.js';
 
@@ -172,7 +175,15 @@ function notifyFailure(db: TaskTerminalDb, taskId: string, reason?: string): voi
   if (!detail) return;
   try {
     const { message } = buildTaskNotice(db, taskId, 'failed', { detail: detail.slice(0, 100) });
-    void pushImNotify(db, taskId, message, 'task_failed');
+    // zx_20261208_4 S3：经阶段推送判据发（`kind` 仍是 `task_failed`，既有 5 分钟聚并窗照旧生效）；
+    //   `detail` 同时进**去重键**——同一次失败的两跳（带同一个 error）只推一条。
+    pushTaskProgress(
+      dbProgressPushDeps(db, (tid, msg, kind) => pushImNotify(db, tid, msg, kind)),
+      taskId,
+      'failed',
+      detail.slice(0, 100),
+      { message },
+    );
   } catch { /* 通知失败不阻断失败落账 */ }
 }
 

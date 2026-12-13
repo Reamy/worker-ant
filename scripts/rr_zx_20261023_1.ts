@@ -19,6 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { LICENSE_TIERS, TIER_LABEL, TIER_LIMITS } from '../apps/worker-ant-desktop/src/main/core/feature-limits.js';
 import { capabilityLine } from '../apps/worker-ant-desktop/src/main/core/pricing.js';
 import { tierCatalog } from '../apps/worker-ant-desktop/src/main/core/tier-catalog.js';
@@ -162,7 +163,7 @@ function groupZ5(): void {
 
 function groupZ6(): void {
   console.log('\n【Z-6】设置页上屏');
-  const settings = read(`${A}/renderer/src/pages/SettingsPage.tsx`);
+  const settings = readSettingsSource(root);
   ok(/<UsageBar label="本机账号"/.test(settings),
     'Z-6a 用量条称「本机账号」（不把本机账号写成"成员席位"）');
   ok(/usage\.nodes\.registered\}/.test(settings) && /usage\.nodes\.limit/.test(settings),

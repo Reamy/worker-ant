@@ -45,6 +45,8 @@ import type { ImStatusReport } from '../apps/worker-ant-desktop/src/main/service
 import {
   checkBuildPins, deriveBuildTag, scanBuildPins, listStrayPinLiterals, stripKeepingLines,
 } from './lib/rr-pins.js';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
@@ -54,7 +56,11 @@ function ok(cond: boolean, label: string, detail?: string): void {
 const eq = (a: unknown, b: unknown, l: string) => ok(JSON.stringify(a) === JSON.stringify(b), l, `${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
 
 const A = 'apps/worker-ant-desktop';
-const RD = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf-8');
+const RD = (f: string) => {
+  const txt = fs.readFileSync(path.join(__dirname, '..', f), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return f.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 // node:sqlite 无 better-sqlite3 的 .transaction()——补最小等价 shim（同步执行，无嵌套）
@@ -532,8 +538,12 @@ async function m2(): Promise<void> {
       'zx_20261002 M2 反证：IMPage 挂载**不再**清零（打开 /im 停在渠道列表，红点仍在）');
     // zx_20261003 M12：该处 markRead 现**随后刷新逐渠道红点**（`…then(() => refreshUnreadByChannel()).catch(…)`）
     //   ——钉同一条更强的真源：仍**带渠道**清、且清完把红点账一并刷新（非放宽）。
-    ok(/void im\.markRead\(channelId\)\.then\(\(\) => refreshUnreadByChannel\(\)\)\.catch\(\(\) => \{\}\)/.test(pageC),
-      '打开**该渠道**的对话才清该渠道未读（markRead 收 channelId，清后刷新逐渠道红点）');
+    // S_final（zx_20261211_5）：会话区已拆进 `ConversationPanel`（S7），红点账仍属页面职责 ⇒
+    //   钉**跨文件的同一条链**：子区带渠道清未读 + 页面把 `onUnreadChange` 接回 `refreshUnreadByChannel()`。
+    ok(/void im\.markRead\(cid\)\.then\(\(\) => onUnreadChange\(\)\)\.catch\(\(\) => \{\}\)/.test(pageC),
+      '打开**该渠道**的对话才清该渠道未读（markRead 收 cid，清后回调刷新逐渠道红点）');
+    ok(/onUnreadChange=\{\(\)=>void refreshUnreadByChannel\(\)\}/.test(pageC),
+      '清完未读的红点刷新接回页面的 `refreshUnreadByChannel()`（红点画在渠道列表上，属页面职责）');
     ok(/document\.visibilityState === 'visible'[\s\S]{0,160}?im\.markRead\(cid\)/.test(pageC), '正在看时新入站也归零，但**仅该渠道**且**窗口隐藏时不算**（否则最小化也吞掉未读）');
     const ipcTxt = stripComments(RD(`${A}/src/main/ipc/im.ipc.ts`));
     ok(/ipcMain\.handle\('im:markRead'/.test(ipcTxt) && /markImRead\(_dbForIm[,)]/.test(ipcTxt), "im:markRead IPC 走唯一真源 markImRead（收 channelId，只清该渠道）");
@@ -587,8 +597,8 @@ async function m2(): Promise<void> {
     // zx_20260930 M2-a：签名由裸 `(channelId: string)` 扩为带 `expect?`、返 `{ok, landed}`——
     //   乐观气泡的退场条件从"取数没报错"改成"那一行**真在返回集里**"。原判据钉的是**旧形状**，
     //   合法扩展即红。改钉**更强的真源**：名字/async 仍在，且"退场判据"确实由本函数交回调用方。
-    ok(/async function prependNewConvs\(channelId: string/.test(pageC), '实时入站走前插（prependNewConvs）');
-    ok(/prependNewConvs\(channelId: string, expect\?: \{ text: string; afterSeq: number \}\)/.test(pageC),
+    ok(/async function prependNewConvs\(cid: string/.test(pageC), '实时入站走前插（prependNewConvs）');
+    ok(/prependNewConvs\(cid: string, expect\?: \{ text: string; afterSeq: number \}\)/.test(pageC),
       '★ 前插收「期望行」入参（M2-a：退场按"那一行真在集里"判，不再按"取数没报错"）');
     ok(/Promise<\{ ok: boolean; landed: boolean \}>/.test(pageC),
       '★ IM 页内确有 `{ok, landed}` 这一返回形状（"没送达"与"发出了但这屏还没取到"两种话得以分开说）');
@@ -761,8 +771,10 @@ async function m3(): Promise<void> {
     ok(/const r = await sendImText\(tg\.channelId, tg\.externalUserId, taskId, message\);\s*if \(r\.ok\) \{[\s\S]{0,120}?\} else \{[\s\S]{0,300}?enqueueImOutbox\(db, \{[\s\S]{0,160}?\}, r\.error\);/.test(notify),
       'im-notify 首投失败把 r.error 一并入账（完成/失败/介入暂停/超长进度共用此出口）');
     const idx = stripComments(RD(`${A}/src/main/index.ts`));
-    ok(/const r = await sendImText\(ch\.id, toUser, taskId, question\);\s*if \(!r\.ok\)[\s\S]{0,260}?enqueueImOutbox\(db, \{[\s\S]{0,180}?\}, r\.error\)/.test(idx),
-      'index.ts ask_user 首投失败同样带因入账');
+    // zx_20261210_1 S1：目标变量由 ch/toUser 改为 chId/to（统一解析后），且失败同时落
+    //   意图账 error + outbox——按新形状重定向（更强：两笔都在）。
+    ok(/const r = await sendImText\(chId, to, taskId, question\);\s*if \(!r\.ok\)[\s\S]{0,420}?enqueueImOutbox\(db, \{[\s\S]{0,180}?\}, r\.error\);[\s\S]{0,260}?kind: 'ask_user', outcome: 'error'/.test(idx),
+      'index.ts ask_user 首投失败同样带因入账（outbox + 意图账 error）');
 
     // 缺口如实：im.ipc.ts 静态 import electron ⇒ 本脚本不能动态 import 它，
     //   上面的"首投失败带因"只有静态钉死（出口契约 + 调用点形参）；真正的发送行为由 S2/S3 在
@@ -814,7 +826,11 @@ async function m3(): Promise<void> {
       '`min<=0` 不再提前 return（原为 `if (min <= 0) return;`）——只跳过**补发**这一支');
     ok(/if \(min > 0\) \{[\s\S]{0,400}?reconcileOutboxDead\(\);/.test(idx),
       '同一次 20s tick 里对账：关补发时 dead 仍到场（关的是"补发"，不是"看得见"）');
-    ok(/if \(db\) refreshImUnread\(db\);\s*reconcileOutboxDead\(\);/.test(idx), '启动先对一次（重启后「未送达」不丢）');
+    // zx_20261208_4 S2 重定向：启动块在「未读对账」与「dead 对账」之间插入了导航徽标首推
+    //   （`scheduleNavBadgesRefresh`），两者不再相邻，但**仍在同一启动块、顺序未变**。
+    //   钉「refreshImUnread 之后、同一启动块内有 reconcileOutboxDead 调用」——窗口足以跨过徽标首推，
+    //   且不会误取 20s tick 那处（它在 refreshImUnread 之前）。不是放宽窗口，是排除本轮新增的合法行。
+    ok(/if \(db\) refreshImUnread\(db\);[\s\S]{0,800}?reconcileOutboxDead\(\);/.test(idx), '启动先对一次（重启后「未送达」不丢）');
   }
 
   // ── S6 存量真库账：3 条 dead 现在**答得出为什么**（真行入参，只读判定）─────────

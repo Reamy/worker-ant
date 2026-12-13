@@ -194,12 +194,13 @@ async function sectionA(): Promise<void> {
   ok(store !== on.run?.store, 'A8-11 每 run 独立仓', '');
 
   // A9 实绩账：on 与 shadow 分开算，坏 JSON 跳过，分母 0 回 null
+  // zx_20261205_3 C2：省比只算 completed 样本；暂停/失败单列 partial（旧夹具补 status）。
   const rows = [
-    { context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'on', rawChars: 1000, foldedChars: 400 } } }) },
-    { context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'on', rawChars: 500, foldedChars: 300 } } }) },
-    { context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'shadow', rawChars: 900, foldedChars: 100 } } }) },
-    { context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'off', rawChars: 0, foldedChars: 0 } } }) },
-    { context_json: '{bad json' },
+    { status: 'completed', context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'on', rawChars: 1000, foldedChars: 400 } } }) },
+    { status: 'completed', context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'on', rawChars: 500, foldedChars: 300 } } }) },
+    { status: 'completed', context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'shadow', rawChars: 900, foldedChars: 100 } } }) },
+    { status: 'completed', context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'off', rawChars: 0, foldedChars: 0 } } }) },
+    { status: 'completed', context_json: '{bad json' },
   ];
   const impact = toolFoldImpact({ prepare: () => ({ all: () => rows }) } as never);
   eq(impact.tasks, 4, 'A9-1 有账任务数');
@@ -211,6 +212,12 @@ async function sectionA(): Promise<void> {
   eq(impact.off.tasks, 1, 'A9-7 off 计数');
   eq(impact.skipped, 1, 'A9-8 坏 JSON 计入 skipped');
   eq(toolFoldImpact({ prepare: () => ({ all: () => [] }) } as never).on.savedRatio, null, 'A9-9 空库不除零');
+  const partialImpact = toolFoldImpact({
+    prepare: () => ({ all: () => [{ status: 'paused', context_json: JSON.stringify({ execution_metrics: { tool_fold: { mode: 'on', rawChars: 2000, foldedChars: 800 } } }) }] }),
+  } as never);
+  eq(partialImpact.partial.tasks, 1, 'A9-10 暂停样本进 partial 桶');
+  eq(partialImpact.on.tasks, 0, 'A9-11 partial 不计入 completed 的 on 桶');
+  eq(partialImpact.partial.on, 1, 'A9-12 partial 桶按 mode 分列');
 
   // A10 唯一写口：tool_fold 落账且不抹兄弟键
   const d = new DatabaseSync(':memory:');

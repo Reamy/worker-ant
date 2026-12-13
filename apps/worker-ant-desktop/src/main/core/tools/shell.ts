@@ -11,7 +11,7 @@ import { jsonSchema } from 'ai';
 import { runShellCommand, truncationNote } from '../shell-exec.js';
 import { resolveCommandTimeoutMs } from '../command-timeout.js';
 // zx_20261125_2 B2「等」：长命令后台作业（start/wait/yield）+ 日志尾部。
-import { startBackgroundCommand, waitBackgroundJob, getBackgroundJob, resolveBackgroundJobId, readBackgroundLogTail, backgroundLogPath } from '../background-jobs.js';
+import { startBackgroundCommand, waitBackgroundJob, getBackgroundJob, resolveBackgroundJobId, readBackgroundLogTail, backgroundLogPath, findLiveBackgroundJob } from '../background-jobs.js';
 // zx_20261113_2 M3「通」：网络失败分类与「责任应用」提示（一处真源，零依赖）。
 import { networkNoteFor } from '../network-diagnosis.js';
 
@@ -23,15 +23,22 @@ import { makeShellHooks, leftoverNote } from '../background-jobs.js';
 // zx_20261105_1 M1：每次真正落到 shell 的动作（成功/失败/超时/被守卫拒绝）留一条运行证据。
 //   只写旁路账，**不改**任何工具的参数 schema 与返回字符串。
 import { recordRuntimeEvidence, evidenceIdOf } from '../runtime-evidence.js';
+import { isGitCommitCommand, readHead, duplicateMilestoneCommitHint } from '../git-commit-hint.js';
 // zx_20261124_3 批1「闸」：提交/推送前扫 staged diff / 待推送提交，命中明文凭据即拒（fail closed）。
 import { secretGateForCommand } from '../secret-scan.js';
 // zx_20261202_5 S1（A2）：git 写操作形状闸——子任务禁止裸 commit/-a，任何任务禁止 --amend。
 import { gitWriteRefusal } from '../git-write-policy.js';
+// zx_20261208_6 S3-5：退宿主桌面的命令不得由任务自己执行，交用户外部 Terminal。
+import { externalActionRequired } from '../external-action.js';
 // zx_20261204_9 S8「界」：任务级写作用域——先影子（scope_shadow）、用户显式开 `engine.task_scope_enforce` 后才拒。
 import { parseTaskScope, isWriteShapedCommand } from '../task-scope.js';
 
 export function shellTools(deps: ToolDeps) {
   const { ctx, db, taskId, projectId, workingDir, pauseForDecision, commandWriteQueue, requestBackgroundYield, permissionScope } = deps;
+  // zx_20261210_1 S4（I9）：同一后台作业连续 wait 的计数。达到阈值自动让出本轮，
+  //   不再“每 25 秒一轮模型调用”空转烧 token（真标本：一次回归等出 9.45M tokens）。
+  const bgWaitCounts = new Map<string, number>();
+  const BG_WAIT_AUTO_YIELD = 3;
   // zx_20261105_1 M6：拒绝原因与 `deny_kind` 一并落证据账（传入 payload 时自动取出，字符串照旧）。
   const noteDeny = (tool: string, command: string, reason: unknown): string | null => {
     const o = reason && typeof reason === 'object'
@@ -115,6 +122,12 @@ export function shellTools(deps: ToolDeps) {
       }),
       execute: async (args: { command: string; background?: boolean; timeoutSeconds?: number }) => {
         // 安全防护：破坏性命令 + shell 解释器直接执行拦截（对齐原版 bash 安全模型）
+        // zx_20261208_6 S3-5：先拦"退宿主"——任务引擎在桌面内，退桌面会连任务一起终止。
+        const selfHost = externalActionRequired(args.command);
+        if (selfHost) {
+          noteDeny('execute_command', args.command, { error: selfHost.message, deny_kind: 'self_host_termination' });
+          return JSON.stringify({ error: selfHost.message, external_action_required: selfHost });
+        }
         const DESTROY = ['rm -rf', 'mkfs', 'dd if=', 'chmod 777', ':(){', 'fork bomb'];
         if (DESTROY.some(p => args.command.includes(p))) {
           noteDeny('execute_command', args.command, { error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive' });
@@ -200,6 +213,15 @@ export function shellTools(deps: ToolDeps) {
             noteDeny('execute_command', args.command, { error: '后台作业未启用：请在 设置 → 高级开关 开启 engine.background_wait_on', deny_kind: 'background_disabled' });
             return JSON.stringify({ error: '后台作业未启用（engine.background_wait_on=false）', deny_kind: 'background_disabled' });
           }
+          // zx_20261213_1 F29：同一任务+命令已在跑/leftover ⇒ 复用，不并发起第二份。
+          const liveJob = findLiveBackgroundJob(db, taskId, args.command);
+          if (liveJob) {
+            releaseIfHeld();
+            return JSON.stringify({
+              ok: true, background: true, jobId: liveJob.id, deduped: true, logPath: liveJob.log_path,
+              note: '同一命令已在后台运行：复用该作业，不重复启动。用 wait_background_job 查看结果。',
+            });
+          }
           const started = startBackgroundCommand(db, {
             projectId, taskId, tool: 'execute_command', command: args.command, cwd: workingDir,
             dataDir: ctx.dataDir, onSettle: releaseIfHeld,
@@ -217,6 +239,8 @@ export function shellTools(deps: ToolDeps) {
         // 命令返回后按它盘点——归因窗口＝该条命令自身（不是"最近 N 分钟"，§6.1-3 红线）。
         const writeBaselineMs = Date.now();
         // zx_20260916_2 M1: 改走异步外壳——命令跑多久不再等于事件循环被占多久
+        // zx_20261213_2 B4（F8）：提交前后 HEAD 对照，给同名里程碑补提交一句软提示。
+        const commitHeadBefore = isGitCommitCommand(args.command) ? readHead(workingDir) : null;
         const tracked = makeShellHooks(db, { projectId, taskId, tool: 'execute_command', command: args.command, cwd: workingDir });
         const timeoutMs = resolveCommandTimeoutMs(args.timeoutSeconds);
         const r = await (async () => {
@@ -234,11 +258,12 @@ export function shellTools(deps: ToolDeps) {
             : undefined;
           return JSON.stringify({ error: r.error, stdout: r.stdout.slice(0, 5000), stderr: r.stderr.slice(0, 5000), ...(netHint ? { network_hint: netHint } : {}), ...(longCommandHint ? { long_command_hint: longCommandHint } : {}), ...(runRef ? { run_id: runRef } : {}) });
         }
-        return r.stdout.slice(0, 10000) + truncationNote(r) + leftoverNote(db, tracked.jobId) + (runRef ? `\n[${runRef}]` : '');
+        const dupCommitHint = commitHeadBefore ? duplicateMilestoneCommitHint(commitHeadBefore, readHead(workingDir)) : null;
+        return r.stdout.slice(0, 10000) + truncationNote(r) + leftoverNote(db, tracked.jobId) + (runRef ? `\n[${runRef}]` : '') + (dupCommitHint ? `\n${dupCommitHint}` : '');
       },
     },
     wait_background_job: {
-      description: '等待一个后台作业到终态（最多 25s）。running 返回 waiting=true + 末尾输出；exited/stopped/leftover 返回 exit_code 与 output_tail。',
+      description: '等待一个后台作业到终态（最多 25s）。running / leftover（命令已返回但进程组仍活）返回 waiting=true + 末尾输出；exited/stopped 返回 exit_code 与 output_tail。长作业请反复 wait 或 yield_to_background，不要 finalize。',
       parameters: jsonSchema({
         type: 'object' as const,
         properties: {
@@ -259,24 +284,47 @@ export function shellTools(deps: ToolDeps) {
         if (!row) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
         if (row.task_id !== taskId) return JSON.stringify({ error: '该后台作业不属于当前任务' });
         const timeoutSeconds = Math.max(1, Math.min(25, Math.floor(Number(args.timeoutSeconds) || 25)));
-        const after = await waitBackgroundJob(db, resolved.id, timeoutSeconds * 1000);
+        const after = await waitBackgroundJob(db, resolved.id, timeoutSeconds * 1000, { waitGroupExit: true });
         if (!after) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
         const logPath = backgroundLogPath(ctx.dataDir, taskId, resolved.id);
         const outputTail = readBackgroundLogTail(logPath);
-        if (after.status === 'running') {
+        if (after.status === 'running' || after.status === 'leftover') {
+          // zx_20261210_1 S4（I9）：连续等待达阈值 ⇒ **自动让出本轮**（写 background_wait + 暂停），
+          //   由调度器在作业退出后自动恢复；不再让 agent 每 25s 起一轮模型调用空转。
+          const n = (bgWaitCounts.get(after.id) ?? 0) + 1;
+          bgWaitCounts.set(after.id, n);
+          if (n >= BG_WAIT_AUTO_YIELD && requestBackgroundYield) {
+            try {
+              const latest = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
+              const c = JSON.parse(latest?.context_json || '{}') as Record<string, unknown>;
+              c.background_wait = { jobId: after.id, label: `连续 ${n} 次等待后自动让出`, startedAt: new Date().toISOString() };
+              db.prepare('UPDATE wa_tasks SET context_json = ?, updated_at = datetime(\'now\') WHERE id = ?').run(JSON.stringify(c), taskId);
+              bgWaitCounts.delete(after.id);
+              requestBackgroundYield(after.id, `连续 ${n} 次等待后自动让出`);
+              return JSON.stringify({
+                ok: true, jobId: after.id, status: after.status, waiting: true, yielded: true, outputTail, logPath, run_id: null,
+                hint: `已连续等待 ${n} 次，本轮已自动让出；作业退出后由调度自动恢复（不再消耗模型轮次）。`,
+              });
+            } catch { /* 让出失败则退回普通等待，不阻断 */ }
+          }
+          // zx_20261208_6 S3-1：leftover 不是终态——命令已返回、进程组仍活。继续 wait（每轮保持活动）
+          //   或 yield_to_background；绝不据此 finalize（收口闸仍以 blockingBackgroundJobs 为准）。
           return JSON.stringify({
-            ok: true, jobId: after.id, status: 'running', waiting: true, outputTail, logPath,
+            ok: true, jobId: after.id, status: after.status, waiting: true, outputTail, logPath,
             run_id: null,
-            hint: '仍在跑：可再等一轮，或调用 yield_to_background 让出本轮（作业退出后自动恢复）。',
+            hint: after.status === 'leftover'
+              ? '命令已返回但进程组仍活：继续 wait（或 yield_to_background 让出本轮）；作业真正退出前不要 finalize。'
+              : '仍在跑：可再等一轮，或调用 yield_to_background 让出本轮（作业退出后自动恢复）。',
           });
         }
+        bgWaitCounts.delete(after.id);
         return JSON.stringify({
           ok: after.status === 'exited' && after.exit_code === 0,
           jobId: after.id, status: after.status, exitCode: after.exit_code, waiting: false,
           outputTail, logPath,
           // zx_20261127_2 B1：后台作业到终态时已写入运行证据；这里交出可直接放进 evidence_refs 的 `run:<id>`。
           run_id: after.run_id ? evidenceIdOf({ id: after.run_id }) : null,
-          hint: after.status === 'leftover' ? '命令已落幕但进程组仍活；如实报告并决定是否 stop_background_job。' : '已到终态：按 outputTail 继续；失败则如实报告。可将 run_id 放进 finalize_task 的 evidence_refs。',
+          hint: '已到终态：按 outputTail 继续；失败则如实报告。可将 run_id 放进 finalize_task 的 evidence_refs。',
         });
       },
     },
@@ -301,7 +349,9 @@ export function shellTools(deps: ToolDeps) {
         const row = getBackgroundJob(db, resolved.id);
         if (!row) return JSON.stringify({ error: `未找到后台作业：${args.jobId}` });
         if (row.task_id !== taskId) return JSON.stringify({ error: '该后台作业不属于当前任务' });
-        if (row.status !== 'running') {
+        // zx_20261210_1 S4（I9）：`leftover`（命令已返回、进程组仍活）同样允许让出——
+        //   调度器会在进程组真正退出后自动恢复；旧实现只认 running，逼 agent 反复 wait 空转。
+        if (row.status !== 'running' && row.status !== 'leftover') {
           return JSON.stringify({ error: `作业状态为 ${row.status}，无需让出；请用 wait_background_job 读取结果`, status: row.status });
         }
         if (!requestBackgroundYield) return JSON.stringify({ error: '当前环境不支持让出后台作业' });
@@ -313,6 +363,7 @@ export function shellTools(deps: ToolDeps) {
         } catch (e) {
           return JSON.stringify({ error: `记录等待状态失败：${(e as Error).message}` });
         }
+        bgWaitCounts.delete(resolved.id);
         requestBackgroundYield(resolved.id, args.label);
         return JSON.stringify({ ok: true, yielded: true, jobId: resolved.id });
       },
@@ -326,6 +377,12 @@ export function shellTools(deps: ToolDeps) {
       }),
       execute: async (args: { command: string }) => {
         const command = args.command.trim();
+        // zx_20261208_6 S3-5：同 execute_command——退宿主命令交用户外部执行。
+        const selfHost = externalActionRequired(command);
+        if (selfHost) {
+          noteDeny('bash', command, { error: selfHost.message, deny_kind: 'self_host_termination' });
+          return JSON.stringify({ error: selfHost.message, external_action_required: selfHost });
+        }
         // E2 (2026-09-03) 语义模式白名单；zx_20260911_3 M3-4 切分改引号感知（`|` 在 shell 是管道、在 regex 是交替，
         // 此前 split('|') 把 `grep -n "a\|b" f` 切成碎片 → 段首 token 不在白名单 → 只读命令被误拒）。
         // zx_20261119_2 M5：与 `execute_command` 的多段开关同一把尺——开则只读多段放行，关则旧行为。

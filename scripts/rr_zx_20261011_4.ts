@@ -25,6 +25,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+// zx_20261208_1 S1「一屏一事」：编排模式的选项标签随分区下沉 `components/settings/EngineSection.tsx`；
+//   读口/写口（F-7/F-8 前半）仍在 SettingsPage。F-8 的标签半句读整份设置面，其余仍读窄页。
+import { readSettingsSource } from './lib/settings-src.js';
 // G-1：判据引用的生产符号**全部静态导入** ⇒ 被删/改名即编译期失败（而非"扫了个空、静默假绿"）。
 import {
   REMOTE_ASSIGN_NODE_KEY,
@@ -570,7 +573,10 @@ async function main(): Promise<void> {
     const SET = CODE(`${A}/renderer/src/pages/SettingsPage.tsx`);
     ok(/nodesApi\.orchestrateMode\(\)/.test(SET) && /setOrchModes\(Array\.isArray\(r\.modes\)/.test(SET),
       'F-7 ★★设置页**从 main 取词表**（`r.modes`）——renderer 不手抄 `off`/`auto`（承"renderer 是词表第二落点"）');
-    ok(/await nodesApi\.setOrchestrateMode\(mode\)/.test(SET) && /ORCH_LABEL\[m\] \?\? m/.test(SET),
+    // S1 后 `ORCH_LABEL[m] ?? m` 随选项渲染下沉 EngineSection；写口仍在 SettingsPage ⇒
+    //   写口半句仍读**窄页**（不因扩面而放宽），只有标签半句读整份设置面。
+    const SET_ALL = stripKeepingLines(readSettingsSource(root)).join('\n');
+    ok(/await nodesApi\.setOrchestrateMode\(mode\)/.test(SET) && /ORCH_LABEL\[m\] \?\? m/.test(SET_ALL),
       'F-8 ★写口真调 `setOrchestrateMode` ∧ 选项人话标签经 `ORCH_LABEL`（非把英文 key 直摆上屏）');
     ok(!/(const|let)\s+\w*STATUS\w*(Label|LABEL|Txt|TXT)\s*[:=]/.test(SET),
       'F-9 ★反证：设置页**无** `*STATUS*Label` 形状的表（不弄红 `rr_zx_20260930` 的 D-c-2 词表计数——命名避开）');

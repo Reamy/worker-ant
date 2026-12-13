@@ -2573,14 +2573,16 @@ async function main(): Promise<void> {
       'R-58i2 并账只改 tokens/sideTokens，cost_estimate 其余键（currency）原样保留');
 
     const execCode = CODE(`${A}/src/main/core/agent-executor.ts`);
-    eq(countOcc(execCode, 'writeExecutionMetrics(db, taskId'), 3,
-      'R-58j ★★三个收口出口都走唯一写口（finalize_completed / finalize_paused / run_close 逐项在册）');
+    // zx_20261205_3 C2：策略/硬暂停也落折叠账（暂停任务的 partial 桶），故直接出口由 3 变 4；
+    //   仍逐个点名，不是靠"多一处"蒙混。
+    eq(countOcc(execCode, 'writeExecutionMetrics(db, taskId'), 4,
+      'R-58j ★★四个出口都走唯一写口（finalize_completed / finalize_paused / run_close / 暂停与硬暂停逐项在册）');
     // zx_20261204_10 S3：run_close 段会整份回写 context_json，收口 settle 后必须再合并一次；
     //   这一跳单独命名（`writeRunCloseMetrics`），故 3 个直接出口之外恰多 1 处——不是漏/多写。
     eq(countOcc(execCode, 'writeRunCloseMetrics(db, taskId'), 1,
       'R-58j2 ★run_close settle 后再合并一次（S4/S7/S8/S9 那类截断收口的账不被整份回写抹掉）');
-    eq(countOcc(execCode, 'tokenBreakdown: ctxTokenBreakdown()'), 4,
-      'R-58k ★三个出口 + run_close 再合并都带八源账（七源 + output 收口补齐）');
+    eq(countOcc(execCode, 'tokenBreakdown: ctxTokenBreakdown()'), 5,
+      'R-58k ★四个出口 + run_close 再合并都带八源账（七源 + output 收口补齐）');
     eq(countOcc(execCode, 'recordContextInjections(taskId'), 1,
       'R-58l 注入账在装配后记一次（不重复记账）');
     eq(countOcc(CODE(`${A}/src/main/core/exec-close.ts`), 'reconcileExecutionTokens(db, taskId'), 1,
@@ -2709,7 +2711,8 @@ async function main(): Promise<void> {
   {
     // zx_20261128_1 片5：七源分账已搬到 TaskMetaStrip.tsx —— 判据按两处合计。
     const td = RD(`${A}/renderer/src/pages/TaskDetailPage.tsx`) + '\n' + RD(`${A}/renderer/src/components/task/TaskMetaStrip.tsx`);
-    const labels = ['Token 分账', '系统', '记忆', '知识', '历史', '工具', '用户', '产出', '合计', '预算', '已裁剪', '裁剪后仍超预算'];
+    // zx_20261205_2 A7：`合计` 已按语义改为「初始上下文+产出（快照）」；预算行改称「裁剪线」。
+    const labels = ['Token 分账', '系统', '记忆', '知识', '历史', '工具', '用户', '产出', '初始上下文+产出', '裁剪线', '已裁剪', '裁剪后仍超预算'];
     eq(labels.filter((s) => !td.includes(s)), [], 'R-65a ★十二个用户可见标签逐个在场（中文串，不是标识符）');
     ok(td.includes('execution_metrics?.token_breakdown') && td.includes('context_watermark') && td.includes('tokenBreakdown'),
       'R-65b ★优先读收口账、运行中回退水位账（两个来源都认）');

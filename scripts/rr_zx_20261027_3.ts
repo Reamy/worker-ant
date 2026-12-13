@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   beginNodeRequestRun,
   ensureNodeRequestRunsTable,
@@ -484,10 +485,11 @@ CREATE TABLE wa_jobs (id TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT DEFA
       'E-10 顶层档无升级路径 ⇒ 差异为空（不编卖点）');
 
     // 渲染层接线（原文形状）——试用行说授予档与剩余天数；价目说明由 catalog 派生。
-    const page = RD('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
-    ok(/lic\?\.kind === 'trial' && lic\.trialDaysLeft != null/.test(page) && page.includes('trialDaysLeft'),
+    // zx_20261208_1：试用行/价目说明已下沉 `components/settings/LicenseSection.tsx`，读整份设置面。
+    const page = readSettingsSource(root);
+    ok(/p\.lic\?\.kind === 'trial' && p\.lic\.trialDaysLeft != null/.test(page) && page.includes('trialDaysLeft'),
       'E-11 设置页试用行显示剩余天数与授予档能力（不再只印档位名）');
-    ok(page.includes('catalog.trial.grantsLabel') && page.includes('catalog.trial.grantsTier'),
+    ok(page.includes('catalog.trial.grantsLabel') && /catalog!?\.trial\.grantsTier/.test(page),
       'E-12 试用说明由 `catalog.trial` 派生（并发/节点/本机账号上限同源，不另写一份）');
     const licRaw = RD(`${A}/src/main/core/license.ts`);
     ok(/tier: 'team', kind: 'trial'/.test(licRaw) && licRaw.includes('trialGrantsTier'),

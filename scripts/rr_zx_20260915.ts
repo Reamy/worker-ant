@@ -1323,11 +1323,13 @@ async function main(): Promise<void> {
     eq((validateReadonlyBashCommand('ls; rm -rf /').payload as { error?: string }).error, '破坏性命令被拦截',
       '★ 顺序未变：`ls; rm -rf /` 先报**破坏性**（破坏性那支早于字符级那支）');
     // zx_20261124_3 批5：字符级文案改为**指名具体类别 + 替代出路**（判据未变，只改说法）。
-    //   顺序不变量仍钉住：`find … \;` 先报字符级的 `;`，不是段循环里的 find 支。
+    // zx_20261206_3 S3：`\;` 在 shell 里是**转义后的字面量分号**（find 的参数），不是命令分隔符；
+    //   引号/转义感知后不再按 `;` 误报，仍由 find 支拒绝——断言从“先报字符级”改为“仍拒且因由准确”，
+    //   仍是逐字钉住拒绝文案，不是放宽。
     {
       const e = String((validateReadonlyBashCommand('find . -exec rm {} \\;').payload as { error?: string }).error ?? '');
-      ok(e.includes('命令分隔符') && e.includes('execute_command'),
-        '★ 顺序未变：`find … \\;` 先报**字符级**（`;` 早于段循环里的 find 支）', e);
+      eq(e, 'find -exec/-delete 禁止',
+        '★ 顺序更新：`find … \\;` 的转义分号不误报字符级，仍由 find 支拒绝');
     }
     // 真正到达各支的命令（无被拒字符）——逐支钉文案"一字未动"
     eq((validateReadonlyBashCommand('sed -i "" s/a/b/ f').payload as { error?: string }).error, 'sed -i 禁止，用 write_file 修改文件',

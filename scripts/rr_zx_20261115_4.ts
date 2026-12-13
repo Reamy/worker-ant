@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   POSITIONS_DDL,
   applyTaskPositionChange,
@@ -462,7 +463,7 @@ function sectionG(): void {
   ok(/import \{ skipOnboarding \}/.test(wizard), 'G4b 豁免走同一份实现（不新造状态）');
 
   // G5 导览可重看（此前只有一次性标记、无入口）
-  const settings = codeOf(`${A}/renderer/src/pages/SettingsPage.tsx`);
+  const settings = stripKeepingLines(readSettingsSource(root)).join('\n');
   ok(/settings:set', 'onboarding\.tour_done', '0'/.test(settings), 'G5 ★设置页真清一次性标记');
   ok(/const resetTour = async/.test(settings) && /重置并回到首页/.test(settings), 'G5b 有按钮、有实现（不是只写库的暗开关）');
 

@@ -46,7 +46,8 @@ const UI_PREF_KEYS: Record<string, { label: string; options: Array<{ value: stri
     default: 'zh-CN',
   },
   pageSize: {
-    label: '列表每页条数',
+    // zx_20261212_1 P1-b（A-F14）：该偏好当前**无任何页面消费**（各页用写死常量），标「暂未生效」避免名实不符。
+    label: '列表每页条数（暂未生效）',
     options: [
       { value: '10', label: '10 条' },
       { value: '20', label: '20 条' },

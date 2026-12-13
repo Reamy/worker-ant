@@ -40,6 +40,9 @@ function eq(a: unknown, b: unknown, label: string): void {
 const root = path.join(__dirname, '..');
 const A = 'apps/worker-ant-desktop';
 const readSrc = (rel: string): string => fs.readFileSync(path.join(root, rel), 'utf-8');
+// zx_20261208_1 S1「一屏一事」：设置面拆为 SettingsPage + components/settings/* + lib；
+//   锚点由写死 `id="settings-ans"` 改为派生 `id={blockAnchor('ans')}`（settingsNav 的 `settings-` 前缀）。
+import { readSettingsSource } from './lib/settings-src.js';
 
 /** 内部键不得出现在给人看的句子里（`paused`/`pending`/`live` 这类是给机器的）。 */
 const INTERNAL_KEY_RE = /\b(paused|pending|executing|live|queued|ghost|idle|terminal|failed|completed|archived)\b/i;
@@ -218,7 +221,13 @@ function sectionB(): void {
     'B4a 默认模型走 `settings:get`（与模型页同一键）');
   ok(/defaultModel: modelReadOk \? defaultModel : null/.test(settings),
     'B4b ★没取到就传 null（第一行说"未取得"，不冒充"按自动选型"）');
-  ok(/id="settings-ans"/.test(settings), 'B4c "去配置"有真实落点（可滚到 ANS 卡）');
+  // S1 后 ANS 卡锚点改为派生：`id={blockAnchor('ans')}`（`blockAnchor` = `settings-` + blockId）。
+  // 按符号重定向到更强的真源——不仅"有锚点"，还钉住"锚点确由 settings- 前缀派生"。
+  const settingsAll = readSettingsSource(root);
+  ok(/id=\{blockAnchor\('ans'\)\}/.test(settingsAll)
+    && /SETTINGS_HASH_PREFIX = 'settings-'/.test(settingsAll)
+    && /return `\$\{SETTINGS_HASH_PREFIX\}\$\{blockId\}`/.test(settingsAll),
+    'B4c "去配置"有真实落点（可滚到 ANS 卡）');
 }
 
 function sectionC(): void {

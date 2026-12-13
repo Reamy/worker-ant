@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { ensureSelfEvolveTable, DEFAULT_SELF_EVOLVE_VERIFY_CMDS } from '../apps/worker-ant-desktop/src/main/core/self-evolve.js';
 import { generateSkillProposals, SKILL_PROPOSAL_LIMIT } from '../apps/worker-ant-desktop/src/main/core/self-evolve-scan.js';
 import { runSelfEvolvePropose, parseCandidateAnswer } from '../apps/worker-ant-desktop/src/main/core/self-evolve-propose-job.js';
@@ -191,7 +192,7 @@ async function main(): Promise<void> {
     const keys = read(M('core/settings-bool.ts'));
     ok(keys.includes("'engine.self_evolve_propose_on'") && keys.includes("'engine.self_evolve_verify_on'"),
       'B3c-11 两个开关都进 BOOL_SETTING_KEYS');
-    const settings = read(R('pages/SettingsPage.tsx'));
+    const settings = readSettingsSource(root);
     ok(settings.includes("'engine.self_evolve_propose_on'") && settings.includes("'engine.self_evolve_verify_on'"),
       'B3c-12 设置页可点（不是只注册）');
   }

@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   LICENSE_SETTING_KEYS,
   formatFingerprint, stableFingerprint, deviceFingerprint, deviceFingerprints, fingerprintDiagnostics,
@@ -183,7 +184,8 @@ function main(): void {
     const LIC = RD(`${A}/src/main/core/license.ts`);
     const LIC_IPC = RD(`${A}/src/main/ipc/license.ipc.ts`);
     const TOOL = RD('scripts/issue-license.ts');
-    const SET = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    // zx_20261208_1：指纹承诺与展示已下沉 `components/settings/LicenseSection.tsx`，读整份设置面。
+    const SET = readSettingsSource(root);
 
     eq((LIC.match(/createHash\('sha256'\)/g) ?? []).length, 1,
       'M4-1 ★★算法产出口唯一：`license.ts` 内 `createHash(\'sha256\')` **恰 1 处**（两个指纹共用一个形函数，禁第二份实现）');

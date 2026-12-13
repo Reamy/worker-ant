@@ -18,6 +18,13 @@ import {
 import { MEM_LIVE_SQL } from './memory-lifecycle.js';
 import { readBoolSetting } from './settings-bool.js';
 import { splitTaskLayers, mergeTaskLayers, applySchemaRecall, extractKeywords } from './memory-select.js';
+// zx_20261206_2 §9 S4（R1）: 「约束类永不剪」这一条与 `context-question-prune.ts` 的按问裁剪**同一份**字面量。
+//   此处只 import 同一常量并**起别名**（常量名在本文件因此只出现一次——
+//   对常量名计数 = 1 正是「一处真源、不复制第二份」的机检证明）。
+import { PRUNE_CONSTRAINT_RE as PRUNE_CONSTRAINT } from './context-question-prune.js';
+// zx_20261206_2 §9 S4（R2 / D1）: 回执转正的**唯一消费点**——回执裁决只在检索层落地（排序降权 + 硬闸不注入）。
+//   `memory-manager.ts` 保持\"零命中回执表\"（S15 静态断言仍成立），故裁决出口只由此处调用。
+import { memoryFeedbackAdjustments, type MemoryFeedbackAdjustment } from './memory-feedback.js';
 
 /**
  * zx_20260930 M7-f 开关键：图式重构召回（巴特莱特）。缺省即开，关 ⇒ 回"纯逐字/语义"的旧口径，供 A/B。
@@ -366,8 +373,21 @@ export function retrievalPractice(mgr: MemoryRetrievalHost, taskText: string, pr
 /**
  * 混合检索：BM25词法 + 向量语义 + RRF融合。
  * 结合精确关键词匹配和语义理解，比单一方法命中率高。
+ *
+ * zx_20261209_1 S3「注入分槽与分型配额」（夏克特：关键信息不被淹没、旧偏差不先入为主）：
+ *   RRF 融合后**再过一道相关度阈值**——低于 `MEMORY_RELEVANCE_FLOOR` 的候选**不注入**，
+ *   并逐条落「未注入及原因」留痕（`onFiltered` 回调；不传则行为与改前逐字节一致）。
+ *
+ *   口径（与 `retrieveByCue` 的地板**同一把尺**，不另造第二套）：
+ *     · 相关度 = `normalizedLexicalScore(content, 查询关键词)`（命中词数 / 查询词数）；
+ *     · 约束类问题（`isConstraintQuery`）与偏好层记忆**豁免**——与 `retrieveByCue` 同一条边界；
+ *     · 零共享词（=0）同样出局（"一个共同词都没有"不是"分数低"）。
+ *   `onFiltered` 抛错一律吞掉（留痕失败不得把召回整体弄坏）。
  */
-export function searchHybrid(mgr: MemoryRetrievalHost, queryText: string, queryEmbedding: number[] | null, projectId: string, topK = 5): MemoryEntry[] {
+export function searchHybrid(
+  mgr: MemoryRetrievalHost, queryText: string, queryEmbedding: number[] | null, projectId: string, topK = 5,
+  opts?: { floor?: number; onFiltered?: (rows: Array<{ id: string; relevance: number; reason: string }>) => void },
+): MemoryEntry[] {
   const bm25Results = searchBM25(mgr, queryText, projectId, 20);
   const vecResults = queryEmbedding ? mgr.search(queryEmbedding, projectId, 20) : [];
 
@@ -390,7 +410,33 @@ export function searchHybrid(mgr: MemoryRetrievalHost, queryText: string, queryE
     .sort((a, b) => b[1] - a[1])
     .slice(0, topK);
 
-  return sorted.map(([id]) => entries.get(id)!).filter(Boolean);
+  // zx_20261209_1 S3：相关度阈值过滤（豁免与 `retrieveByCue` 同尺；留痕不静默）
+  const floor = Number.isFinite(opts?.floor) ? Number(opts!.floor) : MEMORY_RELEVANCE_FLOOR;
+  const exemptFloor = isConstraintQuery(queryText);
+  const kws = extractKeywords(queryText);
+  const filtered: Array<{ id: string; relevance: number; reason: string }> = [];
+  const kept: MemoryEntry[] = [];
+  for (const [id] of sorted) {
+    const m = entries.get(id);
+    if (!m) continue;
+    if (exemptFloor || m.memory_type === PREFERENCE_MEMORY_TYPE) { kept.push(m); continue; }
+    const relevance = normalizedLexicalScore(m.content ?? '', kws);
+    if (relevance <= 0 || relevance < floor) {
+      filtered.push({
+        id: String(m.id),
+        relevance,
+        reason: relevance <= 0
+          ? '零共享词（与当前任务无共同关键词）'
+          : `相关度 ${relevance.toFixed(2)} < 阈值 ${floor}`,
+      });
+      continue;
+    }
+    kept.push(m);
+  }
+  if (filtered.length > 0 && opts?.onFiltered) {
+    try { opts.onFiltered(filtered); } catch { /* 留痕失败不影响召回 */ }
+  }
+  return kept;
 }
 
 export function retrieveLayered(mgr: MemoryRetrievalHost, queryText: string, queryEmbedding: number[] | null, projectId: string, topK = 5, opts?: { longTermK?: number }): {
@@ -514,28 +560,83 @@ export function retrieveTaskRelevant(mgr: MemoryRetrievalHost, taskId: string, p
   return retrieveTaskRelevantWithSource(mgr, taskId, projectId, topK, schemaText).memories;
 }
 
+/**
+ * zx_20261206_2 §9 S4（R1）: **弱相关地板**——归一化相关度低于此值的候选**一条都不给**。
+ *
+ * 改前（反例 4-1）：`retrieveByCue` 是加权和取 top-K，**永远能凑出 K 条**，没有「一条都不给」的出口
+ * ⇒ 离题任务也被灌满 K 条（白花预算、稀释判断）。
+ * `0.25` 是**初值**（方案 §9.2 标 `[待标定]`）：由 `scripts/rr_zx_20261206_mem.ts --fixture=offtopic/relevant`
+ * 两只夹具夹住边界（离题 0 条、同题 ≥1 条），标定结果回填到本常量的注释里，**改值只改这一处**。
+ *
+ * 首轮实测（2026-12-06，同一只夹具、生产实现直跑）：
+ *   · 离题夹具（`--fixture=offtopic`）归一化相关度 = **0.00** ⇒ 0 召回；
+ *   · 同题夹具（`--fixture=relevant`）命中条归一化相关度 = **0.45** ⇒ 召回 1 条。
+ * 0.25 落在两者之间（离题侧余量 0.25、同题侧余量 0.20），故本轮**不回填新值**；真库分布标定另立一步。
+ */
+export const MEMORY_RELEVANCE_FLOOR = 0.25;
+
+/**
+ * 豁免地板的记忆类型：**偏好层**。
+ * 理由：用户偏好「该不该被想起」不由本次问题的词面重合决定（\"叫我用中文回答\"跟任何任务都没有共同词，
+ * 但它恰恰该在每次都被想起）。豁免只针对**地板**，不豁免回执硬闸。
+ */
+export const PREFERENCE_MEMORY_TYPE = 'preference';
+
+/**
+ * 本次问题是否为**约束类**（验收 / 判据 / 口径 / 边界 / 约束 / 必须 / 不得）。
+ * 用的是 `context-question-prune.ts` 的**同一份**正则（不是复制第二份）：那边「约束类永不裁剪」，
+ * 这边「约束类永不被地板剪」——同一条边界、同一把尺。
+ */
+export function isConstraintQuery(text: string): boolean {
+  return PRUNE_CONSTRAINT.test(String(text ?? ''));
+}
+
+/**
+ * 归一化相关度（**BM25 的归一化词面覆盖**口径）= 命中词数 / 查询词数 ∈ [0,1]。
+ * `0` 的含义是\"一个共同词都没有\"——与\"算了但分数低\"**刻意区分**（前者是零召回的依据）。
+ */
+export function normalizedLexicalScore(text: string, keywords: readonly string[]): number {
+  if (keywords.length === 0) return 0;
+  const low = String(text ?? '').toLowerCase();
+  let hits = 0;
+  for (const k of keywords) if (low.includes(k.toLowerCase())) hits += 1;
+  return hits / keywords.length;
+}
+
+/**
+ * S4 之后的 `retrieveByCue`：**先裁决、再地板、最后取 top-K**。
+ *
+ * 三跳的顺序是刻意的：
+ *   ① **回执裁决**（R2）——硬闸命中（连续 3 次误导且仍在 7 天内）的条目**直接出局**（\"下次是否注入\"变了），
+ *      净负降权只乘在分数上（\"排序与强度\"变了）；`memory_feedback_mode='shadow'` ⇒ 裁决表全是不动 ⇒ 逐字节回到今天。
+ *   ② **地板**（R1）——零共享词（`cue === 0`）与弱相关（`cue < MEMORY_RELEVANCE_FLOOR`）都剪掉；
+ *      **约束类问题**与**偏好层记忆**豁免（见两个常量注释）。
+ *   ③ 取 top-K——此时才可能**一条都没有**（这正是改前缺的那个出口）。
+ *
+ * fail-open：回执账读不到只让第①跳变成\"不裁决\"，绝不把召回整体弄坏（记账事故不许升级成注入事故）。
+ */
 export function retrieveByCue(mgr: MemoryRetrievalHost, taskText: string, projectId: string, topK = 5): MemoryEntry[] {
   try {
     const rows = mgr.db.prepare(
       `SELECT * FROM wa_memories WHERE project_id = ? AND ${MEM_LIVE_SQL} AND memory_type != 'prospective' ORDER BY updated_at DESC LIMIT 200`,
     ).all(projectId) as MemoryEntry[];
     const cueKws = expandTerms(mgr.getProjectTerminology(projectId), extractKeywords(taskText)); // Phase D: 术语扩展
-    const score = (m: MemoryEntry) => {
+    /** 本候选的**归一化相关度**（内容词面命中 vs 编码语境命中取大；0 = 零共享词）。 */
+    const cueOf = (m: MemoryEntry): number => {
+      if (cueKws.length === 0) return 0;
       const content = (m.content || '').toLowerCase();
+      // 内容关键词命中
+      const contentCue = cueKws.filter(k => content.includes(k.toLowerCase())).length / cueKws.length;
+      // 编码语境关键词命中（存储时记录，权重更高——编码特异性）
       const encKws = encodingKeywords(m);
-      let cue = 0;
-      if (cueKws.length > 0) {
-        // 内容关键词命中
-        const contentHits = cueKws.filter(k => content.includes(k.toLowerCase())).length;
-        const contentCue = contentHits / cueKws.length;
-        // 编码语境关键词命中（存储时记录，权重更高——编码特异性）
-        let encodingCue = 0;
-        if (encKws.length > 0) {
-          const encHits = cueKws.filter(k => encKws.some(ek => ek.toLowerCase() === k.toLowerCase())).length;
-          encodingCue = encHits / cueKws.length;
-        }
-        cue = Math.max(contentCue, encodingCue * 1.5);
+      let encodingCue = 0;
+      if (encKws.length > 0) {
+        const encHits = cueKws.filter(k => encKws.some(ek => ek.toLowerCase() === k.toLowerCase())).length;
+        encodingCue = encHits / cueKws.length;
       }
+      return Math.max(contentCue, encodingCue * 1.5);
+    };
+    const scoreOf = (m: MemoryEntry, cue: number): number => {
       const archetype = encodingArchetype(m);
       const archBoost = archetype ? 0.05 : 0;
       // zx_20260929 M4: 补 `_applicabilityPenalty`（与 `retrieveByType` 同尺）——多线索检索是"任务开场找线索"的
@@ -543,7 +644,37 @@ export function retrieveByCue(mgr: MemoryRetrievalHost, taskText: string, projec
       return (0.55 * cue + 0.25 * mgr.retrievalStrength(m) + 0.15 * m.importance + 0.05 * Math.min(1, (m.use_count ?? 0) / 10) + archBoost + experienceBoost(m) + maturityBoost(m))
         * applicabilityPenalty(m) * conflictPenalty(m);
     };
-    return rows.sort((a, b) => score(b) - score(a)).slice(0, topK);
+
+    // ① 回执裁决（一条 SQL 查完本批；读不到 ⇒ 空表 ⇒ 不降权不闸）
+    const nowMs = Date.now();
+    let adjustments = new Map<string, MemoryFeedbackAdjustment>();
+    try {
+      adjustments = memoryFeedbackAdjustments(mgr.db, rows.map((m) => String(m.id)), nowMs);
+    } catch { /* 回执账读不到 ⇒ fail-open：不裁决 */ }
+
+    // ② 地板（约束类问题 / 偏好层豁免）
+    const exemptFloor = isConstraintQuery(taskText);
+    const scored = rows
+      .map((m) => {
+        const cue = cueOf(m);
+        const adj = adjustments.get(String(m.id));
+        return {
+          m,
+          cue,
+          blocked: adj?.blocked === true,
+          score: scoreOf(m, cue) * (adj ? adj.factor : 1),
+        };
+      })
+      .filter((s) => {
+        if (s.blocked) return false;                                   // 硬闸：本次不注入
+        if (exemptFloor) return true;                                  // 约束类问题：不剪
+        if (s.m.memory_type === PREFERENCE_MEMORY_TYPE) return true;   // 偏好层：不剪
+        return s.cue > 0 && s.cue >= MEMORY_RELEVANCE_FLOOR;           // 零共享词 / 弱相关：剪
+      });
+
+    // ③ 取 top-K（此时**可以**为空）
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, topK).map((s) => s.m);
   } catch { return []; }
 }
 

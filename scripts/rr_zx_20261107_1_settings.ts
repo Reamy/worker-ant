@@ -14,12 +14,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildNotOlderThan, checkBuildPins, deriveBuildTag } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { BOOL_SETTING_KEYS } from '../apps/worker-ant-desktop/src/main/core/settings-bool.js';
 
 const SELF_ROUND = /^rr_(zx_\d{8}(?:_\d+)?)/.exec(path.basename(__filename, '.ts'))?.[1] ?? '';
 const ROOT = path.join(__dirname, '..');
 const SETTINGS = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
 const DIST = path.join(ROOT, 'apps/worker-ant-desktop/renderer/dist');
+// zx_20261208_1 S1「一屏一事」：设置页拆成 左栏目录 + 单区内容，词表下沉 `lib/settings-options.ts`、
+//   分区目录/搜索词下沉 `lib/settingsNav.ts`、分区渲染下沉 `components/settings/*`。
+//   断言按新真源重钉（「同一个键/同一份文案」判据不变）：页面专属的形状仍读窄 `SettingsPage.tsx`，
+//   搬走的词表/渲染读各自真源文件。
+const OPTIONS = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/lib/settings-options.ts');
+const NAV = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/lib/settingsNav.ts');
+// zx_20261208_4 S6「设置可直达」：搜索判据 + 空态文案下沉 `lib/settings-search.ts`（纯函数唯一真源）。
+const SEARCH = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/lib/settings-search.ts');
+const NOTIFY = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/components/settings/NotifySection.tsx');
+const LICENSE = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/components/settings/LicenseSection.tsx');
 
 let pass = 0;
 let fail = 0;
@@ -31,42 +42,50 @@ const eq = (actual: unknown, expect: unknown, label: string) =>
   ok(JSON.stringify(actual) === JSON.stringify(expect), label, `${JSON.stringify(actual)} vs ${JSON.stringify(expect)}`);
 
 const src = fs.readFileSync(SETTINGS, 'utf-8');
+// `settingsSrc` = 整个设置面（SettingsPage + settingsNav + settings-options + seat-view + components/settings/*）。
+//   只用于「词表/名单」这类已下沉的数据派生；页面专属形状（开关实现、写口、搜索框）仍读窄 `src`。
+const settingsSrc = readSettingsSource(ROOT);
+const navSrc = fs.readFileSync(NAV, 'utf-8');
+const notifySrc = fs.readFileSync(NOTIFY, 'utf-8');
+const licenseSrc = fs.readFileSync(LICENSE, 'utf-8');
 
 /** 取 `const NAME ... = [...]` / `{...}` / `filter(...)` 的块文本（到最近的 `];` / `};` / `);`）。 */
-function block(name: string): string {
-  const i = src.indexOf(`const ${name}`);
+function block(name: string, text: string = src): string {
+  const i = text.indexOf(`const ${name}`);
   if (i < 0) return '';
-  const eqIdx = src.indexOf('=', i);
-  const ends = [src.indexOf('];', eqIdx), src.indexOf('};', eqIdx), src.indexOf(');', eqIdx)]
+  const eqIdx = text.indexOf('=', i);
+  const ends = [text.indexOf('];', eqIdx), text.indexOf('};', eqIdx), text.indexOf(');', eqIdx)]
     .filter((x) => x >= 0);
   if (!ends.length) return '';
-  return src.slice(i, Math.min(...ends) + 2);
+  return text.slice(i, Math.min(...ends) + 2);
 }
 /** 单引号字符串字面量（跳过含 `${}` 的模板位）。 */
 function literals(text: string): string[] {
   return [...text.matchAll(/'([^'`$]*)'/g)].map((m) => m[1]!).filter((s) => s.length > 0);
 }
 /** 对象字面量里的 `key: '...'`（DELIV_OPTS / IM_OPTS 的 key 字段）。 */
-function optKeys(name: string): string[] {
-  return [...block(name).matchAll(/key:\s*'([^']+)'/g)].map((m) => m[1]!);
+function optKeys(name: string, text: string = src): string[] {
+  return [...block(name, text).matchAll(/key:\s*'([^']+)'/g)].map((m) => m[1]!);
 }
-function recordKeys(startMarker: string): string[] {
-  const i = src.indexOf(startMarker);
+function recordKeys(startMarker: string, text: string = src): string[] {
+  const i = text.indexOf(startMarker);
   if (i < 0) return [];
-  const j = src.indexOf('};', i);
-  const body = j < 0 ? src.slice(i) : src.slice(i, j);
-  return [...body.matchAll(/'([^']+)':/g)].map((m) => m[1]!)
+  const j = text.indexOf('};', i);
+  const body = j < 0 ? text.slice(i) : text.slice(i, j);
+  // 键可写成带引号（`'engine.x':`）或不带引号（`ans_auto_start:`）两种合法对象字面量；
+  //   旧版只认带引号 ⇒ `ans_auto_start` 这类裸标识符键被漏读（S1 拆表后即触发 C2 假红）。
+  return [...body.matchAll(/(?:'([^']+)'|([A-Za-z_$][\w$]*)):\s*'/g)].map((m) => (m[1] ?? m[2])!)
     .filter((k) => k.includes('.') || BOOL_SETTING_KEYS.includes(k));
 }
 
-// ── 运行时派生三张名单（与页面同一算法）──────────────────────────────
-const deliv = optKeys('DELIV_OPTS').map((k) => `deliverable.${k}`);
-const im = optKeys('IM_OPTS').map((k) => `im.${k}`);
-const exposedLiterals = literals(block('EXPOSED_BOOL_KEYS'));
+// ── 运行时派生三张名单（与页面同一算法；词表已下沉 `lib/settings-options.ts`）──
+const deliv = optKeys('DELIV_OPTS', settingsSrc).map((k) => `deliverable.${k}`);
+const im = optKeys('IM_OPTS', settingsSrc).map((k) => `im.${k}`);
+const exposedLiterals = literals(block('EXPOSED_BOOL_KEYS', settingsSrc));
 const EXPOSED = [...deliv, ...im, ...exposedLiterals];
-const ELSEWHERE = literals(block('ELSEWHERE_BOOL_KEYS'));
+const ELSEWHERE = literals(block('ELSEWHERE_BOOL_KEYS', settingsSrc));
 const ADVANCED = BOOL_SETTING_KEYS.filter((k) => !EXPOSED.includes(k) && !ELSEWHERE.includes(k));
-const LABELS = recordKeys('const ADVANCED_BOOL_LABELS');
+const LABELS = recordKeys('const ADVANCED_BOOL_LABELS', settingsSrc);
 const SECTION_IDS = [...(block('SECTION_KEYWORDS').matchAll(/(?:'([^']+)'|([A-Za-z_$][\w$]*)):\s*'/g))]
   .map((m) => (m[1] ?? m[2])!);
 const CARD_IDS = [...src.matchAll(/cardCls\('([^']+)'\)/g)].map((m) => m[1]!);
@@ -81,7 +100,7 @@ function sectionA(): void {
     'A2 `import { boolSetting }` 保持单名精确形状（旧钉同源证明不破）');
   ok(/import\s*\{\s*BOOL_SETTING_KEYS\s*\}\s*from\s*'[^']*settings-bool\.js';/.test(src),
     'A3 白名单单独一行导入（高级区由它自动枚举，不手抄第二份）');
-  ok(block('ADVANCED_BOOL_KEYS').includes('BOOL_SETTING_KEYS.filter('),
+  ok(block('ADVANCED_BOOL_KEYS', settingsSrc).includes('BOOL_SETTING_KEYS.filter('),
     'A4 `ADVANCED_BOOL_KEYS` 由白名单**过滤派生**（新增键自动进高级区）');
 
   const all = [...EXPOSED, ...ELSEWHERE];
@@ -106,10 +125,11 @@ function sectionB(): void {
     'B2 归一载体 `Switch` 在场');
   eq((src.match(/w-11 h-6/g) ?? []).length, 0,
     'B3 反证：不再有第二套手写开关（`w-11 h-6` 清零）');
-  ok(src.includes('<Switch on={quietMuteCritical} onToggle={toggleQuietMuteCritical} />'),
+  // S1 拆分后开关渲染搬进 `NotifySection.tsx`（经 props 取状态）；共享 `Switch` 原语在 `./Switch`。
+  ok(notifySrc.includes('<Switch on={p.quietMuteCritical} onToggle={p.toggleQuietMuteCritical}'),
     'B4 安静时段关键态静音改用同一枚 `Switch`');
-  ok(src.includes('<Switch on={dnd} onToggle={toggleDnd} />')
-    && src.includes('<Switch on={sysNotif} onToggle={toggleSysNotif} />'),
+  ok(notifySrc.includes('<Switch on={p.dnd} onToggle={p.toggleDnd}')
+    && notifySrc.includes('<Switch on={p.sysNotif} onToggle={p.toggleSysNotif}'),
     'B5 免打扰/系统通知两枚同归一');
 }
 
@@ -119,8 +139,11 @@ function sectionC(): void {
     'C1 高级区中文名表不含名单外的键（名表与名单同尺）');
   eq(ADVANCED.filter((k) => !LABELS.includes(k)), [],
     'C2 每个高级键都有中文名（缺名即弄红）');
-  ok(LABELS.every((k) => (src.match(new RegExp(`'${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}':\\s*'[^']+'`)) ?? []).length === 1),
-    'C3 每个高级键的中文名非空');
+  const labelsBlock = block('ADVANCED_BOOL_LABELS', settingsSrc);
+  ok(LABELS.every((k) => {
+    const q = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return (labelsBlock.match(new RegExp(`(?:'${q}'|\\b${q}):\\s*'[^']+'`)) ?? []).length === 1;
+  }), 'C3 每个高级键的中文名非空');
 
   // 缺省关的键不进通用高级开关（只写库 != 真起真停；且 `boolSetting` 会把它当"开"）
   ok(!ADVANCED.includes('node.external_inbound') && ELSEWHERE.includes('node.external_inbound'),
@@ -144,9 +167,9 @@ function sectionC(): void {
     && src.includes("parseTriState(all[k]) === 'true'")
     && src.includes('boolSetting(all[k])'),
     'C8 高级读口按缺省分两把同源尺（缺省开 `boolSetting` / 缺省关 `parseTriState`）');
-  ok(src.includes('高级设置') && src.includes('ADVANCED_BOOL_KEYS.length'),
+  ok(licenseSrc.includes('高级设置') && licenseSrc.includes('ADVANCED_BOOL_KEYS.length'),
     'C9 高级区上屏且条数由名单派生（不写死"26 项"）');
-  ok(src.includes('<details className="mt-1">') && src.includes('展开高级开关'),
+  ok(licenseSrc.includes('<details className="mt-1">') && licenseSrc.includes('展开高级开关'),
     'C10 默认折叠（谚语：不服务决策的开关先收起，但不藏没）');
 
   ok(src.includes('[settingsQuery, setSettingsQuery]')
@@ -156,17 +179,24 @@ function sectionC(): void {
     'C12 分区关键词 id 与 `cardCls(...)`/`wrapCls(...)` 调用双向一致（无漏挂/无死键）');
   ok(SECTION_IDS.every((id) => new RegExp(`(?:'${id}'|\\b${id}):\\s*'[^']+'`).test(block('SECTION_KEYWORDS'))),
     'C13 每个分区都有非空关键词（否则永远搜不到）');
-  ok(block('SECTION_KEYWORDS').includes('档位') && !block('SECTION_KEYWORDS').includes('档期'),
+  // S1：分区搜索词并入 `lib/settingsNav.ts` 的 `SETTINGS_BLOCKS`（唯一真源）。
+  ok(navSrc.includes('档位') && !navSrc.includes('档期'),
     'C14 档位词条无笔误（「档期」不冒充「档位」）');
-  ok(src.includes('没有匹配的设置项'),
+  // zx_20261208_4 S6：空态文案下沉 `lib/settings-search.ts` 的 `SETTINGS_NO_MATCH_TEXT`（唯一真源），
+  //   页面消费该常量（`<EmptyState compact title={SETTINGS_NO_MATCH_TEXT} />`）。判据不减：既钉
+  //   定义处文字，又钉页面确实把它上屏（只定义不渲染 = 用户看不到，等于没做到）。
+  const searchSrc = fs.readFileSync(SEARCH, 'utf-8');
+  ok(searchSrc.includes('SETTINGS_NO_MATCH_TEXT') && searchSrc.includes('没有匹配的设置项'),
     'C15 搜不到时如实说「没有匹配」，不摆假结果');
+  ok(src.includes('SETTINGS_NO_MATCH_TEXT') && /title=\{SETTINGS_NO_MATCH_TEXT\}/.test(src),
+    'C15 空态文案在页面真正上屏（不静默）');
 }
 
 function sectionD(): void {
   console.log('\n【D】档位差异兑现：升级理由复用既有真源，不新增价格/上限数字');
-  ok(src.includes('usage.upgrade') || src.includes('usage?.upgrade'),
+  ok(licenseSrc.includes('usage.upgrade') || licenseSrc.includes('usage?.upgrade'),
     'D1 档位用量差异（upgrade）上屏');
-  ok(src.includes('upgradeLabel'),
+  ok(licenseSrc.includes('upgradeLabel'),
     'D2 升级理由取自 main `tier-catalog` 的 `upgradeLabel`（非本页自造）');
   eq((src.match(/¥\s*\d/g) ?? []).length, 0,
     'D3 反证：本页不写死人民币价格字面量（币种/价格由 main 供）');

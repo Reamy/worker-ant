@@ -27,11 +27,17 @@ import { parseDepIds } from './dep-graph.js';
 import { MAX_CHILD_BREADTH, countActiveChildren } from './task-accounting.js';
 import type { GoalEvidence } from './acceptance-check.js';
 // zx_20261118_2 M7「标」：质量分来路（收口自评 vs 引擎）的唯一真源，通知与 renderer 同引。
-import { qualityLabel } from './quality-label.js';
+// zx_20261208_5 S1「双栏」：旧单栏 `qualityLabel` 由 `qualityPairLabel` 内部复用（本文件不再直调，
+//   左侧"自评 / 质量"措辞仍只来自那一处真源）。
+import { qualityPairLabel, isSelfAssessedQualityVia } from './quality-label.js';
+// zx_20261208_5 S1「双栏」：自评 / 引擎复算的**差值+判读**口径（只取不写，不在这里再算一遍）。
+import { deriveQualityPair } from './quality-recompute.js';
 // zx_20261110_1 B6: 推送正文净化与"做了什么"要点抽取（与完成摘要同一份纯函数）。
 import { plainTextSnippet, extractKeyPoints } from './im-reply.js';
 // 产出物计数的**同一把尺**：范围谓词仍从成果生命周期模块取，不在这里另写一份"非退休/非探针"。
 import { deliverableScopeSql } from './deliverable-lifecycle.js';
+// zx_20261211_5 S5「一屏可答」: IM 单串的三件套（任务名/阶段/可回复项）唯一拼装处——本处只传事实。
+import { buildOutboundEnvelope } from './im/outbound-envelope.js';
 
 /**
  * 最小库接口（同 settings-bool 范式：可脱 better-sqlite3 跑真实现）。
@@ -63,6 +69,8 @@ export interface TaskNotice {
   message: string;
   /** 本函数实际据以出词的状态词来源，供 rr 断言"词确由 DB 出"（不在契约面上） */
   status: string | null;
+  /** zx_20261211_5 S5：本通知的阶段词（= 状态词；`goal_deviation` 为「偏离目标」），供信封头行与 rr 断言。 */
+  stage: string;
 }
 
 /** `wa_tasks.status` → 人话状态词。**词表只此一份**（GUI/IM/会话行皆从此取） */
@@ -175,6 +183,45 @@ function qualityViaOf(ctxJson: string | null): string | null {
     return typeof via === 'string' ? via : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * 引擎复算分的**持久化载体读取**（zx_20261208_5 S1-1 走查结论，逐条见
+ * `plans/improve/zx_20261208_5_s1_anchor.md`）：
+ *
+ * `completion_quality` 是**单槽**（`buildCompletionAccount` 一处构造，后被写者覆盖）——
+ * `run_close`（引擎 `assessCompletionQuality` 产分）之后若又来一次 `finalize_task`（收口方自评），
+ * 引擎那个读数就从账上消失。但 `wa_event_log` 里每次 `task.completed` 的 `payload.quality`
+ * 是**发射那一刻的快照**（`buildTaskOutcome` 写），可按 SQL 读回 ⇒ 这就是复算侧的载体。
+ *
+ * 来路判据仍取 `isSelfAssessedQualityVia` **一处**：只有"明确非自评"（如 `run_close` /
+ * `update_task_status`）的那笔才算引擎读数；来路缺失的老事件**不认**（缺就是缺，不猜）。
+ * 无记录 / 坏 JSON / 非数 ⇒ `null`：**不补 0、不借 band 反推**。
+ */
+function readEngineQualityFromEvents(db: TaskNoticeDb, taskId: string): { score: number; via: string } | null {
+  try {
+    const rows = db
+      .prepare(
+        "SELECT payload FROM wa_event_log WHERE aggregate_id = ? AND event_type = 'task.completed' ORDER BY rowid DESC LIMIT 8",
+      )
+      .all(taskId) as Array<{ payload?: unknown }>;
+    for (const row of rows) {
+      let q: { score?: unknown; via?: unknown } | null | undefined;
+      try {
+        q = (JSON.parse(String(row.payload || '{}')) as { quality?: { score?: unknown; via?: unknown } | null }).quality;
+      } catch {
+        continue; // 坏载荷不阻断：跳过这一笔，继续往前找
+      }
+      const sc = q?.score;
+      const via = typeof q?.via === 'string' && q.via !== '' ? q.via : null;
+      if (via !== null && !isSelfAssessedQualityVia(via) && typeof sc === 'number' && Number.isFinite(sc)) {
+        return { score: sc, via };
+      }
+    }
+    return null;
+  } catch {
+    return null; // 老库无事件表 / 查询失败 ⇒ 如实"未采集"
   }
 }
 
@@ -307,7 +354,7 @@ export function buildTaskNotice(
   db: TaskNoticeDb,
   taskId: string,
   kind: TaskNoticeKind,
-  extra?: { detail?: string },
+  extra?: { detail?: string; options?: readonly string[]; replyMoreHint?: string },
 ): TaskNotice {
   const singleSource = boolSetting(
     (() => {
@@ -347,7 +394,8 @@ export function buildTaskNotice(
   if (kind === 'goal_deviation') {
     const why = (extra?.detail || '').trim();
     const body = `任务「${name}」偏离核心目标${why ? `：${why}` : ''}。请在详情页查看并回正。`;
-    return { level: 'warn', title: `任务偏离目标：${name}`, body, message: `${ICON.warn} ${body}`, status };
+    const message = `${ICON.warn} ${buildOutboundEnvelope({ taskName: name, stage: '偏离目标', body })}`;
+    return { level: 'warn', title: `任务偏离目标：${name}`, body, message, status, stage: '偏离目标' };
   }
 
   let level: TaskNoticeLevel = singleSource ? STATUS_LEVEL[status || ''] || 'warn' : KIND_LEVEL[kind];
@@ -389,7 +437,13 @@ export function buildTaskNotice(
         const points = extractKeyPoints(detail || completionSummaryOf(ctxJson), 3);
         // zx_20261118_2 M7：`finalize_task` 的分是收口方自评——通知里必须写「自评」，
         // 不能与引擎六维分同形（旧文案恒为「质量 N/100」）。
-        const lines = [`任务「${name}」${word}${score !== null ? `（${qualityLabel(score, via)}）` : ''}。`];
+        // zx_20261208_5 S1「双栏」：不只说"这分谁给的"，还把**引擎复算分并排摆出来**（差值+判读）——
+        //   口径在 `core/quality-recompute.ts`、措辞在 `core/quality-label.ts`，
+        //   本处**只取不写**（不自己判 `via`、不自己算差值）。两侧都没有读数时照旧不写括号。
+        const engineReading = done ? readEngineQualityFromEvents(db, taskId) : null;
+        const pair = deriveQualityPair({ score, via }, engineReading);
+        const pairText = score !== null || pair.engine.score !== null ? `（${qualityPairLabel(pair)}）` : '';
+        const lines = [`任务「${name}」${word}${pairText}。`];
         if (points.length) {
           lines.push('做了什么：');
           for (const p of points) lines.push(`- ${p}`);
@@ -446,5 +500,15 @@ export function buildTaskNotice(
       break;
   }
 
-  return { level, title: titleOverride ?? `任务${word}：${name}`, body, message, status };
+  // zx_20261211_5 S5「一屏可答」: IM 单串经唯一 `buildOutboundEnvelope` 拼装三件套。
+  //   正文已自带「任务「…」」头（含状态词），信封不重复补头，只补齐第三件「可回复项」
+  //   （选项 ≤4 逐字列 / >4 合并汇总 + 「回复编号查看更多」开口）。
+  message = `${ICON[level]} ${buildOutboundEnvelope({
+    taskName: name,
+    stage: word,
+    body,
+    options: extra?.options,
+    replyMoreHint: extra?.replyMoreHint,
+  })}`;
+  return { level, title: titleOverride ?? `任务${word}：${name}`, body, message, status, stage: word };
 }

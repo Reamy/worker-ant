@@ -211,6 +211,30 @@ export function compareModelCapabilities(
 }
 
 /**
+ * zx_20261211_2 ③ 同能力成本护栏：候选模型是否「**完全满足**本任务能力（missing=[]）**且更便宜**」。
+ *
+ * 原则（用户 2026-12-11 明示）：正确是硬前提，省钱只在**能力同等满足**时破平局——
+ *   · 候选缺任一能力 / 能力回包不可读（`compareModelCapabilities` 为 null） ⇒ 一律 false（绝不降能力）；
+ *   · 候选 / 主选的价格不可知（NaN） ⇒ false（读不到价就不省，不猜）；
+ *   · 仅当 候选 input 单价 < 主选 input 单价 ⇒ true。
+ * 纯函数，供执行体在「主选非 cost-optimal」时问一次更便宜的候选并据此决定是否换用。
+ */
+export function isCheaperFullMatch(input: {
+  demandCaps: readonly string[];
+  primaryInputPrice: number | null | undefined;
+  candidate: unknown;
+}): boolean {
+  const cr = input.candidate as { url?: unknown; model_name?: unknown; input_price_per_1k?: unknown } | null | undefined;
+  if (!cr || typeof cr.url !== 'string' || typeof cr.model_name !== 'string') return false;
+  const cmp = compareModelCapabilities(input.demandCaps, cr);
+  if (!cmp || cmp.missing.length > 0) return false; // 能力回包不可读或缺能力 ⇒ 不换
+  const p = Number(input.primaryInputPrice);
+  const c = Number(cr.input_price_per_1k);
+  if (!Number.isFinite(p) || !Number.isFinite(c)) return false; // 价不可知 ⇒ 不省，不猜
+  return c < p;
+}
+
+/**
  * zx_20261013_1 批一（称器于事 · 毛选「主要矛盾」／道德经「损有余而补不足」）:
  * **能力需求分档**——哪些能力「缺即残废」（hard），哪些「缺可续跑、但须对用户可见」（soft）。
  *

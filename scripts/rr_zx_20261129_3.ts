@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, deriveBuildTag } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import {
   dispatchNodeRequest,
   type DispatchIo,
@@ -284,7 +285,7 @@ function sectionE(): void {
     ok(page.includes('待确认偏好') && page.includes("'preferences:accept'"), 'B15 偏好页有候选区与采纳口');
     ok(page.includes('PREF_MAX_CHARS') && page.includes('已生效的偏好'), 'B16 偏好页有预算提示与已生效区');
     // zx_20261204_4 目视：主题只保留「系统设置」一处；偏好页只留语言/每页条数。
-    const settings = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    const settings = readSettingsSource(root);
     ok(page.includes('简体中文') && page.includes("label: '语言'") && !page.includes("label: '主题'"),
       'B17 偏好页只留语言/每页条数（主题已归系统设置，不再重复）');
     ok(settings.includes('跟随系统') && settings.includes('浅色') && settings.includes('深色'),

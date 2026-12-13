@@ -428,8 +428,12 @@ function sectionF(): void {
     && src.includes('质量数据读取失败') && src.includes('项目头部刷新失败'),
     'F-04 三处失败如实上屏（不再被 catch 吞成"没有数据"）');
   ok(!src.includes('catch { setQualityStats(null); }'), 'F-05 质量读取不再静默置空（反证旧形状已消失）');
-  ok(src.includes('cronValid') && src.includes('Cron 需 5 段') && src.includes('disabled={!cronValid}'),
-    'F-06 Cron 五段校验：非法即字段级红字，且不可保存');
+  // zx_20261205_4：Cron 改为多行（每行一条 5 段），校验走共享纯函数 `cronScheduleValid`；
+  //   旧断言钉单行文案「Cron 需 5 段」，现按新真源重钉为「每行需 5 段 + 共享校验」。
+  // S_final（zx_20261211_5）：保存钮禁用条件补上了「项目名非空」（`!form.name || !cronValid`）——
+  //   判据按**更强的**实际形状钉（非法 Cron 仍不可保存，且名字空也不可保存）。
+  ok(src.includes('cronValid') && src.includes('cronScheduleValid') && src.includes('每行需 5 段') && src.includes('disabled={!form.name || !cronValid}'),
+    'F-06 Cron 多行五段校验：每行非法即字段级红字，且不可保存');
   ok(src.includes('NextActionBar'), 'F-07 第一行结论条仍在（上轮成果不因本轮改动丢失）');
 }
 

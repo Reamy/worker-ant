@@ -4,6 +4,8 @@ import { TaskDepsCard } from '../components/task/TaskDepsCard';
 // zx_20261128_3 P4（UI-7）：动作画法与四段时间轴导航。
 import { ACTION_ICON, PRIMARY_TONE } from '../components/task/task-action-visuals';
 import TaskStageNav from '../components/task/TaskStageNav';
+import ActiveHoursNote, { rhythmOfProject } from '../components/task/ActiveHoursNote';
+import { projectBudgetOf } from '../lib/project-budget';
 import { TaskValidationCard } from '../components/task/TaskValidationCard';
 import { TaskReviewCards, type RuntimeEvidenceView } from '../components/task/TaskReviewCards';
 import { TaskCompletionReport } from '../components/task/TaskCompletionReport';
@@ -11,10 +13,28 @@ import { TaskCompletionReport } from '../components/task/TaskCompletionReport';
 import TaskCompletionDigest from '../components/task/TaskCompletionDigest';
 import { TaskConversationCard } from '../components/task/TaskConversationCard';
 import { FoldHead, FOLD_DETAILS_CLASS, FOLD_SUMMARY_CLASS } from '../components/task/FoldHead';
+// zx_20261206_1 S11：四段分组容器——段头复用唯一折叠头（FoldHead），不新增第二种折叠头。
+import { TaskStageSection } from '../components/task/TaskStageSection';
+// S2（方案 §5 S2 / H4）：结论段段尾的**唯一**档案折叠组——折叠形状走 FoldHead，页面不再写第二套 summary。
+import { TaskArchiveFold } from '../components/task/TaskArchiveFold';
+import { TaskSubFold } from '../components/task/TaskSubFold';
+// zx_20261208_4 S6「折叠层级可控」：两档展开（仅看结论 / 展开全部）+ 按页面持久化。
+//   判据与词表在 `lib/collapse-mode.ts`（纯函数，可单测）；本页只用 hook 读写快照。
+import { COLLAPSE_MODE_OPTIONS, isModePressed, stageOpenFor } from '../lib/collapse-mode';
+import { useCollapseMode } from '../lib/useCollapseMode';
+// zx_20261206_1 S12：首屏三问条（只画答案、只带两枚事实 chip）。
+import { FirstScreenBar } from '../components/task/FirstScreenBar';
+// zx_20261209_1 S1：五状态卡——页面算好事实、组件只摆（字段词表在 main 纯函数 state-matrix.ts，renderer 零自拼）。
+import { StateMatrixCard } from '../components/task/StateMatrixCard';
+// S2（方案 §5 S2）：标准页头（眉题项目名 / 标题任务名 / 一句主张「此刻状态+凭什么+下一步」）。
+import { PageHeader } from '../components/ui/PageHeader';
+import { AcceptanceWaiveDialog } from '../components/task/AcceptanceWaiveDialog';
 import { TaskChildrenCard } from '../components/task/TaskChildrenCard';
 import { TaskDispatchMeta } from '../components/task/TaskDispatchMeta';
 import { TaskDispatchPreviewCard } from '../components/task/TaskDispatchPreviewCard';
-import { TaskInjectionBillCard } from '../components/task/TaskInjectionBillCard';
+// S5：TaskInjectionBillCard 已并入 TaskContextLedger（同一张总账卡），本页不再单独挂载。
+// S3：记忆注入块（锚点 #stage-memory 由本页给出；默认展开焦点 7 条、其余折叠为「另有 N 条在池」）。
+import { TaskMemoryInjectCard } from '../components/task/TaskMemoryInjectCard';
 import { TaskCloseMeta } from '../components/task/TaskCloseMeta';
 import { TaskMetaStrip } from '../components/task/TaskMetaStrip';
 import { useMilestoneBoard } from '../hooks/useMilestoneBoard';
@@ -27,8 +47,9 @@ import { TaskMilestones } from '../components/task/TaskMilestones';
 import { TaskAcceptance } from '../components/task/TaskAcceptance';
 import { usePositionSuggestion } from '../components/task/usePositionSuggestion';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { confirmDialog } from '../lib/dialog';
+import { confirmDialog, confirmRetireBeforeRetry } from '../lib/dialog';
 import { tasks, projects, admin, nodes, invoke, engine, IpcError, newClientRequestId, positions as positionsApi, knowledge as knowledgeApi, type DispatchReasonView, type EngineBuildInfo } from '../lib/ipc';
+import { useModelSelectionRefresh } from '../lib/model-selection-refresh';
 // zx_20261121_3 M2「用·地」：本任务自己的待审经验（读模型真源在 main；此处只消费类型）。
 import type { InboxGroup, LessonItem } from '../../../src/main/core/knowledge-inbox.js';
 // zx_20261120_3 M2「职·见」：岗位来源词表（纯常量，渲染层可直引）。
@@ -40,6 +61,10 @@ import { useSelfRemoteProgress } from '../lib/useSelfRemoteProgress';
 // S6：完成态摘要的原始输入 ⇒ props 的推导封在组件侧（页面不抄第二份 acceptance 口径）。
 import { completionDigestProps } from '../components/task/TaskCompletionDigest';
 import { useSettings } from '../lib/settingsStore';
+// zx_20261208_5 S1「双栏」：自评 / 引擎复算两把尺并排——口径与措辞都从 `lib/task-badges` 这一处
+//   转出（它再跨 root 引 main 的 `core/quality-recompute.ts` / `core/quality-label.ts`）。
+//   本页**只取不写**：不自己判 `via === 'finalize_task'`、不自己算 `self - engine`。
+import { qualityPairLabel, deriveQualityPair } from '../lib/task-badges';
 import { useDeliverableDrawer } from '../lib/deliverableDrawer';
 import { ArrowLeft, Play, Pause, RotateCcw, Plus, RefreshCw, GitBranch, MessageSquare, TrendingUp, AlertTriangle, History, Brain, Edit, Check, Trash2, FileText, Target, X, ChevronDown, ChevronRight, Paperclip, Archive, CopyPlus, Users, Maximize2, Minimize2, ClipboardList } from 'lucide-react';
 // zx_20260910_3 M3(G3): 布尔 setting 判据**两侧共用同一文件**——渲染层不再自带第二份写法
@@ -58,6 +83,14 @@ import { UNVERIFIED_REASON_LABEL, isUnjudgedReason, type AcceptanceCheckLike } f
 import { pauseReasonLabel, recordedPauseReason, recordedPauseNote } from '../../../src/main/core/pause-reason.js';
 // zx_20261113_2 M14：暂停横幅的标题/下一步按因由分型（验收未过要说未达条数并指向验收块）。
 import { pausedBannerHeadline, pausedBannerHint } from '../lib/pause-banner';
+import { mergeStatusEvent } from '../lib/task-status-event';
+// zx_20261205_3 A2：策略暂停恢复判据（已用 ≥ 上限 ⇒ 先调上限再恢复，不推人二次暂停）。
+import { policyResumeView } from '../lib/policy-resume';
+// zx_20261205_3 B2：族同步里程碑的名实判据与执行体（页面只留薄包装，受控行数棘轮）。
+import { runFamilyMilestoneSync } from '../lib/family-milestone-sync';
+import PolicyPauseBanner from '../components/task/PolicyPauseBanner';
+// zx_20261208_2 S2「口」：权限边界可改——等待横幅里直接改，不必去找不存在的「设置」。
+import { TaskScopeEditor } from '../components/task/TaskScopeEditor';
 import type { AutoResumeBannerView } from '../lib/pause-banner';
 // zx_20260914 M2-1(王阳明·知行合一): 正文「读得动」——本页预览块与列表页/抽屉共用同一渲染器
 import MarkdownSubset from '../lib/markdown-subset';
@@ -74,10 +107,13 @@ import { isEngineDraftedTurn } from '../../../src/main/core/turn-authorship.js';
 import { parseAttachmentOutcomeViews, ATTACHMENT_STATUS_LABEL, type AttachmentOutcomeStatus } from '../../../src/main/core/attachment-outcome.js';
 // zx_20260930 M3-e: 「[等待用户输入] … [选项: A / B]」的**解析**跨 root 引真源——本页此前自带第二份
 //   split（只认 `,`/`|`），与 IM/门禁侧的六种分隔不是同一套 ⇒ 同一条消息两处读出不同的选项个数。
-import { OPTION_BLOCK_RE, parseOptions, normalizeOptionItems, buildAwaitingOptionsView } from '../../../src/main/core/im/options.js';
+import { OPTION_BLOCK_RE, parseOptions, normalizeOptionItems, expandSingleCombinedOption, buildAwaitingOptionsView } from '../../../src/main/core/im/options.js';
 // zx_20260930 M4-4: 任务状态词表**唯一真源**（本页此前手抄一份——investigating 只有本页有）
 // zx_20261107_1 B9: 状态章色调同源（`TASK_STATUS_TONE` 一处穷举，页面不再自带 12 键副本）
-import { TASK_STATUS_LABEL, statusText, taskStatusPill } from '../lib/status-view';
+// zx_20261208_4 S1: 状态**呈现**（阶段/色调/词/下一步 + 布尔派生）改由纯模块 `presentTaskStatus` 一处给出，
+//   本页不再散写逐状态的比较式（基线 30+ 处 ⇒ 见 `lib/task-status-presentation.ts` 头注释）。
+import { TASK_STATUS_LABEL, statusText } from '../lib/status-view';
+import { presentTaskStatus } from '../lib/task-status-presentation';
 // zx_20261110_2 B7「见」: 执行态徽标与「最后进展 / 已卡多久」的展示词表只有一处（`exec-view.ts`）。
 //   四态由 main 的 `task:get.execState` 派生回传，本页不自己判"跑没跑"——状态词与实况两回事，
 //   事故形态是"状态写着 running、实则无执行体"（`339ef167`），故徽标要能与状态词**并排**显示。
@@ -88,14 +124,20 @@ import NextActionBar from '../components/NextActionBar';
 // zx_20261121_3 M5：共用原语（按钮一处形状）。
 import { Button, Section, SkeletonText } from '../components/ui';
 import { nextActionForTask, resolveNextActionRoute, type NextActionId } from '../../../src/main/core/next-action.js';
+// zx_20261206_1 S12：首屏「三问」唯一口径——纯函数（零 IO），页面只喂已算好的事实、只画。
+import { decideFirstScreen, elapsedMsBetweenDbTimes } from '../../../src/main/core/task-first-screen.js';
+// zx_20261209_1 S1：事实归一在 lib/state-matrix-facts（口径真源仍是 main/state-matrix.ts）。
+import { buildStateMatrixView } from '../lib/state-matrix-facts';
 // zx_20261107_1 B9: 格式化单源——本页此前的 `formatToken`/`formatTime`/`formatDuration` 与看板/列表各写一份且已漂开
-import { formatTokens, formatTimeOrRaw, formatMoney } from '../lib/format';
+import { formatTokens, formatTimeOrRaw, formatMoney, stepsLedgerOf } from '../lib/format';
 // zx_20261107_1 B9（庄子·庖丁解牛）：任务详情按关节抽成五个只负责"摆"的组件，页面保留全部判据与状态。
 import TaskHeader from '../components/task/TaskHeader';
 import TaskProgress from '../components/task/TaskProgress';
 import TaskArtifacts from '../components/task/TaskArtifacts';
 import TaskContextLedger, { type ContextLedgerView, type InjectionSummaryRow, type RoiBudgetView, type ContextCompressStatsView } from '../components/task/TaskContextLedger';
 import TaskCost from '../components/task/TaskCost';
+import TaskBudgetSeat from '../components/task/TaskBudgetSeat';
+import TaskBudgetPauseBanner from '../components/task/TaskBudgetPauseBanner';
 import TaskLogs from '../components/task/TaskLogs';
 import TaskBackgroundJobs from '../components/task/TaskBackgroundJobs';
 // zx_20260930 M4-2: 列表**批次大小**与"这一批之后还有没有下一页"的判据，与成果页/项目详情页**同一份**
@@ -124,7 +166,7 @@ import type { ArchetypeSource, TaskArchetype } from '../../../src/main/core/task
 import type { AcceptanceSource } from '../../../src/main/core/task-decompose.js';
 // zx_20261107_1 B6: 本次执行的选型记录（main 由 `model_selection` 洗形后回传）；来源词表取同一份，
 //   页面不解析 context_json、不拼第二句理由。
-import { PIN_SOURCE_LABEL, type ModelSelection } from '../../../src/main/core/model-selection.js';
+import { PIN_SOURCE_LABEL, modelDowngradeView, modelChipText, modelChipTitle, type ModelSelection } from '../../../src/main/core/model-selection.js';
 // zx_20261105_1 M4: 子任务行可带子代理结构化结论（main 的 `tasks:children` 投影，renderer 不解析 context_json）。
 interface SubagentResultView {
   subagentType: string | null;
@@ -137,6 +179,8 @@ interface SubagentResultView {
 }
 
 interface TaskItem { id: string; project_id: string; title: string; description: string; status: string; priority: number; source: string; parent_task_id?: string; depends_on?: string; acceptance_criteria?: string;
+  // zx_20261208_2 S2：任务级权限边界（`task:get` SELECT * 回传；此前读了没人用）。
+  permission_scope?: string | null;
   // 同一接口服务两处载荷：详情本体走 `task:get`（整行，带 context_json）；列表走 `task:list`
   //   （zx_20261028_2 M2 起只带摘录键 context_digest，不再整份 ctx）。读前置因由只用后者。
   context_json?: string; context_digest?: string; aggregate_version?: number; created_at: string; updated_at: string;
@@ -208,7 +252,9 @@ interface DigestInfo {
 interface FamilyDigestSum { steps: number; deviations: number; signals: number; memoryInjections: number; failed: number; lowQuality: number }
 
 function digestLineText(d: { status: string; steps: number; deviations: number; signals: number; memoryInjections: number; quality?: number | null; failed?: number }): string {
-  const resolved = d.status === 'completed' ? '偏离已回正' : d.status === 'failed' ? '未达终态·偏离待处理' : '偏离处理中';
+  // zx_20261208_4 S1：digest 的 `status` 与任务 `status` 同取值域，终态判断走同一份呈现模块。
+  const df = presentTaskStatus(d.status).flags;
+  const resolved = df.isCompleted ? '偏离已回正' : df.isFailed ? '未达终态·偏离待处理' : '偏离处理中';
   const parts = [
     `${d.steps} 步`,
     `偏离 ${d.deviations}（${resolved}）`,
@@ -232,6 +278,29 @@ const POSITION_INJECT_KIND_LABEL: Record<string, string> = {
   lesson: '经验',
 };
 
+/**
+ * S2（方案 §5 S2 治 T10「标题行徽标过载」）：标题行**默认**徽标清单的上界常量。
+ * 只留与「要不要我动手」直接相关的 6 类（米勒 7±2：标题行不超 6 枚，其余证据类徽标一律进 `showEvidence`）：
+ *   status            状态（进行中/已完成/暂停…）           → `data-first-screen-badge="status"`
+ *   exec              执行态（真执行体/排队/幽灵）           → `data-first-screen-badge="exec"`
+ *   acceptance-failed 验收未达（「已完成」≠「已验收」）      → `data-first-screen-badge="acceptance-failed"`
+ *   acceptance-waived 验收豁免（用户逐条豁免未达）           → `data-first-screen-badge="acceptance-waived"`
+ *   model-downgraded  指定模型未采用（请求 → 实际）           → `data-first-screen-badge="model-downgraded"`
+ *   release-ghost     幽灵执行体·需释放重排                  → 按钮「释放并重排」
+ *
+ * 预估/优先级/质量分/步数/成本/形态/拒绝/未落地/后补子任务等属**证据类**，收进 `showEvidence`，不进本清单。
+ *
+ * 纪律：新增默认徽标前先核对本清单 ≤ 6；受控回归 `scripts/rr_zx_20261211_5_s2.ts` 断言本清单长度 ≤ 6。
+ */
+export const TITLE_ROW_BADGES = [
+  'status',
+  'exec',
+  'acceptance-failed',
+  'acceptance-waived',
+  'model-downgraded',
+  'release-ghost',
+] as const;
+
 export default function TaskDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -243,12 +312,25 @@ export default function TaskDetailPage() {
   // zx_20260909_1 M4(Z1 为之于未有): plan.link_at_create=false 隐藏新建表单"关联方案"下拉(仅留详情页事后关联)
   const linkOnZ = boolSetting(settings['plan.link_at_create']);
   const { open: openDeliv } = useDeliverableDrawer();
+  // zx_20261208_4 S6「两档展开」：档位按**页面**持久化（`wa.collapseMode.TaskDetailPage`）。
+  //   `null` = 用户没选过 ⇒ 四段仍按状态机默认展开（与改造前逐字一致）；选了才接管。
+  const { collapseMode, setCollapseMode } = useCollapseMode('TaskDetailPage');
   const [projectName, setProjectName] = useState('');
+  // zx_20261212_1 P3（A-F19b）：所属项目活跃时段窗口——pending 任务在时段外不会被自动扫描拉起，界面须显式提示。
+  const [projRhythm, setProjRhythm] = useState<{ start: number; end: number } | null>(null);
+  const projBudgetRef = useRef<{ max_tokens_per_task?: number; max_cost_usd_per_task?: number } | null>(null);
   const [taskList, setTaskList] = useState<TaskItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [task, setTask] = useState<TaskItem | null>(null);
+  // zx_20261208_4 S1「一处真源」：本任务的**呈现结论**只算一次（纯函数、零副作用、零 IPC）。
+  //   此后本页判定"算不算在跑 / 要不要开证据段 / 在不在等你"一律读 `statusView.flags.*`，
+  //   显示状态词与色调一律读 `statusView.label` / `statusView.tone`——不再各写一遍逐状态比较式。
+  //   ⚠ 布局容器分支（"这一段要不要画"）仍留在 JSX 原地，只是判据换成 flags，不搬组件。
+  const statusView = presentTaskStatus(task?.status);
   // zx_20261107_1 B6: 「为什么选它」——`task:get` 回传的本次选型记录（旧任务无此键 ⇒ null，不渲染）。
   const [modelSelection, setModelSelection] = useState<ModelSelection | null>(null);
+  // zx_20261213_4 B2（F1）：执行期补读当前模型（只读取型；实现见 `lib/model-selection-refresh`）。
+  const modelRefresh = useModelSelectionRefresh(id, modelSelection, setModelSelection);
   // zx_20261105_1 M3: 归档时的判卷底账（`task:get` 从 `task-archive.ts` 唯一读点回传；非归档态不使用）。
   const [archivedSnap, setArchivedSnap] = useState<ArchivedSnapshotView | null>(null);
   // zx_20261105_1 M9: 归档因由与时刻——同一读点回传；无理由如实显示「未填写理由」，不编造。
@@ -285,8 +367,7 @@ export default function TaskDetailPage() {
   const [delivTotal, setDelivTotal] = useState(0);
   const [convExhausted, setConvExhausted] = useState(true);
   const [delivExhausted, setDelivExhausted] = useState(true);
-  const [convMoreBusy, setConvMoreBusy] = useState(false);
-  const [delivMoreBusy, setDelivMoreBusy] = useState(false);
+  const [convMoreBusy, setConvMoreBusy] = useState(false); const [delivMoreBusy, setDelivMoreBusy] = useState(false);
   // zx_20260906_1 3e: 本任务已退休(重试旧版)成果计数——task:get 回传，消除"当前成果空=无成果"的信息差
   const [retiredCount, setRetiredCount] = useState(0);
   // zx_20261023_5 批一: 派单理由三行（读不到就整块不显示，不猜"能不能派"）。
@@ -299,6 +380,8 @@ export default function TaskDetailPage() {
   const [selfRemotePulled, setSelfRemotePulled] = useState(false);
   // zx_20261110_2 B7「见」: 执行态四态 + 最后进展/已卡时长（都由 main 派生，随 `task:get` 回传）。
   const [execState, setExecState] = useState<{ state: string; reason: string } | null>(null);
+  // zx_20261210_1 S3（I2）：执行耗时起点（首个 executing 事件，由 task:get 只读派生）。
+  const [execStartedAt, setExecStartedAt] = useState<string | null>(null);
   const [lastProgressAt, setLastProgressAt] = useState<string | null>(null);
   const [stuckMs, setStuckMs] = useState<number | null>(null);
   const [pendingJobAgeMs, setPendingJobAgeMs] = useState<number | null>(null);
@@ -321,6 +404,11 @@ export default function TaskDetailPage() {
   // zx_20261121_3 M2「用·地」：本任务自己的待审岗位经验——**只在确有本任务候选时出现**；
   //   读失败如实显示（不当作 0）。
   const [pendingLessons, setPendingLessons] = useState<InboxGroup<LessonItem> | null>(null);
+  // zx_20261208_4 S1（同一口径：能命名就命名）：岗位经验候选的**读取态**（`ok`/`error`）与任务状态是
+  //   **两个取值域**，故不并入 `presentTaskStatus`；这里按"有 count 的是 ok 支 / 有 error 的是失败支"
+  //   直接取两支（TS 用 `in` 收窄），页面里不再散写逐条比较。
+  const lessonsOk = pendingLessons && 'count' in pendingLessons ? pendingLessons : null;
+  const lessonsErr = pendingLessons && 'error' in pendingLessons ? pendingLessons : null;
   const [lessonBusy, setLessonBusy] = useState('');
   const [lessonNotice, setLessonNotice] = useState('');
   // zx_20261115_4 M1「岗」：补派/改派——本项目可用岗位候选 + 正在保存。
@@ -467,11 +555,11 @@ export default function TaskDetailPage() {
   const [thinkingSince, setThinkingSince] = useState(0);
   // S6（方案 §4.3.4）：执行中每秒时钟改走**共用钟**（原先本页自开 1s `setInterval`）。
   //   只有执行中才走表（其余状态冻结在挂载时刻，与原语义一致：非执行态没有"已思考多久"要看）。
-  const nowTick = useNowTick(1_000, task?.status === 'executing' || task?.status === 'running');
+  const nowTick = useNowTick(1_000, statusView.flags.isRunningNow);
   // D3 (2026-09-02): token 级流式——当前步实时生成文本缓冲（task.step_streaming 逐 token 累积，step_finished 清空）
   const [streamingText, setStreamingText] = useState('');
   // CoT (2026-09-03): 推理模型思考过程缓冲（reasoningDelta 累积，step_finished 清空）
-  const [streamingReasoning, setStreamingReasoning] = useState('');
+  const [streamingReasoning, setStreamingReasoning] = useState(''); const [streamingTool, setStreamingTool] = useState<{ name: string; args: string } | null>(null);
   // zx_20261107_1 B7: 流式**合批**——逐 token `setState` 会把 React 压满（高频渲染、主线程抖动）。
   //   事件只写入 ref 缓冲，~100ms 落一次展示态；step_finished / 状态切换 / 卸载时清缓冲与定时器。
   //   上限仍是 4000 / 8000 字符（与改前同一口径）。
@@ -506,12 +594,11 @@ export default function TaskDetailPage() {
   // zx_20261107_1 B9: 产出物的折叠态随块搬进 `TaskArtifacts`（块内私有）；对话历史的仍在本页。
   const [showConvs, setShowConvs] = useState(false);
   // zx_20260924 M7: 「本次附件」同属"默认折叠"一族（同上 M3 的由头）。
-  const [showAtts, setShowAtts] = useState(false);
+  // zx_20261207_3 S2：附件/岗位注入的折叠态改由 `<details>` 自持（`FoldHead` 统一），页面不再持有 showAtts/showPosInject。
   // zx_20260924 §2c（用户点名）: 「记忆注入」「事件时间线」并入同一族——理由与 M3 一字不差：
   //   详情页区块全铺开时用户每次都要长距滚动。**只改默认可见性，块内逐字不动**。
-  const [showMem, setShowMem] = useState(false);
+  // S3：记忆注入块的折叠态已随块迁入 `TaskMemoryInjectCard`（默认展开焦点 7 条），页面不再持有 showMem。
   // zx_20261113_1 B3「用」: 岗位注入明细（本次上下文真带了哪几条岗位知识）。
-  const [showPosInject, setShowPosInject] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
   // zx_20261105_1 M6: 运行证据默认折叠（与上族同由头），头部常显「共 N 条 · 被拒 M 条」——
   //   验证者若在结论里写"无 shell"，人可在此逐条对照真实拒绝原因。
@@ -560,7 +647,8 @@ export default function TaskDetailPage() {
       // 仅响应当前任务的更新
       if (event.taskId === activeTaskId || event.task_id === activeTaskId) {
         // 新鲜执行开始（executing）→ 清空实时流，避免重跑/恢复时残留旧步骤（不 return，仍走下方 loadProject 刷新状态）
-        if (event.type === 'task.status_changed' && (event.newStatus === 'executing' || event.new_status === 'executing')) {
+        // zx_20261208_4 S1：事件的 `newStatus`/`new_status` 与任务 `status` **同取值域**，判据走同一份呈现模块。
+        if (event.type === 'task.status_changed' && presentTaskStatus(event.newStatus ?? event.new_status).flags.isExecuting) {
           setStepStream([]);
           setLiveStatus(null);
           setMemoryInjection([]);
@@ -570,7 +658,7 @@ export default function TaskDetailPage() {
           setThinkingSince(Date.now());
           clearStreamBuf();
           setStreamingText('');
-          setStreamingReasoning('');
+          setStreamingReasoning(''); setStreamingTool(null);
         }
         // zx_20260906 批4 (4b): 消费 task.heartbeat（main 对 running ai-task/resume 每 ~20s 发一次）——
         // 仅刷新活跃脉冲与任务时长指示，不触发整表刷新；长单步执行中界面持续"呼吸"不伪冻结
@@ -582,15 +670,15 @@ export default function TaskDetailPage() {
         if (event.type === 'task.status_changed' && event.taskId === activeTaskId) {
           const ns = String(event.newStatus || event.new_status || '');
           if (ns) {
-            setTask(prev => prev && prev.id === activeTaskId ? { ...prev, status: ns } : prev);
+            if (ns === 'executing' || ns === 'running') modelRefresh.onExecuting();
+            setTask(prev => mergeStatusEvent(prev, activeTaskId, ns, event.reason, event.note));
             // zx_20261202_6 S3：状态词翻牌时**同步翻执行态徽标**——否则「追加输入」恢复后，
             //   徽标停在 resume 那一刻读到的 `queued`（已排队），要手点刷新才变。
             const es = execStateOnStatusEvent(ns);
             if (es) setExecState(es);
             // 离开执行态（完成/失败/暂停）→ 清空实时流式缓冲（含未落地的合批尾巴）
-            if (ns !== 'executing' && ns !== 'running') { clearStreamBuf(); setStreamingText(''); setStreamingReasoning(''); }
-            // 只有终态才整页刷新拿摘要/收口账；executing/paused 等频繁跳变不再触发整页重拉。
-            if (ns === 'completed' || ns === 'failed' || ns === 'archived') {
+            if (ns !== 'executing' && ns !== 'running') { clearStreamBuf(); setStreamingText(''); setStreamingReasoning(''); setStreamingTool(null); }
+            if (ns === 'completed' || ns === 'failed' || ns === 'archived' || ns === 'paused') {
               if (timer) clearTimeout(timer);
               timer = setTimeout(() => void loadProject(), 300);
             }
@@ -604,7 +692,7 @@ export default function TaskDetailPage() {
           if (delta) streamTextBufRef.current = (streamTextBufRef.current + delta).slice(-4000);
           // CoT: 推理思考过程增量（与输出文本分缓冲累积）
           const rdelta = String(event.reasoningDelta || '');
-          if (rdelta) streamReasoningBufRef.current = (streamReasoningBufRef.current + rdelta).slice(-8000);
+          if (rdelta) streamReasoningBufRef.current = (streamReasoningBufRef.current + rdelta).slice(-8000); const td = event.toolDelta; if (td && td.name) setStreamingTool({ name: String(td.name), args: String(td.args || '') });
           if (streamFlushTimerRef.current === undefined) {
             streamFlushTimerRef.current = window.setTimeout(flushStreamBuf, 100);
           }
@@ -630,6 +718,7 @@ export default function TaskDetailPage() {
           timer = setTimeout(() => void loadProject(), 300);
           return;
         }
+        if (event.type === 'task.step_model') { modelRefresh.onStepModel(); return; }
         // Phase A: 逐步执行事件实时累积（过程可见，不触发全量刷新）
         if (event.type === 'task.step_finished') {
           setStepStream(prev => [...prev.slice(-199), { ...event, ts: Date.now() }]);
@@ -638,7 +727,7 @@ export default function TaskDetailPage() {
           setThinkingSince(Date.now());
           clearStreamBuf();  // 本步已完成：未落地的合批尾巴一并丢弃（其文本已落库）
           setStreamingText('');  // 本步已完成，其实时文本已落库，清空流式缓冲（下一步生成前界面回落思考中态）
-          setStreamingReasoning('');  // CoT: 本步思考已结束，清空思考缓冲
+          setStreamingReasoning(''); setStreamingTool(null);  // CoT: 本步思考已结束，清空思考缓冲
           return;
         }
         // Phase B: 记忆注入可视化（任务识别依据透出）
@@ -718,7 +807,7 @@ export default function TaskDetailPage() {
 
   // zx_20261023_5 批一: 派单理由（只在 pending 有意义——已开跑/终态的任务不谈"要不要外派"）。
   useEffect(() => {
-    if (!task?.id || task.status !== 'pending') { setDispatchView(null); return; }
+    if (!task?.id || !statusView.flags.isPending) { setDispatchView(null); return; }
     let cancelled = false;
     tasks.dispatchReason(task.id)
       .then((r) => { if (!cancelled) setDispatchView(r); })
@@ -738,7 +827,6 @@ export default function TaskDetailPage() {
   // S6（方案 §4.3.4）：读回这块整体搬进 `lib/useSelfRemoteProgress`（首次读一次 + `nodes` 键事件驱动，
   //   原 15s 轮询已删；收口/无外派即清空进度，不拿陈旧进度装活）。
   useSelfRemoteProgress(selfRemote, setSelfRemoteProgress, setSelfRemotePulled);
-
 
   // C1 (2026-09-03_3): 加载/处置"子任务待决"(paused/failed)
   const refreshChildren = async () => {
@@ -813,7 +901,7 @@ export default function TaskDetailPage() {
   const [digest, setDigest] = useState<DigestInfo | null>(null);
   useEffect(() => {
     if (!task?.id) return;
-    if (!['completed', 'failed', 'archived'].includes(task.status)) return;
+    if (!statusView.flags.isTerminal) return;
     let cancelled = false;
     invoke<DigestInfo>('tasks:digest', { id: task.id }).then((r) => { if (!cancelled && r) setDigest(r); }).catch(() => {});
     return () => { cancelled = true; };
@@ -822,7 +910,7 @@ export default function TaskDetailPage() {
   const [familyDigest, setFamilyDigest] = useState<FamilyDigestSum | null>(null);
   useEffect(() => {
     if (familyChildren.length === 0) return;
-    if (!familyChildren.every((c) => c.status === 'completed' || c.status === 'failed')) return;
+    if (!familyChildren.every((c) => presentTaskStatus(c.status).flags.isSettledOutcome)) return;
     let cancelled = false;
     const ids = familyChildren.map((c) => c.id);
     Promise.all(ids.map((cid) => invoke<DigestInfo>('tasks:digest', { id: cid }).catch(() => null))).then((list) => {
@@ -833,27 +921,13 @@ export default function TaskDetailPage() {
         deviations: a.deviations + b.deviations,
         signals: a.signals + b.signals,
         memoryInjections: a.memoryInjections + b.memoryInjections,
-        failed: a.failed + (b.status === 'failed' ? 1 : 0),
+        failed: a.failed + (presentTaskStatus(b.status).flags.isFailed ? 1 : 0),
         lowQuality: a.lowQuality + (b.quality != null && b.quality < 60 ? 1 : 0),
       }), { steps: 0, deviations: 0, signals: 0, memoryInjections: 0, failed: 0, lowQuality: 0 });
       setFamilyDigest(sum);
     });
     return () => { cancelled = true; };
   }, [familyChildren, task?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 族验收通过 → 把各已完成子任务对应的方案里程碑标 done（联动回写）
-  const syncFamilyMilestones = async () => {
-    if (!task?.id) return;
-    for (const ch of familyChildren) {
-      if (ch.status !== 'completed') continue;
-      try {
-        const r = await invoke<{ milestones: Array<{ plan_task_id: string; milestone: string; status: string }> }>('plan:taskMilestones', { taskId: ch.id });
-        for (const m of (r?.milestones || [])) {
-          await invoke('plan:milestoneSet', { planTaskId: m.plan_task_id, milestone: m.milestone, status: 'done', implementedByTaskId: ch.id });
-        }
-      } catch (e) { reportAction(e); }
-    }
-    refreshChildren();
-  };
 
   /**
    * zx_20261110_2 B7「见」：把 `task:get` 回传的派生量收进页面状态（刷新/切换任务共用一处）。
@@ -916,6 +990,7 @@ export default function TaskDetailPage() {
       const taskData = await tasks.get(id!, { convLimit, convOffset: 0, delivLimit, delivOffset: 0 }) as unknown as { task: TaskItem; conversations: ConvItem[]; conversationsTotal?: number; deliverables: DelivItem[]; deliverablesTotal?: number; retiredCount?: number; archivedSnapshot?: ArchivedSnapshotView | null; archiveReason?: string | null; archivedAt?: string | null; runtimeEvidence?: RuntimeEvidenceView[]; suggestedCriteria?: string[]; retrospective?: Array<{ content: string; created_at: string; structured?: { plan?: string; delta?: string; lesson?: string; action?: string; reusable?: boolean } }>; modelSelection?: ModelSelection | null; execState?: { state: string; reason: string } | null; lastProgressAt?: string | null; stuckMs?: number | null; pendingJobAgeMs?: number | null; position?: { id: string; name: string; enabled: boolean } | null; positionSource?: { source: string; parentTaskId?: string } | null; positionStep?: { role: string; missing?: boolean } | null; dispatchDecision?: { attempted: boolean; ok: boolean; reason: string; label: string; nodeId?: string; mode?: 'readonly-remote'; repoUrl?: string; repoRef?: string; at: string } | null; autoResume?: AutoResumeBannerView | null; dispatchKnowledge?: Array<{ kind: string; kindLabel: string; text: string }>; dispatchKnowledgeFrom?: string | null };
       if (taskData.task) {
         setTask({ ...taskData.task, autoResume: taskData.autoResume ?? null });
+        setExecStartedAt((taskData as { execStartedAt?: string | null }).execStartedAt ?? null);
         applyExecState(taskData);
         setModelSelection(taskData.modelSelection ?? null);
         setDispatchDecision(taskData.dispatchDecision ?? null); setDispatchKnowledge(taskData.dispatchKnowledge ?? []); setDispatchKnowledgeFrom(taskData.dispatchKnowledgeFrom ?? null); try { setDispatchPreview(await knowledgeApi.dispatchPreview(id!)); } catch { setDispatchPreview(null); }
@@ -955,6 +1030,8 @@ export default function TaskDetailPage() {
         // 加载所属项目的所有任务列表
         const proj = await projects.get(taskData.task.project_id) as Record<string, unknown>;
         setProjectName((proj.name as string) || taskData.task.project_id);
+        setProjRhythm(rhythmOfProject(proj));
+        projBudgetRef.current = projectBudgetOf(proj);
         // zx_20261018_3 批五「显」: 详情页要用**全项目**任务做父/前置标题与前置候选——按页取完（每次受硬上限约束）。
         const allTasks = await tasks.listAll(taskData.task.project_id) as unknown as TaskItem[];
         setTaskList(allTasks);
@@ -1030,9 +1107,12 @@ export default function TaskDetailPage() {
   };
 
   // zx_20261128_1 §14 第 3 步：里程碑板（取数 + 三个 effect + 四个写口）整体收进 hook。
-  const { planMilestones, projPlans, rescanBusy, rescanMsg, createMsg, schemeDocStale, applySchemeDocStale, rescanPlanMilestones, setMilestone, bindLanding, linkPlan, createImplTask } = useMilestoneBoard({
+  const { planMilestones, projPlans, rescanBusy, rescanMsg, createMsg, createMsgTone, schemeDocStale, applySchemeDocStale, rescanPlanMilestones, reloadPlanMilestones, setMilestone, bindLanding, linkPlan, createImplTask, startAllImplTasks, batchBusy, batchProgress } = useMilestoneBoard({
     taskId: task?.id, projectId: task?.project_id, reportLoad, reportAction, loadProject,
   });
+
+  // zx_20261205_3 B1/B2：族同步执行体在 lib（名实判据 + 逐条写 + 重载 + 回执）；此处只接依赖（受控行数棘轮）。
+  const syncFamilyMilestones = async () => { if (task?.id) await runFamilyMilestoneSync({ children: familyChildren, loadMilestones: (cid) => invoke<{ milestones: Array<{ plan_task_id: string; milestone: string; status: string }> }>('plan:taskMilestones', { taskId: cid }).then((r) => r?.milestones || []), setMilestone: (args) => invoke('plan:milestoneSet', args), confirm: (title) => confirmDialog({ title }), onError: reportAction, reload: reloadPlanMilestones, refreshChildren, onMessage: (msg) => { setActionMsg(msg); if (actionTimerRef.current !== undefined) window.clearTimeout(actionTimerRef.current); actionTimerRef.current = window.setTimeout(() => setActionMsg(''), 6000); } }); };
   useEffect(() => () => { if (actionTimerRef.current !== undefined) window.clearTimeout(actionTimerRef.current); }, []);
 
   async function selectTask(taskId: string) {
@@ -1040,7 +1120,7 @@ export default function TaskDetailPage() {
     try {
       // zx_20260930 M4-2: 与 `loadProject` 同尺——切任务也是取第 0 页 + 服务端总数
       const data = await tasks.get(taskId, { convLimit: LIST_PAGE_SIZE, convOffset: 0, delivLimit: LIST_PAGE_SIZE, delivOffset: 0 }) as unknown as { task: TaskItem; conversations: ConvItem[]; conversationsTotal?: number; deliverables: DelivItem[]; deliverablesTotal?: number; retiredCount?: number; archivedSnapshot?: ArchivedSnapshotView | null; archiveReason?: string | null; archivedAt?: string | null; runtimeEvidence?: RuntimeEvidenceView[]; suggestedCriteria?: string[]; modelSelection?: ModelSelection | null; execState?: { state: string; reason: string } | null; lastProgressAt?: string | null; stuckMs?: number | null; pendingJobAgeMs?: number | null; position?: { id: string; name: string; enabled: boolean } | null; positionSource?: { source: string; parentTaskId?: string } | null; positionStep?: { role: string; missing?: boolean } | null; dispatchDecision?: { attempted: boolean; ok: boolean; reason: string; label: string; nodeId?: string; mode?: 'readonly-remote'; repoUrl?: string; repoRef?: string; at: string } | null; autoResume?: AutoResumeBannerView | null; dispatchKnowledge?: Array<{ kind: string; kindLabel: string; text: string }>; dispatchKnowledgeFrom?: string | null };
-      setTask({ ...data.task, autoResume: data.autoResume ?? null }); setModelSelection(data.modelSelection ?? null); setDispatchDecision(data.dispatchDecision ?? null); setDispatchKnowledge(data.dispatchKnowledge ?? []); setDispatchKnowledgeFrom(data.dispatchKnowledgeFrom ?? null); try { setDispatchPreview(await knowledgeApi.dispatchPreview(taskId)); } catch { setDispatchPreview(null); } setPositionView(data.position ?? null); setPositionSource(data.positionSource ?? null); setPositionStep(data.positionStep ?? null); applySchemeDocStale(data); setConvs(data.conversations||[]); setDelivs(data.deliverables||[]); setRetiredCount(Number(data.retiredCount)||0);
+      setTask({ ...data.task, autoResume: data.autoResume ?? null }); setExecStartedAt((data as { execStartedAt?: string | null }).execStartedAt ?? null); setModelSelection(data.modelSelection ?? null); setDispatchDecision(data.dispatchDecision ?? null); setDispatchKnowledge(data.dispatchKnowledge ?? []); setDispatchKnowledgeFrom(data.dispatchKnowledgeFrom ?? null); try { setDispatchPreview(await knowledgeApi.dispatchPreview(taskId)); } catch { setDispatchPreview(null); } setPositionView(data.position ?? null); setPositionSource(data.positionSource ?? null); setPositionStep(data.positionStep ?? null); applySchemeDocStale(data); setConvs(data.conversations||[]); setDelivs(data.deliverables||[]); setRetiredCount(Number(data.retiredCount)||0);
       void loadPendingLessons(taskId);
       applyClaimedArtifacts(data as unknown as { claimedArtifacts?: typeof claimedArtifacts; artifactsNote?: string });
       applyContextLedger(data as unknown as Parameters<typeof applyContextLedger>[0]);
@@ -1100,7 +1180,7 @@ export default function TaskDetailPage() {
         await tasks.updateStatus(taskId, status);
       } catch (e) {
         // zx_20261127_2 B4：未豁免验收先确认；确认后带 confirmUnmet 重试（账上仍留 acceptance_failed）。
-        if (status === 'completed' && (e as { code?: string }).code === 'ACCEPTANCE_UNMET' && (await confirmDialog({ title: `${(e as Error).message}\n\n仍要标记完成吗？` }))) {
+        if (presentTaskStatus(status).flags.isCompleted && (e as { code?: string }).code === 'ACCEPTANCE_UNMET' && (await confirmDialog({ title: `${(e as Error).message}\n\n仍要标记完成吗？` }))) {
           await tasks.updateStatus(taskId, 'completed', { confirmUnmet: true });
         } else {
           // zx_20261127_2 B4：内层 catch 也要把失败说给用户（A1 静默即红）；不再 throw 给外层重复上报。
@@ -1130,8 +1210,8 @@ export default function TaskDetailPage() {
     } finally { endAction(); }
   }
   async function handleRetry(taskId: string) {
-    if (!beginAction()) return;
-    try { await tasks.retry(taskId); await loadProject(); } catch (e) { reportAction(e); } finally { endAction(); }
+    if (!(await confirmRetireBeforeRetry(delivTotal || delivs.length))) return;
+    if (!beginAction()) return; try { await tasks.retry(taskId); await loadProject(); } catch (e) { reportAction(e); } finally { endAction(); }
   }
   // zx_20261110_2 B7「见」: 幽灵态（状态写着在跑、实则无执行体）的**人工出口**。
   //   一条动作做两件事：先真断（中止残留执行 + 收掉 in-flight 与未跑完的作业），再把任务放回 pending 重排。
@@ -1175,6 +1255,25 @@ export default function TaskDetailPage() {
       setWaiveReason('');
       await loadProject();
       if (taskId === selectedId) await selectTask(taskId);
+    } catch (e) {
+      // zx_20261210_1 S3（I8）：仍有其它未豁免判据时**关闭弹窗**并显性说因（旧实现弹窗不关，像“又弹一次”）。
+      const msg = (e as Error)?.message || String(e);
+      if (!/验收还有|未达且未豁免|ACCEPTANCE_UNMET/.test(msg)) { reportAction(e); return; }
+      setWaiveTarget(null); setWaiveReason(''); setActionMsg(`豁免并收口未完成：${msg}`);
+      if (actionTimerRef.current !== undefined) window.clearTimeout(actionTimerRef.current);
+      actionTimerRef.current = window.setTimeout(() => setActionMsg(''), 8000);
+    } finally { endAction(); }
+  }
+  // zx_20261208_6 S1-3/S1-4：重新判卷（completed/paused/failed 可用）——走 `task:rejudge`，
+  //   用当前判据重跑同一判卷器；成功后刷新验收账与完成账。模型调用有成本，先二次确认。
+  async function handleRejudge(taskId: string) {
+    if (!(await confirmDialog({ title: '重新判卷会调用模型并可能产生费用，确定继续？' }))) return;
+    if (!beginAction()) return;
+    try {
+      const r = await tasks.rejudge(taskId);
+      setActionMsg(r.verified ? `已重新判卷：${r.passed_total}/${r.criteria_total} 通过` : `重新判卷未通过：${r.reason ?? '未通过'}`);
+      await loadProject();
+      if (taskId === selectedId) await selectTask(taskId);
     } catch (e) { reportAction(e); } finally { endAction(); }
   }
   // zx_20260923 M7-c（G15）: 横幅内联附言恢复——与上面 `handleReply` 调的是**同一个**恢复方法（同通道、同语义），
@@ -1195,7 +1294,7 @@ export default function TaskDetailPage() {
   async function handleInject(taskId: string, status: string) {
     const text = injectText.trim();
     if (!text) return;
-    if (status === 'completed') {
+    if (presentTaskStatus(status).flags.isCompleted) {
       await submitPauseOp(async () => { await tasks.resume(taskId, text); setInjectText(''); setShowInject(false); });
       return;
     }
@@ -1323,7 +1422,7 @@ export default function TaskDetailPage() {
   const staleRunBuild = !!(runBuild && engineBuildInfo?.sourceBuild && runBuild !== engineBuildInfo.sourceBuild);
   // zx_20261119_2 M7「度」：工具拒绝与步数账（无账不显示——"没记过"不等于"是 0"）
   const denialSummary = (ctx as { tool_denials?: { total?: number; byKind?: Record<string, number> } }).tool_denials || null;
-  const stepsLedger = (ctx as { steps_ledger?: { used?: number; estimate?: number; grants?: number } }).steps_ledger || null;
+  const stepsLedger = stepsLedgerOf(ctx);
   // zx_20261117_1 M1「案」：纯文本「留到后续批」的未落地登记——有才显示，点开看原文。
   const deferredItems: string[] = Array.isArray((ctx as { verification_deferred_items?: unknown }).verification_deferred_items)
     ? ((ctx as { verification_deferred_items?: unknown }).verification_deferred_items as unknown[]).filter((x): x is string => typeof x === 'string')
@@ -1366,7 +1465,7 @@ export default function TaskDetailPage() {
   //   ⚠ **只显示，不改判定**（§4.2 V-8 已裁定取 (a)）。
   // zx_20261105_1 M3: 归档态**优先读「归档时快照」**——归档时 `turnAccountPage` 已把现账翻掉，
   //   评分取快照的 `quality_score`（它只代表归档那一刻，不是当前分）。
-  const snapshotActive = task?.status === 'archived' && !!archivedSnap;
+  const snapshotActive = statusView.flags.isArchived && !!archivedSnap;
   type CompletionQualityView = {
     score?: number; feedback?: string; via?: string;
     // zx_20261104_1 M1/M2/M8: 达成凭据四态 + 被迫收尾标记（引擎 `buildCompletionAccount` 一处构造）。
@@ -1383,6 +1482,14 @@ export default function TaskDetailPage() {
     if (!cq && qs === undefined) return undefined;
     return { ...(cq ?? {}), ...(qs !== undefined ? { score: qs } : {}) };
   })();
+  // zx_20261208_5 S1「双栏」：把**自评**与**引擎复算**两个已有读数并排写出来（差值 + 判读）。
+  //   口径只在 main 的 `core/quality-recompute.ts`，措辞只在 `core/quality-label.ts`；
+  //   本页只取结果。详情页拿到的是账上那一格（`completion_quality` 单槽），**没有事件表**，
+  //   故复算侧除"账本身就是引擎所写（`run_close` 等非自评来路）"外如实缺 ⇒ 文案写「复算未采集」。
+  //   ⚠ **只显示，不改判定**（与上面 `completionQuality` 同一条纪律）。
+  const qualityPairText = completionQuality
+    ? qualityPairLabel(deriveQualityPair(completionQuality))
+    : null;
   // zx_20261106_1 M7: 「完成」不等于「达成目标」——被迫收尾或目标未达成时，交付报告如实改口为
   //   「收口报告（未达目标）」并转琥珀。口径与 IM/父任务回传同源（`premature` 或 `goal_achieved===false`）。
   const completionNotAchieved = completionQuality
@@ -1503,33 +1610,33 @@ export default function TaskDetailPage() {
   const { acceptanceCheck, acceptanceFromSnapshot, acceptanceVisible, waiverByCriterion, acceptanceWaivedCount, acceptanceFailed } = useAcceptanceView({ ctx, snapshotActive, archivedSnap });
   // zx_20260910_1 M1: 「等待输入」唯一呈现——真源为 ctxJson.awaiting_input（ask_user 与门禁两条暂停路径均持久化），
   //   DB 会话标记仅作旧任务兼容回落，且改取"最后一条"（此前 convs.find 取最旧，会把已回答过的旧问题顶在横幅上）
-  const awaitStruct = (ctx as { awaiting_input?: { question?: string; options?: string[]; decision_type?: string } }).awaiting_input;
+  const awaitStruct = (ctx as { awaiting_input?: { question?: string; options?: string[]; decision_type?: string; recommendation?: string } }).awaiting_input;
   const awaitMarker = (() => {
     const hits = convs.filter(c => c.role === 'system' && (c.content || '').startsWith('[等待用户输入]'));
     return hits.length > 0 ? (hits[hits.length - 1]!.content || '') : '';
   })();
-  const awaitingInput = task?.status === 'paused' && (!!awaitStruct?.question || !!awaitMarker);
+  const awaitingInput = statusView.flags.isPaused && (!!awaitStruct?.question || !!awaitMarker);
   // zx_20260917 M2 ②: 因由**原文**与**人话**都走 main 的真源（读点 `recordedPauseReason` / 词表 `pauseReasonLabel`）。
   // 空串 = 账上未记因由（M1 收口前的存量直写点）——此时**如实说"因未记录"**，不静默留白、不编一个原因。
-  const pauseReasonCode = task?.status === 'paused' ? recordedPauseReason(task.context_json) : '';
+  const pauseReasonCode = statusView.flags.isPaused ? recordedPauseReason(task?.context_json) : '';
   const pauseReasonText = pauseReasonLabel(pauseReasonCode);
   // zx_20261116_2 M3「覆」：覆盖完成（验收未重判）要有一眼可见的痕——不把 completed 冒充“验收通过”。
   const completionOverride = (() => {
-    if (task?.status !== 'completed') return null;
+    if (!statusView.flags.isCompleted) return null;
     try {
-      const o = JSON.parse(task.context_json || '{}').completion_override as
+      const o = JSON.parse(task?.context_json || '{}').completion_override as
         { by?: string; reason?: string; previous_acceptance?: { passed_total?: number; criteria_total?: number } } | undefined;
       return o && typeof o === 'object' ? o : null;
     } catch { return null; }
   })();
   // zx_20261028_1 M5：暂停附注（如停摆说明）。此前 `$.pause_note` 有写点、**零读点**——写下的处置指引无人看见。
-  const pauseNote = task?.status === 'paused' ? recordedPauseNote(task.context_json) : '';
+  const pauseNote = statusView.flags.isPaused ? recordedPauseNote(task?.context_json) : '';
   // zx_20260930 M11-5: `stabilizing`（烹小鲜冷却暂态）的成因就在 `context_json.status_changes` 里——
   //   条数如实数出来给用户看，而不是只丢一句"稳定观察中"让人自己去猜为什么。窗口/阈值与
   //   `project-engine.updateStatus` 的 `COOLING_WINDOW_MS`/`MAX_CHANGES` 同值（那边不可从 renderer import，
   //   故此处**只统计不判定**：判定归引擎，本页只把引擎写下的那笔账读出来说人话）。
   const stabilizingChanges = (() => {
-    if (task?.status !== 'stabilizing') return 0;
+    if (!statusView.flags.isStabilizing) return 0;
     const changes = (ctx as { status_changes?: Array<{ at?: string }> } | undefined)?.status_changes;
     return Array.isArray(changes) ? changes.length : 0;
   })();
@@ -1544,15 +1651,17 @@ export default function TaskDetailPage() {
   //   会把问题正文也切成选项——这里要的是"没有选项就是没有"。（块标记的真源亦只 options.ts 一处。）
   // zx_20261118_2 M1（答）：存量账里「一条选项塞了多行」的形状（S6）在渲染前拆条——
   //   解析真源仍是 `options.ts` 一处；这里只加一道 `normalizeOptionItems`，不另写 split。
-  const awaitOpt = normalizeOptionItems(
-    awaitStruct?.options?.length
-      ? awaitStruct.options
-      : (OPTION_BLOCK_RE.test(awaitMarker) ? parseOptions(awaitMarker) : []),
-  );
+  // zx_20261207_1 S3（A1）：单个 option 里用「；」并列两个互斥项时先拆开，避免渲染成一个长按钮。
+  const rawAwaitOpt = awaitStruct?.options?.length
+    ? awaitStruct.options
+    : (OPTION_BLOCK_RE.test(awaitMarker) ? parseOptions(awaitMarker) : []);
+  const awaitOpt = normalizeOptionItems(expandSingleCombinedOption(rawAwaitOpt));
   // zx_20261202_5 补：裸标号选项与正文 `- B1：…` 列表去重/合并——避免“第二组只有标号、看起来空白”。
   const awaitView = buildAwaitingOptionsView(awaitQ, awaitOpt);
   const awaitDisplayQ = awaitView.question;
   const awaitDisplayOpts = awaitView.options;
+  // zx_20261208_1 D7：模型给的「建议：选项 + 一句理由」——原样上屏，不重写；空串 = 未给建议（不显示）。
+  const awaitRecommend = String(awaitStruct?.recommendation ?? '').trim();
   const awaitType = awaitStruct?.decision_type || 'ask_user';
   // 审批类（路径/特权/覆盖）必须走 task:respond——只有它写 wa_approvals 指纹（二次免询问），task:resume 不写
   // zx_20261127_4 B1-a：新增 `overwrite_approval`（整篇覆盖他人文档）。它同样**必须**走 respond，
@@ -1563,10 +1672,10 @@ export default function TaskDetailPage() {
   // zx_20261118_2 M5：用户豁免后收口（凭据 `acceptance_passed_with_waivers`）不再把低分当成
   //   「存在未达交付」的返工建议——分值仍是引擎对工作质量的判断（不篡改），但终态已由用户裁定。
   const acceptanceWaivedPass = completionQuality?.goal_evidence === 'acceptance_passed_with_waivers';
-  const lowQuality = task?.status === 'completed' && !acceptanceWaivedPass && tctxScore && typeof tctxScore.score === 'number' ? tctxScore.score < 60 : false;
+  const lowQuality = statusView.flags.isCompleted && !acceptanceWaivedPass && tctxScore && typeof tctxScore.score === 'number' ? tctxScore.score < 60 : false;
   const hasUnfulfilled = !!(ctx as { deliverable_unfulfilled?: unknown }).deliverable_unfulfilled || lowQuality;
-  const showSuggest = (task?.status === 'failed' || task?.status === 'completed') && !awaitingInput;
-  const suggestText = task?.status === 'failed'
+  const showSuggest = statusView.flags.isSettledOutcome && !awaitingInput;
+  const suggestText = statusView.flags.isFailed
     ? '执行失败：建议先"恢复(保留对话)"继续；若需从零再来可用"重试(清空重跑)"。'
     : hasUnfulfilled
       ? '存在未达交付（低质/产出未落盘）：建议"重新执行"复核产出，或核对扬弃小结/产出物。'
@@ -1613,12 +1722,15 @@ export default function TaskDetailPage() {
     (id) => taskList.find((t) => t.id === id)?.context_digest,
   );
   // zx_20261116_3 M5「拆」：暂停的前置给一个**可操作出口**（此前只能跳过去再自己找按钮）。
-  const pausedDep = depIds.find((id) => taskList.find((t) => t.id === id)?.status === 'paused');
+  const pausedDep = depIds.find((id) => presentTaskStatus(taskList.find((t) => t.id === id)?.status).flags.isPaused);
   // zx_20261202_5 S2：failed/archived 前置永不可恢复——给「移除不可满足的前置」一键（复用 saveDeps/task:update）。
   const deadDepIds = depIds.filter((id) => {
-    const st = taskList.find((t) => t.id === id)?.status;
-    return st === 'failed' || st === 'archived';
+    const df2 = presentTaskStatus(taskList.find((t) => t.id === id)?.status).flags;
+    return df2.isFailed || df2.isArchived;
   });
+  // zx_20261208_4 S1：「有几个子在跑」原先在本页算了两遍（下面 nextAction 与首屏三问各一次），
+  //   现按呈现模块的 `isRunningNow` 只算一处，两处共用。
+  const runningChildrenCount = familyChildren.filter((c) => presentTaskStatus(c.status).flags.isRunningNow).length;
   // zx_20261111_3「显」：第一行——只喂**已算好的事实**，优先级由 `core/next-action.ts` 一处定。
   //   `depState` 只在确有前置时才有意义（无前置 ⇒ `met`，免得"没有前置"被当成"还没满足"）。
   const taskNextAction = nextActionForTask({
@@ -1629,10 +1741,10 @@ export default function TaskDetailPage() {
     depText: depInfo.text || null,
     execState: execState?.state ?? null,
     progressAgeMs: ageMsOf(lastProgressAt, nowTick),
-    runningChildren: familyChildren.filter((c) => c.status === 'executing' || c.status === 'running').length,
+    runningChildren: runningChildrenCount,
     pauseReason: pauseReasonText || pauseNote || null,
     // zx_20261121_3 M2：读不到给 null（不当作 0），首行据此只对「确实有待审经验」改口。
-    pendingLessonCount: pendingLessons?.status === 'ok' ? pendingLessons.count : null,
+    pendingLessonCount: lessonsOk ? lessonsOk.count : null,
   });
   function handleTaskNextAction(aid: NextActionId): void {
     if (!task) return;
@@ -1678,7 +1790,7 @@ export default function TaskDetailPage() {
     }
   }
   // M3-4: 前置可编辑——候选=同项目、非自身、非归档、且未在前置内
-  const depCandidates = taskList.filter((t) => t.project_id === task?.project_id && t.id !== task?.id && t.status !== 'archived' && !depIds.includes(t.id));
+  const depCandidates = taskList.filter((t) => t.project_id === task?.project_id && t.id !== task?.id && !presentTaskStatus(t.status).flags.isArchived && !depIds.includes(t.id));
   const [depPickerOpen, setDepPickerOpen] = useState(false);
   const [depPickId, setDepPickId] = useState('');
   const [depSaving, setDepSaving] = useState(false);
@@ -1720,8 +1832,8 @@ export default function TaskDetailPage() {
         <p className="text-ink-mute mb-3">任务不存在或已删除（可能来自过期通知）</p>
         {error && <p className="text-bad text-xs mb-3 break-words">{error}</p>}
         <div className="flex items-center justify-center gap-2">
-          <button onClick={() => navigate('/tasks')} className="px-4 py-2 border border-line text-ink-soft rounded-control text-sm hover:bg-paper">返回任务列表</button>
-          <button onClick={() => void loadProject()} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90">重试</button>
+          <button onClick={() => navigate('/tasks')} className="px-4 py-2 border border-line text-ink-soft rounded-control text-lead hover:bg-paper">返回任务列表</button>
+          <button onClick={() => void loadProject()} className="px-4 py-2 bg-accent text-paper rounded-control text-lead hover:bg-accent/90">重试</button>
         </div>
       </Section>
     );
@@ -1741,15 +1853,17 @@ export default function TaskDetailPage() {
   //   比把 M7 刚建立的"一进一出"拆开更合读法。折叠由头与 M3/M7 一字不差（全铺开时长距滚动）。
   //   **块内逐字未动**（类型 / 可信度 / tag / 召回理由 / 内容 / 「降权」「删除」两钮全在）——
   //   本次只改"位置"与"默认可见性"，**不删功能**（承 zx_20260923_1 M3 的同一取舍）。
+  // zx_20261206_2 §5 S3「记忆可解释就地化」：记忆注入块**上移到证据段顶部**（锚点 `#stage-memory`），
+  //   默认展开焦点 `WM_WINDOW_CAP`（7±2）条、其余折叠为「另有 N 条在池」——由 `TaskMemoryInjectCard` 承载，
+  //   7 这个数只从 `core/memory-select.ts` 引（组件内不写死），使「为什么系统记得这个」一步可达。
   const memBlock = memoryInjection.length > 0 && (
-    <Section padded={false} className="p-4">
-      <button type="button" onClick={() => setShowMem((v) => !v)} className="w-full text-left font-medium text-sm flex items-center gap-1">
-        <ChevronRight className={`w-4 h-4 text-ink-mute shrink-0 transition-transform ${showMem ? 'rotate-90' : ''}`} />
-        <Brain className="w-4 h-4 text-accent shrink-0" />记忆注入
-        <span className="text-micro font-normal text-ink-mute">（{memoryInjection.length} 条）</span>
-      </button>
-      {showMem && <div className="space-y-1.5 max-h-72 overflow-y-auto mt-2">{memoryInjection.map((m,i)=>(<div key={i} className="flex items-start justify-between gap-2 text-sm py-1.5 px-2 hover:bg-paper rounded border-b last:border-0"><div className="flex-1 min-w-0"><div className="flex items-center gap-1.5 flex-wrap"><span className="text-xs px-1.5 py-0.5 rounded bg-accent-soft text-accent">{String(m.type)}</span><span className="text-xs text-ink-mute">可信度 {Number(m.confidence)}%</span>{m.tag ? <span className="text-micro text-ink-mute">{String(m.tag).slice(0, 40)}</span> : null}{m.reason ? <span className="text-micro text-accent max-w-[40%] truncate" title={String(m.reason)}>召回:{String(m.reason).slice(0, 30)}</span> : null}</div><p className="text-xs text-ink-soft truncate mt-0.5" title={String(m.content)}>{String(m.content)}</p></div><div className="flex gap-1 shrink-0"><button onClick={()=>handleDownweightMemory(String(m.id))} className="text-micro px-1.5 py-0.5 bg-paper rounded hover:bg-line text-ink-soft">降权</button><button onClick={()=>handleDeleteMemory(String(m.id))} className="text-micro px-1.5 py-0.5 bg-bad-soft rounded hover:bg-bad-soft text-bad">删除</button></div></div>))}</div>}
-    </Section>
+    <div id="stage-memory">
+      <TaskMemoryInjectCard
+        items={memoryInjection}
+        onDownweight={(id) => void handleDownweightMemory(id)}
+        onDelete={(id) => void handleDeleteMemory(id)}
+      />
+    </div>
   );
 
   // zx_20261113_1 B3「用」: 岗位注入——**本次上下文真带了哪几条岗位知识**（说明/规范/技能/知识/可迁移经验）。
@@ -1768,20 +1882,21 @@ export default function TaskDetailPage() {
       .filter((r) => r.preview.trim() !== '');
   })();
   const posInjectBlock = posInjected.length > 0 && (
-    <Section padded={false} className="p-4">
-      <button type="button" onClick={() => setShowPosInject((v) => !v)} className="w-full text-left font-medium text-sm flex items-center gap-1">
-        <ChevronRight className={`w-4 h-4 text-ink-mute shrink-0 transition-transform ${showPosInject ? 'rotate-90' : ''}`} />
-        <Users className="w-4 h-4 text-ok shrink-0" />岗位注入
-        <span className="text-micro font-normal text-ink-mute">（{posInjected.length} 条 · 本次上下文真带了哪几条岗位知识）</span>
-      </button>
-      {showPosInject && <div className="space-y-1 mt-2">{posInjected.map((p, i) => (
-        <div key={`${p.refId}:${i}`} className="flex items-start gap-2 text-sm py-1 px-2 hover:bg-paper rounded">
-          <span className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok shrink-0">{POSITION_INJECT_KIND_LABEL[p.kind] ?? p.kind}</span>
+    <details className={FOLD_DETAILS_CLASS}>
+      <summary className={FOLD_SUMMARY_CLASS}>
+        <FoldHead>
+          <Users className="w-4 h-4 text-ok shrink-0" />岗位注入
+          <span className="text-micro font-normal text-ink-mute">（{posInjected.length} 条 · 本次上下文真带了哪几条岗位知识）</span>
+        </FoldHead>
+      </summary>
+      <div className="px-4 pb-4 space-y-1">{posInjected.map((p, i) => (
+        <div key={`${p.refId}:${i}`} className="flex items-start gap-2 text-lead py-1 px-2 hover:bg-paper rounded">
+          <span className="text-micro px-inline py-hair rounded bg-ok-soft text-ok shrink-0">{POSITION_INJECT_KIND_LABEL[p.kind] ?? p.kind}</span>
           <span className="text-xs text-ink-soft flex-1 min-w-0 truncate" title={p.preview}>{p.preview}</span>
           <span className="text-micro text-ink-mute shrink-0">{p.chars} 字</span>
         </div>
-      ))}</div>}
-    </Section>
+      ))}</div>
+    </details>
   );
 
   // zx_20260924 M7: 「本次附件」——**本次任务带了什么件、每件去了哪里**，此前渲染层零处引用（用户看不见）。
@@ -1792,37 +1907,122 @@ export default function TaskDetailPage() {
   //   与「产出物」相邻（一进一出），折叠形与 M3 的产出物/对话历史一致；折叠头报**件数**——
   //   折叠态下连有几件都看不见就不叫"默认折叠"，叫"默认消失"（同 M3 的由头）。
   const attsBlock = atts.length > 0 && (
-    <Section padded={false} className="p-4">
-      <button type="button" onClick={() => setShowAtts((v) => !v)} className="w-full text-left font-medium text-sm flex items-center gap-1">
-        <ChevronRight className={`w-4 h-4 text-ink-mute shrink-0 transition-transform ${showAtts ? 'rotate-90' : ''}`} />
-        <Paperclip className="w-4 h-4 text-accent shrink-0" />本次附件
-        <span className="text-micro font-normal text-ink-mute">（{atts.length} 件）</span>
-      </button>
-      {showAtts && <div className="space-y-1 mt-2">{atts.map((a, i) => (
-        <div key={i} className="text-sm py-1 px-2 hover:bg-paper rounded">
+    <details className={FOLD_DETAILS_CLASS}>
+      <summary className={FOLD_SUMMARY_CLASS}>
+        <FoldHead>
+          <Paperclip className="w-4 h-4 text-accent shrink-0" />本次附件
+          <span className="text-micro font-normal text-ink-mute">（{atts.length} 件）</span>
+        </FoldHead>
+      </summary>
+      <div className="px-4 pb-4 space-y-1">{atts.map((a, i) => (
+        <div key={i} className="text-lead py-1 px-2 hover:bg-paper rounded">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-xs font-mono text-ink-mute shrink-0">{a.family}</span>
             <span className="truncate" title={a.fileName}>{a.fileName}</span>
             {typeof a.bytes === 'number' && <span className="text-micro text-ink-mute shrink-0">{a.bytes} B</span>}
-            <span className={`ml-auto shrink-0 text-micro px-1.5 py-0.5 rounded-full ${ATT_TONE[a.status]}`}>{ATTACHMENT_STATUS_LABEL[a.status]}</span>
+            <span className={`ml-auto shrink-0 text-micro px-inline py-hair rounded-full ${ATT_TONE[a.status]}`}>{ATTACHMENT_STATUS_LABEL[a.status]}</span>
           </div>
-          {a.reason && <p className="text-xs text-ink-mute mt-0.5 break-words">原因：{a.reason}</p>}
+          {a.reason && <p className="text-xs text-ink-mute mt-hair break-words">原因：{a.reason}</p>}
           <p className="text-mini text-ink-mute font-mono truncate" title={a.path}>盘上：{a.path}</p>
         </div>
-      ))}</div>}
-    </Section>
+      ))}</div>
+    </details>
   );
 
   // zx_20261107_1 B9: 产出物的树构建/折叠/分页摆法已整体搬进 `TaskArtifacts`（渲染点见下方）；
   //   判据仍在本页——`delivs`/`delivTotal`/`delivExhausted`/`delivMoreBusy` 与两个开关按 props 传入。
+
+  // zx_20261205_3 A2：策略暂停且已用 ≥ 上限时，先给「提高上限并恢复」的出口（UI 在 PolicyPauseBanner）。
+  const policyResume = pauseReasonCode === 'policy_paused' ? policyResumeView(tokensUsed, Number(settings['policy.budget_tokens']) || 3_000_000) : null;
+
+  // ── S12 首屏三问：口径唯一真源 main/task-first-screen.ts（纯函数，零 IO），页面只喂事实、只画。
+  // ── S3 三实：耗时/成本/产出/改动四槽位——页面按真源喂原始事实，缺者留 null（⇒「未采集」）。
+  //   耗时：created_at → 终态用 updated_at，在跑至当前时刻；
+  //   成本：displayTokens（token 直出口径，用户 2026-12-08 裁定 A）；
+  //   产出：delivTotal（既有交付物真源）；改动：本页无 `git status --porcelain` 真源 ⇒ null（未采集，不编数）。
+  //   库内时间是 UTC 无 `Z` 串 ⇒ 必须过 parseDbTime（经 elapsedMsBetweenDbTimes），否则按本地时区差 8 小时。
+  const firstScreenTerminal = statusView.flags.isCompleted || statusView.flags.isArchived || statusView.flags.isFailed;
+  // zx_20261210_1 S3（I2）：耗时口径＝**执行耗时**（首个 executing 事件起），不再把排队/等待算进去
+  //   （真标本：15:14 建单、16:04 才开跑，旧口径显示 56 分钟而真实执行约 7 分钟）。
+  //   从未开跑 ⇒ 无执行起点，回落建单时刻（此时“耗时”就是排队至今，语义如实）。
+  const firstScreenElapsedMs = elapsedMsBetweenDbTimes(execStartedAt ?? task.created_at, firstScreenTerminal ? task.updated_at : null, Date.now());
+  // zx_20261209_2 S2「显」：指定模型未被采用（降档）⇒ 首屏显著徽标，不再只藏在「为什么选它」折叠里。
+  const modelDowngrade = modelDowngradeView(modelSelection);
+  const firstScreen = decideFirstScreen({ title: task.title, status: task.status, execState: execState?.state ?? null, nextAction: taskNextAction, pauseReason: pauseReasonCode || null, acceptance: { verified: acceptanceCheck?.verified ?? null, reason: acceptanceCheck?.reason ?? null, criteriaTotal: acceptanceCheck?.criteria_total ?? null }, children: { running: runningChildrenCount, total: familyChildren.length }, progressText: stepInfo || null, spend: { elapsedMs: firstScreenElapsedMs, tokens: typeof displayTokens === 'number' && displayTokens > 0 ? displayTokens : null }, yield: { deliverables: typeof delivTotal === 'number' ? delivTotal : null, filesChanged: null } });
+  // 两枚事实 chip 取不到就「未采集」（不可知须显式标注）。
+  const execChipText = selfRemote.nodeId ? '远端执行' : execState?.state ? '本机执行' : '执行：未采集';
+  const ledgerChipText = !!stepsLedger || (typeof displayTokens === 'number' && displayTokens > 0) ? '账：真实累计' : '账：未采集';
+  // zx_20261209_1 S1 五状态卡：事实归一在 lib/state-matrix-facts（口径真源仍是 main/state-matrix.ts）。
+  const stateMatrix = buildStateMatrixView({
+    status: task.status, goalInfo, depInfo, effBudgetTok, taskEstimate, liveStatus, stepsLedger, familyChildren,
+    injectionSummary, curRatio, pauseReasonCode, pauseNote, awaitingInput, autoResume: task.autoResume,
+    completionQuality, completionOverride, delivs, failureReason: (ctx as { failure_reason?: unknown }).failure_reason,
+  });
+  // ── S11 四段默认展开态由状态机定（不读历史）：结论段常开，执行中开过程，已收口/归档开证据。
+  const stageProcessOpen = statusView.flags.isRunningNow;
+  const stageEvidenceOpen = statusView.flags.isCompleted || statusView.flags.isArchived;
+  // ── S12 暂停/策略横幅置于动作条之上：暂停态 横幅 → 三问条 → 动作条（理由先于动作，孙子·先胜后战）。
+  const pauseBanner = statusView.flags.isPaused && !awaitingInput ? (policyResume ? (
+    <PolicyPauseBanner view={policyResume} onWriteLimit={async (next) => {
+      // zx_20261212_1 P2（A-F6）：暂停横幅「提高上限」此前只写 `policy.budget_tokens`，而执行硬闸读的是
+      //   任务级 `budget.max_tokens_per_task`（resolveTaskBudget 优先读它）⇒ 调了预算仍立即再停。
+      //   这里改为**同时**写任务级 token 预算（硬闸真源 + GUI 水位读数）与 policy 预算（策略预算口径）。
+      await tasks.context(task.id, { max_tokens_per_task: next });
+      await invoke('settings:set', 'policy.budget_tokens', String(next));
+    }} onResume={() => handleResume(task.id)} onMessage={setActionMsg} disabled={actionLocked} />
+  ) : (
+    <div className="p-2 mb-3 bg-warn-soft border border-warn/30 rounded-control"><div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-warn animate-pulse"/><span className="text-lead text-warn font-medium">{pausedBannerHeadline({ reason: pauseReasonCode, reasonLabel: pauseReasonText, failed: (acceptanceCheck?.failed ?? []).length, total: acceptanceCheck?.criteria_total ?? 0, autoResume: task.autoResume ?? null })}</span><span className="text-xs text-warn">{pausedBannerHint(pauseReasonCode, task.autoResume ?? null)}</span>{acceptanceFailed && <button type="button" onClick={() => document.getElementById('acceptance-check')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="text-xs px-2 py-1 bg-surface border border-warn/30 text-warn rounded hover:bg-warn-soft">查看验收块</button>}<button onClick={()=>handleResume(task.id)} disabled={actionLocked} className="ml-auto flex items-center gap-1 px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"><RotateCcw className="w-3 h-3"/>{task.autoResume?.due ? '立即恢复（接管）' : '恢复'}</button></div>
+      {pauseNote && <p className="mt-2 text-xs text-warn whitespace-pre-wrap break-words bg-warn-soft/60 rounded p-2">{pauseNote}</p>}
+      <div className="flex items-center gap-2 mt-2"><input value={bannerReply} onChange={e=>setBannerReply(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleResumeWithNote(task.id);}} className="flex-1 px-2 py-1 border border-warn/30 rounded text-xs bg-surface" placeholder="附言（可选）：告诉它恢复后要注意什么，随本次恢复注入执行"/><button onClick={()=>handleResumeWithNote(task.id)} disabled={!bannerReply.trim()||actionLocked} className="shrink-0 px-2 py-1 bg-ok text-paper rounded text-xs hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">附言并恢复</button></div></div>
+  )) : null;
+
+  // ── S2（方案 §5 S2 / H4「判断先于底账」）：结论段的档案组内容 ────────────────────────
+  //   需求理解卡 / 建议下一步 / 子任务目的 都是**回看用**的底账，判读「这是什么任务」时不必先看；
+  //   它们在结论段段尾收进**一个**默认折叠组（`TaskArchiveFold`），与「完成摘要 / 任务目标」两个判断块分层。
+  //   定义在 `return` 之前、段内只留注入点，是为了让段头「N 块」数的是**并列判断块**，
+  //   而不是把档案内容也算成首屏并列块（L3 数字同源：段头 N == 真实并列子块数）。
+  const requirementCard = (ctx as unknown as { requirement_card?: string }).requirement_card;
+  const conclusionArchive = (
+    <>
+      {requirementCard && (
+        <div>
+          <div className="flex items-center gap-1 text-mini font-medium text-ink-soft"><ClipboardList className="w-3.5 h-3.5 shrink-0" />需求理解卡</div>
+          <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-mini leading-relaxed text-ink-soft">{requirementCard}</pre>
+        </div>
+      )}
+      {showSuggest && (
+        <div>
+          <div className="text-mini text-ink-soft">{suggestText}</div>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            {statusView.flags.isFailed && <button type="button" onClick={() => handleResume(task!.id)} disabled={actionLocked} className="text-micro px-2 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">恢复（保留对话）</button>}
+            {statusView.flags.isFailed && <button type="button" onClick={() => { setShowRunEvidence(true); document.getElementById('run-evidence')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} className="text-micro px-2 py-1 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar">查看运行证据</button>}
+            <button type="button" onClick={() => handleRetry(task!.id)} disabled={actionLocked} className="text-micro px-2 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">重试（清空重跑）</button>
+          </div>
+        </div>
+      )}
+      {childPurpose && (
+        <div>
+          <div className="flex items-center gap-1 text-mini font-medium text-ink-soft"><Target className="w-3.5 h-3.5 shrink-0" />子任务目的<span className="text-micro font-normal text-ink-mute">（四因·目的因）</span></div>
+          <p className="text-mini text-ink-soft">{childPurpose}</p>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-inline">
+            {childFourCauses.map((c) => (
+              <span key={c.cause} title={c.basis} className={`text-micro ${c.state === 'missing' ? 'text-warn' : 'text-ink-mute'}`}>
+                {c.label.split('（')[0]}：{c.state === 'carried' ? '已在条目' : c.state === 'runtime' ? '运行期承担' : '缺'}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div>
       {/* zx_20261110_1 B5: 归档理由内嵌输入（替代 window.prompt）——顶层归档与子任务「放弃」共用一块 */}
       {archivePrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true">
-          <div className="bg-surface rounded-card shadow-xl w-full max-w-md p-4 space-y-3">
-            <p className="text-sm font-medium">归档须写明放弃理由</p>
+          <div className="bg-surface rounded-card shadow-raise w-full max-w-md p-4 space-y-3">
+            <p className="text-lead font-medium">归档须写明放弃理由</p>
             <p className="text-xs text-ink-mute">该子任务停在「验收未判 / 验收失败」。理由会显示在任务详情里，供之后回看。</p>
             <textarea
               autoFocus
@@ -1830,149 +2030,90 @@ export default function TaskDetailPage() {
               value={archivePrompt.reason}
               onChange={(e) => setArchivePrompt((p) => (p ? { ...p, reason: e.target.value } : p))}
               placeholder="例如：判据与任务目标无关，已由人工新开任务重做"
-              className="w-full border rounded-control p-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-accent/30"
+              className="w-full border rounded-control p-2 text-lead resize-none focus:outline-none focus:ring-2 focus:ring-accent/30"
             />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setArchivePrompt(null)} className="px-3 py-1.5 text-sm border rounded-control text-ink-soft hover:bg-paper">取消</button>
-              <button type="button" onClick={() => void confirmArchivePrompt()} disabled={!archivePrompt.reason.trim()} className="px-3 py-1.5 text-sm bg-accent text-paper rounded-control hover:bg-accent/90 disabled:opacity-50">确认归档</button>
+              <button type="button" onClick={() => setArchivePrompt(null)} className="px-3 py-inline text-lead border rounded-control text-ink-soft hover:bg-paper">取消</button>
+              <button type="button" onClick={() => void confirmArchivePrompt()} disabled={!archivePrompt.reason.trim()} className="px-3 py-inline text-lead bg-accent text-paper rounded-control hover:bg-accent/90 disabled:opacity-50">确认归档</button>
             </div>
           </div>
         </div>
       )}
       <div className="flex items-center gap-3 mb-6">
         <button aria-label="返回" onClick={() => navigate('/tasks')} className="p-1 hover:bg-paper rounded"><ArrowLeft className="w-5 h-5"/></button>
-        <h2 className="text-xl font-bold">{projectName}</h2>
-        <span className="text-sm text-ink-mute">· {taskList.length} 个任务</span>
+        <h2 className="font-display text-lead font-semibold">{projectName}</h2>
+        <span className="text-lead text-ink-mute">· {taskList.length} 个任务</span>
         <div className="flex-1"/>
-        <button aria-label="刷新" onClick={() => void loadProject()} className="p-1.5 hover:bg-paper rounded"><RefreshCw className="w-4 h-4"/></button>
-        <button onClick={() => { setCreateCtx({ mode: 'child' }); setNewTask({ title: '', description: '', acceptance_criteria: '', planTaskId: '', deadlineAt: '', permissionScope: '', deliverableFormat: '' }); setShowCreate(true); }} title="为当前任务新建子任务" className="flex items-center gap-1 px-3 py-1.5 bg-accent text-paper rounded-control text-sm hover:bg-accent/90"><Plus className="w-3.5 h-3.5"/>新建子任务</button>
+        <button aria-label="刷新" onClick={() => { void (async () => { await loadProject(); if (task?.id) await selectTask(task.id); reloadPlanMilestones(); })(); }} title="刷新任务与方案里程碑" className="p-1.5 hover:bg-paper rounded"><RefreshCw className="w-4 h-4"/></button>
+        {/* zx_20261208_4 S6「折叠层级可控」：两档展开——仅看结论 / 展开全部。
+            按页面持久化（`wa.collapseMode.TaskDetailPage`），下次进来自动复原；
+            再点一次当前档位 = 取消接管（回到「按状态机默认展开」，清掉快照键）。 */}
+        <div role="group" aria-label="展开档：仅看结论 / 展开全部" className="flex items-center rounded-control border overflow-hidden">
+          {COLLAPSE_MODE_OPTIONS.map((opt) => {
+            const pressed = isModePressed(collapseMode, opt.mode);
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                aria-pressed={pressed}
+                title={pressed ? `${opt.hint}（再点一次恢复按状态展开）` : opt.hint}
+                onClick={() => setCollapseMode(pressed ? null : opt.mode)}
+                className={`px-2 py-inline text-micro whitespace-nowrap ${pressed ? 'bg-accent text-paper' : 'bg-surface text-ink-soft hover:bg-paper'}`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+        <button onClick={() => { setCreateCtx({ mode: 'child' }); setNewTask({ title: '', description: '', acceptance_criteria: '', planTaskId: '', deadlineAt: '', permissionScope: '', deliverableFormat: '' }); setShowCreate(true); }} title="为当前任务新建子任务" className="flex items-center gap-1 px-3 py-inline bg-accent text-paper rounded-control text-lead hover:bg-accent/90"><Plus className="w-3.5 h-3.5"/>新建子任务</button>
       </div>
-      {/* S6（方案 §4.3.5）：完成态首屏三段摘要——顺序/文案/参数词边界都封在组件内，页内只决定"放哪"：
-          页头之后、所有横幅与任务头部之前（非完成态不渲染，执行期不受影响）。 */}
-      {task.status === 'completed' && (
-        <TaskCompletionDigest {...completionDigestProps({ deliverables: delivs, deliverablesTotal: delivTotal, acceptanceCheck, acceptanceWaivedCount, conversationCount: convTotal, stepCount: stepsLedger?.used ?? 0, tokens: displayTokens ?? 0, qualityScore: completionQuality?.score ?? null, qualityVia: completionQuality?.via ?? null, cost: costEstimate?.cost ?? null, onOpenDeliverables: () => navigate('/deliverables'), onOpenFirstDeliverable: delivs[0] ? () => navigate(`/deliverables?open=${delivs[0]!.id}`) : undefined, onOpenProcess: () => document.getElementById('completion-process-fold')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) })} />
-      )}
-      {error && <p className="text-bad text-sm mb-4">{error}</p>}
+      {error && <p className="text-bad text-lead mb-4">{error}</p>}
       {/* G2 (2026-09-04_2 整改): 动作"两态"回执——被拒原因显式透出（乐观先行 + 真实回执/失败原因） */}
       {actionMsg && (
-        <div className="flex items-center gap-2 mb-4 px-3 py-2 bg-warn-soft border border-warn/30 rounded-control text-sm text-warn">
+        <div className="flex items-center gap-2 mb-4 px-3 py-2 bg-warn-soft border border-warn/30 rounded-control text-lead text-warn">
           <AlertTriangle className="w-4 h-4 shrink-0 text-warn" />
           <span className="flex-1">{actionMsg}</span>
           <button aria-label="关闭" type="button" onClick={() => setActionMsg('')} className="text-warn hover:text-warn"><X className="w-4 h-4" /></button>
         </div>
       )}
 
-      {/* 任务详情 */}
+      {/* 任务详情：S11 四段分组 + S12 首屏三问 */}
       <div className="space-y-4">
-          <TaskStageNav />
-          {task ? (
-            <>
-              {/* zx_20260904_4 T1 (2026-09-04): 需求理解卡 chip（zx_20260906 批3/3a 起常驻——完成/历史任务亦可复盘"本次理解"；执行中仍可折叠即时纠偏） */}
-              {(ctx as unknown as { requirement_card?: string }).requirement_card && (
-                <details className="group mb-3 bg-accent-soft border border-accent/25 rounded-control px-3 py-2 text-xs text-accent">
-                  <summary className="cursor-pointer font-medium flex items-center gap-1 list-none [&::-webkit-details-marker]:hidden">
-                    <ChevronRight aria-hidden className="w-3 h-3 shrink-0 transition-transform group-open:rotate-90" />
-                    <ClipboardList className="w-3.5 h-3.5 shrink-0" />需求理解卡
-                  </summary>
-                  <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-mini leading-relaxed">{(ctx as unknown as { requirement_card?: string }).requirement_card}</pre>
-                </details>
-              )}
-              {/* zx_20260904_7 I3 (2026-09-04): 终态"建议下一步"卡（确定性规则） */}
-              {showSuggest && (
-                <div className="mb-3 p-2 bg-paper border border-line rounded-control flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-ink-soft flex-1 min-w-0">{suggestText}</span>
-                  {task?.status === 'failed' && <button type="button" onClick={() => handleResume(task!.id)} disabled={actionLocked} className="text-xs px-2 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">恢复（保留对话）</button>}
-                  {/* zx_20261112_1 B4「诊」: 失败块直达运行证据；无证据行时滚到「本次运行未留证据」，不假装有。 */}
-                  {task?.status === 'failed' && <button type="button" onClick={() => { setShowRunEvidence(true); document.getElementById('run-evidence')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} className="text-xs px-2 py-1 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar">查看运行证据</button>}
-                  <button type="button" onClick={() => handleRetry(task!.id)} disabled={actionLocked} className="text-xs px-2 py-1 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">重试（清空重跑）</button>
-                </div>
-              )}
-              {/* 任务头部 + 统计卡片 */}
-              <Section id="stage-exec" padded={false} className="p-4">
-                {/* zx_20261111_3「显」：第一行——此刻是什么 / 凭什么 / 下一步点哪个 */}
-                {/* zx_20261128_1 §37：暂停态的**恢复动作只留一处**——下面那条暂停横幅才是动作点
-                    （它会按因由给出「恢复 / 立即恢复（接管）」这类只有它说得出的标签，旁边还有附言入口）。
-                    此处 ① 退为纯上下文：「此刻是什么」，不再摆第二个做同一件事的按钮。 */}
-                <div id="stage-wait" className="mb-3"><NextActionBar action={taskNextAction} onAction={task.status === 'paused' && !awaitingInput ? undefined : handleTaskNextAction} /></div>
-                {/* zx_20261121_3 M2「用·地」：本任务沉淀的岗位经验就地看/批——决定发生在它产生的地方。
-                    读失败如实显示（不当作「没有经验」）；无候选则整块不渲染。 */}
-                {pendingLessons && (pendingLessons.status === 'error' || pendingLessons.count > 0) && (
-                  <div id="task-lesson-card" className="mb-3 rounded-card border border-accent/25 bg-accent-soft p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="font-display text-sm font-semibold text-ink">这次任务沉淀的岗位经验</h4>
-                      <span className="text-xs text-ink-soft tnum">
-                        {pendingLessons.status === 'ok' ? `${pendingLessons.count} 条待确认` : '读取失败'}
-                      </span>
-                    </div>
-                    {pendingLessons.status === 'error' ? (
-                      <p className="mt-1 text-xs text-bad">读取失败：{pendingLessons.error}（不当作「没有经验」，可稍后重试）</p>
-                    ) : (
-                      <ul className="mt-2 space-y-2">
-                        {pendingLessons.items.map((l) => (
-                          <li key={l.id} className="rounded-control border border-line bg-surface p-2">
-                            <p className="text-sm leading-relaxed text-ink whitespace-pre-wrap break-words">{l.content}</p>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-mini text-ink-soft">
-                              <span>{l.positionName}</span>
-                              {l.reusable
-                                ? <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-accent">可迁移</span>
-                                : <span className="rounded-full bg-paper px-1.5 py-0.5 text-ink-mute">仅本单</span>}
-                              <span className="font-mono text-mini">{l.id}</span>
-                              <span className="ml-auto flex gap-1.5">
-                                <Button size="sm" variant="primary" loading={lessonBusy === l.id}
-                                  onClick={() => void decideTaskLesson(l.id, 'accepted')}>采纳</Button>
-                                <Button size="sm" variant="secondary" disabled={lessonBusy === l.id}
-                                  onClick={() => void decideTaskLesson(l.id, 'rejected')}>忽略</Button>
-                                <Button size="sm" variant="ghost" onClick={() => navigate('/positions')}>编辑后再采纳</Button>
-                              </span>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {lessonNotice && <p className="mt-1.5 text-xs text-ink-soft">{lessonNotice}</p>}
-                  </div>
-                )}
-                {completionOverride && (
-                  <div className="mb-3 p-2 bg-accent-soft border border-accent/25 rounded-control text-xs text-accent">
-                    <span className="font-medium">覆盖完成</span>
-                    {completionOverride.reason ? `：${completionOverride.reason}` : '：未填覆盖原因'}
-                    <span className="text-accent">
-                      （原验收 {completionOverride.previous_acceptance?.passed_total ?? 0}/{completionOverride.previous_acceptance?.criteria_total ?? 0}，未重判）
-                    </span>
-                  </div>
-                )}
-                {awaitingInput && <div className="p-3 mb-3 bg-warn-soft border border-warn/30 rounded-control">
-                  <div className="flex items-start gap-2 flex-wrap"><span className="mt-1.5 w-2 h-2 rounded-full bg-warn animate-pulse shrink-0"/><span className="text-sm font-medium text-warn shrink-0">等待你的回复</span>{awaitType !== 'ask_user' && <span className="text-micro px-1.5 py-0.5 rounded-full bg-warn-soft/70 text-warn">{AWAIT_TYPE_LABEL[awaitType] || awaitType}</span>}</div>
-                  {awaitDisplayQ && <p className="mt-1.5 text-sm leading-relaxed text-warn whitespace-pre-wrap break-words">{awaitDisplayQ}</p>}
-                  {!awaitIsApproval && awaitDisplayOpts.length > 0 && <ul className="mt-2 space-y-1.5">{awaitDisplayOpts.map((o, i) => (<li key={i}><button type="button" onClick={() => { setReplyText(o); setShowReply(true); }} className="w-full text-left text-xs px-2.5 py-1.5 rounded-control bg-warn-soft/60 text-warn hover:bg-warn hover:text-paper transition-colors whitespace-pre-wrap break-words">{o}</button></li>))}</ul>}
-                  {awaitIsApproval && <div className="mt-2 flex gap-1.5">
-                    <button type="button" onClick={() => handleDecision(task.id, 'allow')} disabled={actionLocked} className="text-xs px-2 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">允许</button>
-                    <button type="button" onClick={() => handleDecision(task.id, 'deny')} disabled={actionLocked} className="text-xs px-2 py-1 bg-surface border border-bad/30 text-bad rounded hover:bg-bad-soft disabled:opacity-50 disabled:cursor-not-allowed">拒绝</button>
-                  </div>}
-                  <button type="button" onClick={() => { setReplyText(''); setShowReply(true); }} disabled={actionLocked} className="mt-2 text-xs px-2 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">回复并恢复</button>
-                </div>}
-                {/* zx_20260930 M11-5: `stabilizing` 兜底横幅。此态由 `project-engine.updateStatus` 的「烹小鲜」
-                    冷却检测写入（窗口内状态变更超阈值 ⇒ 自动操作停止、等人工确认）。**引擎侧不给它出口**：
-                    自愈超时扫描与调度器的超时回收都刻意不含它（见 `EXEC_STALE_STATUSES`），因为它是"等人"的
-                    暂态而非"卡死"。唯一的出口在这条横幅上——此前 GUI 两处词表都没有这个取值，用户看到的是
-                    原始 key `stabilizing` 且**没有任何按钮**，任务就此永久停住。 */}
-                {task.status==='stabilizing' && <div className="p-2 mb-3 bg-warn-soft border border-warn/30 rounded-control"><div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-warn animate-pulse"/><span className="text-sm text-warn font-medium">稳定观察中（自动操作已停止）</span><span className="text-xs text-warn">{stabilizingChanges > 0 ? `近期状态变更 ${stabilizingChanges} 次，超过冷却阈值——` : ''}任务在短时间内反复改状态，引擎已按「烹小鲜」原则停下手，等人工确认后再继续。它不会自己超时恢复，需要一个明确出口。</span><button onClick={()=>handleStatus(task.id,'pending')} disabled={actionLocked} title="确认无异常，放回队列等下一轮调度自动拉起" className="ml-auto flex items-center gap-1 px-2 py-1 bg-warn text-paper rounded text-xs hover:bg-warn disabled:opacity-50 disabled:cursor-not-allowed"><Play className="w-3 h-3"/>确认并放回队列</button></div></div>}
-                {/* D3: 暂停中状态提示（非等待输入的手动暂停），带恢复入口 */}
-                {/* zx_20260915 P0-1(§10.3-5 renderer 是词表第二落点): 暂停横幅按 `pause_reason` **分型**——
-                    先前只有一句话「执行已挂起，可恢复继续」，而「收口无产出证据」是**事实**判定（不是可
-                    随手续跑的挂起），用户据此无从知道该补产出还是该点完成。 */}
-                {task.status==='paused' && !awaitingInput && <div className="p-2 mb-3 bg-warn-soft border border-warn/30 rounded-control"><div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-warn animate-pulse"/><span className="text-sm text-warn font-medium">{pausedBannerHeadline({ reason: pauseReasonCode, reasonLabel: pauseReasonText, failed: (acceptanceCheck?.failed ?? []).length, total: acceptanceCheck?.criteria_total ?? 0, autoResume: task.autoResume ?? null })}</span><span className="text-xs text-warn">{pausedBannerHint(pauseReasonCode, task.autoResume ?? null)}</span>{acceptanceFailed && <button type="button" onClick={() => document.getElementById('acceptance-check')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="text-xs px-2 py-1 bg-surface border border-warn/30 text-warn rounded hover:bg-warn-soft">查看验收块</button>}<button onClick={()=>handleResume(task.id)} disabled={actionLocked} className="ml-auto flex items-center gap-1 px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"><RotateCcw className="w-3 h-3"/>{task.autoResume?.due ? '立即恢复（接管）' : '恢复'}</button></div>
-                  {/* zx_20260923 M7-c（G15）: 横幅内联附言——承 G15 口径订正，「附言」此前只在动作栏那处模态框可达，
-                      本批补的是**横幅里这一处缺口**。走的是既有的那个恢复方法，后端零改动。 */}
-                  {/* zx_20261028_1 M5「停」：暂停附注（停摆说明含逐子停因与三条处置）——有才显示，原样换行。 */}
-                  {pauseNote && <p className="mt-2 text-xs text-warn whitespace-pre-wrap break-words bg-warn-soft/60 rounded p-2">{pauseNote}</p>}
-                  <div className="flex items-center gap-2 mt-2"><input value={bannerReply} onChange={e=>setBannerReply(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleResumeWithNote(task.id);}} className="flex-1 px-2 py-1 border border-warn/30 rounded text-xs bg-surface" placeholder="附言（可选）：告诉它恢复后要注意什么，随本次恢复注入执行"/><button onClick={()=>handleResumeWithNote(task.id)} disabled={!bannerReply.trim()||actionLocked} className="shrink-0 px-2 py-1 bg-ok text-paper rounded text-xs hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">附言并恢复</button></div></div>}
+        <TaskStageNav />
+        {task ? (
+          <>
+            {/* S2（方案 §5 S2）：标准页头——眉题项目名 / 标题任务名 / 一句主张「此刻状态 + 凭什么 + 下一步」。
+               标题从结论段上移到页头，结论段不再重复一遍大标题（保留目标与完成摘要）。 */}
+            <PageHeader
+              eyebrow={projectName || '任务'}
+              title={task.title}
+              claim={[
+                taskNextAction.headline,
+                taskNextAction.detail,
+                taskNextAction.action ? `下一步：${taskNextAction.action.label}` : null,
+              ].filter((x): x is string => typeof x === 'string' && x.length > 0).join(' · ')}
+            />
+            {/* ── 首屏动作区（段外，S1 起来到结论段之前）：暂停态 横幅 → 三问条 → 动作条；
+                 其他态 三问条 → 动作条。第一块回答「要不要我动手」，再往下看「这是什么任务」。 ── */}
+            <ActiveHoursNote status={task?.status} rhythm={projRhythm} nowMs={nowTick} />
+            {pauseBanner}
+            {/* S12：首屏三问（先于结论段）—— needYou 行是唯一着色处，同屏 accent ≤1 */}
+            <FirstScreenBar answer={firstScreen} execChip={execChipText} ledgerChip={ledgerChipText} modelChip={modelChipText(modelSelection) ?? undefined} modelChipTitle={modelChipTitle(modelSelection)} />
+            {/* zx_20261211_5 S3（治 T7）：「预算账位」——首屏固定区、先于结论段；读只认 effectiveBudgetOf，写沿用 ctxForm / handleSaveContext，不新增 IPC。 */}
+            <div id="stage-budget" tabIndex={-1}>
+              <TaskBudgetSeat task={task} projectBudget={projBudgetRef.current ?? undefined} ctxForm={ctxForm} setCtxForm={setCtxForm} onSaveContext={handleSaveContext} />
+              <TaskBudgetPauseBanner task={task} onDone={() => void selectTask(task.id)} />
+            </div>
+            {/* zx_20261209_1 S1 五状态卡（紧随首屏条）：字段词表在 main/state-matrix.ts；view=null ⇒ 不渲染。 */}
+            <StateMatrixCard view={stateMatrix} statusLabel={statusView.label} statusToneClass={statusView.tone} />
+            {/* ── 结论段：这是什么任务（完成摘要 / 主标题 / 目标 / 完成报告）── */}
+            <TaskStageSection id="stage-conclusion" title="结论" icon={<Target className="w-4 h-4" />} summary="这是什么任务" defaultOpen={stageOpenFor(collapseMode, 'stage-conclusion', true)} openKey={collapseMode ?? 'auto'}>
                 <div className="flex items-start justify-between mb-3">
                   <div>
-                    <div className="flex items-center gap-2 mb-1 flex-wrap"><h3 className="font-display font-semibold text-lg">{task.title}</h3><button type="button" onClick={(e) => { e.stopPropagation(); void copyTaskId(task.id); }} title={`任务 ID：${task.id}（点击复制完整 ID）`} className="font-mono text-micro text-ink-mute hover:text-accent shrink-0">{task.id.slice(0, 8)}</button><button aria-label="该任务活动时间线" type="button" onClick={(e) => { e.stopPropagation(); navigate(`/activity?obj=${task.id}`); }} title="该任务活动时间线" className="shrink-0 p-0.5 text-ink-mute hover:text-accent"><History className="w-4 h-4" /></button>{ctx.verification_fix ? (<button type="button" onClick={(e) => { e.stopPropagation(); const src = String(ctx.verification_fix_of || ''); if (src) navigate(`/tasks/${src}`); }} title={ctx.verification_fix_of_title ? `引擎验收发现问题后自动立项的修复任务——修复自：${String(ctx.verification_fix_of_title)}（点击跳到来源任务）` : '引擎验收发现问题后自动立项的修复任务（来源任务标题未记录）'} className="shrink-0 text-micro px-1.5 py-0.5 rounded-full border border-accent/30 bg-accent-soft text-accent hover:bg-accent-soft">修复自：{ctx.verification_fix_of_title ? `${String(ctx.verification_fix_of_title).slice(0, 18)}${String(ctx.verification_fix_of_title).length > 18 ? '…' : ''}` : String(ctx.verification_fix_of || '').slice(0, 8)}</button>) : null}{positionView ? (positionView.missing ? <span title={`原指派岗位 ${positionView.id} 已被删除——执行时不注入岗位知识与经验`} className="shrink-0 text-micro px-1.5 py-0.5 rounded-full border border-bad/30 bg-bad-soft text-bad">岗位：已删除</span> : <span title={positionView.enabled ? `指派岗位：${positionView.name}${positionSuggestionApi.matchSourceLabel ? ` · ${positionSuggestionApi.matchSourceLabel}` : ''}` : '岗位已停用——执行时不注入岗位知识与经验，重新启用后恢复'} className={`shrink-0 text-micro px-1.5 py-0.5 rounded-full border ${positionView.enabled ? 'border-ok/30 bg-ok-soft text-ok' : 'border-line-strong bg-paper text-ink-mute'}`}>岗位：{positionView.name}{positionView.enabled ? '' : '（已停用）'}</span>) : <span title="该任务未指派岗位——执行时不注入岗位知识与经验" className="shrink-0 text-micro px-1.5 py-0.5 rounded-full border border-dashed border-line-strong bg-surface text-ink-mute">未指派岗位</span>}{ownMs[0]?<button type="button" onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${String(ownMs[0].plan_task_id)}`);}} className="text-micro px-1.5 py-0.5 rounded bg-ok-soft text-ok hover:bg-ok-soft shrink-0" title={`所属方案里程碑 ${ownMs[0].milestone}：${ownMs[0].status}`}>方案 {ownMs[0].milestone}: {ownMs[0].status==='done'?'已落地':ownMs[0].status==='doing'?'进行中':'待实施'}</button>:null}<span className={`text-xs px-2 py-0.5 rounded-full ${taskStatusPill(task.status)}`}>{statusText(TASK_STATUS_LABEL, task.status)}</span>{execBadgeView && <span title={`执行态由引擎按「状态词 + 是否有真执行体 + 排队作业」派生${execState?.reason ? `：${execState.reason}` : ''}`} className={`cursor-help text-micro px-1.5 py-0.5 rounded-full border font-medium ${execBadgeView.tone}`}>{execBadgeView.label}</span>}{execLine && <span className="text-mini text-ink-mute">{execLine}</span>}{execState?.state === 'ghost' && <button type="button" disabled={submitting || actionCooldown} onClick={() => void handleReleaseAndRequeue(task.id)} title="状态写着在跑、实则无执行体——先真断再放回待执行队列" className="text-micro px-1.5 py-0.5 rounded border border-bad/30 bg-surface text-bad hover:bg-bad-soft disabled:opacity-50">释放并重排</button>}{acceptanceFailed && <span title={`账上验收有 ${(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条判据未达成（共 ${acceptanceCheck!.criteria_total ?? 0} 条）——「已完成」不等于「已验收」，详见下方验收块`} className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">✗ 验收 {(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条未达</span>}{acceptanceWaivedCount > 0 && <span title={`用户已逐条豁免 ${acceptanceWaivedCount} 条未达验收（理由见下方验收块）`} className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚑ 豁免 {acceptanceWaivedCount} 条</span>}{archetypeLabel&&<span className="text-xs px-1.5 py-0.5 rounded bg-accent-soft text-accent cursor-help" title={[`形态：${archetypeLabel}`, archetypeSourceLabel&&`来源：${archetypeSourceLabel}`, archetypeReason&&`依据：${archetypeReason}`].filter(Boolean).join('\n')}>形态：{archetypeLabel}{archetypeSourceLabel?` · ${archetypeSourceLabel}`:''}</span>}{deferredItems.length>0&&<span title={deferredItems.map((s,i)=>`${i+1}. ${s}`).join('\n')} className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">未落地 {deferredItems.length} 条</span>}{childrenAfterCompletion>0&&<span title={`父任务已完成；这 ${childrenAfterCompletion} 个子任务在父任务完成之后才创建——父的验收结论不会因此重算`} className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-line-strong bg-paper text-ink-soft font-medium">后补子任务 {childrenAfterCompletion} 个 · 父结论未重算</span>}{archetypeSource === 'fallback' && (task.status === 'paused' || task.status === 'failed') && <span className="text-mini px-1.5 py-0.5 rounded bg-warn-soft text-warn">形态由长度兜底判定，可能偏窄<button type="button" onClick={() => setShowContext(true)} className="ml-1 underline text-accent">切换任务形态</button><span className="text-warn/80">（仅影响后续运行，不改历史账）</span></span>}<button type="button" onClick={() => setShowEvidence(v => !v)} className="text-micro px-1.5 py-0.5 rounded-full border border-line bg-paper text-ink-soft hover:text-accent" title="证据类徽标：预估/优先级/质量/目标/拒绝/步数/预算/成本">{showEvidence ? '证据收起' : '证据展开'}</button>{showEvidence && (<>{taskEstimate?.basedOn ? <span title={`基于 ${taskEstimate.basedOn} 个相似历史任务预估`} className="text-xs px-1.5 py-0.5 rounded-full bg-accent-soft text-accent">预估 {formatTokens(taskEstimate.tokens)} / {taskEstimate.steps}步</span> : null}{PRIORITY_LABEL[task.priority] && <span className="text-xs text-warn font-medium">{PRIORITY_LABEL[task.priority]}</span>}{completionQuality&&<span title={(snapshotActive ? '归档时快照 · ' : '') + (completionQuality.feedback||'') + (completionVia === 'finalize_task' ? ' · 自评：未跑引擎六维评估' : '')} className={`cursor-help text-xs px-1.5 py-0.5 rounded-full font-medium ${(completionQuality.score||0)>=80?'bg-ok-soft text-ok':(completionQuality.score||0)>=60?'bg-warn-soft text-warn':(completionQuality.score||0)>=40?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`}>★{completionQuality.score}分{completionVia === 'finalize_task' ? '（自评）' : ''}</span>}{completionNotAchieved && <span title="分数是收口质量分，不等于目标达成（goal_achieved=false 或 [过早结束]）" className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">目标未达成</span>}{denialSummary && Number(denialSummary.total) > 0 && <span title={`本轮工具被拒 ${denialSummary.total} 次：${Object.entries(denialSummary.byKind || {}).map(([k, n]) => `${k} ${n}`).join(' / ')}`} className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-warn/30 bg-warn-soft text-warn">工具拒绝 {denialSummary.total} 次</span>}{stepsLedger && <span title={`本轮步数 ${stepsLedger.used}${stepsLedger.estimate ? `（估算 ${stepsLedger.estimate}）` : ''}${stepsLedger.grants ? `，续额 ${stepsLedger.grants} 次` : ''}`} className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-line bg-paper text-ink-soft">步数 {stepsLedger.used}{stepsLedger.estimate ? `/${stepsLedger.estimate}` : ''}</span>}{autoCompletedNoOutput && <span title="该任务被直接标记完成但未产出真实成果（update_task_status 工具），未经 finalize 成果门禁——请人工复核" className="cursor-help text-micro px-1.5 py-0.5 rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">⚠ 未达成果门禁</span>}{budgetUsage!=null&&<span className={`text-xs px-1.5 py-0.5 rounded-full ${budgetUsage>=0.95?'bg-bad-soft text-bad':budgetUsage>=0.7?'bg-warn-soft text-warn':'bg-accent-soft text-accent'}`}>{Math.round(budgetUsage*100)}%预算</span>}{costEstimate?.cost!=null&&<span title={`本次执行成本估算（¥）${costEstimate.cost>0?'':'· 所选模型单价为 0/未计费'}${costEstimate.model?` · 模型 ${costEstimate.model}`:''}`} className="text-xs text-ink-mute">💰{costEstimate.cost>0?formatMoney(costEstimate.cost,{digits:4}):`${formatMoney(0,{digits:0})}${costEstimate.model?`(${costEstimate.model})`:''}`}</span>}</>)}</div>
+                    <div className="flex items-center gap-2 mb-1 flex-wrap"><button type="button" onClick={(e) => { e.stopPropagation(); void copyTaskId(task.id); }} title={`任务 ID：${task.id}（点击复制完整 ID）`} className="font-mono text-micro text-ink-mute hover:text-accent shrink-0">{task.id.slice(0, 8)}</button><button aria-label="该任务活动时间线" type="button" onClick={(e) => { e.stopPropagation(); navigate(`/activity?obj=${task.id}`); }} title="该任务活动时间线" className="shrink-0 p-0.5 text-ink-mute hover:text-accent"><History className="w-4 h-4" /></button>{showEvidence && ctx.verification_fix ? (<button type="button" onClick={(e) => { e.stopPropagation(); const src = String(ctx.verification_fix_of || ''); if (src) navigate(`/tasks/${src}`); }} title={ctx.verification_fix_of_title ? `引擎验收发现问题后自动立项的修复任务——修复自：${String(ctx.verification_fix_of_title)}（点击跳到来源任务）` : '引擎验收发现问题后自动立项的修复任务（来源任务标题未记录）'} className="shrink-0 text-micro px-inline py-hair rounded-full border border-accent/30 bg-accent-soft text-accent hover:bg-accent-soft">修复自：{ctx.verification_fix_of_title ? `${String(ctx.verification_fix_of_title).slice(0, 18)}${String(ctx.verification_fix_of_title).length > 18 ? '…' : ''}` : String(ctx.verification_fix_of || '').slice(0, 8)}</button>) : null}{showEvidence && (positionView ? (positionView.missing ? <span title={`原指派岗位 ${positionView.id} 已被删除——执行时不注入岗位知识与经验`} className="shrink-0 text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad">岗位：已删除</span> : <span title={positionView.enabled ? `指派岗位：${positionView.name}${positionSuggestionApi.matchSourceLabel ? ` · ${positionSuggestionApi.matchSourceLabel}` : ''}` : '岗位已停用——执行时不注入岗位知识与经验，重新启用后恢复'} className={`shrink-0 text-micro px-inline py-hair rounded-full border ${positionView.enabled ? 'border-ok/30 bg-ok-soft text-ok' : 'border-line-strong bg-paper text-ink-mute'}`}>岗位：{positionView.name}{positionView.enabled ? '' : '（已停用）'}</span>) : <span title="该任务未指派岗位——执行时不注入岗位知识与经验" className="shrink-0 text-micro px-inline py-hair rounded-full border border-dashed border-line-strong bg-surface text-ink-mute">未指派岗位</span>)}{showEvidence && ownMs[0]?<button type="button" onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${String(ownMs[0].plan_task_id)}`);}} className="text-micro px-inline py-hair rounded bg-ok-soft text-ok hover:bg-ok-soft shrink-0" title={`所属方案里程碑 ${ownMs[0].milestone}：${ownMs[0].status}`}>方案 {ownMs[0].milestone}: {ownMs[0].status==='done'?'已落地':ownMs[0].status==='doing'?'进行中':'待实施'}</button>:null}{modelDowngrade && (<span data-first-screen-badge="model-downgraded" title={modelDowngrade.title} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚠ {modelDowngrade.label}：{modelDowngrade.requested} → {modelDowngrade.actual}</span>)}<span data-first-screen-badge="status" className={`text-xs px-2 py-hair rounded-full ${statusView.tone}`}>{statusView.label}</span>{execBadgeView && !statusView.flags.isPaused && <span data-first-screen-badge="exec" title={`执行态由引擎按「状态词 + 是否有真执行体 + 排队作业」派生${execState?.reason ? `：${execState.reason}` : ''}`} className={`cursor-help text-micro px-inline py-hair rounded-full border font-medium ${execBadgeView.tone}`}>{execBadgeView.label}</span>}{showEvidence && execLine && !statusView.flags.isPaused && <span className="text-mini text-ink-mute">{execLine}</span>}{execState?.state === 'ghost' && <button type="button" disabled={submitting || actionCooldown} onClick={() => void handleReleaseAndRequeue(task.id)} title="状态写着在跑、实则无执行体——先真断再放回待执行队列" className="text-micro px-inline py-hair rounded border border-bad/30 bg-surface text-bad hover:bg-bad-soft disabled:opacity-50">释放并重排</button>}{acceptanceFailed && <span data-first-screen-badge="acceptance-failed" title={`账上验收有 ${(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条判据未达成（共 ${acceptanceCheck!.criteria_total ?? 0} 条）——「已完成」不等于「已验收」，详见下方验收块`} className="cursor-help text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">✗ 验收 {(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条未达</span>}{acceptanceWaivedCount > 0 && <span data-first-screen-badge="acceptance-waived" title={`用户已逐条豁免 ${acceptanceWaivedCount} 条未达验收（理由见下方验收块）`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚑ 豁免 {acceptanceWaivedCount} 条</span>}{showEvidence && archetypeLabel&&<span className="text-xs px-inline py-hair rounded bg-accent-soft text-accent cursor-help" title={[`形态：${archetypeLabel}`, archetypeSourceLabel&&`来源：${archetypeSourceLabel}`, archetypeReason&&`依据：${archetypeReason}`].filter(Boolean).join('\n')}>形态：{archetypeLabel}{archetypeSourceLabel?` · ${archetypeSourceLabel}`:''}</span>}{showEvidence && deferredItems.length>0&&<span title={deferredItems.map((s,i)=>`${i+1}. ${s}`).join('\n')} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">未落地 {deferredItems.length} 条</span>}{showEvidence && childrenAfterCompletion>0&&<span title={`父任务已完成；这 ${childrenAfterCompletion} 个子任务在父任务完成之后才创建——父的验收结论不会因此重算`} className="cursor-help text-micro px-inline py-hair rounded-full border border-line-strong bg-paper text-ink-soft font-medium">后补子任务 {childrenAfterCompletion} 个 · 父结论未重算</span>}{showEvidence && archetypeSource === 'fallback' && (statusView.flags.isPaused || statusView.flags.isFailed) && <span className="text-mini px-inline py-hair rounded bg-warn-soft text-warn">形态由长度兜底判定，可能偏窄<button type="button" onClick={() => setShowContext(true)} className="ml-1 underline text-accent">切换任务形态</button><span className="text-warn/80">（仅影响后续运行，不改历史账）</span></span>}<button type="button" onClick={() => setShowEvidence(v => !v)} className="text-micro px-inline py-hair rounded-full border border-line bg-paper text-ink-soft hover:text-accent" title="证据类徽标：预估/优先级/质量/目标/拒绝/步数/预算/成本">{showEvidence ? '证据收起' : '证据展开'}</button>{showEvidence && (<>{taskEstimate?.basedOn ? <span title={taskEstimate.basedOn < 3 ? `样本不足（${taskEstimate.basedOn}），预估仅供参考` : `基于 ${taskEstimate.basedOn} 个相似历史任务预估`} className="text-xs px-inline py-hair rounded-full bg-accent-soft text-accent">预估 {formatTokens(taskEstimate.tokens)} / {taskEstimate.steps}步{taskEstimate.basedOn < 3 ? '（样本不足）' : ''}</span> : null}{PRIORITY_LABEL[task.priority] && <span className="text-xs text-warn font-medium">{PRIORITY_LABEL[task.priority]}</span>}{completionQuality&&<span title={(snapshotActive ? '归档时快照 · ' : '') + (completionQuality.feedback||'') + (completionVia === 'finalize_task' ? ' · 自评：未跑引擎六维评估' : '')} className={`cursor-help text-xs px-inline py-hair rounded-full font-medium ${(completionQuality.score||0)>=80?'bg-ok-soft text-ok':(completionQuality.score||0)>=60?'bg-warn-soft text-warn':(completionQuality.score||0)>=40?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`}>★{completionQuality.score}分{completionVia === 'finalize_task' ? '（自评）' : ''}</span>}{completionNotAchieved && <span title="分数是收口质量分，不等于目标达成（goal_achieved=false 或 [过早结束]）" className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">{((completionQuality?.goal_evidence === 'acceptance_passed' || completionQuality?.goal_evidence === 'acceptance_passed_with_waivers') && completionQuality?.premature === true) ? '验收已过·被迫收尾' : '目标未达成'}</span>}{denialSummary && Number(denialSummary.total) > 0 && <span title={`本轮工具被拒 ${denialSummary.total} 次：${Object.entries(denialSummary.byKind || {}).map(([k, n]) => `${k} ${n}`).join(' / ')}`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn">工具拒绝 {denialSummary.total} 次</span>}{stepsLedger && <span title={`本轮步数 ${stepsLedger.used}${stepsLedger.estimate ? `（估算 ${stepsLedger.estimate}）` : ''}${stepsLedger.grants ? `，续额 ${stepsLedger.grants} 次` : ''}`} className="cursor-help text-micro px-inline py-hair rounded-full border border-line bg-paper text-ink-soft">步数 {stepsLedger.used}{stepsLedger.estimate ? `/${stepsLedger.estimate}` : ''}</span>}{autoCompletedNoOutput && <span title="该任务被直接标记完成但未产出真实成果（update_task_status 工具），未经 finalize 成果门禁——请人工复核" className="cursor-help text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">⚠ 未达成果门禁</span>}{statusView.flags.isCompleted&&delivTotal===0&&retiredCount>0&&<span title={`当前没有在册成果；旧成果可能在重试时被软退休（文件保留）。已退休 ${retiredCount} 个。`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚠ 当前无成果（退休 {retiredCount}）</span>}{budgetUsage!=null&&<span className={`text-xs px-inline py-hair rounded-full ${budgetUsage>=0.95?'bg-bad-soft text-bad':budgetUsage>=0.7?'bg-warn-soft text-warn':'bg-accent-soft text-accent'}`}>{Math.round(budgetUsage*100)}%预算</span>}{costEstimate?.cost!=null&&<span title={`本次执行成本估算（¥）${costEstimate.cost>0?'':'· 所选模型单价为 0/未计费'}${costEstimate.model?` · 模型 ${costEstimate.model}`:''}`} className="text-xs text-ink-mute">💰{costEstimate.cost>0?formatMoney(costEstimate.cost,{digits:4}):`${formatMoney(0,{digits:0})}${costEstimate.model?`(${costEstimate.model})`:''}`}</span>}</>)}</div>
                     {acceptancePreflightWarn && (
-                      <div className="mt-1 flex items-start gap-1.5 rounded border border-warn/30 bg-warn-soft px-2 py-1 text-mini text-warn">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <div className="mt-1 flex items-start gap-inline rounded border border-warn/30 bg-warn-soft px-2 py-1 text-mini text-warn">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-hair" />
                         <span>
                           验收口径可能不可满足：{acceptancePreflightWarn.reason}
                           可在「任务管理」行尾铅笔修改验收标准；验收基线事实在「项目详情 → 验收基线事实」维护。
@@ -1985,60 +2126,105 @@ export default function TaskDetailPage() {
                         {staleRunBuild ? `（旧引擎；当前源码 ${engineBuildInfo?.sourceBuild ?? '未知'}，重启桌面后新任务生效）` : ''}
                       </p>
                     )}
-                    <TaskMetaStrip
-                      meta={{ task, archiveReason, archivedAt, matchedInfo, engineDecomposed, runBuild, staleRunBuild, completionQuality, acceptance: acceptanceCheck }}
-                      ledger={{ tokenBreakdown, executionMetrics: (ctx as { execution_metrics?: unknown }).execution_metrics }}
-                    />
-                    <TaskCloseMeta
-                      ledger={{ preludeTokens, sideTokensCe, bgReviewTokens }}
-                      model={{ modelSelection, PIN_SOURCE_LABEL }}
-                      close={{ completionVia, completionViaNote, estimateMissingNote, finalizeChecks, milestonesWithoutChildTasks }}
-                    />
                   </div>
                 </div>
-                {/* 统计 + 元信息（zx_20261107_1 B9：摆法见 `TaskHeader`，数字仍由本页算） */}
-                <TaskHeader
-                  stats={{ tokens: displayTokens, executing: executingNow, conversations: convTotal, deliverables: delivTotal, version: task.aggregate_version || 0 }}
-                  retiredCount={retiredCount}
-                  meta={{
-                    createdAt: task.created_at,
-                    updatedAt: task.updated_at,
-                    sourceLabel: taskSourceLabel(task.source),
-                    dependsOn: depIds.map((did) => ({ id: did, label: taskNameOf(did) })),
-                    parent: task.parent_task_id ? { id: task.parent_task_id, label: taskNameOf(task.parent_task_id) } : null,
-                    stepInfo: stepInfo || null,
-                  }}
-                  onNavigateTask={(tid) => navigate(`/tasks/${tid}`)}
-                  onOpenDeliverables={() => navigate('/deliverables')}
+      {/* S6（方案 §4.3.5）：完成态首屏三段摘要——顺序/文案/参数词边界都封在组件内，页内只决定"放哪"：
+          页头之后、所有横幅与任务头部之前（非完成态不渲染，执行期不受影响）。 */}
+      {statusView.flags.isCompleted && (
+        <TaskCompletionDigest {...completionDigestProps({ deliverables: delivs, deliverablesTotal: delivTotal, acceptanceCheck, acceptanceWaivedCount, conversationCount: convTotal, stepCount: stepsLedger?.used ?? 0, tokens: displayTokens ?? 0, qualityScore: completionQuality?.score ?? null, qualityVia: completionQuality?.via ?? null, cost: costEstimate?.cost ?? null, onOpenDeliverables: () => navigate('/deliverables'), onOpenFirstDeliverable: delivs[0] ? () => navigate(`/deliverables?open=${delivs[0]!.id}`) : undefined, onOpenProcess: () => document.getElementById('completion-process-fold')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) })} />
+      )}
+              {/* S2：需求理解卡（回看用底账）已收进段尾档案折叠组，不再与判断块平铺同层 */}
+              {/* S2：终态「建议下一步」卡（确定性规则）已收进段尾档案折叠组 */}
+              {/* Phase A (2026-08-28 zx_1): 任务目标显性化（核心目标/成功标准/待调查项/主要矛盾） */}
+              {goalInfo && (goalInfo.goal || goalInfo.principalContradiction) && (
+                <TaskGoalCard
+                  goal={{ goalInfo, task }}
+                  edit={{ showGoalEdit, setShowGoalEdit, goalEditText, setGoalEditText, handleSaveGoal }}
                 />
-                <TaskDispatchMeta dispatch={{ dispatchDecision, dispatchView, dispatchPreview }} remoteNameOf={remoteNameOf} remoteArtifacts={(ctx as { remote_artifacts?: unknown }).remote_artifacts} />
-                <TaskDispatchPreviewCard taskId={task.id} remoteNameOf={remoteNameOf} onReload={loadProject} />
-                {/* zx_20261106_3 B5「见」: 本任务自身的外派状态 + 远端进度——与子任务徽标同一套措辞
-                    （`orchestrationLabel`/`remoteProgressView` 一处真源），进度超 120s 如实标「可能失联」。 */}
-                {selfRemote.nodeId && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-mini" title="远端进度只在读回时抄；超 120s 未更新即标「可能失联」">
-                    <span className="font-medium text-ink-soft">协同运行</span>
-                    <span className="px-1.5 py-0.5 rounded-full font-medium bg-accent-soft text-accent">
-                      {orchestrationLabel({ nodeId: selfRemote.nodeId }, task.status, remoteNameOf)}
-                    </span>
-                    {selfRemote.requestId && !selfRemote.resultAt && (() => {
-                      if (!selfRemotePulled) return <span className="px-1.5 py-0.5 rounded bg-paper text-ink-mute">远端进度：尚未读回</span>;
-                      const pv = remoteProgressView(selfRemoteProgress, Date.now());
-                      if (!pv) return <span className="px-1.5 py-0.5 rounded bg-paper text-ink-mute">对方尚未上报进度</span>;
-                      return (
-                        <>
-                          <span className={`px-1.5 py-0.5 rounded ${pv.stale ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
-                            {pv.stepText} · {pv.ago}{pv.stale ? ' · 可能失联' : ''}
-                          </span>
-                          {pv.note && <span className="px-1.5 py-0.5 rounded bg-paper text-ink-mute truncate max-w-[24rem]" title={pv.note}>{pv.note}</span>}
-                        </>
-                      );
-                    })()}
+              )}
+
+              {/* zx_20261206_1 S12：完成态「交付报告」下移证据段——结论段保持紧凑，
+                  保证三问条在 1440×900 首屏可见（S12 的硬指标优先于"完成报告归结论"的软映射）。 */}
+
+              {/* S2（方案 §5 S2）：档案组是结论段的**最后一块**，默认折叠——判断（完成摘要 / 任务目标）在前，底账在后。 */}
+              <TaskArchiveFold summary="（需求理解卡 / 建议下一步 / 子任务目的）">{conclusionArchive}</TaskArchiveFold>
+
+            </TaskStageSection>
+                {/* zx_20261111_3「显」：第一行——此刻是什么 / 凭什么 / 下一步点哪个 */}
+                {/* zx_20261128_1 §37：暂停态的**恢复动作只留一处**——下面那条暂停横幅才是动作点
+                    （它会按因由给出「恢复 / 立即恢复（接管）」这类只有它说得出的标签，旁边还有附言入口）。
+                    此处 ① 退为纯上下文：「此刻是什么」，不再摆第二个做同一件事的按钮。 */}
+                <div id="stage-wait" className="mb-3" tabIndex={-1}><NextActionBar action={taskNextAction} onAction={statusView.flags.isPaused && !awaitingInput ? undefined : handleTaskNextAction} /></div>
+                {/* zx_20261121_3 M2「用·地」：本任务沉淀的岗位经验就地看/批——决定发生在它产生的地方。
+                    读失败如实显示（不当作「没有经验」）；无候选则整块不渲染。 */}
+                {pendingLessons && (lessonsErr !== null || (lessonsOk ? lessonsOk.count > 0 : false)) && (
+                  <div id="task-lesson-card" className="mb-3 rounded-card border border-accent/25 bg-accent-soft p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="font-display text-lead font-semibold text-ink">这次任务沉淀的岗位经验</h4>
+                      <span className="text-xs text-ink-soft tnum">
+                        {lessonsOk ? `${lessonsOk.count} 条待确认` : '读取失败'}
+                      </span>
+                    </div>
+                    {lessonsErr ? (
+                      <p className="mt-1 text-xs text-bad">读取失败：{lessonsErr.error}（不当作「没有经验」，可稍后重试）</p>
+                    ) : (
+                      <ul className="mt-2 space-y-2">
+                        {(lessonsOk?.items ?? []).map((l) => (
+                          <li key={l.id} className="rounded-control border border-line bg-surface p-2">
+                            <p className="text-lead leading-relaxed text-ink whitespace-pre-wrap break-words">{l.content}</p>
+                            <div className="mt-inline flex flex-wrap items-center gap-2 text-mini text-ink-soft">
+                              <span>{l.positionName}</span>
+                              {l.reusable
+                                ? <span className="rounded-full bg-accent-soft px-inline py-hair text-accent">可迁移</span>
+                                : <span className="rounded-full bg-paper px-inline py-hair text-ink-mute">仅本单</span>}
+                              <span className="font-mono text-mini">{l.id}</span>
+                              <span className="ml-auto flex gap-inline">
+                                <Button size="sm" variant="primary" loading={lessonBusy === l.id}
+                                  onClick={() => void decideTaskLesson(l.id, 'accepted')}>采纳</Button>
+                                <Button size="sm" variant="secondary" disabled={lessonBusy === l.id}
+                                  onClick={() => void decideTaskLesson(l.id, 'rejected')}>忽略</Button>
+                                <Button size="sm" variant="ghost" onClick={() => navigate('/positions')}>编辑后再采纳</Button>
+                              </span>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {lessonNotice && <p className="mt-inline text-xs text-ink-soft">{lessonNotice}</p>}
                   </div>
                 )}
-                {/* 操作按钮 —— 主/次/危三层由 `taskActionLayout(task.status)` 派生（页面不再按状态各写一遍）。
-                    zx_20261018_3 D7 的约束仍在：暂停态的主操作就是「恢复」，同一坐标不可能换成反向动作；
-                    所有动作在提交期 + 700ms 冷却内统一禁用（`actionLocked`），`beginAction` 另用同步 ref 挡第二击。 */}
+                {completionOverride && (
+                  <div className="mb-3 p-2 bg-accent-soft border border-accent/25 rounded-control text-xs text-accent">
+                    <span className="font-medium">覆盖完成</span>
+                    {completionOverride.reason ? `：${completionOverride.reason}` : '：未填覆盖原因'}
+                    <span className="text-accent">
+                      （原验收 {completionOverride.previous_acceptance?.passed_total ?? 0}/{completionOverride.previous_acceptance?.criteria_total ?? 0}，未重判）
+                    </span>
+                  </div>
+                )}
+                {awaitingInput && <div className="p-3 mb-3 bg-warn-soft border border-warn/30 rounded-control">
+                  <div className="flex items-start gap-2 flex-wrap"><span className="mt-inline w-2 h-2 rounded-full bg-warn animate-pulse shrink-0"/><span className="text-lead font-medium text-warn shrink-0">等待你的回复</span>{awaitType !== 'ask_user' && <span className="text-micro px-inline py-hair rounded-full bg-warn-soft/70 text-warn">{AWAIT_TYPE_LABEL[awaitType] || awaitType}</span>}</div>
+                  {awaitDisplayQ && <p className="mt-inline text-lead leading-relaxed text-warn whitespace-pre-wrap break-words">{awaitDisplayQ}</p>}
+                  {awaitRecommend && <p data-await-recommendation className="mt-inline px-2 py-1 rounded bg-warn-soft/70 text-xs text-warn whitespace-pre-wrap break-words"><span className="font-medium">建议：</span>{awaitRecommend}</p>}
+                  {!awaitIsApproval && awaitDisplayOpts.length > 0 && <ul className="mt-2 space-y-inline">{awaitDisplayOpts.map((o, i) => (<li key={i}><button type="button" onClick={() => { setReplyText(o); setShowReply(true); }} className="w-full text-left text-xs px-2.5 py-inline rounded-control bg-warn-soft/60 text-warn hover:bg-warn hover:text-paper transition-colors whitespace-pre-wrap break-words">{o}</button></li>))}</ul>}
+                  {awaitIsApproval && <div className="mt-2 flex gap-inline">
+                    <button type="button" onClick={() => handleDecision(task.id, 'allow')} disabled={actionLocked} className="text-xs px-2 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">允许</button>
+                    <button type="button" onClick={() => handleDecision(task.id, 'deny')} disabled={actionLocked} className="text-xs px-2 py-1 bg-surface border border-bad/30 text-bad rounded hover:bg-bad-soft disabled:opacity-50 disabled:cursor-not-allowed">拒绝</button>
+                  </div>}
+                  {/* zx_20261208_2 S2：卡在「仅读」时就在横幅里改——改完再回复并恢复，回复本身不写权限列。 */}
+                  <div className="mt-2"><TaskScopeEditor taskId={task.id} value={task.permission_scope} onSaved={() => loadProject()} /></div>
+                  <button type="button" onClick={() => { setReplyText(''); setShowReply(true); }} disabled={actionLocked} className="mt-2 text-xs px-2 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">回复并恢复</button>
+                </div>}
+                {/* zx_20260930 M11-5: `stabilizing` 兜底横幅。此态由 `project-engine.updateStatus` 的「烹小鲜」
+                    冷却检测写入（窗口内状态变更超阈值 ⇒ 自动操作停止、等人工确认）。**引擎侧不给它出口**：
+                    自愈超时扫描与调度器的超时回收都刻意不含它（见 `EXEC_STALE_STATUSES`），因为它是"等人"的
+                    暂态而非"卡死"。唯一的出口在这条横幅上——此前 GUI 两处词表都没有这个取值，用户看到的是
+                    原始 key `stabilizing` 且**没有任何按钮**，任务就此永久停住。 */}
+                {statusView.flags.isStabilizing && <div className="p-2 mb-3 bg-warn-soft border border-warn/30 rounded-control"><div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-warn animate-pulse"/><span className="text-lead text-warn font-medium">稳定观察中（自动操作已停止）</span><span className="text-xs text-warn">{stabilizingChanges > 0 ? `近期状态变更 ${stabilizingChanges} 次，超过冷却阈值——` : ''}任务在短时间内反复改状态，引擎已按「烹小鲜」原则停下手，等人工确认后再继续。它不会自己超时恢复，需要一个明确出口。</span><button onClick={()=>handleStatus(task.id,'pending')} disabled={actionLocked} title="确认无异常，放回队列等下一轮调度自动拉起" className="ml-auto flex items-center gap-1 px-2 py-1 bg-warn text-paper rounded text-xs hover:bg-warn disabled:opacity-50 disabled:cursor-not-allowed"><Play className="w-3 h-3"/>确认并放回队列</button></div></div>}
+                {/* D3: 暂停中状态提示（非等待输入的手动暂停），带恢复入口 */}
+                {/* zx_20260915 P0-1(§10.3-5 renderer 是词表第二落点): 暂停横幅按 `pause_reason` **分型**——
+                    先前只有一句话「执行已挂起，可恢复继续」，而「收口无产出证据」是**事实**判定（不是可
+                    随手续跑的挂起），用户据此无从知道该补产出还是该点完成。 */}
                 <div data-task-action-bar className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t">
                   {actionLayout?.primary && (() => {
                     const k = actionLayout.primary;
@@ -2073,7 +2259,10 @@ export default function TaskDetailPage() {
                   )}
                 </div>
                 {/* Phase C: 执行中追加输入内联框 */}
-                {showInject && (task.status==='executing'||task.status==='running'||task.status==='completed') && <div className="flex items-center gap-2 mt-2"><input value={injectText} onChange={e=>setInjectText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){handleInject(task.id, task.status);}}} className="flex-1 px-2 py-1 border rounded text-xs" placeholder={task.status==='completed' ? '输入要追加的内容，回车提交（任务重新打开并带此输入继续）' : '输入要注入的提示，回车提交（任务将软中断并带此输入继续）'}/><button onClick={()=>handleInject(task.id, task.status)} disabled={!injectText.trim()} className="px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent disabled:opacity-50">{task.status==='completed' ? '继续' : '注入'}</button></div>}
+                {showInject && (statusView.flags.isRunningNow||statusView.flags.isCompleted) && <div className="flex items-center gap-2 mt-2"><input value={injectText} onChange={e=>setInjectText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){handleInject(task.id, task.status);}}} className="flex-1 px-2 py-1 border rounded text-xs" placeholder={statusView.flags.isCompleted ? '输入要追加的内容，回车提交（任务重新打开并带此输入继续）' : '输入要注入的提示，回车提交（任务将软中断并带此输入继续）'}/><button onClick={()=>handleInject(task.id, task.status)} disabled={!injectText.trim()} className="px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent disabled:opacity-50">{statusView.flags.isCompleted ? '继续' : '注入'}</button></div>}
+
+            {/* ── 过程段：怎么来的（派发 / 进度 / 子任务 / 里程碑 / 日志 / 流水）── */}
+            <TaskStageSection id="stage-exec" title="过程" icon={<History className="w-4 h-4" />} summary="怎么来的" defaultOpen={stageOpenFor(collapseMode, 'stage-exec', stageProcessOpen)} openKey={collapseMode ?? 'auto'}>
                 {/* zx_20261018_3 D11/D13: 执行期实时块在**操作栏下方**、不限高不块内滚动。
                     zx_20261107_1 B9: 摆法整体搬进 `TaskProgress`；"何时算执行中/实时值怎么来"仍在本页。 */}
                 <TaskProgress
@@ -2083,7 +2272,7 @@ export default function TaskDetailPage() {
                   onToggleThinking={() => setShowThinking(!showThinking)}
                   thinkingSince={thinkingSince}
                   thinkingSec={thinkingSec}
-                  streamingText={streamingText}
+                  streamingText={streamingText} streamingTool={streamingTool}
                   liveStatus={liveStatus}
                   liveToolNames={liveToolNames}
                   liveWaterPct={liveWaterPct}
@@ -2092,44 +2281,35 @@ export default function TaskDetailPage() {
                   heartbeatFresh={hbFresh}
                   heartbeat={heartbeat}
                 />
-              </Section>
-
-              {/* Phase A (2026-08-28 zx_1): 任务目标显性化（核心目标/成功标准/待调查项/主要矛盾） */}
-              {goalInfo && (goalInfo.goal || goalInfo.principalContradiction) && (
-                <TaskGoalCard
-                  goal={{ goalInfo, task }}
-                  edit={{ showGoalEdit, setShowGoalEdit, goalEditText, setGoalEditText, handleSaveGoal }}
-                />
-              )}
-
-              {/* zx_20261128_1 片 12：完成态「交付报告」卡 → `components/task/TaskCompletionReport.tsx` */}
-              {task.status === 'completed' && (
-                <TaskCompletionReport
-                  report={{ completionNotAchieved, completionQuality, goalInfo, delivTotal, outputValidations, retrospective, finalizeChecks }}
-                />
-              )}
-
-              {/* zx_20261016_3 M33-b: 子任务「目的」（四因·目的因）——拆解时写给"它服务于父目标的哪一点"。
-                  zx_20261107_1 B7: 低频信息，默认折叠（首屏只留 任务目标/验收核对/子任务族验收 三段）。 */}
-              {childPurpose && (
-                <details className={FOLD_DETAILS_CLASS}>
-                  <summary className={FOLD_SUMMARY_CLASS}>
-                    <FoldHead><Target className="w-4 h-4 text-ok"/>子任务目的<span className="text-xs text-ink-mute font-normal">（四因·目的因）</span></FoldHead>
-                  </summary>
-                  <div className="px-4 pb-4">
-                    <p className="text-sm text-ink-soft">{childPurpose}</p>
-                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                      {childFourCauses.map((c) => (
-                        <span key={c.cause} title={c.basis}
-                          className={`text-xs ${c.state === 'missing' ? 'text-warn' : 'text-ink-mute'}`}>
-                          {c.label.split('（')[0]}：{c.state === 'carried' ? '已在条目' : c.state === 'runtime' ? '运行期承担' : '缺'}
-                        </span>
-                      ))}
-                    </div>
+                <TaskSubFold title="执行明细" hint="派发/子任务/里程碑/日志/文件/事件/对话" summary="每类块仍可单独折叠">
+                <TaskDispatchMeta dispatch={{ dispatchDecision, dispatchView, dispatchPreview }} remoteNameOf={remoteNameOf} remoteArtifacts={(ctx as { remote_artifacts?: unknown }).remote_artifacts} />
+                <TaskDispatchPreviewCard taskId={task.id} remoteNameOf={remoteNameOf} onReload={loadProject} />
+                {/* zx_20261106_3 B5「见」: 本任务自身的外派状态 + 远端进度——与子任务徽标同一套措辞
+                    （`orchestrationLabel`/`remoteProgressView` 一处真源），进度超 120s 如实标「可能失联」。 */}
+                {selfRemote.nodeId && (
+                  <div className="mt-2 flex flex-wrap items-center gap-inline text-mini" title="远端进度只在读回时抄；超 120s 未更新即标「可能失联」">
+                    <span className="font-medium text-ink-soft">协同运行</span>
+                    <span className="px-inline py-hair rounded-full font-medium bg-accent-soft text-accent">
+                      {orchestrationLabel({ nodeId: selfRemote.nodeId }, task.status, remoteNameOf)}
+                    </span>
+                    {selfRemote.requestId && !selfRemote.resultAt && (() => {
+                      if (!selfRemotePulled) return <span className="px-inline py-hair rounded bg-paper text-ink-mute">远端进度：尚未读回</span>;
+                      const pv = remoteProgressView(selfRemoteProgress, Date.now());
+                      if (!pv) return <span className="px-inline py-hair rounded bg-paper text-ink-mute">对方尚未上报进度</span>;
+                      return (
+                        <>
+                          <span className={`px-inline py-hair rounded ${pv.stale ? 'bg-warn-soft text-warn' : 'bg-accent-soft text-accent'}`}>
+                            {pv.stepText} · {pv.ago}{pv.stale ? ' · 可能失联' : ''}
+                          </span>
+                          {pv.note && <span className="px-inline py-hair rounded bg-paper text-ink-mute truncate max-w-[24rem]" title={pv.note}>{pv.note}</span>}
+                        </>
+                      );
+                    })()}
                   </div>
-                </details>
-              )}
-
+                )}
+                {/* 操作按钮 —— 主/次/危三层由 `taskActionLayout(task.status)` 派生（页面不再按状态各写一遍）。
+                    zx_20261018_3 D7 的约束仍在：暂停态的主操作就是「恢复」，同一坐标不可能换成反向动作；
+                    所有动作在提交期 + 700ms 冷却内统一禁用（`actionLocked`），`beginAction` 另用同步 ref 挡第二击。 */}
               {/* Phase B (2026-08-28 zx_1): 执行健康度（目标偏离/失败风险/复杂度升级/早停实时信号）
                   zx_20261107_1 B7: 默认折叠——头部条数常显，展开看逐条信号。 */}
               {signalStream.length>0 && (
@@ -2137,7 +2317,7 @@ export default function TaskDetailPage() {
                   <summary className={FOLD_SUMMARY_CLASS}>
                     <FoldHead><AlertTriangle className="w-4 h-4 text-warn"/>执行健康度 ({signalStream.length})</FoldHead>
                   </summary>
-                  <div className="px-4 pb-4 space-y-1.5 max-h-60 overflow-y-auto">
+                  <div className="px-4 pb-4 space-y-inline max-h-60 overflow-y-auto">
                     {signalStream.map((s,i) => {
                       const isDeviation = s.type === 'task.goal_deviation';
                       const sigType = String(s.signalType || '');
@@ -2150,40 +2330,13 @@ export default function TaskDetailPage() {
                           <div className="flex items-center gap-2 text-xs">
                             <span className="font-medium shrink-0">{label}</span>
                             {msg && <span className="truncate flex-1" title={msg}>{msg.slice(0, 160)}</span>}
-                            {isDeviation && (task.status === 'executing' || task.status === 'running') && <button onClick={() => handleInjectDirect(task.id, `请回正聚焦核心目标：${goalInfo?.goal || ''}。偏离原因：${msg}，请立即纠正方向。`)} className="shrink-0 px-2 py-0.5 bg-bad text-paper rounded text-micro hover:bg-bad" title="软中断当前执行并注入回正指令">一键回正</button>}
+                            {isDeviation && statusView.flags.isRunningNow && <button onClick={() => handleInjectDirect(task.id, `请回正聚焦核心目标：${goalInfo?.goal || ''}。偏离原因：${msg}，请立即纠正方向。`)} className="shrink-0 px-2 py-hair bg-bad text-paper rounded text-micro hover:bg-bad" title="软中断当前执行并注入回正指令">一键回正</button>}
                           </div>
                         </div>
                       );
                     })}
                   </div>
                 </details>
-              )}
-
-              {/* Phase A (2026-08-28 zx_2): 产出物验证结果透出（交付质量可见）。
-                  zx_20261107_1 B7: 默认折叠——条数在标题常显。 */}
-              {outputValidations && outputValidations.length>0 && (
-                <TaskValidationCard outputValidations={outputValidations} />
-              )}
-
-              {/* zx_20260906_2 批2 (2026-09-06): 验收标准逐条核对——finalize 验收证据可复盘(通过项/拒收项逐条+理由，非只一句 PASS) */}
-              {/* zx_20260910_3 M1(名实相符): 未核验的载荷同样有 checked_at，必须显式展示"未核验+原因"而非空白
-                  (此前恒空=无法区分"没跑到"与"没标准"，正是本轮 G1 的病象) */}
-              {acceptanceVisible && acceptanceCheck && (
-                <div id="stage-accept">
-                  <TaskAcceptance
-                    check={{ acceptanceCheck, acceptanceVisible, acceptanceFromSnapshot }}
-                    waiver={{ acceptanceWaivedCount, waiverByCriterion, setWaiveTarget, setWaiveReason }}
-                    draft={{ criteriaDraft, setCriteriaDraft, suggestedCriteria, handleSaveCriteria }}
-                    flags={{ task, actionLocked }}
-                  />
-                </div>
-              )}
-              {/* zx_20261105_1 M3: 归档时本就没有验收账 ⇒ 如实说"无"，不留白也不编造 */}
-              {task.status === 'archived' && !acceptanceVisible && (
-                <Section padded={false} className="p-4">
-                  <h4 className="font-medium mb-1.5 text-sm flex items-center gap-1"><Target className="w-4 h-4 text-ink-mute"/>验收标准核对 <span className="text-ink-mute font-normal">· 归档时快照</span></h4>
-                  <p className="text-xs text-ink-mute">归档时无验收账（该任务被归档前没有落过验收结论）。</p>
-                </Section>
               )}
 
               {/* C2 (2026-09-04): 子任务族验收（全子状态/质量/token/结论） */}
@@ -2196,22 +2349,14 @@ export default function TaskDetailPage() {
                 />
               )}
 
-              {/* zx_20261128_1 片 11：运行证据 / 本次扬弃小结 / 任务复盘 三卡 → `components/task/TaskReviewCards.tsx` */}
-              <div id="stage-close">
-                <TaskReviewCards
-                  evidence={{ runtimeEvidence, showRunEvidence, setShowRunEvidence }}
-                  digest={{ digest, digestLineText }}
-                  retro={{ retrospective }}
-                  flags={{ taskStatus: task.status }}
+              {/* B1 (2026-09-03_1): 方案里程碑（规划↔实施追踪） */}
+              <div id="stage-milestones" tabIndex={-1}>
+                <TaskMilestones
+                  board={{ planMilestones, projPlans }}
+                  actions={{ setMilestone, bindLanding, createImplTask, startAllImplTasks, batchBusy, batchProgress, createMsg, createMsgTone }}
+                  link={{ task, linkPlan, rescanBusy, rescanMsg, rescanPlanMilestones, schemeDocStale }}
                 />
               </div>
-
-              {/* B1 (2026-09-03_1): 方案里程碑（规划↔实施追踪） */}
-              <TaskMilestones
-                board={{ planMilestones, projPlans }}
-                actions={{ setMilestone, bindLanding, createImplTask, createMsg }}
-                link={{ task, linkPlan, rescanBusy, rescanMsg, rescanPlanMilestones, schemeDocStale }}
-              />
 
               {/* zx_20261107_1 B9: 实时执行流 + 工具时间线摆法搬进 `TaskLogs`（含自动滚到底部的 ref）。 */}
               <TaskLogs stepStream={stepStream} />
@@ -2223,6 +2368,131 @@ export default function TaskDetailPage() {
                   （见 `memBlock`）。此处不再就地渲染——同一块只保留**一个**落点。 */}
 
               <TaskFileStream fileStream={fileStream} fileTotal={fileTotal} executingNow={executingNow} />
+
+              <TaskEventTimeline events={events} show={showEvents} onToggle={() => setShowEvents((v) => !v)} />
+
+              {/* zx_20261128_1 片 13：「对话历史」卡 → `components/task/TaskConversationCard.tsx` */}
+              <TaskConversationCard
+                list={{ convs, convTotal, convExhausted, convMoreBusy }}
+                fold={{ showConvs, setShowConvs }}
+                actions={{ loadMoreConvs }}
+              />
+              </TaskSubFold>
+            </TaskStageSection>
+            {/* ── 证据段：凭什么算完成（校验 / 验收 / 复盘 / 交付物）── */}
+            <TaskStageSection id="stage-accept" title="证据" icon={<Check className="w-4 h-4" />} summary="凭什么算完成" defaultOpen={stageOpenFor(collapseMode, 'stage-accept', stageEvidenceOpen)} openKey={collapseMode ?? 'auto'}>
+              {/* S3：记忆注入块置于证据段顶部（块自带 #stage-memory 锚点），"为什么系统记得这个"一步可达。 */}
+              {memBlock}
+              {/* zx_20261206_1 S12：完成态「交付报告」从结论段下移至此（结论段保持紧凑，三问条首屏可见）。 */}
+              {statusView.flags.isCompleted && (
+                <TaskCompletionReport
+                  report={{ completionNotAchieved, completionQuality, goalInfo, delivTotal, outputValidations, retrospective, finalizeChecks }}
+                />
+              )}
+
+              {/* Phase A (2026-08-28 zx_2): 产出物验证结果透出（交付质量可见）。
+                  zx_20261107_1 B7: 默认折叠——条数在标题常显。 */}
+              {outputValidations && outputValidations.length>0 && (
+                <TaskValidationCard outputValidations={outputValidations} />
+              )}
+
+              {/* zx_20260906_2 批2 (2026-09-06): 验收标准逐条核对——finalize 验收证据可复盘(通过项/拒收项逐条+理由，非只一句 PASS) */}
+              {/* zx_20260910_3 M1(名实相符): 未核验的载荷同样有 checked_at，必须显式展示"未核验+原因"而非空白
+                  (此前恒空=无法区分"没跑到"与"没标准"，正是本轮 G1 的病象) */}
+              {acceptanceVisible && acceptanceCheck && (
+                <div>
+                  {/* zx_20261208_1 S4（艾宾浩斯·收口即复现）：当屏回显——通过项带命令+退出码，
+                      未通过项带失败原文；逐条细节仍在下方 TaskAcceptance 卡里。 */}
+                  <AcceptanceEcho check={acceptanceCheck} />
+                  <TaskAcceptance
+                    check={{ acceptanceCheck, acceptanceVisible, acceptanceFromSnapshot }}
+                    waiver={{ acceptanceWaivedCount, waiverByCriterion, setWaiveTarget, setWaiveReason }}
+                    draft={{ criteriaDraft, setCriteriaDraft, suggestedCriteria, handleSaveCriteria }}
+                    flags={{ task, actionLocked }}
+                    rejudge={{ onRejudge: () => void handleRejudge(task.id), busy: actionLocked }}
+                  />
+                </div>
+              )}
+              {/* zx_20261105_1 M3: 归档时本就没有验收账 ⇒ 如实说"无"，不留白也不编造 */}
+              {statusView.flags.isArchived && !acceptanceVisible && (
+                <Section padded={false} className="p-4">
+                  <h4 className="font-medium mb-inline text-lead flex items-center gap-1"><Target className="w-4 h-4 text-ink-mute"/>验收标准核对 <span className="text-ink-mute font-normal">· 归档时快照</span></h4>
+                  <p className="text-xs text-ink-mute">归档时无验收账（该任务被归档前没有落过验收结论）。</p>
+                </Section>
+              )}
+
+              {/* zx_20261128_1 片 11：运行证据 / 本次扬弃小结 / 任务复盘 三卡 → `components/task/TaskReviewCards.tsx` */}
+              <div>
+                <TaskReviewCards
+                  evidence={{ runtimeEvidence, showRunEvidence, setShowRunEvidence }}
+                  digest={{ digest, digestLineText }}
+                  retro={{ retrospective }}
+                  flags={{ taskStatus: task.status }}
+                />
+              </div>
+
+              {/* 产出物（zx_20260923_1 M3: 由「产出物验证」之上**移来此处**——「事件时间线」之上） */}
+              <div id="stage-artifacts" tabIndex={-1}>
+                <TaskArtifacts
+                  currentTaskId={task.id}
+                  items={delivs}
+                  total={delivTotal}
+                  exhausted={delivExhausted}
+                  moreBusy={delivMoreBusy}
+                  showAcceptance={showAccD}
+                  drawerEnabled={drawerOn}
+                  claimed={claimedArtifacts}
+                  note={artifactsNote}
+                  onBackfill={() => void handleBackfillArtifacts()}
+                  backfillBusy={backfillBusy}
+                  onLoadMore={loadMoreDelivs}
+                  onPreview={handlePreviewDeliv}
+                  onOpenDrawer={(did) => openDeliv(did)}
+                  onNavigateTask={(tid) => navigate(`/tasks/${tid}`)}
+                />
+              </div>
+
+            </TaskStageSection>
+            {/* ── 收尾段：为什么关、归到哪（元信息 / 关单 / 依赖岗位 / 花费 / 上下文账 / 注入账单）── */}
+            <TaskStageSection id="stage-close" title="收尾" icon={<Archive className="w-4 h-4 text-ink-mute" />} summary="为什么关、归到哪" defaultOpen={stageOpenFor(collapseMode, 'stage-close', false)} openKey={collapseMode ?? 'auto'}>
+                    <TaskSubFold title="收尾底账" hint="元信息/依赖/预算" summary="元信息 · 关单 · 依赖 · 花费">
+                    <TaskMetaStrip
+                      meta={{ task, archiveReason, archivedAt, matchedInfo, engineDecomposed, runBuild, staleRunBuild, completionQuality, acceptance: acceptanceCheck }}
+                      ledger={{ tokenBreakdown, executionMetrics: (ctx as { execution_metrics?: unknown }).execution_metrics }}
+                    />
+                    <TaskCloseMeta
+                      ledger={{ preludeTokens, sideTokensCe, bgReviewTokens }}
+                      model={{ modelSelection, PIN_SOURCE_LABEL }}
+                      close={{ completionVia, completionViaNote, estimateMissingNote, finalizeChecks, milestonesWithoutChildTasks }}
+                    />
+                    {/* zx_20261208_5 S1「双栏」：两个已有读数并排（自评 vs 引擎复算），缺一侧写「未采集」。
+                        没有完成账（`qualityPairText === null`）⇒ 不渲染，不拿空行冒充"已标注"。 */}
+                    {qualityPairText && (
+                      <div
+                        className="text-meta text-ink-mute px-1"
+                        title="自评＝finalize_task 收口方给的分；复算＝引擎 assessCompletionQuality 落地的分（取自持久化完成事件）。缺一侧即「未采集」——不补 0、不借 band 反推。"
+                      >
+                        完成质量：{qualityPairText}
+                      </div>
+                    )}                {/* 统计 + 元信息（zx_20261107_1 B9：摆法见 `TaskHeader`，数字仍由本页算） */}
+                <TaskHeader
+                  stats={{ tokens: displayTokens, executing: executingNow, conversations: convTotal, deliverables: delivTotal, version: task.aggregate_version || 0 }}
+                  retiredCount={retiredCount}
+                  meta={{
+                    createdAt: task.created_at,
+                    updatedAt: task.updated_at,
+                    sourceLabel: taskSourceLabel(task.source),
+                    dependsOn: depIds.map((did) => ({ id: did, label: taskNameOf(did) })),
+                    parent: task.parent_task_id ? { id: task.parent_task_id, label: taskNameOf(task.parent_task_id) } : null,
+                    stepInfo: stepInfo || null,
+                  }}
+                  onNavigateTask={(tid) => navigate(`/tasks/${tid}`)}
+                  onOpenDeliverables={() => navigate('/deliverables')}
+                />
+              {/* 任务依赖关系 DAG（M3-4：常驻——新增前置的入口须"无前置时也在"，否则改不了空任务） */}
+              {(
+                <TaskDepsCard TASK_POSITION_SOURCE_LABEL={TASK_POSITION_SOURCE_LABEL} depCandidates={depCandidates} depIds={depIds} depInfo={depInfo} deadDepIds={deadDepIds} depPickId={depPickId} depPickerOpen={depPickerOpen} depSaving={depSaving} dispatchKnowledge={dispatchKnowledge} dispatchKnowledgeFrom={dispatchKnowledgeFrom} handleResume={handleResume} navigate={navigate} pausedDep={pausedDep} posOptions={posOptions} posSaving={posSaving} positionSource={positionSource} positionStep={positionStep} positionView={positionView} saveDeps={saveDeps} savePosition={savePosition} setDepPickId={setDepPickId} setDepPickerOpen={setDepPickerOpen} task={task} taskNameOf={taskNameOf} positionSuggestionView={positionSuggestionApi.view} onAdoptSuggestion={positionSuggestionApi.adopt} adoptingSuggestion={positionSuggestionApi.adopting} matchSourceLabel={positionSuggestionApi.matchSourceLabel} />
+              )}
 
               {/* 任务预算 + 上下文（zx_20261107_1 B9：摆法与编辑表单见 `TaskCost`，数字与判据仍在本页） */}
               <TaskCost
@@ -2244,17 +2514,16 @@ export default function TaskDetailPage() {
                 showContext={showContext}
                 onToggleContext={() => setShowContext((v) => !v)}
                 ctxForm={ctxForm}
-                setCtxForm={setCtxForm}
-                onSaveContext={handleSaveContext}
                 archetypeOverride={archetypeOverride}
                 onArchetypeOverride={handleArchetypeOverride}
                 archetypeOptions={ARCHETYPE_OVERRIDE_OPTIONS}
               />
 
-              {/* 任务依赖关系 DAG（M3-4：常驻——新增前置的入口须"无前置时也在"，否则改不了空任务） */}
-              {(
-                <TaskDepsCard TASK_POSITION_SOURCE_LABEL={TASK_POSITION_SOURCE_LABEL} depCandidates={depCandidates} depIds={depIds} depInfo={depInfo} deadDepIds={deadDepIds} depPickId={depPickId} depPickerOpen={depPickerOpen} depSaving={depSaving} dispatchKnowledge={dispatchKnowledge} dispatchKnowledgeFrom={dispatchKnowledgeFrom} handleResume={handleResume} navigate={navigate} pausedDep={pausedDep} posOptions={posOptions} posSaving={posSaving} positionSource={positionSource} positionStep={positionStep} positionView={positionView} saveDeps={saveDeps} savePosition={savePosition} setDepPickId={setDepPickId} setDepPickerOpen={setDepPickerOpen} task={task} taskNameOf={taskNameOf} positionSuggestionView={positionSuggestionApi.view} onAdoptSuggestion={positionSuggestionApi.adopt} adoptingSuggestion={positionSuggestionApi.adopting} matchSourceLabel={positionSuggestionApi.matchSourceLabel} />
-              )}
+              </TaskSubFold>
+
+              {/* zx_20261115_3 M6「简」：上下文与成本——七源分账 + 注入摘要（只读派生；三态分家） */}
+              {/* zx_20261206_2 §5 S5「一张总账」：注入账单明细并入同一张卡（独立卡已内嵌，避免两卡分居） */}
+              <TaskContextLedger ledger={contextLedger} taskId={task.id} error={contextLedgerError} injections={injectionSummary} roiBudget={roiBudget} compress={contextCompress} entryFold={(ctx as { entry_fold?: { mode?: string; folded?: number; foldedChars?: number } }).entry_fold} />
 
               {/* 相似任务面板（zx_20261107_1 B7: 默认折叠——条数在标题常显） */}
               {similarTasks.length > 0 && (
@@ -2264,7 +2533,7 @@ export default function TaskDetailPage() {
                   </summary>
                   <div className="px-4 pb-4 space-y-1">
                     {similarTasks.map((s: Record<string, unknown>, i: number) => (
-                      <div key={i} className="flex items-center justify-between text-sm py-1.5 border-b last:border-0">
+                      <div key={i} className="flex items-center justify-between text-lead py-inline border-b last:border-0">
                         <span className="text-xs truncate flex-1">{s.title as string}</span>
                         <span className="text-xs text-ink-mute mx-2">{s.status as string}</span>
                         <span className="text-xs text-accent font-medium">{(Number(s.similarity) * 100).toFixed(0)}%</span>
@@ -2274,11 +2543,7 @@ export default function TaskDetailPage() {
                 </details>
               )}
 
-              {/* zx_20260924 §2c UI-1: 记忆注入——**本次任务往上下文里放了什么**（记忆这一半）。
-                  上移至「本次附件」之上、「产出物」之前（用户 2026-09-24 点名"记忆注入移到产出物上面"）。 */}
-              {memBlock}
-
-              <TaskInjectionBillCard taskId={task.id} />
+              {/* S3：记忆注入块已上移至证据段顶部（`#stage-memory`），此处不再渲染（同一块只留一个落点）。 */}
 
               {/* zx_20261113_1 B3「用」: 岗位注入——与「记忆注入」同族（上下文里放了什么）。 */}
               {posInjectBlock}
@@ -2286,96 +2551,57 @@ export default function TaskDetailPage() {
               {/* zx_20260924 M7: 本次附件（去向）——与「记忆注入」同族（上下文里放了什么），族尾对着「产出物」成"一进一出" */}
               {attsBlock}
 
-              {/* 产出物（zx_20260923_1 M3: 由「产出物验证」之上**移来此处**——「事件时间线」之上） */}
-              <TaskArtifacts
-                currentTaskId={task.id}
-                items={delivs}
-                total={delivTotal}
-                exhausted={delivExhausted}
-                moreBusy={delivMoreBusy}
-                showAcceptance={showAccD}
-                drawerEnabled={drawerOn}
-                claimed={claimedArtifacts}
-                note={artifactsNote}
-                onBackfill={() => void handleBackfillArtifacts()}
-                backfillBusy={backfillBusy}
-                onLoadMore={loadMoreDelivs}
-                onPreview={handlePreviewDeliv}
-                onOpenDrawer={(did) => openDeliv(did)}
-                onNavigateTask={(tid) => navigate(`/tasks/${tid}`)}
-              />
-
-              {/* zx_20261115_3 M6「简」：上下文与成本——七源分账 + 注入摘要（只读派生；三态分家） */}
-              <TaskContextLedger ledger={contextLedger} error={contextLedgerError} injections={injectionSummary} roiBudget={roiBudget} compress={contextCompress} />
-
-              <TaskEventTimeline events={events} show={showEvents} onToggle={() => setShowEvents((v) => !v)} />
-
-              {/* zx_20261128_1 片 13：「对话历史」卡 → `components/task/TaskConversationCard.tsx` */}
-              <TaskConversationCard
-                list={{ convs, convTotal, convExhausted, convMoreBusy }}
-                fold={{ showConvs, setShowConvs }}
-                actions={{ loadMoreConvs }}
-              />
-            </>
-          ) : !error ? <Section padded={false} className="p-6"><SkeletonText lines={5} /></Section> : (
-            <Section padded={false} className="p-12 text-center text-ink-mute"><p className="text-lg mb-2">选择任务查看详情</p></Section>
-          )}
-        </div>
+            </TaskStageSection>
+          </>
+        ) : !error ? <Section padded={false} className="p-6"><SkeletonText lines={5} /></Section> : (
+          <Section padded={false} className="p-12 text-center text-ink-mute"><p className="text-lead mb-gap">选择任务查看详情</p></Section>
+        )}
+      </div>
 
       {showCreate && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
-          <div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-bold mb-4">{createCtx.mode === 'archive' ? '以原题面新建' : '新建子任务'}</h3>
+          <div className="bg-surface rounded-card shadow-raise p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <h3 className="font-display text-lead font-semibold mb-gap">{createCtx.mode === 'archive' ? '以原题面新建' : '新建子任务'}</h3>
             {/* zx_20261105_1 M9: 两条来路的父级说清楚——照原题面新建挂回原任务原来的父级，不是挂在归档任务下；
                 原任务始终 `archived`（终态不可覆写），此处只是另起一单。 */}
             {createCtx.mode === 'archive'
               ? <div className="flex items-center gap-2 px-3 py-2 bg-accent-soft rounded"><GitBranch className="w-3.5 h-3.5 text-accent"/><span className="text-xs text-accent">原父级：{createCtx.parentTitle || '（项目根级）'} · 取自归档任务「{task?.title || ''}」，原任务仍为已归档</span></div>
               : <div className="flex items-center gap-2 px-3 py-2 bg-accent-soft rounded"><GitBranch className="w-3.5 h-3.5 text-accent"/><span className="text-xs text-accent">父任务（当前）：{task?.title || ''}</span></div>}
-            <div className="space-y-3"><div><label className="block text-sm font-medium mb-1">标题*</label><input value={newTask.title} onChange={e=>setNewTask({...newTask,title:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="子任务标题"/></div><div><label className="block text-sm font-medium mb-1">描述</label><textarea value={newTask.description} onChange={e=>setNewTask({...newTask,description:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={7}/></div>{/* zx_20261124_2「岗·单」：父任务无岗位时给建议（只建议；点击才成为显式指派） */}{suggestedPositions.length>0&&<div className="rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><p className="text-xs text-accent">建议岗位（只建议，不自动指派）</p><div className="mt-1.5 flex flex-wrap gap-1.5">{suggestedPositions.map(s=><button key={s.positionId} type="button" onClick={()=>setPickedPositionId(s.positionId)} title={s.reason} className={`text-xs px-2 py-1 rounded border ${pickedPositionId===s.positionId?'border-accent/30 bg-accent text-paper':'border-accent/30 text-accent hover:bg-accent-soft'}`}>{s.name}{s.matched.length>0?` · ${s.matched.slice(0,3).join('、')}`:''}</button>)}</div></div>}{pickedPositionId&&<div className="flex items-center gap-2 rounded-control border border-ok/30 bg-ok-soft/50 px-3 py-2 text-xs text-ok"><span>已选岗位：{suggestedPositions.find(s=>s.positionId===pickedPositionId)?.name ?? posOptions.find(p=>p.id===pickedPositionId)?.name ?? '已选'}</span><button type="button" onClick={()=>setPickedPositionId('')} className="px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">取消</button></div>}<div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选，finalize 前会逐条核对）"/><div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3"><div><label className="block text-xs text-ink-mute mb-1">截止时间（契约）</label><input value={newTask.deadlineAt} onChange={e=>setNewTask({...newTask,deadlineAt:e.target.value})} placeholder="如 2026-12-31 18:00" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div><div><label className="block text-xs text-ink-mute mb-1">权限边界（契约）</label><input value={newTask.permissionScope} onChange={e=>setNewTask({...newTask,permissionScope:e.target.value})} placeholder="如 仅读 / 可写 src" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div><div><label className="block text-xs text-ink-mute mb-1">产出格式（契约）</label><input value={newTask.deliverableFormat} onChange={e=>setNewTask({...newTask,deliverableFormat:e.target.value})} placeholder="如 Markdown 报告 / diff" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div></div>{createSuggestions.length>0&&<div className="mt-2 rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><div className="flex items-center justify-between gap-2"><span className="text-xs text-accent">判据候选（点击「采用」才写入；不采用则照常记为未设验收标准）</span><button type="button" onClick={()=>adoptCreateCriteria(createSuggestions)} className="shrink-0 text-xs px-2 py-0.5 rounded bg-accent text-paper hover:bg-accent">全部采用</button></div><ul className="mt-1.5 space-y-1">{createSuggestions.map(c=><li key={c} className="flex items-center gap-2 text-xs text-accent"><span className="flex-1 break-all">{c}</span><button type="button" onClick={()=>adoptCreateCriteria([c])} className="shrink-0 px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></li>)}</ul></div>}</div>{/* zx_20260909_1 M4(Z1): 新建子任务即选"关联方案"——选中一步落 scheme_ref 先于自动动工; 空=继承父方案(默认) */}{linkOnZ && projPlans.length>0 && <div><label className="block text-sm font-medium mb-1">🔗 关联方案（规划）</label><select value={newTask.planTaskId} onChange={e=>setNewTask({...newTask,planTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">继承父方案（默认）</option>{projPlans.map(pl=><option key={pl.id} value={pl.id}>{pl.title}（{statusText(TASK_STATUS_LABEL, pl.status)}）</option>)}</select></div>}</div>
-            <div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowCreate(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleCreate} disabled={!newTask.title || creating} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{creating ? '创建中…' : createCtx.mode === 'archive' ? '创建任务' : '创建子任务'}</button></div>
+            <div className="space-y-3"><div><label className="block text-lead font-medium mb-1">标题*</label><input value={newTask.title} onChange={e=>setNewTask({...newTask,title:e.target.value})} className="w-full px-3 py-2 border rounded-control text-lead focus:outline-none focus:ring-2 focus:ring-accent" placeholder="子任务标题"/></div><div><label className="block text-lead font-medium mb-1">描述</label><textarea value={newTask.description} onChange={e=>setNewTask({...newTask,description:e.target.value})} className="w-full px-3 py-2 border rounded-control text-lead focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={7}/></div>{/* zx_20261124_2「岗·单」：父任务无岗位时给建议（只建议；点击才成为显式指派） */}{suggestedPositions.length>0&&<div className="rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><p className="text-xs text-accent">建议岗位（只建议，不自动指派）</p><div className="mt-inline flex flex-wrap gap-inline">{suggestedPositions.map(s=><button key={s.positionId} type="button" onClick={()=>setPickedPositionId(s.positionId)} title={s.reason} className={`text-xs px-2 py-1 rounded border ${pickedPositionId===s.positionId?'border-accent/30 bg-accent text-paper':'border-accent/30 text-accent hover:bg-accent-soft'}`}>{s.name}{s.matched.length>0?` · ${s.matched.slice(0,3).join('、')}`:''}</button>)}</div></div>}{pickedPositionId&&<div className="flex items-center gap-2 rounded-control border border-ok/30 bg-ok-soft/50 px-3 py-2 text-xs text-ok"><span>已选岗位：{suggestedPositions.find(s=>s.positionId===pickedPositionId)?.name ?? posOptions.find(p=>p.id===pickedPositionId)?.name ?? '已选'}</span><button type="button" onClick={()=>setPickedPositionId('')} className="px-2 py-hair rounded border border-ok/30 text-ok hover:bg-ok-soft">取消</button></div>}<div><label className="block text-lead font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-lead focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选，finalize 前会逐条核对）"/><div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3"><div><label className="block text-xs text-ink-mute mb-1">截止时间（契约）</label><input value={newTask.deadlineAt} onChange={e=>setNewTask({...newTask,deadlineAt:e.target.value})} placeholder="如 2026-12-31 18:00" className="w-full px-2 py-inline border rounded-control text-xs"/></div><div><label className="block text-xs text-ink-mute mb-1">权限边界（契约）</label><input value={newTask.permissionScope} onChange={e=>setNewTask({...newTask,permissionScope:e.target.value})} placeholder="仅读 / 仅方案 / 可写" className="w-full px-2 py-inline border rounded-control text-xs"/></div><div><label className="block text-xs text-ink-mute mb-1">产出格式（契约）</label><input value={newTask.deliverableFormat} onChange={e=>setNewTask({...newTask,deliverableFormat:e.target.value})} placeholder="如 Markdown 报告 / diff" className="w-full px-2 py-inline border rounded-control text-xs"/></div></div>{createSuggestions.length>0&&<div className="mt-2 rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><div className="flex items-center justify-between gap-2"><span className="text-xs text-accent">判据候选（点击「采用」才写入；不采用则照常记为未设验收标准）</span><button type="button" onClick={()=>adoptCreateCriteria(createSuggestions)} className="shrink-0 text-xs px-2 py-hair rounded bg-accent text-paper hover:bg-accent">全部采用</button></div><ul className="mt-inline space-y-1">{createSuggestions.map(c=><li key={c} className="flex items-center gap-2 text-xs text-accent"><span className="flex-1 break-all">{c}</span><button type="button" onClick={()=>adoptCreateCriteria([c])} className="shrink-0 px-2 py-hair rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></li>)}</ul></div>}</div>{/* zx_20260909_1 M4(Z1): 新建子任务即选"关联方案"——选中一步落 scheme_ref 先于自动动工; 空=继承父方案(默认) */}{linkOnZ && projPlans.length>0 && <div><label className="block text-lead font-medium mb-1">🔗 关联方案（规划）</label><select value={newTask.planTaskId} onChange={e=>setNewTask({...newTask,planTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-lead bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">继承父方案（默认）</option>{projPlans.map(pl=><option key={pl.id} value={pl.id}>{pl.title}（{statusText(TASK_STATUS_LABEL, pl.status)}）</option>)}</select></div>}</div>
+            <div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowCreate(false)} className="px-4 py-2 border rounded-control text-lead hover:bg-paper">取消</button><button onClick={handleCreate} disabled={!newTask.title || creating} className="px-4 py-2 bg-accent text-paper rounded-control text-lead hover:bg-accent/90 disabled:opacity-50">{creating ? '创建中…' : createCtx.mode === 'archive' ? '创建任务' : '创建子任务'}</button></div>
           </div>
         </div>
       )}
 
       {showReply && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowReply(false)}>
-          <div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-bold mb-4">回复任务</h3>
-            <div className="space-y-3"><div><label className="block text-sm font-medium mb-1">回复内容</label><textarea value={replyText} onChange={e=>setReplyText(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent" rows={3} placeholder="输入回复内容后点击恢复即可继续任务" /></div></div>
-            <div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowReply(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={()=>handleReply(task!.id)} disabled={!replyText.trim() || actionLocked} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">回复并恢复</button></div>
+          <div className="bg-surface rounded-card shadow-raise p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
+            <h3 className="font-display text-lead font-semibold mb-gap">回复任务</h3>
+            <div className="space-y-3"><div><label className="block text-lead font-medium mb-1">回复内容</label><textarea value={replyText} onChange={e=>setReplyText(e.target.value)} className="w-full px-3 py-2 border rounded-control text-lead focus:outline-none focus:ring-2 focus:ring-accent" rows={3} placeholder="输入回复内容后点击恢复即可继续任务" /></div></div>
+            <div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowReply(false)} className="px-4 py-2 border rounded-control text-lead hover:bg-paper">取消</button><button onClick={()=>handleReply(task!.id)} disabled={!replyText.trim() || actionLocked} className="px-4 py-2 bg-accent text-paper rounded-control text-lead hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">回复并恢复</button></div>
           </div>
         </div>
       )}
 
-      {/* zx_20261118_2 M5「豁」：逐条验收豁免——理由是必填（豁免是"人担了这条"，必须留痕）。
-          写口只到 `task:waiveAcceptance`；「豁免并收口」随后走既有 `task:updateStatus('completed')`。 */}
+      {/* zx_20261118_2 M5「豁」/ zx_20261210_1 S3（I8）：豁免弹窗抽成组件（含「全部豁免并收口」）。 */}
       {waiveTarget && task && (
-        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setWaiveTarget(null)}>
-          <div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-lg" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-bold mb-2">豁免验收项</h3>
-            <p className="text-xs text-ink-mute mb-3">将逐条豁免以下未达项。豁免不改「模型是否判过」，只记「用户裁定接受」；理由必填。</p>
-            <ul className="space-y-1 mb-3">
-              {waiveTarget.criteria.map((c, i) => (
-                <li key={i} className="text-xs bg-warn-soft border border-warn/30 rounded px-2 py-1 text-warn break-words">{c}</li>
-              ))}
-            </ul>
-            <label className="block text-sm font-medium mb-1">豁免理由 *</label>
-            <textarea value={waiveReason} onChange={e => setWaiveReason(e.target.value)} rows={3} placeholder="为什么这条判据在当前环境下不可能满足 / 为什么可以接受（会写入任务账与活动时间线）" className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-warn/40" />
-            <div className="flex justify-end gap-2 mt-5">
-              <button onClick={() => setWaiveTarget(null)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button>
-              <button onClick={() => void handleWaiveAcceptance(task.id, waiveTarget.criteria, false)} disabled={!waiveReason.trim() || actionLocked} className="px-4 py-2 border border-warn/30 text-warn rounded-control text-sm hover:bg-warn-soft disabled:opacity-50 disabled:cursor-not-allowed">仅豁免</button>
-              <button onClick={() => void handleWaiveAcceptance(task.id, waiveTarget.criteria, true)} disabled={!waiveReason.trim() || actionLocked} className="px-4 py-2 bg-warn text-paper rounded-control text-sm hover:bg-warn disabled:opacity-50 disabled:cursor-not-allowed">豁免并收口</button>
-            </div>
-          </div>
-        </div>
+        <AcceptanceWaiveDialog
+          criteria={waiveTarget.criteria}
+          allUnwaived={(acceptanceCheck?.failed ?? []).filter((f: any) => (f as { waived?: boolean }).waived !== true).map((f: any) => String(f.criterion ?? '').trim()).filter(Boolean)}
+          reason={waiveReason}
+          onReason={setWaiveReason}
+          onCancel={() => setWaiveTarget(null)}
+          onWaive={(criteria, andComplete) => void handleWaiveAcceptance(task.id, criteria, andComplete)}
+          disabled={actionLocked}
+        />
       )}
 
       {delivPreview && (
         <Portal>
         <div className={`fixed inset-0 bg-black/30 flex items-center justify-center z-[100]${delivPreviewFull ? ' p-0' : ''}`} onClick={closeDelivPreview}>
-          <div className={`bg-surface shadow-lg flex flex-col ${delivPreviewFull ? 'w-screen h-screen max-w-none max-h-screen rounded-none' : 'rounded-card w-full max-w-5xl max-h-[80vh]'}`} onClick={e => e.stopPropagation()}>
+          <div className={`bg-surface shadow-raise flex flex-col ${delivPreviewFull ? 'w-screen h-screen max-w-none max-h-screen rounded-none' : 'rounded-card w-full max-w-5xl max-h-[80vh]'}`} onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between p-4 border-b">
-              <h3 className="font-bold">{delivPreview.name} <span className="text-xs text-ink-mute ml-2">{delivPreview.type}</span></h3>
+              <h3 className="font-display font-semibold">{delivPreview.name} <span className="text-xs text-ink-mute ml-2">{delivPreview.type}</span></h3>
               <div className="flex items-center gap-2">
                 {delivPreview.filePath && <span className="text-xs text-ink-mute font-mono truncate max-w-md">{delivPreview.filePath}</span>}
                 {delivPreviewFull
@@ -2388,11 +2614,11 @@ export default function TaskDetailPage() {
               {/* zx_20260913 M2-6(G8 复发点): 此为预览判据的**第二落点**——只认 'doc' 会让 code 成果
                   经新增的 code 预览入口打开后永不显示"磁盘已缺失"，名实不符。收敛到共享 isPreviewType。 */}
               {delivPreview.fileExists === false && isPreviewType(delivPreview.type) && (
-                <div className="mb-2 px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
+                <div className="mb-gap px-3 py-2 rounded bg-warn-soft border border-warn/30 text-xs text-warn">
                   磁盘文件已缺失/被移动——当前展示的是{delivPreview.version && delivPreview.version > 1 ? `版本历史快照 v${delivPreview.version}` : '既有快照'}，非实时文件内容。
                 </div>
               )}
-              {delivPreview.content ? <div className={`text-sm text-ink-soft${delivPreviewFull ? ' max-w-6xl mx-auto' : ''}`}><MarkdownSubset source={delivPreview.content} /></div> : <div className="text-center text-ink-mute py-8"><p className="text-sm">(无内容)</p>{delivPreview.filePath && <p className="text-xs mt-2">文件路径: {delivPreview.filePath}</p>}</div>}
+              {delivPreview.content ? <div className={`text-lead text-ink-soft${delivPreviewFull ? ' max-w-6xl mx-auto' : ''}`}><MarkdownSubset source={delivPreview.content} /></div> : <div className="text-center text-ink-mute py-8"><p className="text-lead">(无内容)</p>{delivPreview.filePath && <p className="text-xs mt-2">文件路径: {delivPreview.filePath}</p>}</div>}
             </div>
           </div>
         </div>
@@ -2402,4 +2628,49 @@ export default function TaskDetailPage() {
   );
 }
 
-
+/**
+ * zx_20261208_1 S4（艾宾浩斯·遗忘曲线：收口时即复现，不留待日后翻找）：
+ * 验收**回显条**——挂在「验收标准核对」卡之上，让每一个「通过」当屏就能回答「凭什么」：
+ *   · 通过项：账上物化的命令原文 + 退出码（`exit_code` 不明显示 `-`，**不编 0**）；
+ *   · 未通过项：命令原文 + 退出码 + 失败输出尾首行（逐字取自 `output_tail`，只截显示长度）。
+ *
+ * 数据源：`payload.items[]`（逐条核对项，含 `passed`/`command`/`exit_code`/`output_tail`）。
+ * 说明：`payload.passed` 是**判据文本数组**（不是条目），故通过项一律从 `items` 里取。
+ * 逐条明细仍由 `TaskAcceptance` 负责，这里只做首屏摘要（同一段证据不印两遍）。
+ */
+function AcceptanceEcho({ check }: { check: any }): ReactElement | null {
+  const items: any[] = Array.isArray(check?.items) ? check.items : [];
+  const failed: any[] = Array.isArray(check?.failed) ? check.failed : [];
+  const hasCmd = (x: any): boolean => String(x?.command ?? '').trim().length > 0;
+  const passedEv = items.filter((x) => x?.passed === true && hasCmd(x));
+  const failedEv = failed.filter(hasCmd);
+  if (passedEv.length === 0 && failedEv.length === 0) return null;
+  const exitTxt = (x: any): string => (x?.exit_code === null || x?.exit_code === undefined ? '-' : String(x.exit_code));
+  return (
+    <div className="mb-3 rounded border bg-paper px-3 py-2 text-xs text-ink-soft">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">验收回显</span>
+        <span className="text-ink-mute">
+          通过 {passedEv.length} 条带命令与退出码 · 未通过 {failedEv.length} 条带失败原文
+        </span>
+      </div>
+      <ul className="mt-1 space-y-0.5">
+        {passedEv.slice(0, 3).map((x, i) => (
+          <li key={`p${i}`} className="truncate">
+            <span className="text-ok">✓</span>{' '}
+            <span className="font-mono break-all">{String(x.command)}</span>{' '}
+            <span className="text-ink-mute">退出码 {exitTxt(x)}</span>
+          </li>
+        ))}
+        {failedEv.slice(0, 3).map((x, i) => (
+          <li key={`f${i}`} className="truncate text-bad">
+            <span>✗</span>{' '}
+            <span className="font-mono break-all">{String(x.command)}</span>{' '}
+            <span className="text-ink-mute">退出码 {exitTxt(x)}</span>
+            {x.output_tail ? <span className="text-ink-mute"> · {String(x.output_tail).split('\n')[0]?.slice(0, 120)}</span> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -42,7 +42,7 @@ import { gitWorkingTreeAdvice } from './git-advisory.js';
 import { ownedDirtyCheckLine } from './task-file-ledger.js';
 import { baselineReconcileChecks } from './start-baseline-reconcile.js';
 import { recordToolDenialLedger, summarizeCommandFailures, commandFailureCheckLine } from './tool-denials.js';
-import { roiBudgetCheckLine } from './context-roi.js';
+import { roiBudgetCheckLine, injectionHitRateCheckLine } from './context-roi.js';
 // zx_20261110_2 B5：后置账的身份与去重口（零依赖模块，与 `task-jobs` 同形）。
 import { markCompletedRun } from './postlude.js';
 import type { AcceptanceSummary, AcceptanceVerdict } from './acceptance-check.js';
@@ -136,6 +136,8 @@ export function finalizeRunClose(o: {
     try { const cmdLine = commandFailureCheckLine(summarizeCommandFailures(db, taskId)); if (cmdLine) reconcile.push(cmdLine); } catch { /* best-effort */ }
     // zx_20261120_1 M8「省·见」：按效预算一行（无记录不出行；影子/生效两态同尺）。
     try { const roiLine = roiBudgetCheckLine(db, taskId); if (roiLine) reconcile.push(roiLine); } catch { /* best-effort */ }
+    // zx_20261209_1 S3「注入分槽与分型配额」：注入命中率一行（与按效预算同列同源；无分槽记录不出行）。
+    try { const slotLine = injectionHitRateCheckLine(db, taskId); if (slotLine) reconcile.push(slotLine); } catch { /* best-effort */ }
     // zx_20261123_2「见」：本任务自有未提交文件（WARN）——与 finalize 出口同尺。
     try { const ownedLine = ownedDirtyCheckLine(db, taskId, workingDir); if (ownedLine) reconcile.push(ownedLine); } catch { /* best-effort */ }
     const lines = [advice, ...reconcile].filter((s): s is string => !!s);

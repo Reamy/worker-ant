@@ -1,6 +1,6 @@
 # API 文档
 
-> **现行形态（2026-12-04，v0.11.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
+> **现行形态（2026-12-13，v0.12.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
 > 桌面端**不暴露 HTTP API**；桌面与 ANS 之间是进程内的 `ans-client` 调用。
 > 本文只描述 ANS 的 HTTP 接口。旧的 `worker-ant-server`（`:9411`）已于 2026-08-08 归档到
 > `apps/_archive/`，其接口不再提供，本文不再列出。
@@ -45,10 +45,15 @@ GET    /api/v1/models/:modelId/endpoints # 端点列表
 POST   /api/v1/models/:modelId/endpoints # 创建 { url, api_key, priority?, weight? }
 PUT    /api/v1/models/endpoints/:id      # 更新
 DELETE /api/v1/models/endpoints/:id      # 禁用
+POST   /api/v1/models/endpoints/:id/test # 真实调用路径探测（v0.12.0：按产品 chat 路径兜底，不再固定探针误报 401）
 
-POST   /api/v1/models/optimal            # 最优匹配
-       { strategy?, capabilities?, maxCostPer1k?, preferredProvider?, minContextWindow? }
+POST   /api/v1/models/optimal            # 最优匹配；响应含 provider_name（人话名）
+       { strategy?, capabilities?, maxCostPer1k?, preferredProvider?, minContextWindow?,
+         excludeUrls?, allowExcludeFallback? }
 ```
+
+> v0.12.0 起 `/models/optimal` 接受 `excludeUrls`（端点避让；全部避让时回落并标 `urlFallback`），
+> 响应主/降级链均带 `provider_name`。`allowExcludeFallback:false` 时保持硬排除。
 
 ## 技能 / MCP / A2A
 

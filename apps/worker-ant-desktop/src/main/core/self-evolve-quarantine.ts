@@ -69,7 +69,8 @@ export function scanQuarantineCandidates(
   let rows: ProposalRow[] = [];
   try {
     rows = db.prepare(
-      "SELECT id, kind, target, status, note, decided_at, payload_json, quarantine_at FROM wa_self_evolve_proposals WHERE status = 'applied'",
+      // zx_20261208_1 S4：`unverified`（生效但未绑校验命令）也已改动世界 ⇒ 同样须能被自动停效。
+      "SELECT id, kind, target, status, note, decided_at, payload_json, quarantine_at FROM wa_self_evolve_proposals WHERE status IN ('applied','unverified')",
     ).all() as ProposalRow[];
   } catch (err) {
     return { scanned: 0, candidates: [], skipped: [{ id: '', reason: `read_failed: ${(err as Error).message}` }] };

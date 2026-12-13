@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { docNotProbe, markDocAcceptanceVerified, backfillDocAcceptanceVerified, isAcceptanceType, annotateAcceptance } from '../apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.js';
+// zx_20261208_1 S1「一屏一事」：设置开关词表下沉 `lib/settings-options.ts`，读整份设置面（断言本身不变）。
+import { readSettingsSource } from './lib/settings-src.js';
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: new (p?: string) => any };
 
@@ -27,7 +29,7 @@ const dbt = rd('apps/worker-ant-desktop/src/main/database.ts');
 const dlc = rd('apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.ts');
 const pip = rd('apps/worker-ant-desktop/src/main/ipc/project.ipc.ts');
 const idx = rd('apps/worker-ant-desktop/src/main/index.ts');
-const setp = rd('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+const setp = readSettingsSource(ROOT);
 
 function mkdb(): any {
   const db = new DatabaseSync(':memory:') as any;

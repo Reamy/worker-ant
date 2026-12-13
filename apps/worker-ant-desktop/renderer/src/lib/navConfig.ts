@@ -21,6 +21,8 @@
  */
 import { LayoutDashboard, FolderKanban, MessageSquare, Settings, Cpu, Users, Package, Wand2, Server, Globe, Puzzle, Brain, Key, Box, User, Briefcase, LayoutTemplate, History, Network, Router, ScrollText, Library, Inbox, Activity } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+// S2（zx_20261208_4 §5）：徽标键取自 main 侧唯一真源（仅类型，打包期擦除）——不在这里手抄一份键清单。
+import type { NavBadgeKey } from '../../../src/main/core/nav-badges.js';
 
 export interface NavItem {
   to: string;
@@ -31,6 +33,17 @@ export interface NavItem {
    * 想要某个入口进导览，就在这里给它写一句话；不想它进，就别写 `tour`。
    */
   tour?: string;
+  /**
+   * S2（`zx_20261208_4 §5`）「可计数即计数，不造数」：这个入口要挂的**计数口径**。
+   *
+   * 写法即契约：
+   *   · `key` 是 main 侧唯一计数真源 `core/nav-badges.ts` 里的键（两边一一对应，rr 可机检）；
+   *   · `label` 是**真值文案的量词与落点**——徽标 `title`/`aria-label` 一律读作 `${n} ${label}`，
+   *     收起态只剩一个圆点时，这句话仍然带在身上（「有未读」这一事实不隐藏）。
+   *
+   * 只有**口径已定**的入口才写它（方案 §5 非目标：不做「每个入口都加数字」——无口径的数字是噪声）。
+   */
+  badge?: { key: NavBadgeKey; label: string };
 }
 
 export interface NavGroup {
@@ -45,10 +58,13 @@ export const NAV_GROUPS: NavGroup[] = [
     //   「下达」= 干活那条线：总览（首屏一句话入口 S3 落在这里）→ 项目 → 任务 → 渠道。
     label: '下达',
     items: [
-      { to: '/', icon: LayoutDashboard, label: '总览' },
+      // S2（用户裁定 2026-12-08）：待批自进化提案挂到**既有「总览」入口**，不新增入口（守边界 #5）。
+      //   数由 main 的 `core/nav-badges.ts` 算（`wa_self_evolve_proposals.status='pending'` 精确计数）。
+      { to: '/', icon: LayoutDashboard, label: '总览', badge: { key: 'selfEvolve', label: '件自进化提案待批' } },
       { to: '/projects', icon: FolderKanban, label: '项目', tour: '一个项目圈住一摊事：目标、记忆、产出都归它管。' },
-      { to: '/tasks', icon: Box, label: '任务', tour: '把一句话交给工蚁，它自己拆解、执行、把成果交回来。' },
-      { to: '/im', icon: MessageSquare, label: 'IM渠道', tour: '接上微信／飞书／钉钉，用聊天派活、收成果。' },
+      // S2：「需你管」＝暂停且**不是**零人工自解那两类（等子任务 / 等后台作业会自动解开，算进去就是造数）。
+      { to: '/tasks', icon: Box, label: '任务', tour: '把一句话交给工蚁，它自己拆解、执行、把成果交回来。', badge: { key: 'tasks', label: '件任务需你管' } },
+      { to: '/im', icon: MessageSquare, label: 'IM渠道', tour: '接上微信／飞书／钉钉，用聊天派活、收成果。', badge: { key: 'im', label: '条未读消息' } },
     ],
   },
   {
@@ -71,7 +87,9 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       // zx_20261104_3 M3: 授权台一屏——终端 / 设备 / 跨机问题都在这里点头；角标即在等你的件数。
       // zx_20261121_3 M3：加上「知识待办」后它不再只有授权，页名与导航统一为「待办」。
-      { to: '/inbox', icon: Inbox, label: '待办', tour: '有事等你点头都汇总在这里：设备接入、外部终端、跨机问题，以及经验/技能/领域包的知识待办。' },
+      // S2：待审件数＝授权三段（终端/设备/问题）合计，与 `/inbox` 页、与 IM「授权待办」同一份 `buildApprovalInbox`。
+      //   ⚠ 与知识待办**不合并**（性质不同的数不并成一个——见 `HeaderCountBadge.tsx` 的口径注释）。
+      { to: '/inbox', icon: Inbox, label: '待办', tour: '有事等你点头都汇总在这里：设备接入、外部终端、跨机问题，以及经验/技能/领域包的知识待办。', badge: { key: 'inbox', label: '件授权待办（知识待办见待办页）' } },
       { to: '/deliverables', icon: Package, label: '产出物', tour: '每次干完留下的成果都汇总在这儿，可验收、可翻开。' },
       { to: '/templates', icon: LayoutTemplate, label: '任务模板' },
       // zx_20261112_1 B1「岗」: 岗位是长期在岗的知识载体；有意不写 tour，避免首屏导览膨胀。

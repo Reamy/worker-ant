@@ -17,8 +17,14 @@ export interface TaskMilestonesProps {
     bindLanding: (m: string, id: string, title?: string) => void;
     /** zx_20261202_7 S2：按方案文档建实施任务并绑定本里程碑。 */
     createImplTask: (m: string) => Promise<boolean>;
+    /** zx_20261206_1 S18：一次性为所有待实施里程碑建实施任务。 */
+    startAllImplTasks: () => Promise<void>;
+    batchBusy: boolean;
+    batchProgress: string;
     /** zx_20261203_4 S1：新建实施任务回执（后补子任务/未指派岗位/建议岗位）。 */
     createMsg: string;
+    /** zx_20261208_1 D6：回执语气；`warn` = 空目标/全拒（建出 0 条），须显著呈现未建原因。 */
+    createMsgTone?: 'info' | 'warn';
   };
   link: {
     task: any;
@@ -50,6 +56,15 @@ function prematureCloseBadgeOf(x: MilestoneAcceptanceView): { label: string; cls
   const notAchieved = x.goal_achieved === 0 || x.goal_achieved === false;
   const capped = x.close_reason === 'step_cap' || x.close_reason === 'budget_cap';
   if (!notAchieved && !capped) return null;
+  // A_20261205_6：验收全过但被上限截断 ⇒ 「验收已过·被迫收尾」，不再只写「未达成收口」
+  //   （S4 真标本：验收 4/4，UI 同屏「目标未达成」）。goal_achieved 的值不动，只改显示口径。
+  if (x.acceptance_verified === 1 && capped) {
+    return {
+      label: '验收已过·被迫收尾',
+      cls: 'bg-warn-soft text-warn border-warn/30',
+      title: '落地任务验收全过；本轮被步数/预算上限截断，按「被迫收尾不宣告达成」规则不计达成。',
+    };
+  }
   return {
     label: capped ? '未达成收口' : '目标未达成',
     cls: 'bg-warn-soft text-warn border-warn/30',
@@ -79,7 +94,9 @@ function acceptanceBadgeOf(x: MilestoneAcceptanceView): { label: string; cls: st
 
 export function TaskMilestones(props: TaskMilestonesProps): ReactNode {
   const { planMilestones, projPlans } = props.board;
-  const { setMilestone, bindLanding, createImplTask, createMsg } = props.actions;
+  const { setMilestone, bindLanding, createImplTask, startAllImplTasks, batchBusy, batchProgress, createMsg, createMsgTone } = props.actions;
+  // zx_20261212_1 P1-e（A-F19）：已有本板同名实施子任务的 pending 行不算待建（防重复建单）。
+  const pendingCount = planMilestones.filter((x) => x.status === 'pending' && !x.implemented_by_task_id && !x.existing_impl_id).length;
   const { task, linkPlan, rescanBusy, rescanMsg, rescanPlanMilestones, schemeDocStale } = props.link;
   const navigate = useNavigate();
   // zx_20261202_7 S2：防连点——同一时刻只允许一个里程碑在建单。
@@ -87,6 +104,8 @@ export function TaskMilestones(props: TaskMilestonesProps): ReactNode {
   // zx_20261203_4 S4：落地/关联方案共用一个选择器；原生 select 与扁平列表均退役。
   const [landingFor, setLandingFor] = useState<string | null>(null);
   const [planPickerOpen, setPlanPickerOpen] = useState(false);
+  // zx_20261211_5 S3（治 T8）：每行只留一个主行动，其余动作收进行尾「更多」；moreFor 记当前展开「更多」的那一行。
+  const [moreFor, setMoreFor] = useState<string | null>(null);
   const currentPlanId = (() => { try { const c = JSON.parse(task?.context_json || '{}'); return String(c.scheme_ref?.plan_task_id || ''); } catch { return ''; } })();
   const currentPlanTitle = currentPlanId ? (projPlans.find((p) => p.id === currentPlanId)?.title || `#${id8(currentPlanId)}`) : '未关联';
   const landingSelectedId = landingFor ? (planMilestones.find((x) => x.milestone === landingFor)?.implemented_by_task_id || null) : null;
@@ -98,65 +117,100 @@ export function TaskMilestones(props: TaskMilestonesProps): ReactNode {
                   </p>
                 )}
                 {planMilestones.length>0 && (
-                  <details className={FOLD_DETAILS_CLASS}>
-                    <summary className={FOLD_SUMMARY_CLASS}>
+                  <div className={FOLD_DETAILS_CLASS}>
+                    <div className="px-4 py-3">
                       <span className="flex items-center gap-2">
-                      <FoldHead><Flag className="w-4 h-4 text-accent"/>方案里程碑</FoldHead>
+                      <FoldHead arrow={false}><Flag className="w-4 h-4 text-accent"/>方案里程碑</FoldHead>
                       <button type="button" onClick={(e) => { e.preventDefault(); e.stopPropagation(); void rescanPlanMilestones(); }} disabled={rescanBusy}
                         title="重新读取本任务的方案文档，补登新出现的里程碑（文档里加了一行「> 里程碑编号：S0–S4」后点这里）"
                         className="ml-auto text-micro px-1.5 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper disabled:opacity-50">
                         {rescanBusy ? '扫描中…' : '重新扫描方案'}
                       </button>
+                      <button type="button"
+                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); void startAllImplTasks(); }}
+                        disabled={batchBusy || pendingCount === 0}
+                        title={pendingCount === 0
+                          ? '没有待实施的里程碑（全部已完成/进行中，或已有落地任务）'
+                          : '按方案文档一次性为所有待实施里程碑建实施任务（逐条校验验收判据与前置依赖）'}
+                        className="text-micro px-1.5 py-0.5 rounded bg-accent text-paper hover:bg-accent/90 disabled:opacity-50">
+                        {batchBusy ? (batchProgress || '建单中…') : `开始实施${pendingCount > 0 ? `（${pendingCount}）` : ''}`}
+                      </button>
                       </span>
-                    </summary>
+                    </div>
                     <div className="px-4 pb-4 space-y-1">
                       {planMilestones.map((x,i)=>(
-                        <div key={i} className="flex items-center gap-2 text-xs py-1 px-2 rounded bg-paper">
+                        <div key={i} className="py-1 px-2 rounded bg-paper">
+                          <div className="flex items-center gap-2 text-xs">
                           <span className="font-mono font-semibold text-ink-soft w-10">{x.milestone}</span>
-                          <span className={`px-1.5 py-0.5 rounded-full shrink-0 ${x.status==='done'?'bg-ok-soft text-ok':x.status==='doing'?'bg-accent-soft text-accent':'bg-line text-ink-mute'}`}>{x.status==='done'?'已落地':x.status==='doing'?'进行中':'待实施'}</span>
+                          {/* A_20261205_5：里程碑 doing ≠ 任务在跑——落地任务 paused 时如实标出来。 */}
+                          <span title={x.status==='doing' && x.implementation_status ? `落地任务状态：${x.implementation_status}` : undefined} className={`px-1.5 py-0.5 rounded-full shrink-0 ${x.status==='done'?'bg-ok-soft text-ok':x.status==='doing'?(x.implementation_status==='paused'?'bg-warn-soft text-warn':'bg-accent-soft text-accent'):'bg-line text-ink-mute'}`}>{x.status==='done'?'已落地':x.status==='doing'?(x.implementation_status==='paused'?'进行中·任务暂停':'进行中'):'待实施'}</span>
                           {(() => { const b = acceptanceBadgeOf(x); return b ? <span className={`shrink-0 px-1.5 py-0.5 rounded-full border ${b.cls}`} title={b.title}>{b.label}</span> : null; })()}
                           {(() => { const b = prematureCloseBadgeOf(x); return b ? <span className={`shrink-0 px-1.5 py-0.5 rounded-full border ${b.cls}`} title={b.title}>{b.label}</span> : null; })()}
+                          {/* 落地链接＝进行中的主行动（打开落地任务）；done 行仍作信息导航保留。 */}
                           {x.implemented_by_task_id ? (
                             <>
                               <button type="button" onClick={()=>navigate(`/tasks/${String(x.implemented_by_task_id)}`)} className="shrink-0 text-accent hover:underline truncate max-w-[40%]" title={`${x.implemented_title || ''} · #${id8(String(x.implemented_by_task_id))}`}>
                                 落地: {x.implemented_title || '任务'} · #{id8(String(x.implemented_by_task_id))}
                               </button>
-                              {x.implemented_is_plan ? <span className="shrink-0 text-micro px-1 py-0 rounded bg-warn-soft text-warn" title="该里程碑的落地任务就是方案任务自身；通常应改由子任务落地。可用右侧「更换落地…」改绑。">方案任务自身</span> : null}
+                              {x.implemented_is_plan ? <span className="shrink-0 text-micro px-1 py-0 rounded bg-warn-soft text-warn" title="该里程碑的落地任务就是方案任务自身；通常应改由子任务落地。可用「更多 → 更换落地」改绑。">方案任务自身</span> : null}
                             </>
-                          ) : x.status!=='done' ? (
-                            <span className="flex gap-1 ml-auto shrink-0">
-                              {/* zx_20261202_7 S2：一键按方案文档建实施任务；成功后该行立即变「进行中 + 落地任务」。 */}
-                              {x.status==='pending' && !x.implemented_by_task_id && (
-                                <button
-                                  type="button"
-                                  disabled={creatingFor !== null}
-                                  onClick={async () => { setCreatingFor(x.milestone); try { await createImplTask(x.milestone); } finally { setCreatingFor(null); } }}
-                                  title="按方案文档自动建实施任务（标题以 S 号开头、自动关联本方案并绑定本里程碑）"
-                                  className="text-micro px-1.5 py-0.5 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50"
-                                >
-                                  {creatingFor === x.milestone ? '建单中…' : '新建实施任务'}
-                                </button>
-                              )}
-                              {x.status!=='doing' && <button type="button" onClick={()=>setMilestone(x.milestone,'doing')} className="text-micro px-1.5 py-0.5 bg-accent-soft text-accent rounded hover:bg-accent-soft">开始</button>}
-                              <button type="button" onClick={()=>setMilestone(x.milestone,'done')} className="text-micro px-1.5 py-0.5 bg-ok-soft text-ok rounded hover:bg-ok-soft">完成</button>
-                            </span>
-                          ) : <button type="button" onClick={()=>setMilestone(x.milestone,'pending')} className="text-micro px-1.5 py-0.5 bg-paper text-ink-mute rounded hover:bg-line ml-auto shrink-0">重开</button>}
-                          {/* zx_20260909 续跑: 手动"选落地任务"(同项目任意任务, 不限于子任务) → 置 done+绑定 → 交付单如实出现"已落地里程碑" */}
-                          {/* zx_20261130_5 S6-c：原生 select 在本次 `<details>` 卡里会被上层重渲染/折叠收掉
-                              （用户实测“点开一闪、选不了”）。改按钮 + 固定浮层，选择状态在组件内，不受原生弹层影响。 */}
+                          ) : null}
+                          {/* zx_20261212_1 P1-e（A-F19）：未登记落地、但本板已有同名实施子任务（任意状态）⇒ 标「已建」，不给「新建实施任务」。 */}
+                          {!x.implemented_by_task_id && x.existing_impl_id ? (
+                            <button type="button" onClick={() => navigate(`/tasks/${String(x.existing_impl_id)}`)}
+                              className="shrink-0 text-micro px-1.5 py-0.5 rounded-full border border-accent/30 bg-accent-soft text-accent truncate max-w-[40%]"
+                              title={`已有本板同名实施子任务（${x.existing_impl_status || '—'}）——不再重复建单；点此打开该任务`}>
+                              已建: {x.existing_impl_title || '实施任务'} · #{id8(String(x.existing_impl_id))}
+                            </button>
+                          ) : null}
+                          {/* zx_20261211_5 S3（治 T8）：每行只留一个主行动——待实施(无落地/已建) →「新建实施任务」；开始/完成/重开/更换落地收进「更多」。 */}
+                          {x.status==='pending' && !x.implemented_by_task_id && !x.existing_impl_id && (
+                            <button
+                              type="button"
+                              disabled={creatingFor !== null}
+                              onClick={async () => { setCreatingFor(x.milestone); try { await createImplTask(x.milestone); } finally { setCreatingFor(null); } }}
+                              title="按方案文档自动建实施任务（标题以 S 号开头、自动关联本方案并绑定本里程碑）"
+                              className="text-micro px-1.5 py-0.5 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50 shrink-0"
+                            >
+                              {creatingFor === x.milestone ? '建单中…' : '新建实施任务'}
+                            </button>
+                          )}
+                          {/* 行尾「更多」：开始 / 完成 / 重开 / 更换落地 收在这里，不在行内堆按钮。 */}
                           <button
                             type="button"
-                            onClick={() => setLandingFor(x.milestone)}
-                            className="text-micro border rounded px-1 py-0.5 bg-surface text-ink-mute max-w-[150px] shrink-0 truncate hover:bg-paper"
-                            title="落地任务(同项目任意任务; 选择即把该里程碑置为已完成并绑定到此任务)"
+                            onClick={() => setMoreFor(moreFor === x.milestone ? null : x.milestone)}
+                            aria-expanded={moreFor === x.milestone}
+                            className="ml-auto shrink-0 text-micro px-1.5 py-0.5 border rounded bg-surface text-ink-mute hover:bg-paper"
+                            title="更多动作（开始 / 完成 / 重开 / 更换落地）"
                           >
-                            {x.implemented_by_task_id ? '更换落地…' : '落地任务…'}
+                            {moreFor === x.milestone ? '收起' : '更多'}
                           </button>
+                          </div>
+                          {moreFor === x.milestone && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1 pl-10">
+                              {x.status==='pending' && <button type="button" onClick={()=>setMilestone(x.milestone,'doing')} className="text-micro px-1.5 py-0.5 bg-accent-soft text-accent rounded hover:bg-accent-soft">开始</button>}
+                              {x.status!=='done' && <button type="button" onClick={()=>setMilestone(x.milestone,'done')} className="text-micro px-1.5 py-0.5 bg-ok-soft text-ok rounded hover:bg-ok-soft">完成</button>}
+                              {x.status==='done' && <button type="button" onClick={()=>setMilestone(x.milestone,'pending')} className="text-micro px-1.5 py-0.5 bg-paper text-ink-mute rounded hover:bg-line">重开</button>}
+                              {/* zx_20260909 续跑: 手动"选落地任务"(同项目任意任务, 不限于子任务) → 置 done+绑定 → 交付单如实出现"已落地里程碑"。zx_20261130_5 S6-c：用按钮 + 固定浮层(非原生 select)，选择状态在组件内。 */}
+                              <button
+                                type="button"
+                                onClick={() => setLandingFor(x.milestone)}
+                                className="text-micro border rounded px-1 py-0.5 bg-surface text-ink-mute max-w-[150px] truncate hover:bg-paper"
+                                title="落地任务(同项目任意任务; 选择即把该里程碑置为已完成并绑定到此任务)"
+                              >
+                                {x.implemented_by_task_id ? '更换落地…' : '落地任务…'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ))}
-                      {createMsg && <p className="mt-1 text-mini text-ink-mute" title={createMsg}>{createMsg}</p>}
+                      {/* zx_20261208_1 D6：空目标/全拒（已建 0 条）时回执不能再是小灰字——用 warn 横幅把
+                          「未建的原因」显性说出来；正常建单回执仍保持紧凑小字。 */}
+                      {createMsg && (createMsgTone === 'warn'
+                        ? <div role="alert" className="mt-2 px-2 py-1.5 rounded border border-warn/40 bg-warn-soft text-xs text-warn" title={createMsg}>{createMsg}</div>
+                        : <p className="mt-1 text-mini text-ink-mute" title={createMsg}>{createMsg}</p>)}
                     </div>
-                  </details>
+                  </div>
                 )}
 
                 {/* zx_20260909 续跑(规划→独立实施): 实施任务「关联方案」——收口/动工按 scheme_ref.plan_task_id+标题 M 自动落地对应方案里程碑 */}

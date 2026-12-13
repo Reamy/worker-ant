@@ -40,6 +40,9 @@ const AuditPage = lazy(() => import('./pages/AuditPage'));
 const TeamLibraryPage = lazy(() => import('./pages/TeamLibraryPage'));
 // zx_20261104_3 M3: 授权台一屏（终端 / 设备 / 跨机问题；只读口不挂闸，动作各自按档拒）。
 const InboxPage = lazy(() => import('./pages/InboxPage'));
+// zx_20261208_4 S4：自进化台账 / 效能页。**不登记进 `navConfig.ts`**（方案边界⑤：不新增导航入口）——
+//   它由运维页「自省周报」卡片进入（深链 `/self-evolve`），是同一域内的下钻页，不是新的一级入口。
+const SelfEvolvePage = lazy(() => import('./pages/SelfEvolvePage'));
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'));
 const PreferencesPage = lazy(() => import('./pages/PreferencesPage'));
 // zx_20261005 M14: 两个向导各归其位——`SetupPage`（真·安装向导，`/onboarding`，阻塞）
@@ -196,6 +199,8 @@ export default function App() {
           <Route element={<ProtectedRoute />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/ops" element={<OpsPage />} />
+          {/* zx_20261208_4 S4：自进化台账（效能列 + 退役）。下钻页，不进导航表。 */}
+          <Route path="/self-evolve" element={<SelfEvolvePage />} />
           <Route path="/activity" element={<ActivityPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/tasks" element={<TasksPage />} />

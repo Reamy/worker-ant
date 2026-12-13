@@ -445,9 +445,14 @@ console.log('\n[S4 M3-4 introducesCycle（自环 / 间接环 / 合法）]');
     'task:update 对查不到的 id **允许写入但如实标注**（承 M3-2 裁定）');
   ok(ipc.includes("sets.push('depends_on = ?');"), 'task:update 真正落库 depends_on（不只校验）');
   // zx_20261115_4 M1「岗」：解构里多了 `positionId`（同一处补派/改派）——判据随之收紧，
-  //   仍钉"这两个参数都不会被丢"，不是放宽。
-  ok(/async \(_event, \{ id, title, description, priority, acceptance_criteria, depends_on, positionId \}/.test(ipc),
-    'task:update 入参解构含 depends_on 与 positionId（参数不会被丢）');
+  //   仍钉"这些参数都不会被丢"，不是放宽。
+  // zx_20261208_2 S2：解构再补 `permission_scope`（权限边界可改）；按**字段集合**钉，不再钉整行字面
+  //   （整行字面会因下一轮再加字段而无意义地红）。
+  const updateAt = ipc.indexOf("ipcMain.handle('task:update'");
+  const updateSeg = updateAt >= 0 ? ipc.slice(updateAt, updateAt + 600) : '';
+  const updateDestructure = /async \(_event, \{([^}]*)\}: \{/.exec(updateSeg)?.[1] ?? '';
+  ok(['id', 'depends_on', 'positionId', 'permission_scope'].every((k) => new RegExp(`\\b${k}\\b`).test(updateDestructure)),
+    'task:update 入参解构含 depends_on / positionId / permission_scope（参数不会被丢）');
   ok(ipc.includes("if (depends_on !== undefined) {") && ipc.includes("if (!self) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };"),
     'task:update 依赖分支：任务不存在先拒（否则会给不存在的任务写依赖）');
   ok(!/sets\.push\('depends_on = \?'\);\s*params\.push\(depends_on\)/.test(ipc),
@@ -459,7 +464,11 @@ console.log('\n[S4 M3-4 introducesCycle（自环 / 间接环 / 合法）]');
   ok(dt.includes('tasks.update(task.id, { depends_on: next.join(\',\') })'), '详情页 saveDeps 经 task:update 写库');
   ok(dt.includes('＋ 添加前置') && dt.includes('移除首个'), '详情页可增可删（此前创建时才可带一次）');
   ok(/任务依赖关系[\s\S]{0,4000}＋ 添加前置/.test(dt), '依赖面板常驻（无前置时入口也在，否则改不了空任务）');
-  ok(dt.includes("t.status !== 'archived'") && dt.includes('!depIds.includes(t.id)'),
+  // zx_20261208_4 S1 重定向：归档判定不再裸比字符串 `t.status !== 'archived'`，改取状态呈现唯一真源
+  //   `presentTaskStatus(t.status).flags.isArchived`（语义更强：归档来自单源推导而非字面量）。
+  //   四条候选条件全部逐一钉住（同项目 / 非自身 / 非归档 / 未在前置内），一个不少。
+  ok(dt.includes('t.project_id === task?.project_id') && dt.includes('t.id !== task?.id')
+    && dt.includes('!presentTaskStatus(t.status).flags.isArchived') && dt.includes('!depIds.includes(t.id)'),
     '候选=同项目、非自身、非归档、未在前置内（防自环候选与重复可选）');
   ok(stripComments(RD(`${A}/renderer/src/lib/ipc.ts`)).includes('depends_on?: string'),
     'renderer ipc 层 update 声明 depends_on（参数不致被 TS 丢掉）');

@@ -28,6 +28,8 @@
  * ⚠ 本文件不打开任何真库（真库只读复核见 data/baseline_zx_20260914.json）。
  */
 import fs from 'node:fs';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -74,7 +76,11 @@ const eq = (a: unknown, b: unknown, l: string) => ok(JSON.stringify(a) === JSON.
 const A = 'apps/worker-ant-desktop';
 const root = path.join(__dirname, '..');
 type AnyDb = import('better-sqlite3').Database;
-const RD = (f: string) => fs.readFileSync(path.join(root, f), 'utf-8');
+const RD = (f: string) => {
+  const txt = fs.readFileSync(path.join(root, f), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return f.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 const app = (rel: string) => RD(`${A}/${rel}`);
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 /** 逐行**保留行号**地摘掉注释（供"读点定位"类断言；与 rr_zx_20260913 同法） */
@@ -947,9 +953,16 @@ function s6(): void {
   ok(/unread: \(\) => ipcCall<\{ unread: number \}>\('im:unread'\)/.test(stripComments(app('renderer/src/lib/ipc.ts'))),
     '封装 `im.unread()` 指向 `im:unread`（端口名与 main 逐字相同）');
   const layout = stripComments(app('renderer/src/components/AppLayout.tsx'));
-  ok(/event\.type === 'im\.unread'/.test(layout), 'AppLayout **订阅**推送（否则推了没人听）');
-  ok(/im\.unread\(\)\.then/.test(layout), 'AppLayout 挂载**自取初值**（启动那次推送早于渲染进程订阅）');
-  ok(/\{to === '\/im' && imUnread > 0 &&/.test(layout), '红点绑在 **/im 导航项**上（不是随便一个 span）');
+  // zx_20261208_4 S2 重定向：IM 未读不再单独经 `im.unread` 事件/接口，而是并入 `nav.badges` 四数之一
+  //   （main 的 `im-unread` sink 会顺带重算导航徽标 ⇒ `/im` 的数随 `nav.badges` 抵达）。
+  //   三环（订阅 / 自取初值 / 绑到 `/im` 项）语义不变，只换承载通道。
+  ok(/event\.type === 'nav\.badges'/.test(layout), 'AppLayout **订阅**推送（S2 起 IM 未读随 nav.badges 抵达，推了有人听）');
+  ok(/nav\.badges\(\)\.then/.test(layout), 'AppLayout 挂载**自取初值**（S2 起经 nav.badges 单源自取，启动首推早于订阅）');
+  // 绑定方式由「AppLayout 里写死 `to === '/im'`」改为「navConfig 为 `/im` 项声明 badge.key='im'」+ AppLayout 统一按
+  //   `navBadges[badge.key]` 画在对应 NavLink 内。两处都钉：声明在此项、画法按 key 取数。
+  const navCfg = stripComments(app('renderer/src/lib/navConfig.ts'));
+  ok(/\{ to: '\/im'[\s\S]{0,200}?badge: \{ key: 'im'/.test(navCfg) && /navBadges\[badge\.key\]/.test(layout),
+    '红点绑在 **/im 导航项**上（navConfig 声明 badge.key=im；AppLayout 按 key 取数画在 NavLink 内）');
   ok(/unread\?: number;/.test(RD(`${A}/renderer/src/types/electron.d.ts`)), 'TaskEvent 类型含 `unread`（缺则 renderer tsc 红——本批实测过一次）');
 
   console.log('\n[S6.3 输入框：真发 × 分流 × busy × 收件人有据]');

@@ -35,6 +35,10 @@ import { isNoInteraction } from './no-interaction.js';
 import { PAUSE_REASON_PENDING_CONFIRMATION } from './pause-reason.js';
 import { applyAcceptancePreflight } from './acceptance-preflight.js';
 import { formatOptions, formatAwaitingInputMessage } from './im/options.js';
+// zx_20261208_4 S3：认领是**所有**恢复路径的共同收口（D1 自动恢复 / GUI 执行 / IM 恢复 / 手动执行）——
+//   「已开跑」这一跃迁在这里说一次，就是最省的一处（不必在每个入口各挂一个）。
+import { pushTaskProgress, dbProgressPushDeps } from './im/progress-push.js';
+import { pushImNotify } from './im/im-notify.js';
 import { persistAwaitingInput, detectPendingConfirmations, type AgentContext } from './agent-executor.js';
 import {
   isRemoteAssigned,
@@ -161,10 +165,25 @@ export function claimTaskForExecution(
   // 残留不清会让人事后手动暂停的父任务也被当成"等子"，后继被误拉起（A2 的守则随之失效）。
   // 认领是所有恢复路径（D1 自动恢复 / GUI 执行 / IM 恢复 / 手动执行）的共同收口，清点只此一处。
   db.prepare(
-    "UPDATE wa_tasks SET context_json = json_remove(COALESCE(context_json, '{}'), '$.pause_reason') WHERE id = ? AND json_extract(COALESCE(context_json, '{}'), '$.pause_reason') IS NOT NULL"
+    "UPDATE wa_tasks SET context_json = json_remove(COALESCE(context_json, '{}'), '$.pause_reason', '$.pause_note') WHERE id = ? AND json_extract(COALESCE(context_json, '{}'), '$.pause_reason') IS NOT NULL"
   ).run(taskId);
 
   eventBus.emit('task.status_changed', { taskId, task_id: taskId, newStatus: 'executing', new_status: 'executing', projectId }).catch(() => {});
+
+  // zx_20261208_4 S3（P4 阶段而非流）: 「已开跑」是四类跃迁里的第一类——此前**一声不响**，
+  //   用户回到手机前只能追问"它动了没"。此处是认领成功的**唯一**落点（上一步 CAS 已真翻动状态），
+  //   故只在这里说一次；去重/节流/上限由 `im-progress-push` 判（续跑会被 `stage|detail` 键吃掉，
+  //   不会把每次 resume 都当成新开始来吵人）。旁路：发送失败只落日志，不阻断认领。
+  try {
+    pushTaskProgress(
+      dbProgressPushDeps(db, (tid, message, kind) => pushImNotify(db, tid, message, kind)),
+      taskId,
+      'started',
+    );
+  } catch (err) {
+    // 推送是旁路，绝不因为"没说成一句话"把任务挡在门外——但不静默。
+    console.warn('[工蚁] 阶段推送(已开跑)异常:', (err as Error)?.message || String(err));
+  }
 
   // zx_20260905 批4 (2026-09-05): 里程碑 doing 流转——实施任务动工(pending→executing)即把其对应方案里程碑置 doing（幂等：仅 pending→doing，不覆盖已 doing/done）
   // zx_20260910_3 M2a: 判据收敛——内联的 scheme_ref + 标题 M{n} 派生整段移除，改走 task-accounting.resolveTaskMilestoneLink

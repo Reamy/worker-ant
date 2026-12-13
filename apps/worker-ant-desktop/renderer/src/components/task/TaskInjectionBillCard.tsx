@@ -13,11 +13,19 @@ import { useNavigate } from 'react-router-dom';
 import { invoke } from '../../lib/ipc';
 import { formatTokens } from '../../lib/format';
 import {
+  groupBudgetOf,
+  groupDisplayRows,
+  groupInjectionSlots,
+} from '../../lib/injection-bill-groups';
+import {
   contextHandleOf,
   describeHandleRetrieval,
   inferredSavings,
   type HandleRetrievalView,
 } from '../../../../src/main/core/context-handle-view.js';
+// S14：新鲜度/冲突文案的真源（纯函数）+ 记忆句柄前缀的真源（不在此手抄 `memory:` 字面量）。
+import { freshnessText, mergeConflictNotes, type ConflictNote } from '../../lib/memory-freshness';
+import { memoryIdOfHint } from '../../../../src/main/core/injection-vocab.js';
 
 /** 单条原文副本句柄：按钮 → 取回 → 三态文案（状态在本组件内，别的句柄不受影响）。 */
 function CtxHandleCell({ hint, chars, tokens }: { hint: string; chars?: number; tokens?: number }) {
@@ -80,11 +88,65 @@ function CtxHandleCell({ hint, chars, tokens }: { hint: string; chars?: number; 
   );
 }
 
-export function TaskInjectionBillCard({ taskId }: { taskId: string }) {
-  const navigate = useNavigate();
-  const [bill, setBill] = useState<Record<string, unknown> | null>(null);
+/**
+ * zx_20261206_1 S15「回执（shadow）」→ zx_20261206_2 §9 S4「回执转正」。
+ * 两枚小按钮：写入一条回执；成功后如实说明**它现在会改什么**（缺省 `on`：净负降权 + 连续 3 次
+ * 误导 7 天不注入；`memory_feedback_mode='shadow'` 时可一键回到"只观察"）。失败如实说，不假装记下了。
+ */
+function MemoryFeedbackCell({ memoryId, taskId }: { memoryId: string; taskId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
   const [error, setError] = useState('');
 
+  const send = (verdict: 'helped' | 'misled'): void => {
+    if (busy || done) return;
+    setBusy(true);
+    setError('');
+    invoke<{ ok?: boolean; id?: string }>('memory:feedback', { memoryId, taskId, verdict })
+      .then(() => setDone(true))
+      .catch((e) => setError((e as Error)?.message || String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <span className="flex items-center gap-1 shrink-0">
+      {done ? (
+        <span className="text-micro text-ink-mute">已记录（已生效：影响下次注入；shadow 模式下只观察）</span>
+      ) : (
+        <>
+          <button
+            type="button"
+            onClick={() => send('helped')}
+            disabled={busy}
+            className="text-micro text-ink-mute hover:text-ink-soft hover:underline disabled:opacity-50"
+            title="本条记忆帮上了（已转正：净负降权，影响下次注入）"
+          >
+            帮上了
+          </button>
+          <button
+            type="button"
+            onClick={() => send('misled')}
+            disabled={busy}
+            className="text-micro text-ink-mute hover:text-ink-soft hover:underline disabled:opacity-50"
+            title="本条记忆误导了（连续 3 次将 7 天不注入）"
+          >
+            误导了
+          </button>
+        </>
+      )}
+      {error && <span className="text-micro text-bad" title={error}>记录失败</span>}
+    </span>
+  );
+}
+
+/**
+ * zx_20261206_2 §5 S5：账单读取的**唯一出口**（`tasks:injectionBill`）。
+ * 抬成 hook 后，「总账合计」可在 `TaskContextLedger` 里与七源分账合算，而明细仍由本文件渲染——
+ * 一次请求、一处口径，不再两卡各取一次、各说各话。
+ */
+export function useInjectionBill(taskId: string): { bill: Record<string, unknown> | null; error: string } {
+  const [bill, setBill] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState('');
   useEffect(() => {
     let alive = true;
     if (!taskId) { setBill(null); setError(''); return; }
@@ -93,48 +155,112 @@ export function TaskInjectionBillCard({ taskId }: { taskId: string }) {
       .catch((e) => { if (alive) { setBill(null); setError((e as Error)?.message || String(e)); } });
     return () => { alive = false; };
   }, [taskId]);
+  return { bill, error };
+}
+
+/**
+ * 明细体（无外框）：四组 + 丢弃区。S5 起由总账卡内嵌（同一张卡上下两段）；
+ * `TaskInjectionBillCard` 仍保留导出（行为与旧版一致），供其它入口单独挂载。
+ */
+export function InjectionBillBody({ taskId, bill, error }: { taskId: string; bill: Record<string, unknown> | null; error: string }) {
+  const navigate = useNavigate();
 
   const slots = Array.isArray(bill?.slots) ? bill!.slots as Array<Record<string, unknown>> : [];
   const dropped = Array.isArray(bill?.dropped) ? bill!.dropped as Array<Record<string, unknown>> : [];
+  // zx_20261206_1 S13：四组恒在（空组也显示 `0 条`），组头 `n 条 · 占预算 x / y`。
+  const groups = groupInjectionSlots(slots);
+  // S14：冲突备注一次算好（仅当对端也在本账单时才并列，不拿看不见的对方编一段"冲突"）。
+  const conflictNotes = mergeConflictNotes([...slots, ...dropped]);
+  // 分槽预算字段是 `InjectionBill.slot_budgets`；兼容驼峰调用，取不到时组头只写 x（不编 y）。
+  const slotBudgets = (bill?.slot_budgets ?? bill?.slotBudgets) as unknown;
+
+  /** 单条入选行（组内与折叠区复用同一实现）。 */
+  const renderItem = (s: Record<string, unknown>, i: number) => {
+    const hint = String(s.source_hint ?? '');
+    const ctxHandle = contextHandleOf(hint);
+    const memoryId = memoryIdOfHint(hint);
+    const note: ConflictNote | undefined = memoryId ? conflictNotes.get(memoryId) : undefined;
+    const why = typeof s.why === 'string' ? s.why : '';
+    // S14：`why` 从悬浮升级为副标一行（超 60 字截断，完整理由仍在 title）。
+    const whyText = why.length > 60 ? `${why.slice(0, 60)}…` : why;
+    const onClick = hint.startsWith('memory:')
+      ? () => navigate('/memories')
+      : hint.startsWith('file:')
+        ? () => { void window.electronAPI?.showItemInFolder?.(hint.slice(5)); }
+        : undefined;
+    return (
+      <li key={`${String(s.source_id)}:${i}`} className="py-1 border-b border-line last:border-0">
+        <div className="flex items-start gap-2">
+          <span className="text-micro px-1 py-0.5 rounded bg-paper text-ink-mute shrink-0">{String(s.slot)}</span>
+          <span className="text-ink-soft shrink-0">{String(s.source_kind)}</span>
+          <span className="flex-1 min-w-0 truncate" title={why}>{String(s.source_id)}</span>
+          <span className="tnum text-ink-mute shrink-0">{formatTokens(Number(s.tokens) || 0)}</span>
+          {ctxHandle ? (
+            <CtxHandleCell hint={hint} chars={typeof s.chars === 'number' ? s.chars : undefined} />
+          ) : (
+            <span className="flex items-center gap-2 shrink-0">
+              {onClick && <button type="button" onClick={onClick} className="text-accent hover:underline" title={hint}>定位</button>}
+              {memoryId && <MemoryFeedbackCell memoryId={memoryId} taskId={taskId} />}
+              {!onClick && !memoryId && <span className="text-ink-mute" title={hint}>—</span>}
+            </span>
+          )}
+        </div>
+        {/* S14：新鲜度（艾宾浩斯）+ 理由 + 冲突合题——一行可读的信息不藏在悬浮里。 */}
+        <div className="mt-0.5 pl-1 space-y-0.5 text-mini text-ink-mute">
+          <p>{freshnessText(s)}</p>
+          {whyText && <p title={why}>{whyText}</p>}
+          {note && <p className="text-warn">{note.conflict}</p>}
+          {note && <p>{note.adopt}</p>}
+        </div>
+      </li>
+    );
+  };
 
   return (
-    <details className="rounded-control border border-line bg-surface px-3 py-2 text-xs">
-      <summary className="cursor-pointer select-none text-sm font-medium text-ink-soft">
-        本次注入账单
-        <span className="ml-1 text-micro text-ink-mute font-normal">
-          {error ? '读取失败（详见展开）' : bill ? `（入选 ${slots.length} 条 · 丢弃 ${dropped.length} 条 · 预算 ${formatTokens(Number(bill.budget) || 0)}）` : '（本次未生成）'}
+    <div className="space-y-2 text-xs">
+      <p className="text-micro text-ink-mute">
+        本次注入账单（明细 · 本任务最近一次执行）
+        <span className="ml-1">
+          {error ? '读取失败（详见下）' : bill ? `（入选 ${slots.length} 条 · 丢弃 ${dropped.length} 条 · 预算 ${formatTokens(Number(bill.budget) || 0)}）` : '（本次未生成）'}
         </span>
-      </summary>
-      <div className="mt-2 space-y-2">
+      </p>
         {error && <p className="text-bad">读取失败：{error}（不把“读不到”当成“没有账单”）</p>}
         {!error && !bill && <p className="text-ink-mute">本次执行没有生成注入账单（旧任务或未走预算器）；不补 0。</p>}
-        {slots.length > 0 && (
-          <div>
-            <p className="text-ink-mute mb-1">入选（{Math.min(8, slots.length)} / {slots.length}）</p>
-            <ul className="space-y-1">
-              {slots.slice(0, 8).map((s, i) => {
-                const hint = String(s.source_hint ?? '');
-                const ctxHandle = contextHandleOf(hint);
-                const onClick = hint.startsWith('memory:')
-                  ? () => navigate('/memories')
-                  : hint.startsWith('file:')
-                    ? () => { void window.electronAPI?.showItemInFolder?.(hint.slice(5)); }
-                    : undefined;
-                return (
-                  <li key={`${String(s.source_id)}:${i}`} className="flex items-start gap-2 py-1 border-b border-line last:border-0">
-                    <span className="text-micro px-1 py-0.5 rounded bg-paper text-ink-mute shrink-0">{String(s.slot)}</span>
-                    <span className="text-ink-soft shrink-0">{String(s.source_kind)}</span>
-                    <span className="flex-1 min-w-0 truncate" title={String(s.why ?? '')}>{String(s.source_id)}</span>
-                    <span className="tnum text-ink-mute shrink-0">{formatTokens(Number(s.tokens) || 0)}</span>
-                    {ctxHandle
-                      ? <CtxHandleCell hint={hint} chars={typeof s.chars === 'number' ? s.chars : undefined} />
-                      : onClick
-                        ? <button type="button" onClick={onClick} className="text-accent hover:underline shrink-0" title={hint}>定位</button>
-                        : <span className="text-ink-mute shrink-0" title={hint}>—</span>}
-                  </li>
-                );
-              })}
-            </ul>
+        {bill && (
+          <div className="space-y-2">
+            {groups.map((g) => {
+              const budget = groupBudgetOf(slotBudgets, g.key);
+              return (
+                <div key={g.key}>
+                  <p className="text-ink-mute mb-1">
+                    {g.label} {g.items.length} 条 · 占预算 {formatTokens(g.tokens)}
+                    {budget != null ? ` / ${formatTokens(budget)}` : ''}
+                  </p>
+                  {(() => {
+                    // S5：折叠行自己占 1 行 ⇒ 可见条目 + 折叠行 ≤ MAX_GROUP_ROWS（7）。
+                    const rows = groupDisplayRows(g.items);
+                    if (rows.shown.length === 0 && rows.folded.length === 0) {
+                      return <p className="text-micro text-ink-mute">0 条（本组无注入）</p>;
+                    }
+                    return (
+                      <>
+                        <ul className="space-y-1">
+                          {rows.shown.map((s, i) => renderItem(s, i))}
+                        </ul>
+                        {rows.folded.length > 0 && (
+                          <details className="mt-1 text-mini text-ink-mute">
+                            <summary className="cursor-pointer">其余 {rows.folded.length} 条（展开）</summary>
+                            <ul className="mt-1 space-y-1">
+                              {rows.folded.map((s, i) => renderItem(s, rows.shown.length + i))}
+                            </ul>
+                          </details>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              );
+            })}
           </div>
         )}
         {dropped.length > 0 && (
@@ -161,7 +287,16 @@ export function TaskInjectionBillCard({ taskId }: { taskId: string }) {
             </ul>
           </details>
         )}
-      </div>
-    </details>
+    </div>
+  );
+}
+
+/** 独立卡形态（保留导出；详情页 S5 起改为由总账卡内嵌，避免两卡分居）。 */
+export function TaskInjectionBillCard({ taskId }: { taskId: string }) {
+  const { bill, error } = useInjectionBill(taskId);
+  return (
+    <div className="rounded-control border border-line bg-surface px-3 py-2">
+      <InjectionBillBody taskId={taskId} bill={bill} error={error} />
+    </div>
   );
 }

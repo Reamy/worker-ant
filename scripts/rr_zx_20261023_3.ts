@@ -102,7 +102,8 @@ async function main(): Promise<void> {
     // 接线：句柄登记必须在 prelude 之前（旧实现挂在 prelude 之后，暂停落在那千行里就 abort 不到）。
     const ex = CODE(`${A}/src/main/core/agent-executor.ts`);
     const iRegister = ex.indexOf('registerTaskRun(taskId, controller)');
-    const iStream = ex.indexOf('const result = await streamText(');
+    // zx_20261205_4 A：模型调用已搬进 `run-stream-sdk.ts`；执行体侧以 `runLegacyStream(` 作为“调用模型”那一跳。
+    const iStream = ex.indexOf('runLegacyStream({');
     ok(iRegister >= 0, 'A-8 执行体确实登记了中断句柄');
     ok(iRegister >= 0 && iStream > iRegister, 'A-9 登记先于调用模型（prelude 期间也能被 abort 到）');
     ok(/const startRefusal = runStartRefusal\(claimedStatus, controller\.signal\.aborted\)/.test(ex),

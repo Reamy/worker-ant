@@ -22,6 +22,10 @@ export type { ContextCompressStatsView };
 // zx_20261115_3 M6：账的形状取 main 侧纯函数模块（类型擦除，不引运行时依赖链）。
 import type { ContextLedgerView } from '../../../../src/main/core/context-ledger-view.js';
 import { formatTokens } from '../../lib/format';
+// zx_20261206_2 §5 S5「一张总账」：账单读取的唯一出口 + 明细体（同一张卡上下两段）。
+import { InjectionBillBody, useInjectionBill } from './TaskInjectionBillCard';
+// 合账口径的唯一判据（纯函数；rr 脚本直引这一份，不另算）。
+import { totalLedgerOf } from '../../lib/context-total-ledger';
 
 export type { ContextLedgerView };
 
@@ -59,15 +63,23 @@ export interface RoiBudgetView {
   caps: Record<string, number>;
   samples: number;
   at: string;
+  /** zx_20261208_5 S2-5：三档（`off` / `shadow` / `on`）；老账没有这格 ⇒ 省略。 */
+  mode?: string;
+  /** zx_20261208_5 S2-5「第三态」：护栏把 `on` 降回 `shadow` 的留痕；未降回 ⇒ 省略。 */
+  guard?: { degraded: true; reason: string; samples: number; hits: number };
 }
 
 export default function TaskContextLedger({
+  taskId,
   ledger,
   error,
   injections,
   roiBudget,
   compress,
+  entryFold,
 }: {
+  /** 任务 id：总账卡内嵌「注入账单明细」的读取键（S5）。 */
+  taskId: string;
   /** `null` = 本轮执行没有落分账（旧任务）；`undefined` 不应出现（main 总会给键）。 */
   ledger: ContextLedgerView | null;
   error: string;
@@ -76,6 +88,11 @@ export default function TaskContextLedger({
   roiBudget?: RoiBudgetView | null;
   /** zx_20261204_11 B：确定性压缩层账；旧任务/未接线 ⇒ null（不渲染，不补 0）。 */
   compress?: ContextCompressStatsView | null;
+  /**
+   * zx_20261207_2 S4：入口折叠（`context_json.entry_fold`）的 shadow 读数——只读展示；
+   * 旧任务/未跑到 live 折叠 ⇒ 不传/全空，不渲染，不补 0。
+   */
+  entryFold?: { mode?: string; folded?: number; foldedChars?: number } | null;
 }) {
   const [open, setOpen] = useState(false);
   const total = Number(ledger?.totalTokens) || 0;
@@ -90,17 +107,61 @@ export default function TaskContextLedger({
   const summary = error
     ? '读不到'
     : ledger
-      ? `本次上下文约 ${formatTokens(total)} token${ledger.budgetTokens ? ` / 预算 ${formatTokens(ledger.budgetTokens)}` : ''}`
+      ? `本次初始上下文约 ${formatTokens(total)} token${ledger.budgetTokens ? ` / 裁剪线 ${formatTokens(ledger.budgetTokens)}` : ''}`
       : '未记录';
+
+  // ── S5 合账：注入账单（四组，预算器落账）+ 七源分账（引擎落账）→ 一行合计 ──
+  // 口径唯一判据在 `lib/context-total-ledger.ts`：注入合计 = Σ 四组 tokens，余量 = 预算 − Σ 原始条目，
+  // 偏差 = 两者之差 / 预算（衡量归并与原账是否同一口径，不是省下的比例）。
+  const { bill, error: billError } = useInjectionBill(taskId);
+  const billSlots = bill && Array.isArray(bill.slots) ? (bill.slots as Array<Record<string, unknown>>) : [];
+  const billDropped = bill && Array.isArray(bill.dropped) ? (bill.dropped as Array<Record<string, unknown>>) : [];
+  const trimmedSourceCount = ledger?.trimmedChars
+    ? Object.values(ledger.trimmedChars).filter((v) => Number(v) > 0).length
+    : null;
+  const totals = totalLedgerOf({
+    budget: bill ? Number(bill.budget) : null,
+    slots: billSlots,
+    droppedCount: bill ? billDropped.length : null,
+    // 被折只认 `on` 下真替换了模型输入的条数；`shadow` 的候选数只作「本可折」旁白（不得计入已折）。
+    foldedApplied: compress && compress.mode === 'on' ? compress.applied : 0,
+    foldedCandidate: compress ? compress.compressed : 0,
+    trimmedSources: trimmedSourceCount,
+    shadow: compress?.mode === 'shadow',
+  });
 
   return (
     <div className="bg-surface rounded-control border p-4">
       <button type="button" onClick={() => setOpen((v) => !v)} className="w-full text-left font-medium text-sm flex items-center gap-1">
         <ChevronRight className={`w-4 h-4 text-ink-mute shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
-        <Gauge className="w-4 h-4 text-accent shrink-0" />上下文与成本
+        <Gauge className="w-4 h-4 text-accent shrink-0" />上下文总账
+        <span className="text-micro font-normal text-ink-mute">上下文与成本 · 注入账单</span>
         <span className="text-micro font-normal text-ink-mute">{summary}</span>
       </button>
       {open && <div className="mt-2 space-y-2">
+        {/* S5：一张总账的「一行合计」——注入合计 = 预算 − 余量；三枚计数各取各的真源。 */}
+        {totals ? (
+          <div className="text-mini text-ink-soft bg-paper border border-line rounded px-2 py-1">
+            <span className="font-medium">注入合计</span>
+            <span className="font-mono text-ink mx-1">{formatTokens(totals.used)}</span>token
+            <span className="mx-1">=</span>预算 <span className="font-mono text-ink">{formatTokens(totals.budget)}</span>
+            <span className="mx-1">−</span>余量 <span className="font-mono text-ink">{formatTokens(totals.remaining)}</span>
+            <span className="ml-2">
+              被折 <span className="font-mono text-ink">{totals.folded}</span> 条
+              {totals.shadow && totals.foldedCandidate > 0 ? `（本可折 ${totals.foldedCandidate} 条，未生效）` : ''}
+              {' · '}被裁 <span className="font-mono text-ink">{totals.trimmed == null ? '未记录' : `${totals.trimmed} 源`}</span>
+              {' · '}被驱逐 <span className="font-mono text-ink">{totals.evicted == null ? '未记录' : `${totals.evicted} 条`}</span>
+            </span>
+            <span className="block text-micro text-ink-mute">
+              合账偏差 {totals.deviation == null ? '未记录' : `${(totals.deviation * 100).toFixed(1)}%`}
+              （分组归并 vs 账单原始条目，不是省下的比例）；被折只计 `on` 下真替换的条数，shadow 只记「本可折」。
+            </span>
+          </div>
+        ) : (
+          <p className="text-mini text-ink-mute bg-paper border border-line rounded px-2 py-1">
+            注入账单未生成（或没有预算）⇒ 合计与余量不补 0；七源分账照下。
+          </p>
+        )}
         {error && <p className="text-mini text-bad bg-bad-soft border border-bad/30 rounded px-2 py-1">{error}</p>}
         {!error && !ledger && (
           <p className="text-mini text-ink-mute bg-paper border border-line rounded px-2 py-1">
@@ -125,17 +186,26 @@ export default function TaskContextLedger({
                 </span>
               ))}
             </div>
+            {/* zx_20261205_3 D5：chars/4 是估算，中文会低估；账单看「累计实报」，不拿估算当账单。 */}
+            <p className="text-mini text-ink-mute">token 数为按字符÷4 的估算（中文会低估）；仅供看分账比例，账单以「累计实报」为准。</p>
             <div className="text-mini text-ink-mute flex flex-wrap gap-x-3 gap-y-1">
-              <span>合计 <span className="font-mono text-ink">{formatTokens(total)}</span> token</span>
-              {ledger.budgetTokens != null && <span>预算 <span className="font-mono text-ink">{formatTokens(ledger.budgetTokens)}</span></span>}
-              {ledger.overBudget === true && <span className="text-warn">裁剪后仍超预算（不可裁的源本身即超）</span>}
+              {/* zx_20261205_2 A7：把「快照」与「累计」分开说——合计不是累计消耗。 */}
+              <span>初始上下文+产出 <span className="font-mono text-ink">{formatTokens(total)}</span> token<span className="text-ink-mute">（快照）</span></span>
+              {ledger.budgetTokens != null && <span>上下文裁剪线 <span className="font-mono text-ink">{formatTokens(ledger.budgetTokens)}</span>（窗口 85%）</span>}
+              {ledger.overBudget === true && <span className="text-warn">裁剪后仍超裁剪线（不可裁的源本身即超）</span>}
               {ledger.trimmedChars && Object.values(ledger.trimmedChars).some((v) => Number(v) > 0) && (
                 <span>已裁：{trimmedLabels(ledger.trimmedChars)}</span>
               )}
               {(ledger.inputTokens != null || ledger.outputTokens != null) && (
-                <span>实报 token：输入 <span className="font-mono text-ink">{formatTokens(Number(ledger.inputTokens) || 0)}</span> / 输出 <span className="font-mono text-ink">{formatTokens(Number(ledger.outputTokens) || 0)}</span></span>
+                <span>累计实报（主循环）：输入 <span className="font-mono text-ink">{formatTokens(Number(ledger.inputTokens) || 0)}</span> / 输出 <span className="font-mono text-ink">{formatTokens(Number(ledger.outputTokens) || 0)}</span></span>
               )}
-              {ledger.cost != null && ledger.cost > 0 && <span>估算费用 <span className="font-mono text-ink">¥{ledger.cost.toFixed(4)}</span></span>}
+              {(ledger.allInInput != null || ledger.allInOutput != null) && (
+                <span>全口径（含旁路/预读/复盘）：输入 <span className="font-mono text-ink">{formatTokens(Number(ledger.allInInput) || 0)}</span> / 输出 <span className="font-mono text-ink">{formatTokens(Number(ledger.allInOutput) || 0)}</span></span>
+              )}
+              {ledger.cost != null && ledger.cost > 0 && <span>主循环估算费用 <span className="font-mono text-ink">¥{ledger.cost.toFixed(4)}</span></span>}
+              {ledger.allInCost != null && ledger.allInCost > 0 && <span>全口径估算费用 <span className="font-mono text-ink">¥{ledger.allInCost.toFixed(4)}</span></span>}
+              {ledger.usageReconciled === 'mismatch' && <span className="text-warn">usage 对账不一致：已以 provider 官方值为准</span>}
+              {ledger.usageReconciled === 'fallback' && <span>usage 官方值缺失：按逐步累加/字符估</span>}
             </div>
             {/* zx_20261204_8 S7「省」：省账可见，但一律标 inferred + 估算器名；没有裁剪就不写这一行。 */}
             {savings.tokens > 0 ? (
@@ -151,19 +221,37 @@ export default function TaskContextLedger({
             {roiBudget && (
               <div className="text-mini text-ink-soft bg-paper border border-line rounded px-2 py-1">
                 <span className="font-medium">按效预算</span>
-                {roiBudget.applied ? '（已生效）' : '（影子，未生效）'}：
+                {roiBudget.guard?.degraded
+                  ? '（已自动降回影子）'
+                  : roiBudget.applied
+                    ? '（已生效）'
+                    : '（影子，未生效）'}：
                 {roiBudget.unchanged
                   ? roiBudget.reason || '样本不足，未给建议'
                   : `${Object.entries(roiBudget.caps).map(([k, v]) => `${k} → ${v} token`).join(' / ')}；样本 ${roiBudget.samples}（相关，非因果）`}
+                {/* zx_20261208_5 S2-5：降到影子**不是**静默——把"第几次命中、凭哪条判据"写在账上。 */}
+                {roiBudget.guard?.degraded && (
+                  <div className="text-micro text-warn">
+                    第 {roiBudget.guard.hits} 次命中：{roiBudget.guard.reason}（样本 {roiBudget.guard.samples} 单）
+                  </div>
+                )}
               </div>
             )}
-            <p className="text-micro text-ink-mute">口径：token 为 chars÷4 估算（`core/token-estimate.ts` 一处真源）；「实报 token」取 provider usage。两者不可相加。</p>
+            <p className="text-micro text-ink-mute">口径：①「初始上下文+产出」是**开局快照 + 产出**，不是累计消耗；②「累计实报（主循环）」是 provider 逐步 usage 累加；③「全口径」再并入旁路/预读/复盘。三者问的是不同问题，不可相加；字符估与 provider 真值也不可相加（`core/token-estimate.ts` 一处真源）。</p>
           </>
         )}
         {/* zx_20261204_11 B「见」：压缩层账——shadow 也可见（此前只写 DB、无人读）。 */}
         {compressSummary && (
           <div className={`text-mini rounded px-2 py-1 border ${compressSummary.tone === 'ok' ? 'text-ok bg-ok-soft border-ok/30' : 'text-ink-soft bg-paper border-line'}`}>
             <span className="font-medium">确定性压缩</span>：{compressSummary.text}
+          </div>
+        )}
+        {/* zx_20261207_2 S4：入口折叠 shadow 读数——折叠触发 0 条不渲染（不补 0 制造“已省”）。 */}
+        {entryFold && Number(entryFold.folded) > 0 && (
+          <div className="text-mini rounded px-2 py-1 border text-ink-soft bg-paper border-line">
+            <span className="font-medium">入口折叠</span>：
+            {entryFold.mode === 'on' ? '已生效' : '影子（未生效）'} · 折 {Number(entryFold.folded)} 条 / 可省 {Number(entryFold.foldedChars) || 0} 字
+            {entryFold.mode !== 'on' ? '（切 on 后才会真正替换）' : ''}
           </div>
         )}
         <div className="pt-1 border-t border-line">
@@ -180,6 +268,10 @@ export default function TaskContextLedger({
           ) : (
             <p className="text-mini text-ink-mute">本任务树没有注入记录（不是"0 token 注入"——是这几次执行确实没写注入账）。</p>
           )}
+        </div>
+        {/* S5：同一张卡的下半段——注入账单明细（组行 ≤7，含「其余 N 条」折叠行）。 */}
+        <div className="pt-1 border-t border-line">
+          <InjectionBillBody taskId={taskId} bill={bill} error={billError} />
         </div>
       </div>}
     </div>

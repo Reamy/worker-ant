@@ -64,6 +64,45 @@ export async function setSidebarCollapsed(collapsed: boolean): Promise<void> {
   await invoke('settings:set', SIDEBAR_COLLAPSED_KEY, value);
 }
 
+/**
+ * zx_20261209_1 S2「导航组级折叠」——5 组（下达/旁观/验收/资源/我的）各自独立收起/展开的
+ * 真源键**构造器**（模式：`ui.sidebar.group.<组名>.collapsed`，组名 = `NAV_GROUPS` 各组 `label`
+ * 字面值——由调用方传进来，本处只做拼接：NAV_GROUPS 改名/加减组，key 跟着派生，不落第二份词表）。
+ *
+ * 语义与 `SIDEBAR_COLLAPSED_KEY` 逐字同构：
+ *  · 取值只有 `'1'`（收起）/`'0'`（展开）两种合法形态；
+ *  · key 缺失或非法（`''`/`'true'`/`'2'`…）⇒ **默认展开**（承缺省语义——「下达」组首屏展开
+ *    由此天然满足：不写 key 即展开，无需为它特判一行代码）；
+ *  · 写入口 = `invoke('settings:set', …)`（落 `wa_settings`），读取 = `useSettings()`（本 store
+ *    缓存，main 的 `settings:changed` 推送后其它窗口同步）——**单真源**，不写 localStorage、
+ *    不建第二个 store（里斯：心智分组的默认态各自持久化，一组一 key 互不挤占）。
+ *  · 组级折叠与整栏两态（`ui.sidebar.collapsed`）相互独立：整栏收窄不抹各组折叠记忆，反之亦然。
+ */
+export function sidebarGroupCollapsedKey(groupLabel: string): string {
+  return `ui.sidebar.group.${groupLabel}.collapsed`;
+}
+
+/**
+ * 判据（纯函数，可被受控回归直接引）：只有字面 `'1'` 算收起。
+ * key 缺失、`''`、`'true'`、`'2'` 等一律视为**展开**（与 `isSidebarCollapsed` 同一缺省语义：
+ * 缺失/非法即默认展开，不把用户没表达过的收纳强加回去）。
+ */
+export function isNavGroupCollapsed(settings: Record<string, string>, groupLabel: string): boolean {
+  return settings[sidebarGroupCollapsedKey(groupLabel)] === '1';
+}
+
+/**
+ * 用户点组头「收起/展开」：先本地热更（`useSettings()` 消费方**即时**重渲染），再落 DB。
+ * 落库失败**如实抛出**（同 `setSidebarCollapsed` 的取舍：界面已按新态渲染，不吞用户的选择）；
+ * 布尔→落库值复用 `sidebarCollapsedValue`（合法取值仍只在那一处生成，不向调用方散落 `'0'/'1'` 字面量）。
+ */
+export async function setNavGroupCollapsed(groupLabel: string, collapsed: boolean): Promise<void> {
+  const key = sidebarGroupCollapsedKey(groupLabel);
+  const value = sidebarCollapsedValue(collapsed);
+  patchSetting(key, value);
+  await invoke('settings:set', key, value);
+}
+
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   return () => { listeners.delete(cb); };

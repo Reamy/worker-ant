@@ -27,6 +27,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+// zx_20261208_1 S1「一屏一事」：能力把关开关的可见文案随分区下沉 `components/settings/ServiceSection.tsx`；
+//   C-6a/b/d 的接线（读口/写口）仍在 SettingsPage，故保留窄读，仅 C-6c 的**可见文案**读整份设置面。
+import { readSettingsSource } from './lib/settings-src.js';
 // G-1：分档真源 + 把关唯一实现，**静态导入**（改名/删除即编译期失败）。
 import { CAPABILITY_DEMAND, assessCapabilityGate, capabilityGateMessage } from '../apps/worker-ant-desktop/src/main/core/model-request.js';
 // G-1：批二 GUI 挂件——**跑生产实现本体**（落盘+形状+写者），不另造一条链。
@@ -315,7 +318,10 @@ async function main(): Promise<void> {
     const CAP_GATE_WRITE_RE = /saveSetting\('能力硬需把关', 'engine\.model_capability_gate'/;
     ok(CAP_GATE_WRITE_RE.test(stp) && stp.includes("invoke('settings:set', key, value)"),
       'C-6b ★GUI **写**口：经统一写口 `saveSetting` 绑定 `engine.model_capability_gate`（无写口 ⇒ "一键回退"只存在于 DB 直改）');
-    ok(stp.includes('启用能力把关'),
+    // 可见文案（Switch 标签/说明）随分区下沉 `components/settings/ServiceSection.tsx` ⇒ 读整份设置面；
+    //   接线三判据（C-6a/b/d）仍读窄 SettingsPage，不因扩面而放宽。
+    const stpAll = stripKeepingLines(readSettingsSource(root)).join('\n');
+    ok(stpAll.includes('启用能力把关'),
       'C-6c ★用户可见文案「启用能力把关」在册（入口可达，不只是背面接线）');
     // 反证：抹掉写口 ⇒ 同判据为否 ⇒ 判据抓得住"一键回退不可达"
     ok(!CAP_GATE_WRITE_RE.test(

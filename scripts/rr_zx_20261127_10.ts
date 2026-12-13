@@ -110,7 +110,11 @@ async function main(): Promise<void> {
   console.log('\n【S1-b】PageHeader 三段式覆盖');
   const pagesDir = R('pages');
   const pageFiles = fs.readdirSync(pagesDir).filter((f) => f.endsWith('.tsx')).sort();
-  const withHeader = pageFiles.filter((f) => fs.readFileSync(path.join(pagesDir, f), 'utf-8').includes('PageHeader'));
+  // S_final（zx_20261211_5）：S7 把 IM 页拆成四子区后，页头改由 `ImZoneHeader` 承载——
+  //   它是对 `PageHeader` 的**同一原语封装**（eyebrow 固定「协作」、claim 必填），故"有页头"的判据
+  //   同时认这两者（认的是"用了标准页头原语"，不是放宽到"随便什么标题都算"）。
+  const hasHeader = (src: string): boolean => src.includes('PageHeader') || src.includes('ImZoneHeader');
+  const withHeader = pageFiles.filter((f) => hasHeader(fs.readFileSync(path.join(pagesDir, f), 'utf-8')));
   // 4 个**有意例外**：全屏流程（登录 / 首启三步 / 偏好向导）与任务详情（页头即任务自身标题+动作栏）。
   const INTENTIONAL = ['LoginPage.tsx', 'SetupPage.tsx', 'PreferencesWizardPage.tsx', 'TaskDetailPage.tsx'];
   const missing = pageFiles.filter((f) => !withHeader.includes(f));
@@ -120,7 +124,12 @@ async function main(): Promise<void> {
   // claim 允许字面量，也允许表达式（既有 10 页用 `claim={dashClaim}` 这类派生文案）。
   ok(claims.every((c) => /claim=(\{[^}]{4,}\}|"[^"]{8,}")/.test(c)), 'S1b-3 每处 claim 都写了（字面量或非空表达式）');
   ok(claims.every((c) => !/claim="[^"]*(管理|设置|列表)$/.test(c)), 'S1b-4 claim 不是"模块名 + 管理/设置"这类占位词');
-  const badge = withHeader.every((f) => /eyebrow="/.test(fs.readFileSync(path.join(pagesDir, f), 'utf-8')));
+  const badge = withHeader.every((f) => {
+    const s = fs.readFileSync(path.join(pagesDir, f), 'utf-8');
+    // 直接写 `eyebrow="…"`、写表达式 `eyebrow={…}`（S2 起任务详情眉题取项目名），
+    // 或经 `ImZoneHeader`（其内部固定 `eyebrow="协作"`）——都属"眉题在位"（属性在位，不看取值形态）。
+    return /eyebrow=("|\{)/.test(s) || s.includes('ImZoneHeader');
+  });
   ok(badge, 'S1b-5 eyebrow 眉题都在（三段式不是两段）');
 
   console.log('\n【S1-c】RSI-1 两类确定性信号生产者');
@@ -329,10 +338,11 @@ async function main(): Promise<void> {
     eq(badRow.status, 'rolled_back', 'RSI3-8 库里确为 rolled_back');
     ok(badRow.apply_result.includes('scripts/rr_zx_99990101.ts'), 'RSI3-9 apply_result 写明**失败的脚本名**', badRow.apply_result.slice(0, 80));
     ok(badRow.apply_result.includes('2 failed'), 'RSI3-10 apply_result 带失败摘要');
-    // 无 verify_cmds ⇒ 不制造假失败
+    // zx_20261208_1 S4：语义收紧——没绑校验命令 ⇒ `unverified`（已生效但无可复核证据），**不再当作通过**。
+    //   旧断言「视为通过」= 「没东西可跑就报绿」，正是本轮要消灭的假通过；这里钉新真源（更强，非放宽）。
     const plainId = mkApplied('self_rules.verify_none', []);
     const plainRes = await se3.verifyAppliedProposal(d3 as never, plainId, async () => ({ ok: false, failedCmd: 'x' }));
-    eq([plainRes.ok, plainRes.status], [true, 'applied'], 'RSI3-11 没绑回归门 ⇒ 视为通过（不制造假失败）');
+    eq([plainRes.ok, plainRes.status], [false, 'unverified'], 'RSI3-11 没绑回归门 ⇒ unverified（不制造假通过）');
 
   console.log('\n【S3】DSP-2 实测可靠性进打分（双尺）');
   {

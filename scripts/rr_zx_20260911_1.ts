@@ -261,12 +261,12 @@ const cf = stripComments(rd('apps/worker-ant-desktop/src/main/core/tools/control
       '★工具名尾参受 `engine.deviation_full_input` 门控（关 ⇒ 传空数组，逐字回到本轮前）');
     // zx_20260917 M5c 同步：**同法**再追加两个可选尾参 `completedItems`（已完成项账本）/`userDirective`
     // （用户最近指令）——前 7 参一位未动（本组断言的靶心即"前 7 参位置"），新增参数只在 `toolNames` 之后。
-    ok(/async function checkGoalDeviation\(\s*ansClient: unknown,\s*goal: string,\s*successCriteria: string,\s*recentText: string,\s*acc\?: \{ sideTokens\?: number \},\s*blockers\?: string,\s*toolNames\?: readonly string\[\],\s*completedItems\?: string,\s*userDirective\?: string,?\s*\)/.test(exe.slice(sigAt, sigAt + 500)),
+    ok(/async function checkGoalDeviation\(\s*ansClient: unknown,\s*goal: string,\s*successCriteria: string,\s*recentText: string,\s*acc\?: \{ sideTokens\?: number; sideUsage\?: SideUsage \},\s*blockers\?: string,\s*toolNames\?: readonly string\[\],\s*completedItems\?: string,\s*userDirective\?: string,?\s*\)/.test(exe.slice(sigAt, sigAt + 500)),
       '★签名在案：successCriteria 紧随 goal（第 3 参）、toolNames 为**可选尾参**（第 7 参，旧调用点不传亦编译通过）');
     // ⚠ 本组**只**改上面那条正则（被签名变更顶红而必须同步），**不顺手加活**——
     //    两个新尾参的"确已接到调用点"由 M5c 自己的判据 K 在 `rr_zx_20260917.ts` 里正面钉住。
-    ok(exe.slice(sigAt, sigAt + 400).includes('acc?: { sideTokens?: number }'),
-      '★旁路 token 账（acc）仍是可选形参——"只补事实"的账口未变');
+    ok(exe.slice(sigAt, sigAt + 400).includes('acc?: { sideTokens?: number; sideUsage?: SideUsage }'),
+      '★旁路 token 账（acc）仍是可选形参——"只补事实"的账口未变（A3 起加 input/output 分账）');
     // `硬门禁拦截` 那段文案 M4 起搬进纯函数 `buildDeviationPrompt`（可被 rr 直跑），仍在同文件内。
     ok(exe.includes('硬门禁拦截'), 'prompt 增补"存在硬门禁拦截…不得仅因此判为偏离核心目标"');
     ok(exe.includes('export function buildDeviationPrompt'), '★文案由可测纯函数派生（M4：rr 直跑真实现，不再复刻一份实现自我印证）');

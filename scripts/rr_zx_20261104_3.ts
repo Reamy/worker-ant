@@ -686,7 +686,18 @@ function sectionH(): void {
     const app = readCode(`${A}/renderer/src/App.tsx`);
     ok(app.includes('path="/inbox"') && app.includes('<InboxPage'), 'H-5 路由挂了 /inbox');
     const layout = readCode(`${A}/renderer/src/components/AppLayout.tsx`);
-    ok(layout.includes("to === '/inbox'") && layout.includes('approvalApi.inbox()'), 'H-6 角标与页面同源取数');
+    // zx_20261208_4 S2 重定向：侧栏角标不再在 AppLayout 里直调 `approvalApi.inbox()`，
+    //   `/inbox` 角标数与页面仍是**同一份 `buildApprovalInbox`**——只是角标那一路改由 main 的
+    //   `core/nav-badges.ts` 算好经 `nav.badges` 推下来。故「同源」钉在两个 main 读点 + 一条消费链。
+    const navBadgesSrc = readCode(`${A}/src/main/core/nav-badges.ts`);
+    const approvalIpcSrc = readCode(`${A}/src/main/ipc/approval.ipc.ts`);
+    ok(navBadgesSrc.includes("import { buildApprovalInbox } from './im/approval-inbox.js'")
+      && navBadgesSrc.includes('buildApprovalInbox(db)')
+      && approvalIpcSrc.includes('buildApprovalInbox(db)'),
+      'H-6 角标与页面同源取数（main 两处读点都走同一份 buildApprovalInbox）');
+    ok(layout.includes('nav.badges()') && layout.includes('navBadges[badge.key]')
+      && nav.includes("badge: { key: 'inbox'"),
+      'H-6b 侧栏角标只消费 main 推来的 nav.badges（不在此自算）');
     const page = readCode(`${A}/renderer/src/pages/InboxPage.tsx`);
     ok(page.includes('approvalApi.inbox()'), 'H-7 授权台页面用同一出口');
 

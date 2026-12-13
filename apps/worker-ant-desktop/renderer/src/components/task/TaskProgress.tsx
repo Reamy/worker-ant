@@ -34,6 +34,7 @@ export default function TaskProgress({
   thinkingSince,
   thinkingSec,
   streamingText,
+  streamingTool,
   liveStatus,
   liveToolNames,
   liveWaterPct,
@@ -49,6 +50,8 @@ export default function TaskProgress({
   thinkingSince: number;
   thinkingSec: number;
   streamingText: string;
+  /** zx_20261211_1 S1：生成中正在调用的工具（不等 step_finished）。 */
+  streamingTool: { name: string; args: string } | null;
   liveStatus: Record<string, unknown> | null;
   liveToolNames: string[];
   liveWaterPct: number | null;
@@ -65,6 +68,8 @@ export default function TaskProgress({
       {streamingText && !liveStatus && <div className="p-2 mb-3 bg-accent-soft border border-accent/25 rounded-control space-y-1"><div className="flex items-center gap-2 flex-wrap"><span className="w-2 h-2 rounded-full bg-accent animate-pulse"/><span className="text-sm text-accent font-medium">AI 正在生成…</span></div><StreamPane title={streamingText} className="text-xs text-accent whitespace-pre-wrap break-words font-mono"><span className="text-accent">⏵ </span>{streamingText}</StreamPane></div>}
       {/* Phase A: 执行中实时状态条（过程可见，非模态不打断） */}
       {liveStatus && <div className="p-2 mb-3 bg-accent-soft border border-accent/25 rounded-control space-y-1"><div className="flex items-center gap-2 flex-wrap"><span className="w-2 h-2 rounded-full bg-accent animate-pulse"/><span className="text-sm text-accent font-medium">执行中 · 第 {String(liveStatus.step)} 步</span>{thinkingSince > 0 && <span className="text-xs text-accent animate-pulse font-medium" title="最近步骤已完成，AI 正在生成下一步">🤖 AI 思考中… {thinkingSec}s</span>}{estimate?.steps ? <span className="text-xs text-accent">/ 预估 {estimate.steps} 步{estimate.steps > 0 ? `（${Math.min(100, Math.round((Number(liveStatus.step) / estimate.steps) * 100))}%）` : ''}</span> : null}{estimate?.steps && Number(liveStatus.step) < estimate.steps ? <span className="text-xs text-accent">预计剩余约 {estimate.steps - Number(liveStatus.step)} 步</span> : null}{liveStatus.totalTokens != null && <span className="text-xs text-accent">{formatTokens(liveStatus.totalTokens as number)} tokens</span>}{liveStatus.token_delta != null && <span className="text-xs text-accent" title="本步 token 增量"> · 本步 +{formatTokens(Number(liveStatus.token_delta))}</span>}{liveStatus.totalTokens != null && liveWaterPct != null && <span className={`text-xs ${liveWaterPct >= 85 ? 'text-bad font-medium' : 'text-warn'}`} title="上下文占用近似估算(T2预算水位，随步骤实时刷新)"> · 上下文~{liveWaterPct}%</span>}{liveBias != null && estimate?.tokens ? <span className={`text-xs ${liveBias >= 50 ? 'text-bad font-medium' : 'text-accent'}`} title="实际 vs 预估 token 偏差">{liveBias > 0 ? `超预估 +${liveBias}%` : `低于预估 ${liveBias}%`}</span> : null}</div>{estimate?.steps ? <div className="h-1.5 bg-accent-soft rounded-full overflow-hidden"><div className="h-full bg-accent rounded-full transition-all" style={{ width: `${Math.min(100, (Number(liveStatus.step) / estimate.steps) * 100)}%` }} /></div> : null}{liveStatus.toolCalls ? <p className="text-xs text-accent" title={String(liveStatus.toolCalls)}>正在调用工具: {liveToolNames.length > 0 ? liveToolNames.join('、') : String(liveStatus.toolCalls)}</p> : null}{streamingText ? <StreamPane title={streamingText} className="text-xs text-accent whitespace-pre-wrap break-words font-mono"><span className="text-accent">⏵ </span>{streamingText}</StreamPane> : liveStatus.text ? <p className="text-xs text-accent" title={String(liveStatus.text)}>{String(liveStatus.text).slice(0, 200)}</p> : null}</div>}
+      {/* zx_20261211_1 S1：生成过程中实时显示正在调用的工具（不等 step_finished） */}
+      {streamingTool && streamingTool.name && <p className="px-2 pb-1 text-xs text-accent" title={streamingTool.args}>🤖 正在调用 {streamingTool.name}…</p>}
       {/* CoT (2026-09-03): 推理模型思考过程逐字上屏（紫色独立块，思考阶段可见）
           zx_20261110_1 G23：执行中块在上、思考块在下——先答"跑哪一步了"，再答"正在想什么"。 */}
       {streamingReasoning && <div className="p-2 mb-3 bg-accent-soft border border-accent/25 rounded-control space-y-1"><div className="flex items-center gap-2 flex-wrap"><span className="w-2 h-2 rounded-full bg-accent animate-pulse"/><span className="text-sm text-accent font-medium">🧠 AI 思考中…</span>{thinkingSince > 0 && <span className="text-xs text-accent">{thinkingSec}s</span>}<button onClick={onToggleThinking} className="ml-auto text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent hover:bg-accent/15" title="折叠/展开思考过程">{showThinking ? '收起' : '展开'}</button></div>{showThinking && <StreamPane title={streamingReasoning} className="text-xs text-accent whitespace-pre-wrap break-words font-mono">{streamingReasoning}</StreamPane>}</div>}
@@ -75,7 +80,7 @@ export default function TaskProgress({
           <span className="text-xs text-accent">AI 正在执行长步骤（任务仍在推进）{heartbeat.elapsedSec >= 60 ? `· 已运行 ${Math.floor(heartbeat.elapsedSec / 60)}m${heartbeat.elapsedSec % 60}s` : `· 已运行 ${heartbeat.elapsedSec}s`}{heartbeat.tokens > 0 ? ` · ${formatTokens(heartbeat.tokens)} tokens` : ''}</span>
         </div>
       )}
-      {!streamingReasoning && !streamingText && !liveStatus && !heartbeatFresh && <p className="text-xs text-ink-mute">等待执行输出…</p>}
+      {!streamingReasoning && !streamingText && !streamingTool && !liveStatus && !heartbeatFresh && <p className="text-xs text-ink-mute">等待执行输出…</p>}
     </LivePane>
   );
 }

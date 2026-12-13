@@ -48,6 +48,8 @@ interface TaskEvent {
   textDelta?: string;
   // CoT (2026-09-03) 推理模型思考过程增量（reasoning_content 旁路提取）
   reasoningDelta?: string;
+  // zx_20261211_1 S1：工具调用增量（生成中"正在调用 <tool>"上屏，不等 step_finished）
+  toolDelta?: { name?: string; args?: string };
   // Phase B 记忆注入可视化
   memories?: Array<{ id: string; type: string; content: string; confidence: number; tag?: string }>;
   // Phase A (2026-08-28 zx_1) 任务目标显性化
@@ -57,6 +59,8 @@ interface TaskEvent {
   principalContradiction?: string;
   // Phase B (2026-08-28 zx_1) 目标达成监控信号
   reason?: string;
+  /** A_20261205_6：暂停事件附言（作业名/摘要）——task.status_changed(paused) 携带。 */
+  note?: string;
   level?: string;
   message?: string;
   signalType?: string;

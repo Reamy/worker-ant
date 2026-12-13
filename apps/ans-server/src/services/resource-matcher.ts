@@ -15,6 +15,14 @@ interface MatchRequest {
   maxCostPer1k?: number;
   preferredProvider?: string;
   excludeCapabilities?: string[];
+  /** zx_20261213_2 B3（F9）：本轮避让的端点 URL（冷却期内的挂起端点）。 */
+  excludeUrls?: string[];
+  /**
+   * zx_20261212_2 B12（F9/F32）：排除能力后**零命中**时，是否允许放宽排除、回退到被排除的模型。
+   * 缺省 `true`（辅助路"优先非 reasoning，没有则允许 reasoning"，不再 `no_model` 卡死）；
+   * 显式 `false` 才保持硬排除。
+   */
+  allowExcludeFallback?: boolean;
   /**
    * zx_20261018_3 批四「度」: 请求侧的最小上下文窗口（tokens）。
    * 与能力门槛**取严**：`max(能力下限, 本值)`——请求方知道自己的任务体量，能力表只知道类别下限。
@@ -161,6 +169,10 @@ interface MatchResult {
    * 缺的那一项不是调用方的失误时，就得让"降级"与"选型失误"在账上分得开。
    */
   capabilityMatch?: CapabilityMatchLevel;
+  /** zx_20261212_2 B12（F9/F32）：`'exclude'` = 排除能力零命中后放宽回退选中的模型。 */
+  capabilityFallback?: 'exclude';
+  /** zx_20261213_2 B3（F9）：`true` = URL 避让把候选筛空后放宽避让选中的模型。 */
+  urlFallback?: boolean;
   /** zx_20260921_1 M2: **仅在零命中时**填充（成功路不付这份只读聚合的钱）。纯追加字段。 */
   diagnostics?: MatchFailureDiagnostics;
   /**
@@ -231,6 +243,12 @@ export function matchOptimalModel(db: Database.Database, req: MatchRequest, reso
     req.excludeCapabilities.forEach((cap) => params.push(cap));
   }
 
+  // 2.1b zx_20261213_2 B3（F9）：端点避让（冷却期内的挂起端点不选）。
+  if (req.excludeUrls && req.excludeUrls.length > 0) {
+    query += ` AND (${req.excludeUrls.map(() => 'e.url <> ?').join(' AND ')})`;
+    req.excludeUrls.forEach((u) => params.push(u));
+  }
+
   // 2.2 能力门槛：请求能力集各自的 minContext 取**最大者**（真读 `MODEL_CAPABILITY_META`）。
   //   function-calling/structured_output 的 minContext 本就是 32000 ⇒ 既有行为在此保持；
   //   vision 8000 / reasoning 32000 等此前"声明了不读"的门槛从此真参与。
@@ -276,6 +294,39 @@ export function matchOptimalModel(db: Database.Database, req: MatchRequest, reso
   const capabilityMatch: CapabilityMatchLevel = useFull ? 'full' : 'partial';
 
   if (endpoints.length === 0) {
+    // zx_20261212_2 B12（F9/F32）：排除能力（如 reasoning）后零命中时，**放宽排除再选一次**——
+    //   辅助路宁可用一个 reasoning 模型，也不该 `no_model` 卡死任务。显式标记 `capabilityFallback`
+    //   并留 WARN；`allowExcludeFallback:false` 才保持旧硬排除。
+    // zx_20261213_2 B3（F9）：先放宽**端点避让**（保留能力排除）——避让只是偏好，不该导致无模型。
+    if ((req.excludeUrls?.length ?? 0) > 0) {
+      const relaxedUrl = matchOptimalModel(db, { ...req, excludeUrls: [] }, resourceGroups);
+      if (relaxedUrl.primary) {
+        logger.warn(
+          { req, chosen: relaxedUrl.primary.id, model: relaxedUrl.primary.model_name },
+          `端点避让[${req.excludeUrls!.join(', ')}]后零命中 ⇒ 放宽避让回退选型（urlFallback）`,
+        );
+        return { ...relaxedUrl, urlFallback: true };
+      }
+    }
+    if ((req.excludeCapabilities?.length ?? 0) > 0 && req.allowExcludeFallback !== false) {
+      // 最后一道：能力排除也放宽（同时清 URL 避让，保证可用），并如实标两种回退。
+      const relaxed = matchOptimalModel(
+        db,
+        { ...req, excludeCapabilities: [], excludeUrls: [], allowExcludeFallback: false },
+        resourceGroups,
+      );
+      if (relaxed.primary) {
+        logger.warn(
+          { req, chosen: relaxed.primary.id, model: relaxed.primary.model_name },
+          `排除能力[${req.excludeCapabilities!.join(', ')}]后零命中 ⇒ 放宽排除回退选型（capabilityFallback=exclude）`,
+        );
+        return {
+          ...relaxed,
+          capabilityFallback: 'exclude',
+          ...(req.excludeUrls?.length ? { urlFallback: true as const } : {}),
+        };
+      }
+    }
     const diagnostics = explainMatchFailure(db, req, resourceGroups);
     const totalActive = diagnostics.endpointFunnel.find((s) => s.step === EP_FUNNEL_PROVIDER_ENABLED)?.remaining ?? 0;
     logger.warn(

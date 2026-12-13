@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkBuildPins } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 import { hasGitAddBeforeCommitOrPush, scanForSecrets, secretGateForCommand } from '../apps/worker-ant-desktop/src/main/core/secret-scan.js';
 import { isProcessOlderThanFiles, parseBuildTagFromSource, readEngineBuildInfo } from '../apps/worker-ant-desktop/src/main/core/engine-build-info.js';
 import { checkLargeDocument } from '../apps/worker-ant-desktop/src/main/core/large-doc-check.js';
@@ -218,7 +219,7 @@ function sectionE(): void {
   ok(step.includes("engine.explore_quota_file_reads"), 'E17 调用点读开关');
   const bool = fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/src/main/core/settings-bool.ts'), 'utf-8');
   ok(bool.includes('engine.explore_quota_file_reads'), 'E18 白名单在册');
-  const settings = fs.readFileSync(path.join(root, 'apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx'), 'utf-8');
+  const settings = readSettingsSource(root);
   ok(settings.includes('engine.explore_quota_file_reads'), 'E19 设置页中文名在册');
 }
 

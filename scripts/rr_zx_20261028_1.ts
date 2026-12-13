@@ -516,7 +516,9 @@ async function main(): Promise<void> {
     const page = CODE(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
     ok(/import \{[^}]*recordedPauseNote[^}]*\} from '\.\.\/\.\.\/\.\.\/src\/main\/core\/pause-reason\.js'/.test(page),
       'F-1 ★跨 root 直引 `recordedPauseNote`（键名不在渲染层手抄）');
-    ok(/const pauseNote = task\?\.status === 'paused' \? recordedPauseNote\(task\.context_json\) : '';/.test(page),
+    // zx_20261208_4 S1：状态呈现收敛到 `lib/task-status-presentation`——「仅暂停态读取」改由它的
+    //   `flags.isPaused` 派生（仍按状态词判、不猜），判据随真源前移、强度不变。
+    ok(/const pauseNote = statusView\.flags\.isPaused \? recordedPauseNote\(task\?\.context_json\) : '';/.test(page),
       'F-2 仅暂停态读取（按状态词派生，不猜）');
     ok(/\{pauseNote && <p /.test(page), 'F-3 ★附注真被渲染（写了不显示等于没写）');
     ok(!/\.pause_note\b/.test(page) && !/['"]pause_note['"]/.test(page),

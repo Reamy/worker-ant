@@ -3,7 +3,7 @@
  * 包含：模型获取 → 系统提示构建 → AI SDK + 工具集调用 → 对话记录 → 完成/失败。
  */
 import type Database from 'better-sqlite3';
-import { eventBus } from './event-bus.js';
+import { eventBus } from './event-bus.js'; import { installToolHeartbeat } from './tool-heartbeat.js'; // zx_20261210_4 S2
 // zx_20261113_2 M11：目标事件按「新识别/复用缓存」如实分型。
 import { goalEventType } from './goal-event.js';
 import { persistTurnMessage, clearTerminalPauseKeysInDb } from './pause-settlement.js';
@@ -20,9 +20,11 @@ import { registerClaimedArtifacts } from './task-artifacts.js';
 import { parseDepIds } from './dep-graph.js';
 // zx_20260917 M5-1: 「链上至多一个在跑」的唯一真源（`create_task` 与 `task-scheduler` 共用，不抄第二份）
 import { childDispatchHint } from './task-chain.js';
-import { readBoolSetting } from './settings-bool.js';
+import { readBoolSetting, readBoolSettingDefaultOff } from './settings-bool.js';
 import { computeRoiBudget } from './context-roi.js';
 import { auxModelRequest, buildModelRequest, deriveModelCapabilities, readMaxCostPer1k, taskHasMedia, taskBodyChars, attachmentsNeedVision } from './model-request.js';
+// zx_20261209_1 S4：接线层在 exec-step-routing.ts（R-75a）；判据/落账在 step-model-router.ts。
+import { recordStepModelFinalizeCheck, resolveFlashTier, wireStepRoutedModel, flashCompatibleWithPro } from './exec-step-routing.js';
 // zx_20260929 M9: `PAUSE_REASON_TOOL_LOOP`/`PAUSE_REASON_NO_PROGRESS` 只被步回调用 ⇒ 随之外移，真源仍在 `pause-reason.ts`。
 import { PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_CHILDREN_FAILED, PAUSE_REASON_NO_OUTPUT, PAUSE_REASON_ACCEPTANCE_FAILED, PAUSE_REASON_USER_INTERRUPT, PAUSE_REASON_AWAITING_INPUT, PAUSE_REASON_POLICY_PAUSED, PAUSE_REASON_AI_PROVIDER_FAILED, PAUSE_REASON_AI_SDK_UNAVAILABLE, PAUSE_REASON_OUTPUT_MISSING, PAUSE_REASON_AGENT_PAUSED, PAUSE_REASON_OUTPUT_INSUFFICIENT_BUT_CHANGED } from './pause-reason.js';
 // zx_20261110_2 B6（G9）：`score<20` 分支先取**改动证据**，再决定 failed / paused。
@@ -31,14 +33,14 @@ import { collectChangeEvidence, decideNoOutputDisposition } from './output-chang
 import { hasOpenSdkIncident, openSdkIncident } from './sdk-incident.js';
 // zx_20260923 M6-b：`failed` 的**唯一写手**（状态行 + 翻掉上一次 run 的判卷，见 task-terminal.ts 头注释）
 import { markTaskFailed } from './task-terminal.js';
-import { pauseTask } from './pause-task.js';
+import { pauseTask, pauseForWatchdogOrphan, persistAwaitingInput, buildSdkFailureHint } from './pause-task.js';
 import { abortTaskRun, registerTaskRun, unregisterTaskRun } from './task-run-registry.js';
 // zx_20261110_2 B1：无进展看门狗（零依赖纯状态机；发/观测/孤儿分开记账）。
 import {
-  createWatchdogState, touchActivity, watchdogVerdict, noteAbortSent, noteAbortObserved, noteOrphaned,
-  watchdogConfig, watchdogMode,
+  createWatchdogState, touchActivity, watchdogVerdict, noteAbortObserved, noteOrphaned,
+  withWatchdogModelCall, noteModelCallStart, noteModelCallEnd, noteFirstToken, watchdogConfig, watchdogMode, noteWatchdogAbort, scaleWatchdogForContext,
 } from './exec-watchdog.js';
-import { isTerminalStatus } from './task-jobs.js';
+import { blockingBackgroundJobs } from './background-jobs.js'; import { isTerminalStatus } from './task-jobs.js';
 // zx_20261023_3 批一：起跑前 / 每步的停止判据收在一处（`stop-signals.ts`，零副作用）。
 import { runStartRefusal } from './stop-signals.js';
 import { failedChildren, childNames } from './children-gate.js';
@@ -47,8 +49,7 @@ import { emitCompletionEvent, verifyCompletionEvent } from './completion-emit.js
 import { enqueueJob } from './job-enqueuer.js';
 import { truncateHistoryTail, planSystemContextCompaction, estimateContentTokens, contentChars } from './context-compaction.js';
 import { keptBlockRows } from './context-injection-rows.js';
-// zx_20261110_2 B5：压缩的**运行段**（取数→分段问模型→合并→落边界）已抽到独立模块（R-75a 行数额度）；
-//   执行体只留"何时压、压完怎么用"这一句调用。纯逻辑（分段/规则摘要）仍在 `context-compaction.ts`。
+// zx_20261110_2 B5：压缩的**运行段**已抽到独立模块（R-75a）；执行体只留"何时压/压完怎么用"，纯逻辑仍在 `context-compaction.ts`。
 import { compactTaskConversations } from './context-compaction-run.js';
 // zx_20260921 M8: `executeTask` 入口段（认领 / 确认门禁 / 执行前快照）已搬至 `core/exec-claim.ts`
 import { claimTaskForExecution, preExecutionConfirmGate, captureSnapshotBeforeRun } from './exec-claim.js';
@@ -64,26 +65,24 @@ import { buildTaskContext } from './exec-context.js';
 import { fingerprintMessages } from './context-prefix.js';
 // zx_20260921 M8: `executeTask` 的 run_close 收口段（收口三闸 + 达标收尾）已搬至 `core/exec-finalize.ts`
 // zx_20260929 M9: `executeTask` 收尾段（产出充分性门禁 → 省耗并账 → 收口验收前移+完成分重算 → D1 过早结束闸
-//   → 陈旧标记清理 → `finalizeRunClose` 接线）已搬至 `core/exec-close.ts`；`finalizeRunClose` 的调用点
-//   随之落到该模块末尾，本文件不再直接引用它。
+//   → 陈旧标记清理 → `finalizeRunClose` 接线）已搬至 `core/exec-close.ts`；调用点随之落到该模块末尾，本文件不再直接引用它。
 import { runCloseSection } from './exec-close.js';
-import { createStepHandler } from './exec-step.js';
+import { createStepHandler, noteAbortedCallEstimated } from './exec-step.js';
+import { noteModelAvoidForTask } from './model-avoid.js';
 import { buildAttachmentParts } from './attachment-inline.js';
 // zx_20261003 M1: 音视频产出的族判据复用附件层**同一把尺**（`familyOf`），不另抄一张扩展名表。
 import { familyOf } from './attachment-kinds.js';
 // zx_20260924 M7: 去向视图的映射与字段名归 `attachment-outcome.ts` 一处（renderer 引同一份，防第二份词表）。
 import { toAttachmentOutcomeViews } from './attachment-outcome.js';
 import { makeAudioTranscriber, transcribeTmpDirFor, cleanTranscribeTmp } from './audio-transcribe.js';
-// zx_20260930 M13-4: 视频的画面那一半。落点与音轨**同一个** taskId 子目录 ⇒ `cleanTranscribeTmp`
-//   一次收掉 wav 与帧（不新养一处收尾，承 `zx_20260929` M3「用完就收」）。
+// zx_20260930 M13-4: 视频的画面那一半；落点与音轨同一 taskId 子目录（不新养收尾，承「用完就收」）。
 import { makeFrameExtractor } from './video-frames.js';
 // zx_20261018_2 批二：视频全片覆盖属 Pro（`long_video`）；档位判断只此一处判完再交装配层。
 import { proFeatureRefusal } from './pro-gate.js';
-// zx_20261018_2 批一：`view_image` 的视觉子调用（盘上图 → 视觉模型 → 文字观察）。
-//   住独立模块（零 electron 静态依赖、生成走动态 import）⇒ rr 注入桩可直跑真实现。
+// zx_20261018_2 批一：`view_image` 的视觉子调用住独立模块（零 electron 静态依赖）⇒ rr 可直跑。
 import { makeImageDescriber } from './image-describe.js';
 import { toAcceptanceSummary, acceptanceVerdictOf, goalEvidenceOf, capScoreByAcceptanceVerdict } from './acceptance-check.js';
-import { newRunId } from './run-trace.js';
+import { mergeFinalizeChecks, newRunId } from './run-trace.js';
 // zx_20261124_3 批6：交付物类型按扩展名判（`.java/.py/...` ⇒ code），不再一律 doc。
 import { deliverableTypeForPath } from './deliverable-types.js';
 import { collectRepoChangeFilter } from './working-tree.js';
@@ -113,6 +112,9 @@ import { finishBackgroundYield, finishRunTimeout, makeBackgroundYieldController,
 import { ledgerFromChars, withSourceChars, type TokenLedger, type TokenChars } from './token-ledger.js';
 import { writeExecutionMetrics, writeRunCloseMetrics, type TokenBreakdownRecord } from './exec-metrics.js';
 import { finalizeToolFace, toolFoldStatsOf } from './tool-result-fold-wire.js';
+// zx_20261205_4 A：run 内历史压缩/逐步循环（缺省 off，旧单次 streamText 逐字不变）。
+import { readRunCompactMode } from './run-compact-config.js';
+import { makeStreamCallbacks, runLegacyStream, runSteppedBranch } from './run-stream-sdk.js';
 import { ANSWER_BRIEF_BLOCK } from './answer-brief.js';
 import { KNOWLEDGE_INJECT_MAX_TOKENS } from './project-knowledge.js';
 // zx_20261101_2 M5: 记忆预算随窗口与任务体量走的**唯一实现**。
@@ -124,6 +126,11 @@ import { buildInjectionBillFromMemoryContext, persistInjectionBill, persistInjec
 import { deriveMemoryReason } from './memory-reason.js';
 // zx_20261012_3 批二（「算得真」）：字÷4 的分度走**一处真源**（core/token-estimate.ts），不各写一份。
 import { estimateTokensFromChars, TOKEN_CHARS_PER_UNIT } from './token-estimate.js';
+// zx_20261205_2「账」：usage 对账/旁路计价/分账合并的唯一纯函数口。
+import { addSideUsage, reconcileUsage, usagePairOf, type SideUsage } from './usage-accounting.js';
+// 旧调用点（exec-close / control-finalize / deps）仍从执行体取——保留同名再导出，不裂。
+export { addSideUsage, type SideUsage } from './usage-accounting.js';
+import { persistMainUsage } from './exec-usage-persist.js';
 import { jsonSchema, NoSuchToolError, type CoreMessage, type ImagePart, type TextPart, type Tool } from 'ai';
 import { toolRegistry, ExploreQuotaLedger } from './tool-registry.js';
 import { hydrateExploreLedger, createExploreLedgerPersistingStepHandler, writeExploreLedger } from './quota-ledger.js';
@@ -139,7 +146,8 @@ import { shellTools } from './tools/shell.js';
 import { memoryTools } from './tools/memory.js';
 import { resourceTools } from './tools/resource.js';
 import { deviceTools } from './tools/device.js';
-import { classifyArchetypeDetailed, classifyArchetypeKeyword, classifyByFamilyResemblance, FAMILY_REPRESENTATIVES, getAdaptiveStrategy, ARCHETYPE_BUDGETS, ARCHETYPE_TOOL_CATEGORIES, capabilityNeedsOf, applyPriorityTilt, determineExecutionMode, applyExecutionMode, assessComplexity, narrowToolFace, applySubagentToolScope, restrictToolFaceByPosition, buildToolFaceBrief, buildUnavailableNotice, applyArchetypeFloor, resolvePlanningDocCorrection, type TaskArchetype, type ArchetypeDecision } from './task-archetype.js';
+import { classifyArchetypeDetailed, classifyArchetypeKeyword, classifyByFamilyResemblance, FAMILY_REPRESENTATIVES, getAdaptiveStrategy, ARCHETYPE_BUDGETS, applyPriorityTilt, determineExecutionMode, applyExecutionMode, assessComplexity, narrowToolFace, applySubagentToolScope, restrictToolFaceByPosition, buildToolFaceBrief, buildUnavailableNotice, applyArchetypeFloor, resolvePlanningDocCorrection, type TaskArchetype, type ArchetypeDecision } from './task-archetype.js';
+import { resolveArchetypeStage } from './archetype-align.js';
 import { applyCompletionEfficiency, recordCompletionEfficiency } from './completion-efficiency.js';
 import { getSubagentType } from './subagent-registry.js';
 import { getLearnedStrategy, naturalStrategySelection, adjustProjectStrategy, recordStrategyOutcome, getToolUsageHint, getProjectThresholds, type ExecutionMetrics } from './feedback-engine.js';
@@ -151,7 +159,8 @@ import { flushBilling } from './billing-reporter.js';
 import { captureRunStartBaseline, writeRunStartBaseline } from './run-baseline.js';
 // zx_20261109_1 B3：内容充分性旁路 LLM 的 run 级熔断器（类型只在编译期，运行时不新增边）。
 import type { SufficiencyBreaker } from './output-validator.js';
-import { resolveMaxSteps, stepsCapReached, buildStepCapNote, stepCapRemainingFromCtx, budgetCapReached, recordStepCapHit, buildStepContinuationNote, recordMaxSteps, planProfileBaseMaxSteps, capPlanProfileMaxSteps } from './step-budget.js';
+import { resolveMaxSteps, stepsCapReached, buildStepCapNote, stepCapRemainingFromCtx, budgetCapReached, recordStepCapHit, buildStepContinuationNote, recordMaxSteps, planProfileBaseMaxSteps, capPlanProfileMaxSteps, STEP_CAP_GRANT_LIMIT } from './step-budget.js';
+import { readNumberSetting } from './settings-number.js'; import { STEP_CAP_GRANT_LIMIT_SETTING_KEY, STEP_CAP_GRANT_LIMIT_MIN, STEP_CAP_GRANT_LIMIT_MAX } from './settings-keys.js';
 import { resumeLedgerTotal } from './resume-ledger.js';
 import { computeDiff } from './file-diff.js';
 // zx_20261021_4 批一: 产出路径解析与拆解器同取一份（`output-paths.ts` 零依赖）。
@@ -176,7 +185,7 @@ import { runShellCommand, truncationNote } from './shell-exec.js';
 // zx_20261018_1 批九「收」：策略纯函数搬至 `core/exec-strategy.ts`、上下文预组装块搬至 `core/exec-prelude.ts`。
 //   定义只在新模块一处；**本文件保留同名导出**（旧调用点——受控回归脚本与既有 core 模块——不裂，
 //   同 `acceptance-check` 范式）。⚠ 新代码请直接从新模块引入，别再经执行体转手。
-import { EMPTY_LOOP_RUN, USD_TO_CNY_RATE, modelPriceInUsd, type LoopRun } from './exec-strategy.js';
+import { EMPTY_LOOP_RUN, USD_TO_CNY_RATE, modelPriceInUsd, cnyFactor, type LoopRun } from './exec-strategy.js';
 import { buildUpstreamRequirementBlock, formatInsufficiencyReasons, mergePlanModeContext } from './exec-prelude.js';
 export {
   cnyFactor, EXPLORATION_TOOLS, READ_ONLY_BASH_CMDS, isExplorationCall, isReadOnlyProbeCommand,
@@ -548,6 +557,9 @@ export const SHELL_WRITTEN_REGISTER_LIMIT = 200;
 /**
  * zx_20261109_1 B2：把一个 run 内**合并后**的命令窗口盘点一次，并把窗口内写出的文件补登记为 `doc` 产出物。
  *
+ * ⚠ zx_20261212_1 P1-d（A-F5，用户拍板）：本轮起**不再**自动登记命令窗口 doc 交付物（`register` 回调已停用 `ensureDocDeliverable`）；
+ *   本函数只保留命令归位（`promoteTaskFileDeliverables`）与计费 flush。详见回调处。
+ *
  * 旧实现（`registerFilesWrittenByCommand`）每条命令后各扫一遍整棵工作树（怡寿里实测 188–217ms/条）；
  * 现改为命令处只入队（`CommandWriteQueue.enqueue`，同步 O(1)），本函数在 run 结束前跑一次——
  * 优先复用本 run 已有的全量扫描（after 快照/审计第二通道的那一份），没有才退回 `listFilesWrittenSince`。
@@ -569,14 +581,10 @@ export async function flushTaskCommandWrites(
       // zx_20261203_6 S1「实」：mtime 变了不等于内容变了（`--apply --force` 重写 410 个未变文件）。
       //   有 git 真源时只登记真实改动；非 git/失败 ⇒ null，回退纯 mtime（宁多记不漏记）。
       repoChanged: (win: CommandWriteWindow) => collectRepoChangeFilter(win.workingDir),
-      register: (absPath: string, via: string, win: CommandWriteWindow) => {
-        if (isNonDeliverableNoisePath(absPath, dataDir)) return;
-        // zx_20261127_4 B1-d：本条补登记路原本没有根围栏（真标本 `/tmp/*.mjs` 被建成成果并盖了验收章）。
-        if (!withinDeliverableRoots(win.workingDir, dataDir, absPath)) return;
-        ensureDocDeliverable(db, {
-          projectId: win.projectId, taskId, absPath,
-          displayPath: path.relative(win.workingDir, absPath) || absPath, via,
-        });
+      register: (absPath: string, _via: string, _win: CommandWriteWindow) => {
+        // zx_20261212_1 P1-d（A-F5，用户拍板）：**停止**命令写窗口→doc 自动登记（会把外部/助手文件当任务产出，真标本 978467f1）；
+        //   交付物此后只认显式路径：write_file / edit_file / register_deliverable / 跨机落地 / 手动登记。
+        void absPath; void _via; void _win;
       },
     });
     // zx_20261113_2 M18b：finalize_task 收口后，run 尾的补登记会把已归位的成果**回调成 draft**
@@ -757,31 +765,9 @@ export function cachedOutputValidation(ctxJson: Record<string, unknown>, abs: st
 // zx_20261021_2 D1: 表已抽到零依赖模块 `task-run-registry.ts`——`task-archive.ts` 也要能按 taskId
 //   中止在途执行（归档即停），而它 import 本文件即成静态环。
 
-/**
- * zx_20260910_1 M2: 持久化「当前悬置的等待输入」到 ctxJson.awaiting_input —— 桌面任务详情页横幅的唯一真源。
- * ask_user 与门禁两条暂停路径共用（两条路径的真源必须同形，此前门禁只写会话标记、不写此字段，刷新后即丢）。
- * 每次**整体覆盖**不做字段合并，故 asked_at 恒为该次暂停的时间戳（M4 重复提交判据依赖此语义）；
- * 恢复时由 task:resume / task:respond 清除。
- *
- * zx_20260915 P0-5(d): 返回值 = 它写下的 `asked_at`（异常时 `null`）。姊妹事件 `task.awaiting_input`
- * 的 payload 从此**不自造时间戳**——自造就与库里的值分家，而 P0-5 的溯源判据正是
- * "事件的 asked_at **等于** ctx.awaiting_input.asked_at（同源，不重算）"。
- * 返回值是**纯增量**：既有调用方此前全部忽略返回值，零破坏。
- */
-export function persistAwaitingInput(
-  db: Database.Database,
-  taskId: string,
-  payload: { question: string; options: string[]; decision_type: string },
-): string | null {
-  try {
-    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined;
-    const actx = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
-    const askedAt = new Date().toISOString();
-    actx.awaiting_input = { ...payload, asked_at: askedAt };
-    db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(actx), taskId);
-    return askedAt;
-  } catch { /* 持久化失败不阻断暂停 */ return null; }
-}
+// zx_20261209_1 S4 收口：`persistAwaitingInput` 已移至 `pause-task.ts`（同属暂停域）。
+//   本文件保留同名再导出——既有调用点/受控回归不裂。
+export { persistAwaitingInput } from './pause-task.js';
 
 /**
  * Phase C (2026-08-28) 实时控制：中止运行中任务（真正 abort，区别于「暂停」只改状态）。
@@ -822,6 +808,8 @@ export interface AgentContext {
   memory?: MemoryManager;
   /** 省耗账实(2026-09-06 zx_1 1a): 本次执行内旁路子调用(验收/内容校验/目标偏离核对)累计 token——瞬态不入库，收口并入 cost_estimate/execution_metrics */
   sideTokens?: number;
+  /** zx_20261205_2 A3：旁路的 input/output 分账（`sideTokens` = input+output；收口并入 `usage_breakdown.side`）。 */
+  sideUsage?: SideUsage;
   /** zx_20261109_1 B5：本 run 的身份（`executeTask` 每 run 派生；完成事件带 `run_id`、自检行带 run 前缀）。 */
   runId?: string;
   /** zx_20261109_1 B5：本 ctx 上已发过 `task.completed` 的 run（有界 10）——同一 run 只发一次。 */
@@ -833,6 +821,7 @@ export function addSideTokens(acc: { sideTokens?: number } | null | undefined, t
   if (!acc || !tokens || tokens <= 0) return;
   acc.sideTokens = (acc.sideTokens || 0) + Math.round(tokens);
 }
+
 /** 旁路子 LLM 取不到 usage 时的字符估算(与 prelude_usage 口径一致：字÷4) */
 export function estTextTokens(...texts: Array<string | null | undefined>): number {
   const len = texts.reduce((s, t) => s + (t?.length || 0), 0);
@@ -873,6 +862,7 @@ export const SYSTEM_PROMPT_BASE = `你是工蚁（Worker Ant），一个AI任务
 - 方案/任务描述中的「待确认事项」（含"待确认/需用户确认/需决策/待答复/需核实"标记）必须通过 ask_user 向用户确认，等待用户回复后再继续
 - 严禁在未获用户明确确认的情况下，自行填写"已确认"、假设用户意图、或据此修改关键参数（费率/目标/口径/阈值等）
 - 遇到需要用户决策的关键参数/费率/目标/口径，先 ask_user 提问，严禁跳过
+- 调用 ask_user 时必须填写 recommendation（推荐选项 + 一句理由，如「选 A：改动面最小、可回滚」）；只抛问题与选项、不给建议视为不合格。实施子任务同样适用
 
 ## 用户侧动作铁律（违反将导致任务失败）
 - 下一步必须由用户在本机执行命令、跑脚本、贴结果或确认外部状态时，必须调用 ask_user 等待回复
@@ -942,7 +932,7 @@ export function buildTools(
   //   与 `ipc/project.ipc.ts` **直接引用**。此处不再保有一份本地副本，也不再经 `ToolDeps` 注入转发。
 
   // Phase 2: 统一「暂停等待用户决策」——置 paused + 写系统消息 + emit 结构化 task.awaiting_input（含 decision_type/options/context）
-  const pauseForDecision = (decisionType: string, question: string, options: string[] | null, context: Record<string, unknown>): string => {
+  const pauseForDecision = (decisionType: string, question: string, options: string[] | null, context: Record<string, unknown>, recommendation?: string | null): string => {
     // zx_20261011_2 D9（咽喉把守·一处真源）: 不可交互任务（`no_interaction`——请求方是外部 AI 终端，无从应答）
     //   **绝不置停**。本函数是全仓**唯一**"置停等待人工"的咽喉（`approvePathWrite` / `shell.ts` 特权闸 / `ask_user` 皆经它），
     //   而这处此前**从未读** `no_interaction` ⇒ 中继任务命中路径审批即被瞬时置 `paused`，relay 轮询一见 `paused`
@@ -961,28 +951,34 @@ export function buildTools(
     //   原序是「先置停、后落账」，置停那一步如今由 `pauseTask` 连状态事件一起发——若仍照原序，
     //   两个事件的到达次序会翻成「已暂停 → 横幅」，GUI 先见空状态的暂停卡片、后见问题横幅。
     //   新序下两事件各时刻读库都自洽（status_changed 发出时账已在库），仍守"先落库、后发事件"。
-    const sysMsg = normalized.length > 0
+    const rec = typeof recommendation === 'string' ? recommendation.trim() : ''; // D7：无建议不编
+    const withRec = (text: string): string => (rec ? `${text}\n建议：${rec}` : text); // 统一附「建议：」
+    const sysMsg = withRec(normalized.length > 0
       ? formatAwaitingInputMessage(question, normalized)
-      : `[等待用户输入] ${question}`;
+      : `[等待用户输入] ${question}`);
     db.prepare(
       "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
     ).run(crypto.randomUUID(), taskId, sysMsg);
     // zx_20260915 P0-5(d): 先落库、后发事件，事件的 asked_at 取 persistAwaitingInput 的返回值（同源，不自造）
-    const askedAt = persistAwaitingInput(db, taskId, { question, options: normalized, decision_type: decisionType });
+    const askedAt = persistAwaitingInput(db, taskId, { question, options: normalized, decision_type: decisionType, ...(rec ? { recommendation: rec } : {}) });
     // zx_20260904_5 收尾发现(2026-09-04): 持久化等待输入内容到 ctxJson——桌面"等待你的回复"横幅需展示真实问题/选项
     // zx_20260910_1 M2: 抽为 persistAwaitingInput，与门禁路径共用（两条暂停路径的真源必须同形，横幅才只认一处）
     pauseTask(db, { taskId, reason: PAUSE_REASON_AWAITING_INPUT });
-    eventBus.emit('task.awaiting_input', { taskId, task_id: taskId, projectId, question, decision_type: decisionType, options: normalized, context, asked_at: askedAt }).catch(() => {});
+    eventBus.emit('task.awaiting_input', { taskId, task_id: taskId, projectId, question, decision_type: decisionType, options: normalized, context, asked_at: askedAt, ...(rec ? { recommendation: rec } : {}) }).catch(() => {});
     if (ctx.sendImAskUser) {
       try {
-        const ctxJson = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}');
-        if (ctxJson.channel && ctxJson.externalUser) {
-          const msg = `[待回复] ${question}${normalized.length > 0 ? `\n选项: ${formatOptions(normalized)}` : ''}`;
-          ctx.sendImAskUser({ channel: ctxJson.channel, toUser: ctxJson.externalUser, question: msg, taskId, options: normalized.length > 0 ? normalized : undefined }).catch(() => {});
-        }
+        const ctxJson = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}') as { channel?: unknown; externalUser?: unknown };
+        const msg = withRec(`[待回复] ${question}${normalized.length > 0 ? `\n选项: ${formatOptions(normalized)}` : ''}`);
+        // zx_20261210_1 S1：不再以 channel/externalUser 为前提——接线层用 resolveImNotifyTargets 回落。
+        ctx.sendImAskUser({
+          channel: String(ctxJson.channel ?? '').trim(),
+          toUser: String(ctxJson.externalUser ?? '').trim(),
+          question: msg, taskId,
+          options: normalized.length > 0 ? normalized : undefined,
+        }).catch(() => {});
       } catch { /* IM 通知失败不阻断暂停 */ }
     }
-    return JSON.stringify({ status: 'paused', message: '已暂停等待用户决策', decision_type: decisionType, question, options: normalized });
+    return JSON.stringify({ status: 'paused', message: '已暂停等待用户决策', decision_type: decisionType, question, options: normalized, ...(rec ? { recommendation: rec } : {}) });
   };
 
   // 软边界文件写入审批：工作目录外普通路径经用户批准后放行，并持久化批准目录（后续同目录免询问）
@@ -1040,7 +1036,7 @@ export function buildTools(
     sufficiencyBreaker: extra?.sufficiencyBreaker ?? { tripped: false },
     interruptTask, logger, archetypeForFile,
     formatInsufficiencyReasons, ARTIFACT_WRITE_TOOLS, realOutputEvidence, fileSig,
-    addSideTokens, checkMCPRegistrationIntegrity, expectedOutputMiss, docValidationTargets,
+    addSideTokens, addSideUsage, checkMCPRegistrationIntegrity, expectedOutputMiss, docValidationTargets,
     assessCompletionQuality, completionCapFloors,
     // zx_20261018_2 批一：视图片子调用。**懒取** ansClient——`ctx.getAnsClient()` 只在真要
     //   看图时调（对话档没有 `view_image`，多数任务一次也不会走到这里）。
@@ -1319,14 +1315,9 @@ export async function executeTask(
     const capabilityPinned = decision.source === 'capability';
     const calibrated = capabilityPinned ? rawArchetype : calibrateArchetype(db, projectId, `${title} ${description}`, rawArchetype);
     const resolved = resolvePlanningDocCorrection(title, description, pinnedDec?.archetype ?? (capabilityPinned ? rawArchetype : calibrated), decision);
-    const archetype = resolved.archetype; decision = resolved.decision; const planProfile = resolved.planProfile;
-    if (!pinnedDec && !capabilityPinned && calibrated !== rawArchetype) {
-      decision = { archetype: calibrated, source: 'calibrated', reason: '按历史成功率校准' };
-    }
-    // zx_20261105_1 M5: 能力需求与形态不一致时**留痕**。只记日志，**不改工具面**——
-    //   工具面仍由形态与手动覆盖决定；在这里再改一次就成了第二套真源（形态与工具面会分家）。
-    const needs = capabilityNeedsOf(`${title} ${description}`);
-    if (needs.shell && !ARCHETYPE_TOOL_CATEGORIES[archetype].includes('shell')) {
+    const stage = resolveArchetypeStage({ title, description, decision: resolved.decision, calibrated, rawArchetype, pinned: !!pinnedDec, capabilityPinned });
+    let archetype = stage.archetype; decision = stage.decision; const planProfile = stage.planProfile;
+    if (stage.reportShellMismatch) {
       logger.info(
         { taskId: taskId.slice(0, 8), archetype, source: decision.source },
         '能力需求与形态不一致：题面需要运行/编译能力，但该形态工具面不含 shell（可在任务详情「执行形态（覆盖）」里改）',
@@ -1385,6 +1376,10 @@ export async function executeTask(
 
     // 1. 获取模型（按任务原型+优先级选择匹配策略）
     const ansClient = await ctx.getAnsClient();
+    // zx_20261209_1 S4：flash 档早启解析（接线层 resolveFlashTier，永不 reject）。
+    const flashTierPromise = resolveFlashTier(ansClient as {
+      getOptimalModel: (o: { capabilities: string[]; strategy: string; excludeCapabilities?: string[] }) => Promise<{ url?: string; api_key?: string; model_name?: string; input_price_per_1k?: number; output_price_per_1k?: number }>;
+    });
     // zx_20260921 M8（重构·只动形不动义）: 选型段（能力派生 → ANS 选型 → 三级降级 → context 兜底 → 策略闸）
     //   已整段搬至 `core/exec-model-select.ts`；此处只剩接线。`hasMedia` 仍回传（下游装配附件内联要用）。
     // zx_20261012_3 批三: 把 `strategySource`（上一段 0.2 前算出的 natural/learned/default）一并送进选型段，
@@ -1429,6 +1424,11 @@ export async function executeTask(
     // zx_20261018_1 批七「账」：本 run 的上下文分账与裁剪账——四个收口出口都从这里取，落 `token_breakdown`。
     let ctxTokenLedger: TokenLedger | null = null;
     let ctxTokenTrim: { trimmedChars: TokenChars; budgetTokens: number; overBudget: boolean } | null = null;
+    // zx_20261205_2 A5：两个开关只在 run 起点读一次（中途切换从下一 run 生效）。
+    //   usage_accounting_v2：缺省开（真值记账/展示/账单）；关 = 回旧差分口径（应急回滚）。
+    //   token_gate_on_real_usage：缺省关（迁移宽限；闸仍按旧口径，真实比例只上屏 + WARN）。
+    const usageAccountingV2 = (() => { try { return readBoolSetting(db, 'engine.usage_accounting_v2'); } catch { return true; } })();
+    const tokenGateOnReal = (() => { try { return readBoolSettingDefaultOff(db, 'engine.token_gate_on_real_usage'); } catch { return false; } })();
 
     // 2. 读取用户偏好（唯一读口 `user-preferences.ts`）——同一次读取带回 id/字数，供注入账使用。
     const userPrefBlock = readUserPreferenceBlock(db, projectId);
@@ -1698,6 +1698,7 @@ export async function executeTask(
     // zx_20260906_2 批1 (2026-09-06): 层级要求入链——子任务/依赖任务在开跑前看见父级/上游要求（黑格尔"部分是整体的环节"→见全局，准→省）
     const upstreamReq = buildUpstreamRequirementBlock(db, task);
     if (upstreamReq) messages.push({ role: 'system', content: upstreamReq });
+    if (stage.docShapeNotice) messages.push({ role: 'system', content: stage.docShapeNotice }); // D5：文案真源在 archetype-align
 
     // ═══ zx_20261018_3 批四「度」（道德经·知止 / 管子·度量衡）: 系统提示 64K 预算闸 ═══
     // 病灶（§D-6）：截断段原先在 `buildTaskContext` 返回后**立刻**执行，而验收标准 / 需求卡 / 上游要求
@@ -2185,7 +2186,7 @@ export async function executeTask(
       // zx_20261119_1 「循」——完成留迹 + 模板块循意 + 父子不重工 + 工具不撞墙。**只改这一处**。
       // zx_20261119_2 「核」——派生修复有名有据 + 开局改动跨仓有账 + 父收口机检 + 子仓路径可认 + 工具少空转 + 同仓构建有序。**只改这一处**。
       const prefixFp = fingerprintMessages(messages, stablePrefixEnd);
-      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261204_12',
+      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261213_5',
         archetype_source: decision.source,
         ctx_prefix_hash: prefixFp.hash, ctx_prefix_chars: prefixFp.chars, ctx_prefix_end: prefixFp.end };
       // zx_20260916_1 M5 (#6): 读**恢复账总数**（用户介入 + 系统自动），不再单读 `resume_count`——
@@ -2204,7 +2205,7 @@ export async function executeTask(
     } catch { /* 水位记录失败不阻塞 */ }
 
     // 工具集可变引用：onStepFinish 中真正移除禁用工具（delete key 后 AI SDK 每步重读）
-    const toolMap = tools as unknown as Record<string, unknown>;
+    const toolMap = tools as unknown as Record<string, unknown>; const toolTouchRef: { fn: () => void } = { fn: () => {} }; // zx_20261210_4 S2：工具心跳的 touch 出口（看门狗状态在下方才建）
 
     // zx_20260920_1 M2（管子·度量衡 / 庄周·无用之用）: 装配点**只注入本档工具**——按形态删掉档外 key。
     //   §1.1 D1 的病根是"只写进提示词、不过滤"：`priorityTools` 只影响一句 system 提示，57 件 schema
@@ -2223,6 +2224,7 @@ export async function executeTask(
     if (toolFace.kept.includes('execute_command') || toolFace.kept.includes('bash')) {
       messages.push({ role: 'system', content: '[执行纪律] 若验收只需执行一条命令即可证明，直接执行并在拿到结果后 finalize；不要派生只做复跑的子任务。' });
     }
+    installToolHeartbeat(toolMap, () => toolTouchRef.fn()); // zx_20261210_4 S2：工具执行期心跳（每 30s touch），长命令不再被 180s 误杀
     // zx_20261023_3 批二（令下即止 / 越界即拒）：给变更类工具的 `execute` 包一层**调用时**状态闸。
     //   装配时只包壳、不读库；壳里每次调用当场读库 ⇒ 同一 run 内前一步被暂停，后一步即进不来。
     //   只包变更类（`WORLD_MUTATING_TOOLS`）；只读与表态类（ask_user/escalate/interrupt/decide）不碰。
@@ -2282,7 +2284,7 @@ export async function executeTask(
     // zx_20261130_5 S6：任务描述覆盖多个里程碑时，步数按里程碑数有界补偿（S 号或 M 号都认；只做 +）。
     const milestoneCount = milestoneRefsInPrefixes(['S', 'M'], title, description).size;
     const maxSteps = capPlanProfileMaxSteps(planProfile, resolveMaxSteps(baseMaxSteps, sizeMultiplier, estSteps, stepBudgetBonus, milestoneCount));
-    recordMaxSteps(db, taskId, maxSteps);
+    recordMaxSteps(db, taskId, maxSteps, readNumberSetting(db, STEP_CAP_GRANT_LIMIT_SETTING_KEY, STEP_CAP_GRANT_LIMIT, { min: STEP_CAP_GRANT_LIMIT_MIN, max: STEP_CAP_GRANT_LIMIT_MAX, allowZero: true }));
     // zx_20261125_2 B1「时」：本地时限可配 + code 形态 ×3（全量构建/测试常超过 600s）。
     const runTimeoutMs = runTimeoutMsOf(db, archetype, maxSteps);
     const timeoutTimer = setTimeout(() => controller.abort(new Error('任务执行超时')), runTimeoutMs);
@@ -2293,12 +2295,21 @@ export async function executeTask(
     let totalTokensUsed = 0;
     // zx_20260910_5 M1: 费用累计（CNY），本次执行局部变量，跨 resume 从 cost_used 恢复（与 token 侧同一口径）
     let totalCostUsed = 0;
+    // zx_20261205_2 A5：旧口径计数器——只供闸的迁移宽限（`engine.token_gate_on_real_usage=false`），
+    //   展示/账单始终用真值。续跑从 `legacy_usage` 恢复；老任务没有该键 ⇒ 0（宽限期内闸更宽松）。
+    let legacyTokensUsed = 0;
+    let legacyCostUsed = 0;
     // 恢复/重试时累积历史 token：totalTokensUsed 是本次执行的局部变量，需从 context_json 恢复上次累计值，避免清零
     try {
-      const prevCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}') as { tokens_used?: number; cost_used?: number };
+      const prevCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}') as { tokens_used?: number; cost_used?: number; legacy_usage?: { tokens?: number; cost?: number } };
       totalTokensUsed = Number(prevCtx.tokens_used) || 0;
       totalCostUsed = Number(prevCtx.cost_used) || 0;
-    } catch { totalTokensUsed = 0; totalCostUsed = 0; }
+      legacyTokensUsed = Number(prevCtx.legacy_usage?.tokens) || 0;
+      legacyCostUsed = Number(prevCtx.legacy_usage?.cost) || 0;
+    } catch { totalTokensUsed = 0; totalCostUsed = 0; legacyTokensUsed = 0; legacyCostUsed = 0; }
+    // zx_20261205_2 A2：本 run 的起点基线——`result.usage` 只覆盖本 run，续跑须叠加在基线之上。
+    const runTokensBaseline = totalTokensUsed;
+    let usageReconciled: 'ok' | 'mismatch' | 'fallback' = 'fallback';
     let askUserCalled = false;
     // Phase F (2026-08-28 zx_4): finalize 成功标志（功成身退——finalize 后立即终止循环，避免恋栈空转超时）
     let finalizeCompleted = false;
@@ -2373,14 +2384,22 @@ export async function executeTask(
     // 成本估算追踪（输入/输出token分开统计）
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
+    // zx_20261205_2 A5：旧口径 input/output（只供宽限期闸；展示/账单用真值）。
+    let legacyPromptTokens = 0;
+    let legacyCompletionTokens = 0;
     let prevPrompt = 0;    // zx_20260904_7 统计修复: provider 可能返回累计 usage，用于逐步增量
     let prevComp = 0;
     // 恢复/重试时同样累积历史输入/输出 token（从上次 cost_estimate 恢复）
     try {
-      const prevCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}') as { cost_estimate?: { inputTokens?: number; outputTokens?: number } };
+      const prevCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}') as { cost_estimate?: { inputTokens?: number; outputTokens?: number }; legacy_usage?: { prompt?: number; completion?: number } };
       totalPromptTokens = Number(prevCtx.cost_estimate?.inputTokens) || 0;
       totalCompletionTokens = Number(prevCtx.cost_estimate?.outputTokens) || 0;
+      legacyPromptTokens = Number(prevCtx.legacy_usage?.prompt) || 0;
+      legacyCompletionTokens = Number(prevCtx.legacy_usage?.completion) || 0;
     } catch { /* 忽略 */ }
+    // zx_20261205_2 A2：本 run 的输入/输出起点（续跑时来自上一轮 cost_estimate）。
+    const runPromptBaseline = totalPromptTokens;
+    const runCompBaseline = totalCompletionTokens;
     // zx_20261018_1 批七：四个收口出口共用的一份分账——`output` 源按本次 provider 实报的输出 token 换算字符。
     const ctxTokenBreakdown = (): TokenBreakdownRecord | undefined => {
       if (!ctxTokenLedger || !ctxTokenTrim) return undefined;
@@ -2396,11 +2415,9 @@ export async function executeTask(
     //   "还在动"与"已经死了"的区别：那次 abort 到点发出，`streamText` 不兑现，执行体永不返回，
     //   此后 73 分钟里没有任何一层知道"这轮已经没救了"。看门狗只看**多久没动静**：
     //     · idle ≥ 180s ⇒ abort（发一次，记 `run.abort_sent`）；
-    //     · abort 后 30s 仍未被观测到 ⇒ ``run.orphaned`` + **注销本 run 的句柄**
-    //       （让调度侧 `hasTaskRun` 读到 false，从而能释放那把死钥匙——B2 的对账据此工作）。
+    //     · abort 后 30s 仍未被观测到 ⇒ ``run.orphaned`` + 注销本 run 的句柄（让调度侧 `hasTaskRun` 读到 false，能释放死钥匙）。
     //   纯状态机在 `core/exec-watchdog.ts`（零依赖、注入时钟，rr 用假时钟直跑）。
-    const wdCfg = watchdogConfig();
-    const wdMode = watchdogMode();
+    const wdCfg = scaleWatchdogForContext(watchdogConfig(), ctxAssembledChars); const wdMode = watchdogMode(); // R-75a 行数棘轮：两条同一行的只读配置
     wd = createWatchdogState(Date.now());
     const noteWdEvent = (type: 'run.abort_sent' | 'run.abort_observed' | 'run.orphaned' | 'run.watchdog_fired', extra: Record<string, unknown>) => {
       eventBus.emit(type, { taskId, task_id: taskId, projectId, run_id: ctx.runId ?? null, ...extra }).catch(() => {});
@@ -2410,7 +2427,7 @@ export async function executeTask(
     let wdLogReported = false;
     watchdogTimer = setInterval(() => {
       try {
-        const v = watchdogVerdict(wdLocal, Date.now(), wdCfg);
+        const v = watchdogVerdict(wdLocal, Date.now(), wdCfg, { hasLiveBackgroundJob: blockingBackgroundJobs(db, taskId).length > 0 });
         if (v.action === 'abort') {
           if (wdMode === 'log') {
             if (!wdLogReported) {
@@ -2418,13 +2435,14 @@ export async function executeTask(
               noteWdEvent('run.watchdog_fired', { mode: 'log', reason: v.reason, idleMs: v.idleMs });
               logger.warn({ taskId: taskId.slice(0, 8), idleMs: v.idleMs }, '看门狗判定无进展（影子模式：只记录，不中止）');
             }
-            // ⚠ 影子模式**不碰 abort 记账**——`abortsSent` 记的是"真的发过中止"，
-            //   在这里自增就是把"判出来了"冒充成"发出去了"（本轮红线：发了与停了分开记）。
+            // ⚠ 影子模式不碰 abort 记账：`abortsSent` 记「真的发过中止」，不能把「判出来了」冒充成「发出去了」。
             return;
           }
-          logger.warn({ taskId: taskId.slice(0, 8), idleMs: v.idleMs, abortSent: wdLocal.abortsSent + 1 }, '看门狗判定无进展，发出中止');
-          noteAbortSent(wdLocal, Date.now());
-          noteWdEvent('run.abort_sent', { source: 'watchdog', reason: v.reason, idleMs: v.idleMs, attempt: wdLocal.abortsSent });
+          const wdSnap = noteWatchdogAbort(wdLocal, Date.now(), wdCfg);
+          logger.warn({ taskId: taskId.slice(0, 8), idleMs: v.idleMs, abortSent: wdLocal.abortsSent, ...wdSnap }, '看门狗判定无进展，发出中止');
+          noteWdEvent('run.abort_sent', { source: 'watchdog', reason: v.reason, idleMs: v.idleMs, attempt: wdLocal.abortsSent, ...wdSnap });
+          noteAbortedCallEstimated(db, taskId, ctxAssembledChars);
+          noteModelAvoidForTask(db, taskId, baseUrl);
           controller.abort(new Error(v.reason));
           return;
         }
@@ -2432,13 +2450,14 @@ export async function executeTask(
           noteOrphaned(wdLocal, Date.now());
           logger.error({ taskId: taskId.slice(0, 8), idleMs: v.idleMs }, '看门狗：中止发出后未被观测到，判为孤儿并注销本 run 的句柄');
           noteWdEvent('run.orphaned', { reason: v.reason, idleMs: v.idleMs });
+          pauseForWatchdogOrphan(db, taskId, v.idleMs);
           // **注销句柄**（不杀进程）：调度侧的 `hasTaskRun` 据此读到 false ⇒ 能释放键并重排。
           unregisterTaskRun(taskId, controller);
         }
       } catch { /* 看门狗自身绝不改变执行体行为 */ }
     }, wdCfg.pollMs);
-    /** 任何"有动静"都推一次活动时刻（步完成 / 工具开始与结束 / 流式分片）。 */
-    const touchWd = () => { try { touchActivity(wdLocal, Date.now()); } catch { /* 记账失败不影响执行 */ } };
+    /** 任何"有动静"都推一次（步 / 工具起止 / 流式分片）；S4「恒」：首包前经 withWatchdogModelCall 宽限，首分片经 onFirstToken 回落。 */
+    const touchWd = () => { try { touchActivity(wdLocal, Date.now()); } catch { /* 记账失败不影响执行 */ } }; toolTouchRef.fn = touchWd; // S2：心跳出口接上本 run 的看门狗
     // D2: 步骤耗时统计（onStepFinish 计算本步骤耗时，供前端逐步展示）
     let lastStepTs = Date.now();
 
@@ -2469,6 +2488,14 @@ export async function executeTask(
         probe: { dir: path.join(ctx.dataDir, 'reasoning-probe'), tag: taskId },
       });
 
+      // zx_20261209_1 S4：步级路由模型（全边界见 exec-step-routing.ts）。
+      const flashTier = await flashTierPromise;
+      const routedStepModel = wireStepRoutedModel({
+        db, taskId, projectId, runId: String(ctx.runId ?? ''),
+        provider, modelName, inputPricePer1k, outputPricePer1k,
+        cnyFactorOf: cnyFactor, flashTier: flashCompatibleWithPro(modelCapabilities) ? flashTier : null, onReasoningDelta: pushReason, onCallStart: () => noteModelCallStart(wdLocal, Date.now()), onFirstChunk: () => noteFirstToken(wdLocal, Date.now()), onCallEnd: () => noteModelCallEnd(wdLocal),
+      });
+
       // D2 (2026-09-02): generateText → streamText 实现 token 级流式。
       // generateText 在 AI SDK 4.3 不支持 onChunk/流式；streamText 同样支持 maxSteps 工具循环 + onStepFinish，
       // 下方 onStepFinish 逻辑原样保留，仅在调用后消费 fullStream 捕获 text-delta 实时推送。
@@ -2485,6 +2512,8 @@ export async function executeTask(
         get complexityLevel() { return complexityLevel; },
         get ansClient() { return ansClient; },
         get modelName() { return modelName; },
+        get modelId() { return String(modelResult.model_id ?? ''); },
+        modelBaseUrl: baseUrl,
         get inputPricePer1k() { return inputPricePer1k; },
         get outputPricePer1k() { return outputPricePer1k; },
         get ctxWindowForWater() { return ctxWindowForWater; },
@@ -2494,6 +2523,8 @@ export async function executeTask(
         get maxCost() { return maxCost; },
         get costSrc() { return costSrc; },
         get ctxAssembledChars() { return ctxAssembledChars; },
+        readOnlySteps: 0,
+        addAssembledChars: (n: number) => { ctxAssembledChars += Math.max(0, Number(n) || 0); },
         get estTokens() { return estTokens; },
         get toolMap() { return toolMap; },
         get savedTools() { return savedTools; },
@@ -2546,6 +2577,17 @@ export async function executeTask(
         set totalPromptTokens(v) { totalPromptTokens = v; },
         get totalCompletionTokens() { return totalCompletionTokens; },
         set totalCompletionTokens(v) { totalCompletionTokens = v; },
+        // zx_20261205_2 A5：旧口径计数器（只供宽限期闸）。
+        get legacyPromptTokens() { return legacyPromptTokens; },
+        set legacyPromptTokens(v) { legacyPromptTokens = v; },
+        get legacyCompletionTokens() { return legacyCompletionTokens; },
+        set legacyCompletionTokens(v) { legacyCompletionTokens = v; },
+        get legacyTokensUsed() { return legacyTokensUsed; },
+        set legacyTokensUsed(v) { legacyTokensUsed = v; },
+        get legacyCostUsed() { return legacyCostUsed; },
+        set legacyCostUsed(v) { legacyCostUsed = v; },
+        get usageAccountingV2() { return usageAccountingV2; },
+        get tokenGateOnReal() { return tokenGateOnReal; },
         get prevPrompt() { return prevPrompt; },
         set prevPrompt(v) { prevPrompt = v; },
         get prevComp() { return prevComp; },
@@ -2568,61 +2610,92 @@ export async function executeTask(
 
       // zx_20261120_2 M3「衡」：每步结算后按需把探索账写回 `$.shell_explore`（实现见 quota-ledger.ts）。
       const stepHandlerWithQuotaPersist = createExploreLedgerPersistingStepHandler(createStepHandler(stepScope), quotaLedger, db, taskId);
-      const result = await streamText({
-        model: provider.chat(modelName),
-        messages,
-        tools,
-        maxSteps,
-        temperature: options?.temperature ?? adaptiveStrategy.temperature,
-        maxTokens: maxOutputTokens,
-        maxRetries: 3,
-        abortSignal: controller.signal,
-        // zx_20261110_2 B1：每步完成 ⇒ 看门狗"还在动"。推送点挂在 `stepScope.onStepTick`
-        //   （见 `exec-step.ts` 的处理函数首行），此处仍是最初那一句接线——步逻辑的落点只有一个。
-        onStepFinish: stepHandlerWithQuotaPersist,
-      });
-
-      // D2 (2026-09-02): 消费 fullStream 驱动多步循环 + 捕获 text-delta 逐 token 实时推送。
+      // zx_20261205_4 A3：run 内压缩三态；缺省 off ⇒ 旧单次 streamText 逐字不变。
+      const runCompactMode = readRunCompactMode(db);
+      // D2 (2026-09-02): 消费 fullStream 捕获 text-delta 逐 token 实时推送（两条路径共用）。
       // 节流 ~80ms 合并为一帧 task.step_streaming（transient，不持久化），避免 IPC/事件洪泛。
-      let stepStreamBuf = '';
-      let stepStreamTimer: ReturnType<typeof setTimeout> | null = null;
-      const flushStepStream = () => {
-        if (stepStreamBuf) {
-          const delta = stepStreamBuf;
-          stepStreamBuf = '';
-          eventBus.emitTransient('task.step_streaming', { taskId, task_id: taskId, projectId, step: stepCount, textDelta: delta }).catch(() => {});
+      const { onChunk, onTextDelta, onToolDelta, onStepEnd } = makeStreamCallbacks({
+        touchWd, onFirstToken: () => noteFirstToken(wdLocal, Date.now()), emitTool: (name, args) => { void eventBus.emitTransient('task.step_streaming', { taskId, task_id: taskId, projectId, step: stepCount, toolDelta: { name, args } }).catch(() => {}); },
+        emit: (delta) => { void eventBus.emitTransient('task.step_streaming', { taskId, task_id: taskId, projectId, step: stepCount, textDelta: delta }).catch(() => {}); },
+      });
+      let officialUsage: { promptTokens?: number; completionTokens?: number } | undefined;
+      if (runCompactMode === 'off') {
+        const legacy = await withWatchdogModelCall(wdLocal, () => runLegacyStream({
+          model: routedStepModel,
+          messages,
+          tools,
+          maxSteps,
+          temperature: options?.temperature ?? adaptiveStrategy.temperature,
+          maxOutputTokens,
+          abortSignal: controller.signal,
+          onStepFinish: stepHandlerWithQuotaPersist,
+          onChunk, onTextDelta, onStepEnd, onToolDelta,
+        }));
+        officialUsage = legacy.officialUsage;
+        // CoT: 主循环结束，flush 残留 reasoning（思考通常先于答案结束，此处兜底清尾）
+        if (reasonTimer) { clearTimeout(reasonTimer); reasonTimer = null; }
+        flushReason();
+        // 安全网：onStepFinish 内 controller.abort（finalize_completed/interrupt/硬暂停/偏离重启）在 streamText 下
+        // fullStream 可能静默结束或抛错，统一在此按 controller.signal.reason 主动抛回既有 catch，保证与 generateText 逃逸语义一致。
+        if (controller.signal.aborted) {
+          const abortReason = (controller.signal as unknown as { reason?: unknown }).reason;
+          throw abortReason instanceof Error ? abortReason : new Error('aborted');
         }
-      };
-      for await (const chunk of result.fullStream) {
-        // zx_20261110_2 B1：任何分片（文本/推理/工具调用/工具结果）都是"还在动"的证据。
-        //   工具**开始**（tool-call）与**结束**（tool-result）都推一次 ⇒ 单次长工具 60s 不会被 180s 阈值误杀。
-        touchWd();
-        if (chunk.type === 'text-delta' && chunk.textDelta) {
-          stepStreamBuf += chunk.textDelta;
-          if (!stepStreamTimer) stepStreamTimer = setTimeout(() => { stepStreamTimer = null; flushStepStream(); }, 80);
+        finalContent = legacy.finalContent;
+      } else {
+        // run 内压缩：执行体分支在 run-stream-sdk.ts（过 R-75a 行数棘轮）。
+        const stepped = await runSteppedBranch({
+          mode: runCompactMode,
+          db,
+          taskId,
+          model: routedStepModel,
+          messages,
+          tools,
+          maxSteps,
+          temperature: options?.temperature ?? adaptiveStrategy.temperature,
+          maxOutputTokens,
+          abortSignal: controller.signal,
+          onStepFinish: stepHandlerWithQuotaPersist,
+          onChunk, onTextDelta, onStepEnd, onToolDelta, onModelCallStart: () => noteModelCallStart(wdLocal, Date.now()), onModelCallFirstToken: () => noteFirstToken(wdLocal, Date.now()), onModelCallEnd: () => noteModelCallEnd(wdLocal),
+        });
+        officialUsage = stepped.officialUsage;
+        if (reasonTimer) { clearTimeout(reasonTimer); reasonTimer = null; }
+        flushReason();
+        if (controller.signal.aborted) {
+          const abortReason = (controller.signal as unknown as { reason?: unknown }).reason;
+          throw abortReason instanceof Error ? abortReason : new Error('aborted');
         }
-      }
-      if (stepStreamTimer) { clearTimeout(stepStreamTimer); stepStreamTimer = null; }
-      flushStepStream();
-      // CoT: 主循环结束，flush 残留 reasoning（思考通常先于答案结束，此处兜底清尾）
-      if (reasonTimer) { clearTimeout(reasonTimer); reasonTimer = null; }
-      flushReason();
-      // 安全网：onStepFinish 内 controller.abort（finalize_completed/interrupt/硬暂停/偏离重启）在 streamText 下
-      // fullStream 可能静默结束或抛错，统一在此按 controller.signal.reason 主动抛回既有 catch，保证与 generateText 逃逸语义一致。
-      if (controller.signal.aborted) {
-        const abortReason = (controller.signal as unknown as { reason?: unknown }).reason;
-        throw abortReason instanceof Error ? abortReason : new Error('aborted');
+        finalContent = stepped.finalContent;
       }
 
-      finalContent = await result.text;
+      // zx_20261205_2 A2「账」：官方 usage 对账（两条路径同一把尺）。
+      //   只采信有限值；不一致时以官方值为准并留 WARN——不静默改数、也不把 NaN 写成 0。
+      //   续跑：官方值只覆盖本 run，必须叠加在 `run*Baseline` 之上。
+      if (usageAccountingV2) {
+        try {
+          const u = officialUsage;
+          const stepPrompt = totalPromptTokens - runPromptBaseline;
+          const stepComp = totalCompletionTokens - runCompBaseline;
+          const r = reconcileUsage({ stepPrompt, stepComp, official: u });
+          usageReconciled = r.reconciled;
+          if (r.reconciled === 'mismatch') {
+            logger.warn({ taskId: taskId.slice(0, 8), stepPrompt, officialPrompt: r.prompt, stepComp, officialComp: r.completion }, 'usage 对账不一致，以 result.usage 为准');
+          }
+          if (r.reconciled !== 'fallback') {
+            totalPromptTokens = runPromptBaseline + r.prompt;
+            totalCompletionTokens = runCompBaseline + r.completion;
+            totalTokensUsed = runTokensBaseline + r.prompt + r.completion;
+          }
+        } catch { /* abort/异常 ⇒ 保留逐步累加值，usageReconciled 保持 fallback */ }
+      }
     } catch (aiErr) {
       // zx_20261125_2 B1：本地单轮时限先与 AI SDK 故障分家（不写 sdk_failed、不消耗 SDK 重试）。
-      if (classifyExecutionFailure(aiErr, controller.signal) === 'run_timeout') return finishRunTimeout(db, taskId, runTimeoutMs, stepCount, logger);
+      if (classifyExecutionFailure(aiErr, controller.signal) === 'run_timeout') return finishRunTimeout(db, taskId, runTimeoutMs, stepCount, logger, { tokensUsed: totalTokensUsed, costUsed: totalCostUsed });
       // 硬暂停/中断（已置 paused 并 abort）→ 标记暂停而非失败/完成
       if (controller.signal.aborted) {
         const abortReason = (controller.signal as unknown as { reason?: unknown }).reason;
         const reasonMsg = abortReason instanceof Error ? abortReason.message : '';
-        if (reasonMsg === 'background_yield') return finishBackgroundYield(db, taskId, stepCount, backgroundYield.take(), logger);
+        if (reasonMsg === 'background_yield') return finishBackgroundYield(db, taskId, stepCount, backgroundYield.take(), logger, { tokensUsed: totalTokensUsed, costUsed: totalCostUsed });
         // Phase F (2026-08-28 zx_4): finalize 成功 → 正常完成（功成身退，不走 failed）
         if (reasonMsg.includes('finalize_completed')) {
           // zx_20261021_2 D1（知止）：库已到终态（归档/失败/他人完成）⇒ **不得**再写 `completed`。
@@ -2636,21 +2709,30 @@ export async function executeTask(
           // 补成本估算（finalize 提前终止，跳过正常收尾的成本估算）
           try {
             const fctx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}');
-            const rawCost = (totalPromptTokens / 1000) * inputPricePer1k + (totalCompletionTokens / 1000) * outputPricePer1k;
+            // zx_20261205_2 A5：回滚开关关闭时，finalize 路也回旧口径。
+            const finPrompt = usageAccountingV2 ? totalPromptTokens : legacyPromptTokens;
+            const finComp = usageAccountingV2 ? totalCompletionTokens : legacyCompletionTokens;
+            const finTokens = usageAccountingV2 ? totalTokensUsed : legacyTokensUsed;
+            const finCostUsed = usageAccountingV2 ? totalCostUsed : legacyCostUsed;
             const finUsd = modelPriceInUsd(modelName);
             const finRate = finUsd ? USD_TO_CNY_RATE : 1;
-            const finCostCny = rawCost * finRate;
-            const fce: Record<string, unknown> = {
-              cost: Math.round(finCostCny * 1_000_000) / 1_000_000,
-              currency: 'CNY',
-              tokens: totalTokensUsed,
-              inputTokens: totalPromptTokens,
-              outputTokens: totalCompletionTokens,
-              model: modelName,
-            };
-            if (finUsd) { fce.cost_usd = Math.round(rawCost * 1_000_000) / 1_000_000; fce.cny_rate = USD_TO_CNY_RATE; }
-            fctx.cost_estimate = fce;
-            fctx.last_model = modelName;
+            persistMainUsage({
+              ctxJson: fctx,
+              main: { prompt: finPrompt, completion: finComp, tokens: finTokens, cost: finCostUsed },
+              side: ctx.sideUsage,
+              sideTokens: ctx.sideTokens || 0,
+              legacy: { prompt: legacyPromptTokens, completion: legacyCompletionTokens, tokens: legacyTokensUsed, cost: legacyCostUsed },
+              accountingV2: usageAccountingV2,
+              tokenGateOnReal,
+              usageReconciled,
+              pricing: { inputPricePer1k, outputPricePer1k, cnyRate: finRate, inUsd: finUsd },
+              modelName,
+              maxTokens,
+              maxCost,
+              costGateActive,
+              runId: ctx.runId,
+              mergeChecks: mergeFinalizeChecks,
+            });
             // zx_20260928 M5（D4）: 补写 `execution_metrics`——此前**只有 run_close 一处写**（`:3009`），
             //   本路与 M2 新增的低分路都不写 ⇒ 下游三个读方（`tension-engine` 的产出率 / 相似任务步数估计 /
             //   archetype 统计）把这些任务一律读成「没有产出物」（`!undefined === true`）。形状与 run_close
@@ -2694,6 +2776,8 @@ export async function executeTask(
           // zx_20261110_2 B5「损」：记下"这一 run 完成了"——后置账（通知/记忆强化）凭它去重、凭它重放。
           //   与 `exec-finalize` 出口**同一处写入**（`postlude.markCompletedRun`），不在两处各拼一个键名。
           markCompletedRun(db, taskId, ctx.runId);
+          // zx_20261209_1 S4：步级模型收口行（实现见 recordStepModelFinalizeCheck）。
+          recordStepModelFinalizeCheck(db, taskId, String(ctx.runId ?? ''));
           // zx_20261105_1 M4：与 run_close 出口**同一处置**——子代理结论只对 `type === 'subagent'` 生效，
           //   经 `mergeTaskContext` 合并写（不抹兄弟键），best-effort 不阻断收口。
           writeSubagentResult(db, taskId, { finalText: finalContent });
@@ -2790,6 +2874,17 @@ export async function executeTask(
         if (curStatus === 'paused') {
           // 工具循环/无进展硬暂停（非 interrupt）已在 onStepFinish 写过会话消息
           logger.info({ taskId: taskId.slice(0, 8), reason: reasonMsg }, '任务被硬暂停');
+          // zx_20261205_3 C2：暂停也要落折叠账（此前只有 finalize/run_close 写 ⇒ 暂停任务的折叠实绩不可见）。
+          try {
+            writeExecutionMetrics(db, taskId, {
+              archetype,
+              stepsUsed: stepCount,
+              totalTokens: (ctx.sideTokens || 0) > 0 ? totalTokensUsed + (ctx.sideTokens || 0) : totalTokensUsed,
+              hasDeliverable: realOutputEvidence(db, taskId),
+              tokenBreakdown: ctxTokenBreakdown(),
+              toolFold: toolFoldStatsOf(tools),
+            });
+          } catch { /* 指标补写 best-effort */ }
           // zx_20261023_3 批一：每步判据的中止因由是机器词（`status_paused`），回给用户的话须是中文。
           const pausedContent = reasonMsg === 'status_paused' ? '任务已暂停（执行中检测到暂停令，已在当前步后停止）' : (reasonMsg || '任务被暂停');
           return { content: pausedContent, steps: stepCount };
@@ -2897,7 +2992,7 @@ export async function executeTask(
       //   旗由 `sdk-incident.ts` 记账（立旗带起始时刻）；**用户手动恢复即新事故**（`jobs/ai-task.ts`
       //   的 resume 路按 `initiator==='user'` 清旗）⇒ 引擎自动重试这条链上旗保留，用户恢复后重新获得额度。
       if (!hasOpenSdkIncident(retryCtx)) {
-        openSdkIncident(retryCtx, new Date().toISOString());
+        openSdkIncident(retryCtx, new Date().toISOString()); retryCtx.sdk_failed_reason = String(errMsg).slice(0, 200); // zx_20261213_4 B3（F5）真因落账
         db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(retryCtx), taskId);
         // 置 pending（类似偏离软重启），避免 resume 处理器防重入检查（status='executing'）跳过这次重试
         db.prepare("UPDATE wa_tasks SET status = 'pending', updated_at = datetime('now') WHERE id = ?").run(taskId);
@@ -2913,7 +3008,8 @@ export async function executeTask(
       //   也不发 `task.failed`——状态是 `paused`，告知由 `pauseTask` 的 `note` 走（与账户级故障同形）。
       //   ⚠ 返回 `sdkExhausted` 供 handler 与"自动重试"区分：否则 handler 见 `sdkFailed` 又入队 resume，
       //   与本次暂停构成 pause→resume→pause 死循环。
-      pauseTask(db, { taskId, reason: PAUSE_REASON_AI_SDK_UNAVAILABLE, note: `AI 引擎连续失败两次，自动重试已用尽：${errMsg}` });
+      // zx_20261210_2 S1（I3）：附注点名疑似配额/端点无响应 + 上次成功模型（实现见 pause-task.ts）。
+      pauseTask(db, { taskId, reason: PAUSE_REASON_AI_SDK_UNAVAILABLE, note: `AI 引擎连续失败两次，自动重试已用尽：${errMsg}${buildSdkFailureHint(db, taskId, errMsg)}` });
       db.prepare(
         "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
       ).run(crypto.randomUUID(), taskId, `[AI引擎不可用] ${errMsg}。已连续失败两次，任务已暂停，等待人工处理后恢复（恢复后重新获得一次重试）。`);
@@ -2965,6 +3061,13 @@ export async function executeTask(
     //   **重算并覆盖**（`let` 之由）——见下方"收口验收前移 + 完成分重算"那段。先评一次而非只评一次，
     //   是因为两道产出闸与"无产出"判定必须先有分才能决定去留；而验收锚定的那部分事实（`acceptance_check`）
     //   要等验收跑完才是新鲜的。
+    // zx_20261205_2 A5：`usage_accounting_v2=false` ⇒ 收口下游（质量/指标/费用）也回旧口径。
+    if (!usageAccountingV2) {
+      totalPromptTokens = legacyPromptTokens;
+      totalCompletionTokens = legacyCompletionTokens;
+      totalTokensUsed = legacyTokensUsed;
+      totalCostUsed = legacyCostUsed;
+    }
     let qualityScore = assessCompletionQuality(db, taskId, stepCount, totalTokensUsed, maxTokens, maxSteps, workingDir, archetype);
     const ctxJson = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}');
     // B3 (2026-09-03): 目标达成维度——有显式目标时以「偏离未到上限 且 质量分 ≥60」判达成；无显式目标以质量分为准
@@ -2987,30 +3090,30 @@ export async function executeTask(
       closeReason: 'run_close',
     });
     applyCompletionEfficiency(ctxJson, { stepsUsed: stepCount, estimateSteps: estSteps });
-    // 成本估算（基于ANS模型真实定价 + 输入/输出token）——zx_20260904_7: 统一按人民币(CNY)展示，按模型 provider 币种换算
-    const rawCost = (totalPromptTokens / 1000) * inputPricePer1k + (totalCompletionTokens / 1000) * outputPricePer1k; // provider 原币种价
+    // 成本估算 + 四源分账 + 预算口径（zx_20261205_2 A2/A3/A5；实现见 exec-usage-persist.ts）
     const inUsd = modelPriceInUsd(modelName);
     const cnyRate = inUsd ? USD_TO_CNY_RATE : 1;
-    const estimatedCostCny = rawCost * cnyRate;
-    const ce: Record<string, unknown> = {
-      cost: Math.round(estimatedCostCny * 1_000_000) / 1_000_000,
-      currency: 'CNY',
-      tokens: totalTokensUsed,
-      inputTokens: totalPromptTokens,
-      outputTokens: totalCompletionTokens,
-      inputPricePer1k,
-      outputPricePer1k,
-      model: modelName,
-    };
-    if (inUsd) { ce.cost_usd = Math.round(rawCost * 1_000_000) / 1_000_000; ce.cny_rate = USD_TO_CNY_RATE; }
-    // 省耗账实(2026-09-06 zx_1 1a): 旁路子 LLM(验收/内容校验/目标偏离核对) token 并账——token 数/历史均值如实(预算档位据此不低估真实花费)
     const sideAtFirstPersist = ctx.sideTokens || 0;
-    if (sideAtFirstPersist > 0) {
-      ce.tokens = totalTokensUsed + sideAtFirstPersist;
-      ce.sideTokens = sideAtFirstPersist;
-    }
-    ctxJson.cost_estimate = ce;
-    ctxJson.last_model = modelName;
+    // 下游（无产出调整 / runCloseSection）仍读 rawCost——与落账同一口径选择真值/旧值。
+    const rawCost = ((usageAccountingV2 ? totalPromptTokens : legacyPromptTokens) / 1000) * inputPricePer1k
+      + ((usageAccountingV2 ? totalCompletionTokens : legacyCompletionTokens) / 1000) * outputPricePer1k;
+    persistMainUsage({
+      ctxJson,
+      main: { prompt: totalPromptTokens, completion: totalCompletionTokens, tokens: totalTokensUsed, cost: totalCostUsed },
+      side: ctx.sideUsage,
+      sideTokens: sideAtFirstPersist,
+      legacy: { prompt: legacyPromptTokens, completion: legacyCompletionTokens, tokens: legacyTokensUsed, cost: legacyCostUsed },
+      accountingV2: usageAccountingV2,
+      tokenGateOnReal,
+      usageReconciled,
+      pricing: { inputPricePer1k, outputPricePer1k, cnyRate, inUsd },
+      modelName,
+      maxTokens,
+      maxCost,
+      costGateActive,
+      runId: ctx.runId,
+      mergeChecks: mergeFinalizeChecks,
+    });
     writeExploreLedger(ctxJson, quotaLedger.snapshot());
     db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), taskId);
     // 星星之火：执行指标（供成功模式识别）——zx_20261018_1 批七起经唯一写口合并写。
@@ -3236,6 +3339,8 @@ export async function executeTask(
     db.prepare(
       "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
     ).run(crypto.randomUUID(), taskId, `[执行失败] ${errorMsg}`);
+    // zx_20261205_3 C2：暂停/硬暂停路径已落折叠账；外层失败 catch 在 run 作用域之外
+    //   （`stepCount`/`tools` 在主 try 内声明），此处不臆造 metrics——失败样本暂不进 partial 桶。
     markTaskFailed(db, taskId);
     eventBus.emit('task.failed', taskFailedPayload(db, taskId, projectId, 'execute_error', errorMsg)).catch(() => {});
     throw err;
@@ -3272,24 +3377,8 @@ export async function executeTask(
   }
 }
 
-/**
- * zx_20260917 M5-4：目标偏离理由的字符上限——**唯一真源**（判据与文案同处取名，防两处各写一个数）。
- * 超限时**不静默截断**：尾部追加「…（理由已截断，共 N 字）」，≤上限者一字不加。
- */
-export const GOAL_DEVIATION_REASON_LIMIT = 100;
-
-/**
- * 按上述上限裁理由，**真截断时**才在尾部如实标注（≤上限一字不加）。
- *
- * 抽成纯函数只为让受控回归能对**实现本尊**跑正反两只标本（长含标记 / 短不含）：
- * 留在 `checkGoalDeviation` 体内的话，唯一入口要先过 LLM，判据就只能退化成"源码里有没有那行字"——
- * 那种断言扫的是文本不是行为，改名/挪位都骗得过它。
- */
-export function truncateGoalDeviationReason(rawReason: string): string {
-  return rawReason.length > GOAL_DEVIATION_REASON_LIMIT
-    ? `${rawReason.slice(0, GOAL_DEVIATION_REASON_LIMIT)}…（理由已截断，共 ${rawReason.length} 字）`
-    : rawReason;
-}
+// zx_20261205_2：目标偏离判定器已搬到 `exec-deviation.ts`（R-75a 行数闸）；旧调用点从执行体同名再导出。
+export { GOAL_DEVIATION_REASON_LIMIT, buildDeviationPrompt, checkGoalDeviation, truncateGoalDeviationReason } from './exec-deviation.js';
 
 /**
  * zx_20261030_2 M5（道德经·「少则得」/ 维特根斯坦·意义即用法）: **收口正文只写增量**。
@@ -3325,91 +3414,6 @@ export function closeTextDelta(written: string, final: string): { delta: string;
 //   此处保留同名再导出——旧调用点（`tools/*`、`exec-close.ts`、受控回归脚本）不裂。
 import { proposeAcceptanceForTask, checkAcceptanceCriteria, acceptanceBackedVerificationEvidence } from "./exec-acceptance.js";
 export { proposeAcceptanceForTask, checkAcceptanceCriteria } from "./exec-acceptance.js";
-
-/**
- * zx_20260915 M4/P0-6(e): 偏离判定器的**提示词构造**——纯函数导出，故 rr 可直跑真实现。
- *
- * 两条注入规则，都是"别让判定器只看半句话"：
- * ① `successCriteria`（成功标准）：只说"核心目标"时，判定器看到的是一句抽象的意图；
- *    `success_criteria` 是同一份立志里**共同定义"要做什么"**的另一半，漏掉它＝判据自身残缺。
- *    词用「**成功标准**」而非「验收标准」——`acceptance_criteria` 在本仓已是**另一个概念**的专名
- *    （交付物验收），沿用即一个词指两件事。
- * ② `toolNames` 里有产出性写入时，补一条**与既有 blockerNote 同形**的免责：
- *    落产出是"在干活"的廉价而强的信号，此时"偏离"几乎必是误判。
- *
- * ⚠ 出口**不再二次裁剪**（旧版 prompt 里有 `recentText.slice(0, 600)`）——上界由调用侧构造保证
- * （3×400 + 工具名行）；再截一刀等于输入面加宽了而出口仍只有 600，白加一场。
- *
- * ③④ zx_20260917 M5c：两路**又**加宽（各自独立、各有其失明，§7ter.1）——
- *    `completedItems`（已完成项账本：落盘文件+时刻序、已登记产出物）治**无知论证**（"未提及"被读成"未做"）；
- *    `userDirective`（用户/系统最近的指令）治**证据被排除在外**（只取 `role='assistant'`）。
- *    两个尾参**可选且缺省即不出现**（K4：不传时输出与改前**逐字相同**）。
- */
-export function buildDeviationPrompt(o: {
-  goal: string;
-  successCriteria?: string;
-  recentText: string;
-  toolNames?: readonly string[];
-  blockers?: string;
-  completedItems?: string;
-  userDirective?: string;
-}): string {
-  const blockerNote = o.blockers && o.blockers.trim()
-    ? `\n注意：当前存在硬门禁拦截（${o.blockers.trim()}）。执行体正在处理门禁属正常，不得仅因此判为偏离核心目标；只有确实转去做与目标无关的事才判偏离。\n`
-    : '';
-  const writes = (o.toolNames ?? []).filter((n) => ARTIFACT_WRITE_TOOLS.includes(n));
-  const writeNote = writes.length > 0
-    ? `\n注意：最近的工具调用中存在产出性写入（${writes.join('、')}）。执行体正在落产出属正常，不得仅因此判为偏离核心目标；只有确实转去做与目标无关的事才判偏离。\n`
-    : '';
-  const successNote = o.successCriteria && o.successCriteria.trim()
-    ? `\n**成功标准**：${o.successCriteria.trim()}`
-    : '';
-  // 两段落由调用侧渲染好（纯函数、可被 rr 直跑），此处只负责"有则插、无则略"——与上方两段同形。
-  const completedNote = o.completedItems && o.completedItems.trim() ? o.completedItems : '';
-  const directiveNote = o.userDirective && o.userDirective.trim() ? o.userDirective : '';
-  return `以下是工蚁系统一个任务的「核心目标」与「最近执行进展」。请判断进展是否明显偏离核心目标。\n${blockerNote}${writeNote}${completedNote}${directiveNote}\n核心目标：${o.goal}${successNote}\n\n最近进展：\n${o.recentText}\n\n输出 JSON：{"deviated": true/false, "reason": "偏离说明，未偏离则为空字符串"}。简洁中文。`;
-}
-
-/** Phase C (2026-08-27 zx_2) 省察克治：LLM 比对「核心目标 vs 最近进展」，判断是否明显偏离。 */
-// zx_20260911_1 M3: 增可选 blockers（硬门禁事实，签名向后兼容，旧切片边界断言不受影响）。
-// 目的只在"让判定器看见事实"——cap/节流/abort 语义一字不动（知止不殆）。
-// zx_20260915 M4/P0-6(e): 增 `successCriteria`（第 3 参，紧邻 goal——两者共同定义"要做什么"）
-// 与 `toolNames`（尾参，写豁免的事实来源）。三个新事实同受开关 `engine.deviation_full_input`，
-// **在调用侧读**——函数内读 setting 就是判据的第二份实现。
-// zx_20260917 M5c: 再增两可选**尾参** `completedItems`（已完成项账本，治失明⑥）与 `userDirective`
-// （用户/系统最近指令，治失明⑦）。同受同一开关、同在调用侧读；不传 ⇒ 与改前逐字相同。
-export async function checkGoalDeviation(ansClient: unknown, goal: string, successCriteria: string, recentText: string, acc?: { sideTokens?: number }, blockers?: string, toolNames?: readonly string[], completedItems?: string, userDirective?: string): Promise<{ deviated: boolean; reason: string } | null> {
-  try {
-    // ⚠ 这里的 `excludeCapabilities?: string[]` 是**在被说明的那个口长什么样**（`ansClient` 形参是 `unknown`），
-    //   不是"辅助路要什么"的第二份定义——请求本身由 `auxModelRequest()` 一处给（zx_20260924 M6-d）。
-    const m = await (ansClient as { getOptimalModel: (o: { capabilities: string[]; strategy: string; excludeCapabilities?: string[] }) => Promise<{ url?: string; api_key?: string; model_name?: string; max_output_tokens?: number }> }).getOptimalModel(auxModelRequest());
-    if (!m?.url || !m?.api_key || !m?.model_name) return null;
-    const { generateText } = await import('ai');
-    const provider = createSafeProvider({ apiKey: m.api_key, baseURL: m.url });
-    const prompt = buildDeviationPrompt({ goal, successCriteria, recentText, toolNames, blockers, completedItems, userDirective });
-    const result = await generateText({
-      model: provider.chat(m.model_name),
-      temperature: 0.1,
-      maxTokens: m.max_output_tokens || 4096,
-      abortSignal: AbortSignal.timeout(15_000),
-      prompt,
-    });
-    reportAuxLlmResult(ansClient as { post(p: string, b: unknown): Promise<unknown> }, m.model_name, result);
-    const text = result.text || '';
-    // 省耗账实(1a): 目标偏离核对为旁路子 LLM——usage 记入执行期账本，收口并账
-    // （无 usage 时的估算文本取**实发 prompt**：M4 加宽了输入，仍按旧的两段拼会在缺 usage 时少记）
-    addSideTokens(acc, usageTokensOf(result as unknown as { usage?: unknown; text?: string }, prompt));
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
-    const parsed = JSON.parse(jsonMatch[0]) as { deviated?: boolean; reason?: string };
-    // zx_20260917 M5-4（不许静默截断）: 上限保留（防超长污染会话），但**断在半句**要如实说出来——
-    // 这段文本是"为什么被停"的唯一解释（会话行 `[目标偏离提醒] …`、`task.goal_deviation` 载荷、
-    // IM 通知正文三处同源），实测标本两条理由都断在句中被当成完整句读。
-    // ⚠ 仅**真截断**时加标记：≤上限者一字不加（否则"理由已截断"本身成了假话）。
-    const reason = truncateGoalDeviationReason(parsed.reason || '');
-    return { deviated: !!parsed.deviated, reason };
-  } catch { return null; }
-}
 
 /** Phase A (2026-08-27 zx_3) 待确认事项门禁：从任务描述关联的方案文档中提取「待确认事项」，过滤已确认后返回未确认列表。 */
 export function detectPendingConfirmations(db: Database.Database, projectId: string, taskText: string, taskId: string, workingDir: string): string[] {
@@ -3468,7 +3472,6 @@ export function detectPendingConfirmations(db: Database.Database, projectId: str
     return pending;
   } catch { return []; }
 }
-
 
 /** 任务类型引导 */
 // zx_20260921 M8: 加 `export` 供 `core/exec-context.ts` 用（真源仍在此处）。
@@ -3687,6 +3690,7 @@ export function completionCapFloors(
     taskId: string; workingDir: string; archetype?: string; hasDeliverables: boolean;
     /** zx_20261104_1 M2：**本 run**（不是本任务史）的产出计数；不传 ⇒ 不解此判（历史出口行为零变） */
     runArtifacts?: { mutations: number; newDeliverables: number };
+    acceptanceUnjudged?: boolean; // zx_20261212_2 B3：本轮验收未判成（不是没通过）——旧账不再用于压降。
   },
 ): { cap: number; typeNote: string; registerNote: string } {
   const { taskId, workingDir, archetype, hasDeliverables, runArtifacts } = o;
@@ -3748,10 +3752,9 @@ export function completionCapFloors(
   //   此前三条压降都只读结构指标（产出物/产出证据/MCP 注册），验收账**不在其中**，于是真库出现
   //   `completion_quality.score=90` 与 `acceptance_check.passed_total=0/8` 同处一份 context_json 而结论相反（§1.1）。
   //   判据**唯一**在 `acceptanceVerdictOf`（承 M1c「一处真源」）；`not_checked` 一律不压降——
-  //   「未核验 ≠ 未通过」（A4）：若把未核验也算未通过，`no_criteria`/`no_user_criteria` 的规划类任务
-  //   会被**整类**压到 45 分，那是另一种失实。
+  //   「未核验 ≠ 未通过」（A4）：把未核验也算未通过，会让 `no_criteria`/`no_user_criteria` 的规划类整类压到 45。
   const accVerdict = acceptanceVerdictOf(readAcceptanceCheck(db, taskId));
-  if (accVerdict === 'failed' || accVerdict === 'unjudged') {
+  if (!o.acceptanceUnjudged && (accVerdict === 'failed' || accVerdict === 'unjudged')) {
     cap = capScoreByAcceptanceVerdict(cap, accVerdict);
     // 与上两条不同：**追加**而非"仅当无备注时填"——验收未过/未判成是独立事实，
     // 不得因前面已有一条压降说明（如"无真实产出证据"）就被吞掉（两因并存时读者须两因都看见）。

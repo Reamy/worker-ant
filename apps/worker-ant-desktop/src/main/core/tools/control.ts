@@ -50,6 +50,8 @@ import { makeAnsDecomposeDeps, autoDecomposeForTask, loadDecompositionPatterns, 
 import { parseDepIds } from '../dep-graph.js';
 // zx_20261202_5 S1（A1）：普通子任务标题的唯一清洗入口——空标题不写库。
 import { cleanTaskTitle } from '../task-title.js';
+// zx_20261209_2 S5「址」：抄错一位的 id 给出可自纠候选（只建议、不改写；不跨项目猜）。
+import { resolveTaskId, type TaskIdDb } from '../task-id-suggest.js';
 
 import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, readAcceptanceCheck, docNotProbe } from '../deliverable-lifecycle.js';
 // zx_20261116_2 M2「证」：完成/覆盖时写下本任务的贡献声明（供验收取证按归属判卷）。
@@ -104,12 +106,14 @@ export function controlTools(deps: ToolDeps) {
         properties: {
           question: { type: 'string', description: '要询问的问题' },
           options: { type: 'string', description: '可选项，逗号分隔（可选）' },
+          // zx_20261208_1 D7：待答必须带「推荐哪一项 + 一句理由」——只抛问题与选项，用户无从判断该选哪个。
+          recommendation: { type: 'string', description: '推荐选项及一句理由（如「选 A：改动面最小、可回滚」）。强烈建议填写；实施子任务同样适用' },
           header: { type: 'string', description: '决策类型短标签（可选，如"费率确认"/"目标口径"）' },
           multiSelect: { type: 'boolean', description: '是否允许多选（可选，默认false）' },
         },
         required: ['question'],
       }),
-      execute: async (args: { question: string; options?: string; header?: string; multiSelect?: boolean }) => {
+      execute: async (args: { question: string; options?: string; recommendation?: string; header?: string; multiSelect?: boolean }) => {
         const ctxJson = (db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined)?.context_json;
         // Phase 2: 结构化选项数组下发（原逗号分隔字符串→数组），复用统一暂停助手
         const opts = args.options ? args.options.split(',').map(s => s.trim()).filter(Boolean) : null;
@@ -142,7 +146,14 @@ export function controlTools(deps: ToolDeps) {
         // M11: 外部一次性请求（no_interaction）不许暂停——短路提问，把"请自行决断"回给模型（次序即判据：**先**判可否问，**再**问）。
         const refusal = noInteractionAskRefusal(ctxJson);
         if (refusal) return refusal;
-        return pauseForDecision(args.header || 'ask_user', args.question, opts, { multiSelect: args.multiSelect ?? false });
+        // D7：推荐项随暂停载荷一起落库/上屏（asker 已作答的路径无需 recommendation）。
+        return pauseForDecision(
+          args.header || 'ask_user',
+          args.question,
+          opts,
+          { multiSelect: args.multiSelect ?? false },
+          args.recommendation,
+        );
       },
     },
     escalate_to_human: {
@@ -193,10 +204,13 @@ export function controlTools(deps: ToolDeps) {
           // zx_20260915 P0-9(c)：把「引用」与「待实施」分开——此前二者同名，核验类任务因而把既有方案
           // 的 M 项登记成"待实施"（真库 8a6f226a）。默认 implement 保持既有语义不变。
           scheme_ref_mode: { type: 'string', description: '方案里程碑处置: implement(默认，登记本任务的方案里程碑) / reference(仅引用既有方案里程碑，不登记、不置"待实施")' },
+          // zx_20261208_6 S1-2：验收未判成时先 ask_user；用户确认"接受未判完成"后才带此字段重试。
+          confirm_unjudged: { type: 'boolean', description: '验收未判成（criteria_echo_missing 等）时，用户已明确接受"未判完成"才传 true；未传则 finalize 被拒并提示先 ask_user' },
+          confirm_reason: { type: 'string', description: 'confirm_unjudged=true 时必填：用户接受未判完成的理由（落 completion_override）' },
         },
         required: ['summary'],
       }),
-      execute: async (args: { summary: string; quality?: string; probe_disposition?: string; probe_keep_reason?: string; scheme_ref_mode?: string }) => { return runFinalizeTask(deps, args); },
+      execute: async (args: { summary: string; quality?: string; probe_disposition?: string; probe_keep_reason?: string; scheme_ref_mode?: string; confirm_unjudged?: boolean; confirm_reason?: string }) => { return runFinalizeTask(deps, args); },
     },
     create_task: {
       description: '创建子任务（任务较大时拆解）。可设置 depends_on 指定依赖（填写**兄弟**子任务ID；⚠ **不得填写父任务或任何祖先任务**——父要等所有子任务结束后才被放行，那样两者会互相等待、永不启动，工具会直接拒绝）；有依赖的子任务在**全部前置完成**后自动启动。注意：若某前置已 failed/归档（永不可满足），或已暂停（暂停的前置不会自动解锁，因等子任务而暂停者除外），或该 id 不存在，本任务不会自动启动，请先处置前置。',
@@ -332,6 +346,23 @@ export function controlTools(deps: ToolDeps) {
         required: ['targetTaskId', 'status'],
       }),
       execute: async (args: { targetTaskId: string; status: string; reason?: string; overrideReason?: string }) => {
+        // zx_20261209_2 S5「址」：存在性校验先解析 id——精确命中 / 8 位唯一前缀算命中；
+        //   否则回候选（只建议，不改写）。后续 selfCompleteBan 与所有守卫一律用**解析后的 id**，
+        //   否则"抄错一位"会先撞上自完成禁令或终态守卫，回执与真实意图错位。
+        const resolved = resolveTaskId(db as unknown as TaskIdDb, args.targetTaskId, { projectId });
+        if (resolved.id === undefined) {
+          const suggestions = resolved.suggestions;
+          return JSON.stringify({
+            error: '任务不存在',
+            suggestions,
+            hint: suggestions[0]
+              ? `是否指 ${suggestions[0].id}（${suggestions[0].title}）？`
+              : '请先用 list_agents 取准确 id',
+          });
+        }
+        // 把解析后的 id 写回实参：后续所有守卫/写口保持既有字面形状（`args.targetTaskId`），
+        //   只把"指向哪个任务"换成唯一解析结果——精确命中时与旧行为逐字相同。
+        args.targetTaskId = resolved.id;
         // zx_20260910_2 M1: 自完成禁令——完成的唯一合法出口是 finalize_task（过三道门禁且会正常运行收口）。
         // 此前允许 targetTaskId === 当前任务，AI 用它绕过门禁自我宣告完成：不留事件(不变量违规) +
         // run 收口随即翻回 paused ⇒ 界面闪现「已完成」又变执行中（现象1 死因）。
@@ -775,6 +806,22 @@ export function controlTools(deps: ToolDeps) {
         required: ['toTaskId', 'content'],
       }),
       execute: async (args: { toTaskId: string; content: string }) => {
+        // zx_20261209_2 S5「址」：投递前先解析目标 id（抄错一位 / 8 位短 id 给出候选），
+        //   解析不到就**不投递**——`deliverPeerMessage` 虽然也拒孤儿行，但只回一句"任务不存在"，
+        //   模型无从知道该改成哪个 id。解析成功才走唯一投递实现。
+        const resolved = resolveTaskId(db as unknown as TaskIdDb, args.toTaskId, { projectId });
+        if (resolved.id === undefined) {
+          const suggestions = resolved.suggestions;
+          return JSON.stringify({
+            error: '任务不存在',
+            suggestions,
+            hint: suggestions[0]
+              ? `是否指 ${suggestions[0].id}（${suggestions[0].title}）？`
+              : '请先用 list_agents 取准确 id',
+          });
+        }
+        // 解析成功才投递；把唯一 id 写回实参，保持投递点既有字面形状（静态判据按它钉接线）。
+        args.toTaskId = resolved.id;
         // zx_20261023_3 批三：投递语义归 `peer-message.ts` 一处——**消息只落会话、不改状态**；
         //   目标不存在时不插孤儿行。此处只做接线。
         const result = deliverPeerMessage(db, { fromTaskId: taskId, toTaskId: args.toTaskId, content: args.content });

@@ -45,7 +45,7 @@ import { estimateTokensFromChars } from './token-estimate.js';
 // zx_20260930 M7-e: 工作记忆的**焦点择要**（池 → 焦点 7±2）与分词器同出 `core/memory-select.js`
 //   （零依赖纯模块）。此前本模块按 `getWorkingMemory` 的**原序**铺开，没有任何"这条比那条更该进"的尺；
 //   分词器也从管理器私有方法提到了该模块——否则这里够不到它，只能抄第二份（那是第二处真源）。
-import { selectWorkingMemory, WM_WINDOW_CAP, extractKeywords, type WorkingMemoryValue } from './memory-select.js';
+import { selectWorkingMemoryPinned, WM_WINDOW_CAP, extractKeywords, type WorkingMemoryValue } from './memory-select.js';
 // zx_20261012_1 批一（M29 静默失败清零）: 各段装配的空 catch 换为 `recordMemoryFailure` —— 降级不变，但留痕。
 import { recordMemoryFailure, MEM_FAIL } from './memory-failure.js';
 
@@ -500,11 +500,20 @@ export function buildMemoryContext(memory: MemoryManager, projectId: string, tas
     try {
       const pool = memory.getWorkingMemory(taskId);
       if (pool.length > 0) {
-        const { kept, dropped } = selectWorkingMemory(pool, WM_WINDOW_CAP, {
+        // zx_20261206_2 §9 S4（R4）: **钉住优先**——用户钉住的笔记不被挤出焦点；
+        //   钉住超额由纯函数回 `PIN_OVERFLOW`（不静默丢），这里把它的交代原样带到注入文本里。
+        //   防御式探方法：旧 rr 桩没有 `getPinnedWorkingMemory` ⇒ 视为未钉（不记失败，桩缺方法不是生产故障）。
+        //   zx_20261207_1 S5：桩的 Proxy 对**未桩化方法**返回一个会抛错的函数，`typeof` 探得到但一调即抛；
+        //   独立 try/catch 把"桩缺方法/抛错"一律降级为未钉，不能让整个工作记忆段被外层 catch 吞掉。
+        let pins: string[] = [];
+        try {
+          pins = typeof memory.getPinnedWorkingMemory === 'function' ? memory.getPinnedWorkingMemory(taskId) : [];
+        } catch { pins = []; }
+        const { kept, dropped, code: pinCode, message: pinMessage } = selectWorkingMemoryPinned(pool, WM_WINDOW_CAP, {
           taskText, keywordsOf: extractKeywords, nowMs: Date.now(),
-        });
+        }, pins);
         if (kept.length > 0) {
-          add('工作记忆', '## 工作记忆（当前任务情境）\n' + kept.map((w, i) => `${i + 1}. ${w.item.content.slice(0, 300)}`).join('\n') + wmOmitNote(pool.length, kept.length, dropped));
+          add('工作记忆', '## 工作记忆（当前任务情境）\n' + kept.map((w, i) => `${i + 1}. ${w.item.content.slice(0, 300)}`).join('\n') + wmOmitNote(pool.length, kept.length, dropped) + (pinCode ? `\n（${pinMessage}）` : ''));
         }
       }
     } catch (err) { recordMemoryFailure(MEM_FAIL.contextSection, err, { section: '工作记忆' }); }

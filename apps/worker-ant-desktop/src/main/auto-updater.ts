@@ -1,9 +1,96 @@
 import pkg from 'electron-updater';
 const { autoUpdater } = pkg;
 import { app, BrowserWindow, dialog } from 'electron';
+import path from 'node:path';
 import { updateFeedPresent } from './core/update-feed.js';
+import { cleanupUpdateParts, resumableDownload } from './core/resumable-download.js';
+import { createElectronNetAdapter } from './core/update-download-net.js';
 
 let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
+
+/** 安装阶段失败时保留的残件保留期；过期由启动清理回收。 */
+const UPDATE_PART_MAX_AGE_MS = 14 * 24 * 3600_000;
+
+interface UpdaterProgressLike {
+  total: number;
+  delta: number;
+  transferred: number;
+  percent: number;
+  bytesPerSecond: number;
+}
+interface UpdaterDownloadOptionsLike {
+  headers?: Record<string, unknown>;
+  sha512?: string;
+  onProgress?: (info: UpdaterProgressLike) => void;
+  cancellationToken?: { cancellationRequested?: boolean; cancelled?: boolean };
+}
+interface HttpExecutorLike {
+  download: (url: URL | string, destination: string, options: UpdaterDownloadOptionsLike) => Promise<string>;
+}
+
+function toStringHeaders(headers: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (typeof v === 'string') out[k] = v;
+    else if (typeof v === 'number') out[k] = String(v);
+  }
+  return out;
+}
+
+/**
+ * zx_20261205_1「续」：把 electron-updater 的唯一下载口换成可续传实现。
+ *
+ * 三平台（mac zip / NSIS exe / AppImage）都只经过 `httpExecutor.download`，故文件选择、
+ * sha512 校验、安装与进度事件仍留在更新器内；本层只解决「断了能接上」。
+ * 取不到这条内部缝隙时**降级为原生下载**（功能少一项，更新本身不受影响）。
+ */
+export function installResumableDownloader(updater: unknown): boolean {
+  const executor = (updater as { httpExecutor?: Partial<HttpExecutorLike> } | null)?.httpExecutor;
+  if (!executor || typeof executor.download !== 'function') {
+    console.warn('[更新] 当前 electron-updater 无 httpExecutor.download，续传降级为原生下载');
+    return false;
+  }
+  const partDir = path.join(app.getPath('userData'), 'update-cache');
+  const session = (updater as { netSession?: unknown }).netSession;
+
+  void cleanupUpdateParts(partDir, { maxAgeMs: UPDATE_PART_MAX_AGE_MS })
+    .then((n) => {
+      if (n > 0) console.log(`[更新] 已清理过期下载残件 ${n} 个`);
+    })
+    .catch(() => {
+      /* 清理失败不影响更新 */
+    });
+
+  executor.download = async (url, destination, options) => {
+    const urlStr = typeof url === 'string' ? url : url.toString();
+    let lastTransferred = 0;
+    await resumableDownload({
+      url: urlStr,
+      destination,
+      partDir,
+      sha512: options?.sha512,
+      headers: toStringHeaders(options?.headers),
+      onProgress: (p) => {
+        const delta = Math.max(0, p.transferred - lastTransferred);
+        lastTransferred = p.transferred;
+        options?.onProgress?.({
+          total: p.total,
+          delta,
+          transferred: p.transferred,
+          percent: p.percent,
+          bytesPerSecond: p.bytesPerSecond,
+        });
+      },
+      cancellationToken: options?.cancellationToken,
+      adapter: createElectronNetAdapter(session),
+      onLog: (line) => console.log(`[更新] ${line}`),
+    });
+    return destination;
+  };
+
+  console.log('[更新] 已启用断点续传下载器');
+  return true;
+}
 
 /**
  * 是否配置了**真实的更新通道**。
@@ -23,6 +110,10 @@ export function initAutoUpdater(opts: { beforeInstall?: () => Promise<void> } = 
   // 配置更新源（electron-builder publish 配置）
   autoUpdater.autoDownload = false; // 用户可选择是否下载
   autoUpdater.allowDowngrade = false;
+  // zx_20261205_1：弱网下差分下载（不可续的多段 Range 小请求）先失败再回退只会白等，
+  //   全量续传的可预测性优先（代价：不再省流量）。
+  autoUpdater.disableDifferentialDownload = true;
+  installResumableDownloader(autoUpdater);
 
   autoUpdater.on('checking-for-update', () => {
     sendToRenderer('update:status', { status: 'checking' });

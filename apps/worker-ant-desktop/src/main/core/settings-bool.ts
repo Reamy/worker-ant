@@ -185,6 +185,17 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   'engine.repo_build_lock',
   // zx_20261125_3 B5「限」：明确单文件只读不计探索配额（缺省开；关回旧行为）。
   'engine.explore_quota_file_reads',
+  // zx_20261205_2 A5「账」：真实累计 token/费用（**缺省开**；关 = 回旧差分口径，只作应急回滚）。
+  'engine.usage_accounting_v2',
+  // zx_20261205_2 A5「衡」：预算/费用闸按真实累计判（**缺省关**，读口 `readBoolSettingDefaultOff`）。
+  //   关 ⇒ 闸仍按旧口径，真实比例只上屏 + 收口 WARN；先影子观察、确认预算后再开。
+  'engine.token_gate_on_real_usage',
+  // zx_20261205_3 A3：预算触发时给一步 finalize-only 收尾（缺省开；关 = 立即暂停旧行为）。
+  'engine.budget_grace_finalize',
+  // zx_20261205_3 D4：规划父任务的父题面未落点 ⇒ 不直接完成，须先补写/确认（缺省开）。
+  'engine.parent_prompt_gate',
+  // zx_20261205_4 B2/C1：分段检查点（缺省关；到阈值先收口，不一次跑满 max_steps）。
+  'engine.segment_checkpoint',
   // zx_20261029_3 M3（道德经·功成身退）：**退出时带走本进程登记过的后台进程组**（**缺省即开**）。
   //   开 ⇒ `stopCore()` 在关库前 SIGTERM→2s→SIGKILL 带走账上仍活的组（shell 秒退、孙进程常驻那类）；
   //   关 ⇒ 一个进程都不碰（让常驻服务在桌面退出后继续跑的用户用这个口）。
@@ -251,6 +262,21 @@ export function readBoolSettingDefaultOff(db: BoolSettingDb, key: string): boole
     const row = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(key) as { value?: string } | undefined;
     return parseTriState(row?.value) === 'true';
   } catch { return false; }
+}
+
+/**
+ * zx_20261208_5 S2-1：读一条 setting 的**原始串**（`null` = 没这行 / 读失败 / 非串）。
+ *
+ * 为什么需要它：布尔判据 `parseTriState` 把 `'off'` 与 `'0'` 都归为 `'false'`——二态开关足够，
+ * **三态不够**：这两写法在布尔判据下同形，却语义相反（`off` = 不算不裁，`0` = 算但不裁）。
+ * 故三态读口须拿到原始写法自己映射；取数仍收在本文件（settings 读取一处真源），
+ * 调用方**不得**手抄 `SELECT value FROM wa_settings`。
+ */
+export function readSettingRaw(db: BoolSettingDb, key: string): string | null {
+  try {
+    const row = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(key) as { value?: string } | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  } catch { return null; }
 }
 
 /**

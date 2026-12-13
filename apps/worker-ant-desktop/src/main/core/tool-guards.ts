@@ -49,6 +49,9 @@ export function splitShellPipes(command: string): string[] {
 /** 只读 shell 命令白名单（单一真源；改此集合即改行为，须有方案依据） */
 export const SAFE_READONLY_COMMANDS = new Set([
   'cat', 'head', 'tail', 'wc', 'ls', 'find', 'tree', 'pwd', 'grep', 'awk', 'sed', 'echo', 'sort', 'uniq',
+  // zx_20261206_3 S3：`tr` 是纯 stdin→stdout 过滤器（`-d`/`-s` 均不写盘），
+  //   验收判据里 `… | tr '\n' ' '` 此前被白名单挡回。
+  'tr',
   'file', 'du', 'df', 'diff', 'which', 'whoami', 'date', 'env', 'uname', 'git', 'python3', 'node',
   // zx_20261105_1 M6：验证者要能内省产物（字节码/文件元信息/校验和），此前一律被白名单挡回。
   'javap', 'stat', 'shasum', 'md5sum',
@@ -147,7 +150,7 @@ export function splitShellSegments(command: string): string[] {
  * 本函数只在多段层的**每一段**上跑，故引号内的分隔符得以放行——
  * 但双引号内的 `$`/反引号**仍然生效**（shell 在双引号里照样展开），故只有单引号是全字面量。
  */
-function firstRejectedCharInSegment(seg: string, tool: ShellTool): string | null {
+export function firstRejectedCharInSegment(seg: string, tool: ShellTool): string | null {
   const set = new Set(SHELL_REJECT_CHARS[tool]);
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < seg.length; i++) {
@@ -164,6 +167,31 @@ function firstRejectedCharInSegment(seg: string, tool: ShellTool): string | null
     if (set.has(ch)) return ch;
   }
   return null;
+}
+
+/**
+ * zx_20261206_3 S3：引号感知的重定向扫描。
+ *
+ * 病根：`sed -n '/<\/TaskStageSection>/p'` 与 `awk '… printf "a -> b" …'` 里的 `>` 在引号内是
+ * **字符串内容**，不是 shell 重定向；旧实现 `/>|>>/.test(sCheck)` 一律判成写文件。
+ * 只认引号外的裸 `>`；`2>&1` / `2>/dev/null` 仍由 `stripSafeRedirections` 先剥。
+ */
+export function hasUnquotedRedirection(command: string): boolean {
+  const s = String(command ?? '');
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (ch === '>') return true;
+  }
+  return false;
 }
 
 /** 剥掉段首的分组符/空白：`(sudo x` 的首 token 是 `sudo`，不是 `(sudo`。 */
@@ -338,7 +366,9 @@ export function shellRejectAdvice(char: string, tool: ShellTool, cwd: string): s
 export function classifyShellReject(
   command: string, tool: ShellTool, cwd: string,
 ): { ok: true } | { ok: false; char: string; advice: string } {
-  const char = firstRejectedShellChar(command, tool);
+  // zx_20261206_3 S3：改用引号感知判定——引号内的 `;`/`&`/`|` 是字符串内容，不是分隔符。
+  //   `firstRejectedShellChar` 保留原语义（整串 oracle），不在此改动。
+  const char = firstRejectedCharInSegment(stripSafeRedirections(command), tool);
   if (!char) return { ok: true };
   return { ok: false, char, advice: shellRejectAdvice(char, tool, cwd) };
 }
@@ -434,7 +464,8 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
   // 本函数其余七支（破坏性/解释器/$()/sed -i/find -exec/重定向/白名单）的文案一字不动（§7.3 红线）。
   // zx_20261113_2 M9：`2>&1`/`1>&2` 只是 fd 合并，不引入第二条命令——校验前去掉，执行仍用原串。
   const check = stripSafeRedirections(command);
-  const rejCh = firstRejectedShellChar(check, 'bash');
+  // zx_20261206_3 S3：单段也走引号感知判定（多段路径早已用同一函数）；引号内 `&`/`;` 不误杀。
+  const rejCh = firstRejectedCharInSegment(check, 'bash');
   // zx_20261124_3 批5：指名**具体是哪一种**（换行符/命令分隔符/命令替换…）并给出替代出路；
   //   判据（哪些字符拒）仍归 `SHELL_REJECT_CHARS`，此处只改说法。
   if (rejCh) {
@@ -467,7 +498,7 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
     }
     if (name === 'sed' && s.includes(' -i')) return { ok: false, payload: { error: 'sed -i 禁止，用 write_file 修改文件' } };
     if (name === 'find' && /-exec|-delete/.test(s)) return { ok: false, payload: { error: 'find -exec/-delete 禁止' } };
-    if (/>|>>/.test(sCheck)) {
+    if (hasUnquotedRedirection(sCheck)) {
       // zx_20261124_3 批5：保留「重定向被禁止」前缀（账目归类按它兜底），后面给出**具体出路**：
       //   写文件 → write_file；确需 shell 重定向 → execute_command（它允许 `>`/`>>`）；只过滤输出 → bash 管道。
       return {

@@ -54,11 +54,13 @@ import { TASK_STATUS_LABEL, PROJECT_STATUS_LABEL, statusText } from '../lib/stat
 import { MODEL_STRATEGY_LABEL, HEALTH_VIEW_LABEL, HEALTH_METRIC_LABEL, formatStrategyAdjustments, formatStrategyNumber } from '../lib/project-insight';
 // zx_20260930 M4-2: 列表批次大小（成果页/本页/任务详情共用一份，见该模块头注）
 import { LIST_PAGE_SIZE, pageExhausted } from '../lib/list-page';
+// zx_20261205_3 修：Cron 多行表达式与后端同一分段口径（换行/分号，每行一条 5 段）。
+import { cronScheduleValid } from '../lib/cron-schedule';
 // zx_20261108_1 B5：动作路径的可见结果（失败回显 + 原因）。
 import { ActionFeedback, useActionFeedback, messageOf } from '../lib/action-feedback';
 
 interface Project { id: string; name: string; description: string; status: string; cron_schedule?: string; cron_timezone?: string; working_dir?: string; autonomous_mode?: string; sandbox_mode?: string; context_json?: string; taskStats?: { total: number; completed: number }; deliverableStats?: { total: number } & Record<string, number>; tokenStats?: { total_tokens: number }; lastActive?: string; staleness?: string; created_at: string; updated_at: string; }
-interface CtxData { budget?: { max_tokens_per_task?: number; max_cost_usd_per_task?: number }; rhythm?: { activeHourStart?: number; activeHourEnd?: number; maxConcurrency?: number }; cron_run_command?: string; im_commands?: Record<string, { script: string; label: string }>; cron_create_task?: { title: string; description: string }; }
+interface CtxData { budget?: { max_tokens_per_task?: number; max_cost_usd_per_task?: number }; rhythm?: { activeHourStart?: number; activeHourEnd?: number; maxConcurrency?: number }; cron_run_command?: string; im_commands?: Record<string, { script: string; label: string }>; cron_create_task?: { title: string; description: string }; backlog?: string[]; }
 
 // zx_20261019: 类型中文名**只此一处**（core/memory-lifecycle.ts 的 `MEM_TYPE_LABEL`），本页直引。
 //   词表缺项的后果是页面显示英文原始键（「renderer 是词表的第二个落点」——已两次复发）。
@@ -149,8 +151,11 @@ export default function ProjectDetailPage() {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ name: '', description: '', cron_schedule: '', cron_timezone: 'Asia/Shanghai', working_dir: '', autonomous_mode: 'off', sandbox_mode: 'workspace' });
   const [budgetForm, setBudgetForm] = useState({ max_tokens_per_task: '', max_cost_usd_per_task: '' });
-  const [rhythmForm, setRhythmForm] = useState({ activeHourStart: '9', activeHourEnd: '18', maxConcurrency: '2' });
+  // zx_20261212_2 B4（F6）：缺省「未设」而不是 9/18/2——否则项目本无节奏时，打开编辑只改个名字
+  //   也会写进一个 9–18 的窗口（S1/S2 曾因此被调度器搁置）。跨项目切换也必须重置。
+  const [rhythmForm, setRhythmForm] = useState({ activeHourStart: '', activeHourEnd: '', maxConcurrency: '' });
   const [cronForm, setCronForm] = useState({ cron_task_title: '', cron_task_desc: '', cron_run_command: '' });
+  const [backlogForm, setBacklogForm] = useState('');
   // zx_20261107_1 B6: 项目级模型覆盖。生效项由 main 按「恢复路 > 项目 > 全局默认」裁定，本页只显示不重算。
   const [modelOv, setModelOv] = useState<ProjectModelOverridePayload | null>(null);
   // 「没读到」≠「用户真的没指定」：读失败单独留痕，界面分别说「读不到」与「按任务自动选型」。
@@ -402,7 +407,8 @@ export default function ProjectDetailPage() {
     try {
       const p = await projects.get(id!) as unknown as Project;
       setProject(p);
-      setForm({ name: p.name, description: p.description || '', cron_schedule: p.cron_schedule || '', cron_timezone: p.cron_timezone || 'Asia/Shanghai', working_dir: p.working_dir || '', autonomous_mode: p.autonomous_mode || 'off', sandbox_mode: p.sandbox_mode || 'workspace' });
+      const autoMode = p.autonomous_mode === 'semi' ? 'supervised' : (p.autonomous_mode || 'off');
+      setForm({ name: p.name, description: p.description || '', cron_schedule: p.cron_schedule || '', cron_timezone: p.cron_timezone || 'Asia/Shanghai', working_dir: p.working_dir || '', autonomous_mode: autoMode, sandbox_mode: p.sandbox_mode || 'workspace' });
       const c = (() => {
         const raw = p.context_json;
         if (!raw) { console.warn('[ProjectDetail] context_json is empty'); return {}; }
@@ -418,13 +424,17 @@ export default function ProjectDetailPage() {
         }
       })() as CtxData;
       setCtx(c);
-      if (c.budget) setBudgetForm({ max_tokens_per_task: String(c.budget.max_tokens_per_task || ''), max_cost_usd_per_task: String(c.budget.max_cost_usd_per_task || '') });
-      // 0 是合法值：用 `??` 判缺，不用 `||` 把 0 顶成本 9/18/2；读不到留空（保存时按用户输入原样提交）。
-      if (c.rhythm) setRhythmForm({
-        activeHourStart: c.rhythm.activeHourStart == null ? '' : String(c.rhythm.activeHourStart),
-        activeHourEnd: c.rhythm.activeHourEnd == null ? '' : String(c.rhythm.activeHourEnd),
-        maxConcurrency: c.rhythm.maxConcurrency == null ? '' : String(c.rhythm.maxConcurrency),
+      // zx_20261212_2 B4（F6）：缺什么就重置为「未设」——不沿用初始值，也不把上个项目的值带过来。
+      setBudgetForm({
+        max_tokens_per_task: c.budget?.max_tokens_per_task == null ? '' : String(c.budget.max_tokens_per_task),
+        max_cost_usd_per_task: c.budget?.max_cost_usd_per_task == null ? '' : String(c.budget.max_cost_usd_per_task),
       });
+      setRhythmForm({
+        activeHourStart: c.rhythm?.activeHourStart == null ? '' : String(c.rhythm.activeHourStart),
+        activeHourEnd: c.rhythm?.activeHourEnd == null ? '' : String(c.rhythm.activeHourEnd),
+        maxConcurrency: c.rhythm?.maxConcurrency == null ? '' : String(c.rhythm.maxConcurrency),
+      });
+      setBacklogForm(Array.isArray(c.backlog) ? c.backlog.join('\n') : '');
       if (c.cron_create_task) setCronForm({ cron_task_title: c.cron_create_task.title || '', cron_task_desc: c.cron_create_task.description || '', cron_run_command: c.cron_run_command || '' });
       else setCronForm({ cron_task_title: '', cron_task_desc: '', cron_run_command: c.cron_run_command || '' });
       // B6: 模型覆盖与项目同批读——取不到就按"没读到"显示（不伪造一个生效模型）。
@@ -760,14 +770,19 @@ export default function ProjectDetailPage() {
   async function handleSave() {
     try {
       const body: Record<string, unknown> = { name: form.name, description: form.description, cron_schedule: form.cron_schedule, cron_timezone: form.cron_timezone, working_dir: form.working_dir, autonomous_mode: form.autonomous_mode, sandbox_mode: form.sandbox_mode };
-      body.budget = { max_tokens_per_task: Number(budgetForm.max_tokens_per_task) || undefined, max_cost_usd_per_task: Number(budgetForm.max_cost_usd_per_task) || undefined };
-      // 空输入不再落成 0（`Number('') === 0`）——缺键即不要这个键（显式 `undefined` 会在 main 的
-      //   浅合并里覆盖掉原值，故这里**不放进对象**），main 侧按浅合并保留未填项。
+      // zx_20261212_2 B4（F6）：未设就**不提交**——不再把空对象 `{}` 当成“有值”送给 main。
+      const budget: Record<string, number> = {};
+      if (String(budgetForm.max_tokens_per_task).trim() !== '') budget.max_tokens_per_task = Number(budgetForm.max_tokens_per_task);
+      if (String(budgetForm.max_cost_usd_per_task).trim() !== '') budget.max_cost_usd_per_task = Number(budgetForm.max_cost_usd_per_task);
+      body.budget = Object.keys(budget).length > 0 ? budget : undefined;
       const rhythm: Record<string, number> = {};
       if (String(rhythmForm.activeHourStart).trim() !== '') rhythm.activeHourStart = Number(rhythmForm.activeHourStart);
       if (String(rhythmForm.activeHourEnd).trim() !== '') rhythm.activeHourEnd = Number(rhythmForm.activeHourEnd);
       if (String(rhythmForm.maxConcurrency).trim() !== '') rhythm.maxConcurrency = Number(rhythmForm.maxConcurrency);
-      body.rhythm = rhythm;
+      body.rhythm = Object.keys(rhythm).length > 0 ? rhythm : undefined;
+      body.backlog = form.autonomous_mode !== 'off' && backlogForm.trim()
+        ? backlogForm.split('\n').map((s) => s.trim()).filter(Boolean)
+        : undefined;
       body.cron_create_task = cronForm.cron_task_title ? { title: cronForm.cron_task_title, description: cronForm.cron_task_desc } : undefined;
       body.cron_run_command = cronForm.cron_run_command || undefined;
       await projects.update(id!, body);
@@ -800,8 +815,12 @@ export default function ProjectDetailPage() {
   if (!project) {
     return (
       <div>
-        <PageHeader eyebrow="项目" title="项目详情" claim="项目不存在。" />
-        <EmptyState title="项目不存在" />
+        <PageHeader eyebrow="项目" title="项目详情" claim="项目不存在。" next="回到项目列表，选一个现有项目。" />
+        <EmptyState
+          title="项目不存在"
+          description="这个项目可能已被删除，或链接里的编号不对。"
+          action={<Button variant="secondary" size="sm" onClick={() => navigate('/projects')}>返回项目列表</Button>}
+        />
       </div>
     );
   }
@@ -817,7 +836,8 @@ export default function ProjectDetailPage() {
 
   // zx_20261112_2 B6：Cron 五段校验（空 = 未设，合法）。非法时不提交，避免"保存成功但从不触发"。
   const cronRaw = form.cron_schedule.trim();
-  const cronValid = !cronRaw || /^(\S+\s+){4}\S+$/.test(cronRaw);
+  // zx_20261205_3 修：按换行/分号分段，每行一条 5 段——A股项目 10 行不再被误判为非法。
+  const cronValid = cronScheduleValid(cronRaw);
 
   // zx_20261111_3「显」：第一行——只喂事实，优先级由 main 纯函数定（页面不再写第二份 if 链）。
   const projectNextAction = nextActionForProject({
@@ -1835,14 +1855,17 @@ export default function ProjectDetailPage() {
               <div><label className="text-sm font-medium">描述</label><textarea value={form.description} onChange={e=>setForm({...form,description:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-1" rows={2}/></div>
               <div>
                 <label className="text-sm font-medium">Cron</label>
-                <input value={form.cron_schedule} onChange={e=>setForm({...form,cron_schedule:e.target.value})} className={`w-full px-3 py-2 border rounded-control text-sm mt-1 font-mono ${cronRaw && !cronValid ? 'border-bad/30' : ''}`} placeholder="0 9 * * 1-5"/>
-                {cronRaw && !cronValid && <p className="text-xs text-bad mt-1">Cron 需 5 段（分 时 日 月 周），例如 `0 9 * * 1-5`；非法表达式不会生效，先改对再保存。</p>}
+                <textarea value={form.cron_schedule} onChange={e=>setForm({...form,cron_schedule:e.target.value})} className={`w-full px-3 py-2 border rounded-control text-sm mt-1 font-mono ${cronRaw && !cronValid ? 'border-bad/30' : ''}`} rows={5} placeholder="每行一条，如：0 9 * * 1-5"/>
+                {cronRaw && !cronValid && <p className="text-xs text-bad mt-1">Cron 每行需 5 段（分 时 日 月 周），可写多行，每行一条；例如 `0 9 * * 1-5`。非法表达式不会生效，先改对再保存。</p>}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div><label className="text-sm font-medium">时区</label><input value={form.cron_timezone} onChange={e=>setForm({...form,cron_timezone:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-1"/></div>
                 <div><label className="text-sm font-medium">沙箱模式</label><select value={form.sandbox_mode} onChange={e=>setForm({...form,sandbox_mode:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-1"><option value="workspace">工作区(可写)</option><option value="strict">严格只读</option><option value="off">无限制</option></select></div>
               </div>
-              <div><label className="text-sm font-medium">自主模式</label><select value={form.autonomous_mode} onChange={e=>setForm({...form,autonomous_mode:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-1"><option value="off">关闭</option><option value="auto">全自动</option><option value="semi">半自动</option></select></div>
+              <div><label className="text-sm font-medium">自主模式</label><select value={form.autonomous_mode} onChange={e=>setForm({...form,autonomous_mode:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-1"><option value="off">关闭</option><option value="auto">全自动</option><option value="supervised">半自动</option></select></div>
+              {form.autonomous_mode !== 'off' && (
+                <div><label className="text-sm font-medium">待办列表 (backlog)</label><textarea value={backlogForm} onChange={e=>setBacklogForm(e.target.value)} className="w-full px-3 py-2 border rounded-control text-sm mt-1" rows={3} placeholder="每行一项待办任务"/></div>
+              )}
               <div><label className="text-sm font-medium">工作目录</label><input value={form.working_dir} onChange={e=>setForm({...form,working_dir:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-1 font-mono text-xs"/></div>
               <hr/>
               <p className="text-sm font-semibold text-ink-soft">Cron 任务配置</p>
@@ -1857,12 +1880,12 @@ export default function ProjectDetailPage() {
               </div>
               <p className="text-sm font-semibold text-ink-soft mt-2">资源节奏</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                <div><label className="text-xs text-ink-mute">活跃起始(时)</label><input type="number" min={0} max={23} value={rhythmForm.activeHourStart} onChange={e=>setRhythmForm({...rhythmForm,activeHourStart:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-0.5"/></div>
-                <div><label className="text-xs text-ink-mute">活跃结束(时)</label><input type="number" min={0} max={23} value={rhythmForm.activeHourEnd} onChange={e=>setRhythmForm({...rhythmForm,activeHourEnd:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-0.5"/></div>
-                <div><label className="text-xs text-ink-mute">最大并发</label><input type="number" min={1} max={10} value={rhythmForm.maxConcurrency} onChange={e=>setRhythmForm({...rhythmForm,maxConcurrency:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm mt-0.5"/></div>
+                <div><label className="text-xs text-ink-mute">活跃起始(时)</label><input type="number" min={0} max={23} value={rhythmForm.activeHourStart} onChange={e=>setRhythmForm({...rhythmForm,activeHourStart:e.target.value})} placeholder="未设" className="w-full px-3 py-2 border rounded-control text-sm mt-0.5"/></div>
+                <div><label className="text-xs text-ink-mute">活跃结束(时)</label><input type="number" min={0} max={23} value={rhythmForm.activeHourEnd} onChange={e=>setRhythmForm({...rhythmForm,activeHourEnd:e.target.value})} placeholder="未设" className="w-full px-3 py-2 border rounded-control text-sm mt-0.5"/></div>
+                <div><label className="text-xs text-ink-mute">最大并发</label><input type="number" min={1} max={10} value={rhythmForm.maxConcurrency} onChange={e=>setRhythmForm({...rhythmForm,maxConcurrency:e.target.value})} placeholder="未设" className="w-full px-3 py-2 border rounded-control text-sm mt-0.5"/></div>
               </div>
             </div>
-            <div className="flex justify-end gap-2 mt-6"><button onClick={()=>setEditing(false)} className="px-4 py-2 border rounded-control text-sm">取消</button><button onClick={handleSave} disabled={!cronValid} className="px-4 py-2 bg-accent text-paper rounded-control text-sm disabled:opacity-50 disabled:cursor-not-allowed">保存</button></div>
+            <div className="flex justify-end gap-2 mt-6"><button onClick={()=>setEditing(false)} className="px-4 py-2 border rounded-control text-sm">取消</button><button onClick={handleSave} disabled={!form.name || !cronValid} className="px-4 py-2 bg-accent text-paper rounded-control text-sm disabled:opacity-50 disabled:cursor-not-allowed">保存</button></div>
           </div>
         </div>
       )}

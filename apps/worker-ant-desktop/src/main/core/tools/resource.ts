@@ -283,7 +283,11 @@ export function resourceTools(deps: ToolDeps) {
         if (running.length === 0) {
           return JSON.stringify({
             status: 'all_paused', count: unfinished.length, subagentResults,
-            hint: `有 ${unfinished.length} 个未完成子任务，且已全部暂停——本任务不再自行等待。请逐个查看其状态并决定：恢复、修复或归档。`,
+            // zx_20261209_2 S5「址」：暂停子任务的**两个出口**说清楚——放弃用归档（带 reason），
+            //   已由父任务代交付的**不要恢复重跑**（重跑会重复计步/重复产出，且原结论已被代交付覆盖）。
+            hint: `有 ${unfinished.length} 个未完成子任务，且已全部暂停——本任务不再自行等待。请逐个查看其状态并决定：恢复、修复或归档。`
+              + '确定放弃某个暂停子任务时，用 update_task_status 置 archived（带 reason）；'
+              + '已由父任务代交付的**不要恢复重跑**。',
           });
         }
         const res = deps.pauseTask(db, { taskId, reason: PAUSE_REASON_CHILDREN_INCOMPLETE });

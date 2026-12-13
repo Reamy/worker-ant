@@ -118,7 +118,10 @@ console.log('\n【C】合法文件仍能登记 / flush 守卫已接线');
 
   const ae = readLines(path.join(DESKTOP_SRC, 'core/agent-executor.ts')).join('\n');
   ok(ae.includes('isNonDeliverableNoisePath'), 'C3 agent-executor 引用了统一噪声判据（引擎件 + 构建缓存）');
-  ok(ae.includes('if (isNonDeliverableNoisePath(absPath, dataDir)) return;'), 'C4 flush 的 register 回调先过统一守卫');
+  // zx_20261212_1 P1-d（A-F5）：命令写窗口 **不再** 自动登记 doc 交付物（用户拍板）——
+  //   register 回调用 A-F5 标记早返，且不再出现 `ensureDocDeliverable(... projectId: win.projectId ...)` 建行调用。
+  ok(/_via: string,\s*_win: CommandWriteWindow/.test(ae) && !ae.includes('projectId: win.projectId, taskId, absPath,'),
+    'C4 flush 的 register 回调已停用 doc 自动登记（A-F5：签名改 _via/_win 早返、建行调用消失）');
   const calls = ae.match(/flushTaskCommandWrites\(db, commandWriteQueue, taskId, [^)]*ctx\.dataDir\)/g) ?? [];
   eq(calls.length, 2, 'C5 两处 flush 调用都传了 ctx.dataDir');
 }

@@ -51,6 +51,9 @@ const PP = 'apps/worker-ant-desktop/renderer/src/pages/ProjectsPage.tsx';
 // zx_20261107_1 B9：费用卡由 TaskDetailPage 抽进 `TaskCost`——「任务详情」侧的落点随之重定向。
 const TC = 'apps/worker-ant-desktop/renderer/src/components/task/TaskCost.tsx';
 const td = rd(TD); const pd = rd(PD); const pp = rd(PP); const tc = rd(TC);
+// zx_20261211_5 S3：费用/Token 预算的**编辑表单**从 TaskCost 搬到首屏 `TaskBudgetSeat`（只搬不改）——
+//   与"表单占位/标签"相关的判据按落点重定向到该组件（语义不变）。
+const se = rd('apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSeat.tsx');
 
 (async () => {
   console.log('S0 行为探针：resolveCostBudget 三态 + buildBudgetContextBlock 四种渲染结果（非静态扫描）');
@@ -137,8 +140,9 @@ const td = rd(TD); const pd = rd(PD); const pp = rd(PP); const tc = rd(TC);
     ok(/let totalCostUsed = 0;/.test(exe), '费用累计局部变量仍在');
     ok(/totalCostUsed = Number\(prevCtx\.cost_used\) \|\| 0;/.test(exe), '跨 resume 从 cost_used 恢复（单计数器，与 token 侧同口径）');
     ok(/totalCostUsed \+= stepCostCny;/.test(exe), '逐步累计仍在（+=');
-    ok(/ctxJson\.cost_used = totalCostUsed;/.test(exe), 'cost_used 仍逐步回写');
-    ok(/ctxJson\.cost_usage_ratio = costRatio;/.test(exe), 'cost_usage_ratio 仍逐步回写');
+    // zx_20261205_2 A5：展示/落账用真值（realCost/realCostRatio），闸值另写 cost_gate_ratio。
+    ok(/ctxJson\.cost_used = realCost;/.test(exe), 'cost_used 仍逐步回写（真值）');
+    ok(/ctxJson\.cost_usage_ratio = realCostRatio;/.test(exe), 'cost_usage_ratio 仍逐步回写（真值）');
     ok(/const costRatio = costGateActive && maxCost > 0 \? \(cumCost \/ maxCost\) : 0;/.test(exe),
       '★边界三：无闸时 ratio 恒 0（不拿"无上限"当分母）');
     ok(/ctxJson\.cost_budget_src = costSrc;/.test(exe) && /taskCtx\.cost_budget_src = costSrc;/.test(exe),
@@ -183,7 +187,7 @@ const td = rd(TD); const pd = rd(PD); const pp = rd(PP); const tc = rd(TC);
     //   两处一起才算"三态原因 + 旧字段回退"仍在。
     ok(tc.includes("costGateReason === 'no_price'") && td.includes('costGateActive === true'),
       'TaskDetail：已设但未定价的提示仍在（三态原因 + 旧字段回退）');
-    ok(tc.includes('留空 = 不设金额闸'), 'TaskDetail：输入框占位如实说明留空语义');
+    ok(se.includes('留空 = 不设金额闸'), 'TaskDetail：输入框占位如实说明留空语义（S3 后编辑器在 TaskBudgetSeat）');
     ok(pd.includes('留空 = 不设金额闸'), 'ProjectDetail：输入框占位如实说明留空语义');
     ok(pd.includes('费用上限「—」'), '★ProjectDetail：上限为空时如实说明"暂无金额闸"');
     ok(pp.includes('费用上限留空 = 不设金额闸'), '★Projects：新建项目处如实说明"不再自动兜底默认金额"');
@@ -192,7 +196,7 @@ const td = rd(TD); const pd = rd(PD); const pp = rd(PP); const tc = rd(TC);
   console.log('S7 防反向漂移（旧口径仍在，本轮不得顺手改名/改文案）');
   {
     ok(tc.includes('（¥ 人民币）'), 'TaskDetail 费用卡标题仍标 ¥ 人民币（C1 口径不可回退）');
-    ok(tc.includes('费用预算（¥ 人民币/任务）'), 'TaskDetail 预算编辑器标签未改名');
+    ok(se.includes('费用预算（¥ 人民币/任务'), 'TaskDetail 预算编辑器标签未改名（S3 后编辑器在 TaskBudgetSeat）');
     ok(/¥\$\{ctxForm\.max_cost_usd_per_task\}/.test(tc), 'TaskDetail 仍展示该值（名实：按 ¥ 存/用/展）');
     ok(pd.includes('费用上限(¥)/任务'), 'ProjectDetail 标签未改名');
     // zx_20261107_1 B6：数值改由共享 `formatMoney` 出（CNY ⇒ ¥；币种单源），不再内联 `¥{…}`。

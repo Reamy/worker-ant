@@ -5,7 +5,8 @@
  *   - **发现**（M7）：起/停发现（用户显式动作，**不自动扫网**），实时落台账（`device.discovered`）。
  *   - **台账**（M7）：名/类别/协议/地址/是否可控/是否已授权/最近状态——能力**一律设备自述**（庄子·不预设）。
  *   - **授权**（M9·知行合一）：逐设备"允许控制"开关，开才可真下命令（未授权只可读）。
- *   - **控制**（M9）：手动下发 turn_on / turn_off。
+ *   - **控制**（M9）：手动下发动作——**按钮由设备自述能力派生**（`core/devices/action-catalog.ts` 唯一真源），
+ *     高频动作用按钮、其余折叠进「更多」；自述词认不出来就如实标「能力未识别」，不回落成开/关。
  *
  * ⚠ **界面不预判能不能控**：按不按键由服务端 `deviceControlVerdict`（K-6 一处真源）裁定，
  *   被拒时把"为什么 + 如何授权"**原样上屏**——界面不自写第二份判据（"判据两处"即是漂移）。
@@ -38,11 +39,19 @@ import { boolSetting } from '../../../src/main/core/settings-bool.js';
 import { useSettings } from '../lib/settingsStore';
 import { FreshnessPill } from '../components/FreshnessPill';
 import { formatDbTime } from '../lib/deliverable-view';
-import { Router, RefreshCw, Radar, Power, PowerOff, ShieldCheck, ShieldOff, Lock, Radio, Pencil, Home, Plus, Search } from 'lucide-react';
+import { Router, RefreshCw, Radar, Power, PowerOff, ShieldCheck, ShieldOff, Lock, Radio, Pencil, Home, Plus, Search, Thermometer, Sun, Wind, Settings2, Play, SlidersHorizontal, CircleHelp, ChevronDown } from 'lucide-react';
 // zx_20261023_5 批三: 统一接入向导（一步一屏；渠道目录由 main 的 `devices:channels` 给，界面不预判）。
 import { DeviceOnboardingWizard } from '../components/DeviceOnboardingWizard';
 import { CloudConfigBlock } from '../components/devices/CloudAccountsBlock';
 import { TestResultLine } from '../components/devices/TestResultLine';
+// zx_20261208_1 S6「口径上屏」：厂商**目录**与未适配的**唯一答复**取 main 侧零依赖真源（运行期引用，
+//   与 main 同一句文案、同一个错误码）——界面不写第二份"哪家未适配/为什么不行"。
+import {
+  E_PROVIDER_UNSUPPORTED,
+  unsupportedProviderResult,
+  type ProviderCatalogEntry,
+} from '../../../src/main/core/providers/provider-catalog.js';
+import type { ProviderRequestsPayload } from '../lib/ipc';
 // 台账行 / 审计行 / 控制结果形状取自 main 侧零依赖语义模块真源（仅类型，打包期擦除）。
 import type { AnsDevice, DeviceActionRow, DeviceControlOutcome, DeviceShadow, TaskRef } from '../../../src/main/core/device-registry.js';
 // zx_20261121_3 M5：页头 / 主按钮 / 三态收进共用原语（只换呈现，判据与请求原样）
@@ -66,6 +75,14 @@ import {
 // zx_20261029_2 M5: 品类人话 / 判定来源 / 品类兜底现算——全部取 main 侧零依赖真源（运行期）。
 //   渲染层**不另抄**品类词表：词表的第二落点会漂，届时面板说"窗帘"、意图说"cover"。
 import { deviceKindClassOf, kindClassLabel, kindClassSource } from '../../../src/main/core/device-kind.js';
+// zx_20261208_1 S2「能力驱动」：设备动作的**唯一真源**（人话标签/图标/是否需参数/高频排序只写一份），
+//   列表行动作按钮与联动规则抽屉的动作下拉**同走这一份**——不各写一套（两份就会漂两份）。
+//   ⚠ 目录与授权判定无关：能不能下发仍由服务端 `deviceControlVerdict`（K-6 一处真源）裁定。
+import {
+  deviceActionOptions,
+  splitRowActions,
+  type DeviceActionOption,
+} from '../../../src/main/core/devices/action-catalog.js';
 
 const PROTOCOL_LABEL: Record<string, string> = { mdns: 'mDNS', ssdp: 'SSDP', http: 'HTTP', mqtt: 'MQTT', cloud: '三方云', miio: '米家 miIO' };
 
@@ -120,6 +137,27 @@ function ResultBadge({ result }: { result: string }) {
   return <span className={`text-micro px-1.5 py-0.5 rounded ${cls}`}>{result}</span>;
 }
 
+/**
+ * zx_20261208_1 S2: 动作图标——目录里只存**名字**（零依赖，main 侧不引 lucide），
+ *   具体图标组件在这里映射；表外能力统一给「未知」问号（不随手挑一个像「开」的图标骗人）。
+ */
+function ActionIcon({ icon, className }: { icon: DeviceActionOption['icon']; className?: string }) {
+  switch (icon) {
+    case 'power': return <Power className={className} />;
+    case 'power-off': return <PowerOff className={className} />;
+    case 'toggle': return <RefreshCw className={className} />;
+    case 'open': return <ChevronDown className={`${className ?? ''} -rotate-180`} />;
+    case 'close': return <ChevronDown className={className} />;
+    case 'thermometer': return <Thermometer className={className} />;
+    case 'sun': return <Sun className={className} />;
+    case 'wind': return <Wind className={className} />;
+    case 'mode': return <Settings2 className={className} />;
+    case 'scene': return <Play className={className} />;
+    case 'set': return <SlidersHorizontal className={className} />;
+    default: return <CircleHelp className={className} />;
+  }
+}
+
 /** zx_20261101_2 M2: 台账行 + main 现算的影子（`devices:list` 回包）。 */
 type DeviceRowModel = AnsDevice & { shadow?: DeviceShadow };
 
@@ -138,6 +176,10 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
   const [editingRoom, setEditingRoom] = useState(false);
   const [roomDraft, setRoomDraft] = useState('');
   const [testResult, setTestResult] = useState<DeviceTestResult | null>(null);
+  // zx_20261208_1 S2: 需参数的动作（调温/亮度/风速/模式）不能一键下发——点开后**内联填参数**再发，
+  //   替用户瞎填一个默认值等于替他做了决定（P1 如实不猜）。
+  const [argFor, setArgFor] = useState<DeviceActionOption | null>(null);
+  const [argValue, setArgValue] = useState('');
   const status = dev.status as { last_action?: string; last_ok?: boolean; last_result?: string; at?: string; live?: unknown } | null;
   // zx_20261022_3 批三: 上行实时态与"上次控制快照"**分名两行**（投影取零依赖真源，与 `device_status` 同一份）。
   const live = liveStateOf(dev.status as Record<string, unknown> | null);
@@ -193,18 +235,33 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
     } finally { setBusy(null); }
   }
 
-  async function control(action: string) {
+  async function control(action: string, args?: Record<string, unknown>) {
     setBusy(action); setMsg(null);
     try {
-      const out: DeviceControlOutcome = await devicesApi.control(dev.id, action);
+      const out: DeviceControlOutcome = await devicesApi.control(dev.id, action, args);
       // 被拒时把服务端的"为什么 + 如何授权"**原样**上屏（不自造第二份文案）。
       setMsg(out.ok
-        ? { ok: true, text: `已下发 ${action}：${out.result}` }
+        ? { ok: true, text: `已下发 ${action}${args ? ` ${JSON.stringify(args)}` : ''}：${out.result}` }
         : ('denied' in out ? { ok: false, text: `${out.error} ${out.how_to_authorize}` } : { ok: false, text: out.result }));
       onChanged();
     } catch (e) {
       setMsg({ ok: false, text: (e as Error)?.message || '控制失败' });
     } finally { setBusy(null); }
+  }
+
+  /**
+   * zx_20261208_1 S2: 下发一条**需参数**的动作。参数名取目录条目（`argKey`，与适配层 `args.<key>` 对齐）；
+   *   数字能解析就发数字、否则原样发字符串（不在渲染层给参数编范围——范围校验在适配层/工具层）。
+   */
+  async function submitArg() {
+    if (!argFor) return;
+    const raw = argValue.trim();
+    if (!raw) { setMsg({ ok: false, text: `请先填 ${argFor.argKey ?? 'value'} 再下发` }); return; }
+    const num = Number(raw);
+    const value: string | number = Number.isFinite(num) ? num : raw;
+    const { action, argKey } = argFor;
+    setArgFor(null); setArgValue('');
+    await control(action, { [argKey ?? 'value']: value });
   }
 
   return (
@@ -365,14 +422,73 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
           <input type="checkbox" checked={dev.authorized} disabled={busy === 'auth' || locked} onChange={e => void toggleAuth(e.target.checked)} />
           允许控制
         </label>
-        <button onClick={() => void control('turn_on')} disabled={busy != null || locked}
-          className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50">
-          <Power className="w-3 h-3" />{busy === 'turn_on' ? '下发中…' : '开'}
-        </button>
-        <button onClick={() => void control('turn_off')} disabled={busy != null || locked}
-          className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">
-          <PowerOff className="w-3 h-3" />{busy === 'turn_off' ? '下发中…' : '关'}
-        </button>
+        {/* zx_20261208_1 S2「能力驱动」：动作按钮**由设备自述能力派生**（目录真源：core/devices/action-catalog.ts）——
+            高频动作露在外面、其余折叠进「更多」；表外能力如实标「能力未识别」，**不回落**成开/关。
+            ⚠ 本处只决定"显示哪个按钮"；能不能下发仍由服务端授权闸（`deviceControlVerdict`）裁定。 */}
+        {(() => {
+          const { primary, more, unknown } = splitRowActions(dev.capabilities);
+          const btnClass = (o: DeviceActionOption, isFirst: boolean) => o.needsArg || !isFirst
+            ? 'border border-line-strong text-ink-soft hover:bg-paper'
+            : 'bg-ok text-paper hover:bg-ok';
+          const actionBtn = (o: DeviceActionOption, isFirst: boolean) => (
+            <button key={o.action}
+              onClick={() => { if (o.needsArg) { setArgFor(o); setArgValue(''); } else void control(o.action); }}
+              disabled={busy != null || locked}
+              title={o.needsArg
+                ? `${o.label}（${o.action}）：需填 ${o.argKey ?? 'value'} 后再下发`
+                : `下发 ${o.action}（设备自述能力）`}
+              className={`inline-flex items-center gap-1 text-mini px-2 py-0.5 rounded disabled:opacity-50 ${btnClass(o, isFirst)}`}>
+              <ActionIcon icon={o.icon} className="w-3 h-3" />
+              {busy === o.action ? '下发中…' : o.label}
+              {o.needsArg && <span className="text-micro text-ink-mute">…</span>}
+            </button>
+          );
+          return (
+            <>
+              {primary.map((o, i) => actionBtn(o, i === 0))}
+              {more.length > 0 && (
+                <details className="inline-block">
+                  <summary className="inline-flex items-center gap-1 text-mini px-2 py-0.5 rounded border border-line-strong text-ink-soft hover:bg-paper cursor-pointer list-none">
+                    更多（{more.length}）<ChevronDown className="w-3 h-3" />
+                  </summary>
+                  <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                    {more.map(o => actionBtn(o, false))}
+                  </div>
+                </details>
+              )}
+              {unknown.length > 0 && (
+                <span className="text-micro text-warn"
+                  title={`设备自述了这些词，但动作目录不认识：${unknown.map(o => o.action).join(' · ')}——按原词手工下发，不替它猜成开/关`}>
+                  能力未识别：{unknown.map(o => o.action).join(' · ')}
+                </span>
+              )}
+              {primary.length === 0 && more.length === 0 && unknown.length === 0 && (
+                <span className="text-micro text-warn"
+                  title="设备未自述任何能力：面板不生成动作按钮（不替设备猜开/关）；可在下方联动规则里手工输入动作词">
+                  能力未识别（设备未自述能力）
+                </span>
+              )}
+            </>
+          );
+        })()}
+        {/* S2：需参数的动作点开后内联填参数（不在列表行替他瞎填默认值）。 */}
+        {argFor && (
+          <div className="w-full mt-1 flex items-center gap-2 flex-wrap">
+            <span className="text-mini text-ink-mute">{argFor.label}（{argFor.action}）参数 {argFor.argKey ?? 'value'}：</span>
+            <input autoFocus value={argValue} onChange={e => setArgValue(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') void submitArg();
+                else if (e.key === 'Escape') { setArgFor(null); setArgValue(''); }
+              }}
+              placeholder={argFor.argKey === 'temperature' ? '如 26' : '数值或文本'}
+              className="text-xs px-2 py-1 rounded border border-line-strong w-24" />
+            <button onClick={() => void submitArg()} disabled={busy != null || locked}
+              className="text-mini px-2 py-0.5 bg-sidebar text-sidebar-ink rounded hover:bg-sidebar disabled:opacity-50">下发</button>
+            <button onClick={() => { setArgFor(null); setArgValue(''); }}
+              className="text-mini px-2 py-0.5 border border-line-strong rounded hover:bg-paper">取消</button>
+            <span className="text-micro text-ink-mute">回车下发 · Esc 取消；参数原样透传，范围由适配层校验</span>
+          </div>
+        )}
         {/* zx_20261022_3 批三: 逐设备探活（只有 http 设备有这一问；诊断不是控制，不受授权闸约束）。 */}
         {dev.protocol === 'http' && (
           <button onClick={() => void testHttp()} disabled={busy != null}
@@ -962,7 +1078,10 @@ function DeviceRulesSection({ devices, locked }: { devices: AnsDevice[]; locked:
   useEffect(() => { void load(); }, [load]);
 
   const actionDev = devices.find(d => d.id === actionId);
-  const actionOptions = actionDev?.capabilities ?? [];
+  // zx_20261208_1 S2: **复用同一份动作目录**（与列表行动作按钮同一真源 `deviceActionOptions`）——
+  //   抽屉不再自己取 `capabilities` 原文当选项，让两处显示同一套标签（否则抽屉说 set_temperature、列表行说「调温」）。
+  const actionOptions = deviceActionOptions(actionDev?.capabilities ?? []);
+  const unknownActionWords = actionOptions.filter(o => !o.known).map(o => o.action);
   const deviceName = (id: string) => devices.find(d => d.id === id)?.name || id.slice(0, 8);
 
   function ruleInput(): Record<string, unknown> {
@@ -1045,10 +1164,20 @@ function DeviceRulesSection({ devices, locked }: { devices: AnsDevice[]; locked:
             {actionOptions.length > 0 ? (
               <select value={action} onChange={e => setAction(e.target.value)} className="border rounded px-1.5 py-0.5">
                 <option value="">选择动作</option>
-                {actionOptions.map(a => <option key={a} value={a}>{a}</option>)}
+                {/* 选项文案取目录标签（含下发用词），与列表行按钮同一份；需参数者如实标注。 */}
+                {actionOptions.map(o => (
+                  <option key={o.action} value={o.action}>
+                    {o.known ? `${o.label}（${o.action}${o.needsArg ? `，需填 ${o.argKey ?? 'value'}` : ''}）` : `${o.action}（未识别，按原词下发）`}
+                  </option>
+                ))}
               </select>
             ) : (
-              <input value={action} onChange={e => setAction(e.target.value)} placeholder="动作名（设备未自述能力）" className="w-40 border rounded px-1.5 py-0.5" />
+              <input value={action} onChange={e => setAction(e.target.value)} placeholder="动作名（设备未自述能力——能力未识别，手工输入）" className="w-40 border rounded px-1.5 py-0.5" />
+            )}
+            {unknownActionWords.length > 0 && (
+              <span className="text-micro text-warn" title="设备自述了这些词，但动作目录不认识：按原词下发，不替它猜成开/关">
+                能力未识别：{unknownActionWords.join(' · ')}
+              </span>
             )}
             <label className="text-ink-mute">冷却</label>
             <input value={cooldown} onChange={e => setCooldown(e.target.value)} className="w-16 border rounded px-1.5 py-0.5" />秒
@@ -1504,7 +1633,12 @@ export default function DevicesPage() {
       {/* zx_20261115_2: 空态分三种，不混为一谈——读失败已在上面单独成块；
           这里只区分「真的一台都没有」与「筛选后没有匹配」。 */}
       {devices.length === 0
-        ? <EmptyState title="台账暂空——点右上「开始发现」扫描局域网设备。" />
+        ? <EmptyState
+            title="台账暂空"
+            description="点「开始发现」扫描局域网设备，发现后自动落台账。"
+            action={<Button variant="primary" size="sm" onClick={() => void toggleDiscovery()} disabled={discovering || discoveryLocked}
+              disabledReason={discoveryLocked ? '发现功能需 Pro 档，先到「许可与系统」升级' : discovering ? '正在发现中，请稍候' : undefined}>开始发现</Button>}
+          />
         : visibleDevices.length === 0
           ? (
             <EmptyState
@@ -1538,6 +1672,8 @@ export default function DevicesPage() {
 
           <CloudConfigBlock locked={discoveryLocked} />
 
+          <CloudProviderCatalogBlock />
+
           <Section padded={false} className="mb-3 px-3 py-2 text-mini text-ink-soft">
             <b>局域网直连</b>：发现会浏览 mDNS（http / hap / esphomelib / home-assistant）并解析 SSDP 描述；
             设备自述可控且已授权后，控制经私网 HTTP JSON 或米家 miIO 下发。只向私网地址出站，不触公网。
@@ -1557,5 +1693,180 @@ export default function DevicesPage() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * zx_20261208_1 S6「口径上屏」（维特根斯坦·意义即用法 / P1 诚实 / P8 不写第二份文案）:
+ * **厂商目录三态**——把 `provider-catalog.ts` / `provider-descriptors.ts` 注释里的诚实口径**原样**搬到界面：
+ *
+ *   ① **已适配**（实心）：描述符齐全，可建账号并同步；
+ *   ② **已适配 · 待真账号验证**（描边 + 警示色）：描述符 `note` 带 `[需真账号验证]` 的厂商——
+ *      尚未用真账号联调，**不得只写"已适配"**（P1）；判据取描述符原文，界面**不另抄**"哪家待验证"的名单；
+ *   ③ **未适配**（描边 + 灰）：只在登记表里（**登记 ≠ 适配**），旁挂「申请适配」→ **落成 Inbox 待办**
+ *      （G8 的真实缺口：不是弹一个 toast 就消失）。
+ *
+ * 未适配那一句人话**直接复用** `unsupportedProviderResult(id).result`（P8：同一句文案只有一处真源）；
+ * 机器可读码 `E_PROVIDER_UNSUPPORTED` 与 main 是**同一个常量**（不在渲染层新造词）。
+ */
+const PROVIDER_STATE_LABEL = {
+  supported: '已适配',
+  'pending-verify': '已适配 · 待真账号验证',
+  unsupported: '未适配',
+} as const;
+type ProviderState = keyof typeof PROVIDER_STATE_LABEL;
+
+/** 三态判据**只有这一处**：登记表 `status='unsupported'` ⇒ 未适配；已适配再看 note 是否带验证标记。 */
+function providerStateOf(entry: ProviderCatalogEntry): ProviderState {
+  if (entry.status === 'unsupported') return 'unsupported';
+  return entry.note.includes('[需真账号验证]') ? 'pending-verify' : 'supported';
+}
+
+/** 厂商目录三态面板 + 「申请适配」落待办（数据全来自 main 的目录/答复，本组件不生产文案）。 */
+function CloudProviderCatalogBlock() {
+  const [catalog, setCatalog] = useState<ProviderCatalogEntry[]>([]);
+  const [requests, setRequests] = useState<ProviderRequestsPayload | null>(null);
+  const [custom, setCustom] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [payload, req] = await Promise.all([
+        devicesApi.cloudAccounts(),
+        // 读不到申请记录**不冒充"没有申请"**：把 error 原样留给下面那一行渲染。
+        devicesApi.providerRequests(50).catch((e: unknown): ProviderRequestsPayload => (
+          { status: 'error', error: (e as Error)?.message || String(e) }
+        )),
+      ]);
+      setCatalog(payload.catalog ?? []);
+      setRequests(req);
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error)?.message || '读取厂商目录失败' });
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const requested = new Set(requests?.status === 'ok' ? requests.items.map((r) => r.providerId) : []);
+
+  /** 申请适配：成功即落库（待办页可见）；失败把 main 的错误码与答复**原样**上屏。 */
+  async function requestAdapt(providerId: string): Promise<void> {
+    setBusy(providerId);
+    setMsg(null);
+    try {
+      const r = await devicesApi.providerRequest(providerId);
+      setMsg({
+        ok: true,
+        text: r.created
+          ? `已记入待办：${r.request.providerLabel} 申请适配（待办页 ›「申请适配」）。`
+          : `已在待办里：${r.request.providerLabel}（重复点击不会记两条）。`,
+      });
+      await load();
+    } catch (e) {
+      const err = e as { code?: string; message?: string };
+      const code = err?.code ?? '';
+      // 未适配/未识别的答复文案由 main 的 `unsupportedProviderResult()` 给出（P8）；这里只补机器可读码。
+      const tag = code === E_PROVIDER_UNSUPPORTED ? `[${E_PROVIDER_UNSUPPORTED}] ` : (code ? `[${code}] ` : '');
+      setMsg({ ok: false, text: `${tag}${err?.message || '申请失败'}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const verified = catalog.filter((e) => providerStateOf(e) !== 'unsupported');
+  const unsupported = catalog.filter((e) => providerStateOf(e) === 'unsupported');
+
+  return (
+    <Section padded={false} className="mb-3 px-3 py-2">
+      <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+        <CircleHelp className="w-4 h-4 text-ink-mute" />
+        <span className="text-sm font-medium text-ink">厂商目录（三态）</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-accent-soft text-accent tnum">已适配 {verified.length}</span>
+        <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-mute tnum">未适配 {unsupported.length}</span>
+        {requests?.status === 'ok' && requests.count > 0 && (
+          <span className="text-micro px-1.5 py-0.5 rounded bg-warn-soft text-warn tnum">已申请适配 {requests.count}</span>
+        )}
+      </div>
+      <p className="text-mini text-ink-mute mb-2">
+        三态取自厂商目录与描述符原文：<b>已适配</b>可直接建账号；<b>已适配 · 待真账号验证</b>指描述符标注
+        「需真账号验证」、尚未用真账号联调者——<b>不宣称已支持</b>；<b>未适配</b>只是登记在册（<b>登记 ≠ 适配</b>），
+        可点「申请适配」落成待办，<b>不承诺工期</b>。
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {verified.map((e) => {
+          const state = providerStateOf(e);
+          return (
+            <span
+              key={e.id}
+              title={e.note}
+              className={state === 'supported'
+                ? 'text-mini px-2 py-1 rounded border border-accent/40 bg-accent-soft text-accent'
+                : 'text-mini px-2 py-1 rounded border border-warn/40 bg-surface text-warn'}
+            >
+              {e.label}
+              <span className="ml-1 text-micro opacity-80">{PROVIDER_STATE_LABEL[state]}</span>
+            </span>
+          );
+        })}
+      </div>
+      <details className="mt-2">
+        <summary className="cursor-pointer text-mini text-ink-soft">
+          未适配厂商（{unsupported.length}）——登记 ≠ 适配；点「申请适配」落成待办
+        </summary>
+        <p className="mt-1 text-micro text-ink-mute">
+          未适配调用返回错误码 <span className="font-mono">{E_PROVIDER_UNSUPPORTED}</span>；
+          答复文案由 main 的 <span className="font-mono">unsupportedProviderResult()</span> 给出（界面不写第二份）。
+        </p>
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {unsupported.map((e) => {
+            const done = requested.has(e.id);
+            // 未适配的**唯一答复原文**（main 构造；含"可申请适配、不承诺工期、未发任何网络请求"）。
+            const why = unsupportedProviderResult(e.id).result;
+            return (
+              <span
+                key={e.id}
+                title={why}
+                className="inline-flex items-center gap-1 text-mini px-2 py-1 rounded border border-line-strong bg-paper text-ink-mute"
+              >
+                <span className="opacity-90">{e.label}</span>
+                <span className="text-micro opacity-70">{PROVIDER_STATE_LABEL.unsupported}</span>
+                {done ? (
+                  <span className="text-micro text-accent">已申请</span>
+                ) : (
+                  <button
+                    onClick={() => void requestAdapt(e.id)}
+                    disabled={busy != null}
+                    title={why}
+                    className="text-micro px-1.5 py-0.5 rounded border border-accent/40 text-accent hover:bg-accent-soft disabled:opacity-50"
+                  >
+                    {busy === e.id ? '提交中…' : '申请适配'}
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </div>
+      </details>
+      <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+        <input
+          value={custom}
+          onChange={(ev) => setCustom(ev.target.value)}
+          placeholder="目录里没有这家？填厂商名申请适配"
+          aria-label="申请适配的厂商名"
+          className="text-xs px-2 py-1 rounded border border-line-strong w-full sm:max-w-xs"
+        />
+        <button
+          onClick={() => { const v = custom.trim(); if (v) { setCustom(''); void requestAdapt(v); } }}
+          disabled={busy != null || !custom.trim()}
+          className="text-mini px-2.5 py-1 rounded border border-accent/30 text-accent hover:bg-accent-soft disabled:opacity-50"
+        >
+          申请适配
+        </button>
+      </div>
+      {requests?.status === 'error' && (
+        <div className="mt-1 text-mini text-bad">读取申请记录失败：{requests.error}（不当作「没有申请」）</div>
+      )}
+      {msg && <div className={`mt-1.5 text-mini ${msg.ok ? 'text-accent' : 'text-warn'}`}>{msg.text}</div>}
+    </Section>
   );
 }

@@ -28,9 +28,16 @@ export interface ProposalCounts {
   created: number;
   byKind: Record<string, number>;
   applied: number;
+  /** S4：已生效但未绑校验命令（`unverified`）——单列，不混进 `applied`（否则"生效"就成了免检章）。 */
+  unverified: number;
   rejected: number;
   rolledBack: number;
   quarantined: number;
+  /**
+   * zx_20261208_4 S4：本周**退役**（`retired`）几条——单列，不混进 `rolledBack`。
+   * 两者是不同终态路径：回滚是"这次改动被否"，退役是"这条提案被判死"。
+   */
+  retired: number;
   pending: number;
 }
 
@@ -99,14 +106,18 @@ export function buildSelfEvolveDigest(
       return Number(row?.c) || 0;
     };
     const q = db.prepare("SELECT COUNT(*) AS c FROM wa_self_evolve_proposals WHERE status = 'quarantined' AND quarantine_at >= ?").get(since) as { c?: number } | undefined;
+    // zx_20261208_4 S4：退役按 `retire_at` 落窗（退役不改 `decided_at`——那是"生效时刻"，两件事）。
+    const rt = db.prepare("SELECT COUNT(*) AS c FROM wa_self_evolve_proposals WHERE status = 'retired' AND retire_at >= ?").get(since) as { c?: number } | undefined;
     const pending = db.prepare("SELECT COUNT(*) AS c FROM wa_self_evolve_proposals WHERE status = 'pending'").get() as { c?: number } | undefined;
     return {
       created: total,
       byKind,
       applied: one('applied'),
+      unverified: one('unverified'),
       rejected: one('rejected'),
       rolledBack: one('rolled_back'),
       quarantined: Number(q?.c) || 0,
+      retired: Number(rt?.c) || 0,
       pending: Number(pending?.c) || 0,
     };
   });

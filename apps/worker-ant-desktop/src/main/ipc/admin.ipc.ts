@@ -8,9 +8,12 @@ import { getToolFrequencyStats, getFailureClusters } from '../core/observability
 import { eventBus } from '../core/event-bus.js';
 import type { MemoryManager, MemoryEntry } from '../core/memory-manager.js';
 import { projectQualityStats, buildPlanMilestoneLine } from '../core/project-analytics.js';
-import { resolveTaskMilestoneLink, resolveMilestoneImplementer, backfillDescendantSchemeRef, milestoneTokenRegex, collectMilestones, resolvePlanDocRows } from '../core/task-accounting.js';
+import { resolveTaskMilestoneLink, backfillDescendantSchemeRef, milestoneTokenRegex, resolvePlanDocRows, isTopLevelPlanDocPath, resolveExistingMilestoneImpl } from '../core/task-accounting.js';
+import { backfillPlanMilestones } from '../core/plan-milestone-backfill.js';
+// zx_20261205_3「见」：里程碑置状态唯一写实现（保留未传的 implementedBy；零变更报 NOT_FOUND）。
+import { setMilestoneStatus } from '../core/milestone-set.js';
 // zx_20261202_7 S1：方案里程碑 → 实施任务简报（只读抽取；渲染层「新建实施任务」用）。
-import { buildPlanMilestoneBrief, buildPlanMilestoneFallback, type PlanMilestoneBrief } from '../core/plan-milestone-brief.js';
+import { buildPlanMilestoneBrief, buildPlanMilestoneFallback, pickBestMilestoneBrief, type PlanMilestoneBrief } from '../core/plan-milestone-brief.js';
 import { filterPickerRows } from '../core/task-picker.js';
 import { imChannelEnabledSql } from '../core/im/im-channel-status.js';
 // zx_20260914 M2-3①(罗尔斯·同一把尺): doc 探针判据的**唯一实现**（方案原文称之为"第三份手抄"，
@@ -36,6 +39,8 @@ import {
 import { memoryFailureSnapshot } from '../core/memory-failure.js';
 // zx_20261018_3 批一: 记忆注入账的读者（`source='memory'` 的明细行 + 主动引用分账）。
 import { injectionRoi, memoryInjectionStats } from '../core/memory-injection-stats.js';
+// zx_20261206_1 S15「回执（shadow）」：只记录不生效——写独立表 + 只读计数，本文件只做 IPC 转发。
+import { recordMemoryFeedback, memoryFeedbackStats } from '../core/memory-feedback.js';
 // zx_20261108_1 B4「忆」: 记忆列表服务端筛选 / 单条详情 / 人工写口 / 容量，**实现全在 core**
 //   （本文件顶层 import electron ⇒ 受控回归跑不起来；此处只转发，且回归与面板同引那一份）。
 import { listMemories, memoryCapacity, memoryDetail, mutateMemory, type MemoryListFilter, type MemoryMutation } from '../core/memory-admin.js';
@@ -46,7 +51,11 @@ import { readRecentHealingLogs, logHealthTransitions, logInvariantTransitions } 
 import { utcSql } from '../core/sql-time.js';
 // zx_20261016_3 批四（M34）：自产提案的人工闸。**核心零依赖**（只 import better-sqlite3/crypto）
 //   ⇒ 判断逻辑全在 core，本层只转发——面板与回归同引那一份（第二落点会漂）。
-import { listProposals, decideProposal, PROPOSAL_DECISIONS, verifyAppliedProposal } from '../core/self-evolve.js';
+import { listProposals, decideProposal, PROPOSAL_DECISIONS, verifyAppliedProposal, markUnverifiedIfNoVerifyCmds } from '../core/self-evolve.js';
+// zx_20261208_4 S4「效能上屏 + 退役终态」：判定与写口全在 core，本层只转发（本文件顶层 import electron，
+//   受控回归跑不起来）。退役的判据/证据/人闸见 `self-evolve-retire.ts`（零 electron，rr 可直跑）。
+import { isRetiredStatus, retireProposal, scanRetireCandidates, undoRetire } from '../core/self-evolve-retire.js';
+import { impactSummary, proposalImpact } from '../core/self-evolve-impact.js';
 // zx_20261128_2 B3c：回归门真 runner（零 electron；repo root 由本文件传入）。
 import { runVerifyCmds } from '../core/self-evolve-verify-runner.js';
 // zx_20261122_1 M1「省·账」：模型实绩的只读出口（本文件只做壳；聚合在 core）。
@@ -538,7 +547,7 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       //   `json_valid` 是真守卫：坏/空 context_json 不进 `json_extract`（后者遇坏 JSON 会抛、拖垮整条看板）。
       //   注释不上 SQL 行内——SQL 列名扫描器（O-1-e）会逐词扫，注释里的词会被误当列名。
       const rows = db.prepare(
-        `SELECT pm.milestone, pm.status, pm.implemented_by_task_id, pm.updated_at, t.title AS implemented_title,
+        `SELECT pm.milestone, pm.status, pm.implemented_by_task_id, pm.updated_at, t.title AS implemented_title, t.status AS implementation_status,
                 CASE WHEN pm.implemented_by_task_id = pm.plan_task_id THEN 1 ELSE 0 END AS implemented_is_plan,
                 CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.acceptance_check.verified') END AS acceptance_verified,
                 CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.acceptance_check.reason') END AS acceptance_reason,
@@ -547,8 +556,16 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
                 CASE WHEN json_valid(t.context_json) THEN json_extract(t.context_json, '$.completion_quality.goal_achieved') END AS goal_achieved
            FROM wa_plan_milestones pm LEFT JOIN wa_tasks t ON t.id = pm.implemented_by_task_id
           WHERE pm.plan_task_id = ? ORDER BY pm.milestone ASC`
-      ).all(planTaskId) as Array<{ milestone: string; status: string; implemented_by_task_id: string | null; updated_at: string; implemented_title: string | null; implemented_is_plan: number; acceptance_verified: number | null; acceptance_reason: string | null; acceptance_criteria: string | null; close_reason: string | null; goal_achieved: number | null }>;
-      return { data: { milestones: rows } };
+      ).all(planTaskId) as Array<{ milestone: string; status: string; implemented_by_task_id: string | null; updated_at: string; implemented_title: string | null; implementation_status: string | null; implemented_is_plan: number; acceptance_verified: number | null; acceptance_reason: string | null; acceptance_criteria: string | null; close_reason: string | null; goal_achieved: number | null }>;
+      // zx_20261212_1 P1-e（A-F19，用户拍板「本板同名子任务任意状态算已建」）：对未登记实施者的行，只读解析
+      //   本板同名实施子任务（任意状态），把 existing_impl_* 带出（不写库）⇒ 板子标「已建」、批量/单条不再给「开始实施」，防重复建单。
+      const projId = (db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(planTaskId) as { project_id?: string } | undefined)?.project_id || '';
+      const milestones = rows.map((r) => {
+        if (String(r.implemented_by_task_id ?? '').trim() || !projId) return r;
+        const ex = resolveExistingMilestoneImpl(db, projId, r.milestone, planTaskId);
+        return ex ? { ...r, existing_impl_id: ex.id, existing_impl_title: ex.title, existing_impl_status: ex.status } : r;
+      });
+      return { data: { milestones } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
   // zx_20261202_7 S1：从方案文档抽某里程碑的**实施简报**（标题/章节/验收草稿；只读，不写库）。
@@ -562,7 +579,10 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       if (!ms) return { error: { code: 'BAD_PARAMS', message: '里程碑号不能为空' } };
       const row = db.prepare('SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ? AND milestone = ?').get(planTaskId, ms);
       if (!row) return { error: { code: 'NOT_FOUND', message: `方案板没有里程碑 ${ms}` } };
-      const docs = resolvePlanDocRows(db, planTaskId).filter((d) => !!d.file_path) as Array<{ file_path: string }>;
+      // zx_20261207_5 S1：实施简报要看**全家**方案文档——方案终稿常由规划子任务产出，方案任务自身
+      //   只登记附录（真标本 53c24d9b：自有=补充.md，主方案在子任务名下）；只看自有 ⇒ 12 个里程碑
+      //   全部抽不到、被「空判据」拒建。候选仍按章节最长取，主方案详设先于附录。
+      const docs = resolvePlanDocRows(db, planTaskId, { includeDescendants: true }).filter((d) => !!d.file_path) as Array<{ file_path: string }>;
       let workingDir = '';
       try {
         workingDir = String((db.prepare('SELECT working_dir FROM wa_projects WHERE id = ?').get(plan.project_id) as { working_dir?: string } | undefined)?.working_dir || '');
@@ -589,19 +609,52 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
         } catch { /* 单文件读不到就跳过 */ }
       }
       if (candidates.length > 0) {
-        // 多份文档都命中时取**章节最长**者：§5 详设优先于零散表行/引用。
-        candidates.sort((a, b) => b.description.length - a.description.length);
-        return { data: candidates[0] };
+        // F6：候选裁决统一走纯函数——**判据可用者优先**，不再“只看章节最长”。
+        //   旧口径会让一份更啰嗦但判据写法未识别的草稿遮住定稿 ⇒ 空判据拒建 ⇒ 依赖链整批跳过。
+        // F6：判据可用者优先；同档内**顶层终稿**优先于子目录中间稿（如 zx_YYYYMMDD_N/ 草稿），
+        //   避免把草稿里的“若定稿裁定…亦可”这类未决表述喂给实施任务。
+        const picked = pickBestMilestoneBrief(candidates, { isPreferred: (c) => isTopLevelPlanDocPath(c.docPath) })!;
+        // 诊断字段随回包给渲染层：取的是哪份文档、候选几份、判据来源、是否缺判据。
+        //   失败时用户能直接看到“为什么这条建不出来”，不再只剩一句空判据。
+        return {
+          data: {
+            ...picked,
+            pickedDoc: relOf(picked.docPath),
+            docCount: docs.length,
+            candidateDocs: docs.map((d) => relOf(d.file_path)),
+            missingAcceptance: !String(picked.acceptance ?? '').trim(),
+          },
+        };
       }
       const firstDoc = docs[0]?.file_path ? relOf(docs[0].file_path) : '';
-      return { data: buildPlanMilestoneFallback(String(plan.title ?? ''), ms, firstDoc) };
+      return {
+        data: {
+          ...buildPlanMilestoneFallback(String(plan.title ?? ''), ms, firstDoc),
+          pickedDoc: firstDoc,
+          docCount: docs.length,
+          candidateDocs: docs.map((d) => relOf(d.file_path)),
+          missingAcceptance: true,
+        },
+      };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
-  ipcMain.handle('plan:milestoneSet', async (_event, opts: { planTaskId: string; milestone: string; status: 'pending' | 'doing' | 'done'; implementedByTaskId?: string }) => {
+  ipcMain.handle('plan:milestoneSet', async (_event, opts: { planTaskId: string; milestone: string; status: 'pending' | 'doing' | 'done'; implementedByTaskId?: string; note?: string }) => {
     try {
-      if (!['pending', 'doing', 'done'].includes(opts.status)) return { error: { code: 'BAD_PARAMS', message: 'status 仅支持 pending/doing/done' } };
-      db.prepare("UPDATE wa_plan_milestones SET status = ?, implemented_by_task_id = ?, updated_at = datetime('now') WHERE plan_task_id = ? AND milestone = ?")
-        .run(opts.status, opts.implementedByTaskId || null, opts.planTaskId, opts.milestone);
+      // zx_20261205_3 B3：未传 implementedByTaskId ⇒ 保留原值（手动改状态不再清空落地任务）；
+      //   行不存在/零变更 ⇒ NOT_FOUND，不再假成功。
+      const r = setMilestoneStatus(db as unknown as Parameters<typeof setMilestoneStatus>[0], opts);
+      if (!r.ok) {
+        return r.error === 'bad_status'
+          ? { error: { code: 'BAD_PARAMS', message: 'status 仅支持 pending/doing/done' } }
+          : { error: { code: 'NOT_FOUND', message: '里程碑行不存在' } };
+      }
+      // zx_20261205_3 B2：无验收账的手动同步要留痕（写进落地任务的 system 会话行）。
+      if (opts.note && opts.implementedByTaskId) {
+        try {
+          db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+            .run(crypto.randomUUID(), opts.implementedByTaskId, `[里程碑同步] ${opts.milestone} → done（${opts.note}）`);
+        } catch { /* 留痕失败不阻断同步 */ }
+      }
       // zx_20260909 X2①(维特根斯坦·可判定 / 王阳明·知行合一): 里程碑落库后发真实事件——交付单/里程碑卡前端即刷
       // (此前前端虚构订阅 'milestone.done' 主进程从不 emit=死监听, 标 done 不刷新只能靠 task/file 事件兜底)
       try {
@@ -610,41 +663,18 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
           eventBus.emit('project.milestone_changed', { projectId: plan.project_id, planTaskId: opts.planTaskId, milestone: opts.milestone, status: opts.status }).catch(() => {});
         }
       } catch { /* 里程碑事件发射失败不阻断 */ }
-      return { data: { ok: true } };
+      return { data: { ok: true, changes: r.changes } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
   // B1 (2026-09-04_1): 历史方案里程碑补登记/回填——读 doc 提取 M\d+ 登记，并把已完成实施任务(标题 M\d 前缀)关联回填 done
   ipcMain.handle('plan:backfill', async (_event, { planTaskId }: { planTaskId: string }) => {
     try {
-      const t = db.prepare('SELECT id, project_id FROM wa_tasks WHERE id = ?').get(planTaskId) as { id: string; project_id: string } | undefined;
-      if (!t) return { error: { code: 'NOT_FOUND', message: '方案任务不存在' } };
-      const fs = await import('node:fs');
-      // zx_20261130_3 M1：取文档走唯一口——本任务无自有文档时下钻其子任务（规划父任务把文档派给子任务是常态）。
-      const docs = resolvePlanDocRows(db, planTaskId);
-      const found = new Set<string>();
-      let docCount = 0;
-      for (const d of docs) {
-        if (!d.file_path) continue;
-        let c = '';
-        try { c = fs.readFileSync(d.file_path, 'utf-8'); } catch { continue; }
-        docCount++;
-        // zx_20261127_11：与收口侧同一个取号口（收紧 + 声明式号段）。
-        for (const ms of collectMilestones(c)) found.add(ms);
-      }
-      const msList = [...found].sort();
-      const ins = db.prepare("INSERT OR IGNORE INTO wa_plan_milestones (id, project_id, plan_task_id, milestone, status, updated_at) VALUES (?, ?, ?, ?, 'pending', datetime('now'))");
-      for (const ms of msList) ins.run(crypto.randomUUID(), t.project_id, planTaskId, ms);
-      const upd = db.prepare("UPDATE wa_plan_milestones SET status = 'done', implemented_by_task_id = ?, updated_at = datetime('now') WHERE plan_task_id = ? AND milestone = ? AND status != 'done'");
-      let linked = 0;
-      // zx_20260910_3 M2b: 反向标题判据收敛——此前就地写 `title GLOB 'M{n}[ (：:;]*'`，
-      // 而 GLOB 两端锚定、「[ (：:;]」是**单字符类**，实为"标题 = M{n} + 一个边界符 + 任意尾串"，
-      // 与正向的 /^M(\d+)/ 不是同一判据（漏配纯 `M{n}` 与 `M{n}x` 两类标题）。改走共享反向入口，与正向同一函数。
-      for (const ms of msList) {
-        const implId = resolveMilestoneImplementer(db, t.project_id, ms);
-        if (implId) { upd.run(implId, planTaskId, ms); linked++; }
-      }
-      return { data: { registered: msList, linked, docCount } };
+      // zx_20261206_1 S19：扫描/登记/关联/对账抽到 `backfillPlanMilestones` 一处；
+      //   GUI「重新扫描方案」与方案任务收口自动登板走**同一份**实现。
+      const result = backfillPlanMilestones(db as unknown as Parameters<typeof backfillPlanMilestones>[0], planTaskId);
+      if (!result) return { error: { code: 'NOT_FOUND', message: '方案任务不存在' } };
+      return { data: result };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -1109,12 +1139,47 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
   });
 
   // C1 (2026-09-03_2): 记忆冲突批量处理——保留 keepId，其余标 superseded + 降权（复用检索惩罚字段语义，零新机制）
-  ipcMain.handle('memory:resolveConflicts', async (_event, { keepId, removeIds }: { keepId: string; removeIds: string[] }) => {
+  ipcMain.handle('memory:resolveConflicts', async (_event, { keepId, removeIds, all }: { keepId?: string; removeIds?: string[]; all?: boolean }) => {
     try {
       let resolved = 0;
-      const getCtx = db.prepare('SELECT context_json, importance FROM wa_memories WHERE id = ?');
       const upd = db.prepare('UPDATE wa_memories SET context_json = ?, importance = ?, updated_at = datetime(\'now\') WHERE id = ?');
-      for (const id of removeIds) {
+      // zx_20261212_1 P1-b（A-F13）：全库冲突一次性扬弃——按 conflict_with 成对，保留每组重要性高的，
+      //   其余标 superseded + 清冲突标记 + 降权 0.2。不再依赖渲染层当前分页 items（旧实现只处理当前页、冲突<2 静默无效）。
+      if (all) {
+        type Row = { id: string; importance: number; context_json: string };
+        const rows = db.prepare(
+          "SELECT id, importance, context_json FROM wa_memories WHERE json_extract(context_json,'$.conflict_flag')=1 OR json_extract(context_json,'$.potential_conflict')=1",
+        ).all() as Row[];
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        const handled = new Set<string>();
+        const sorted = [...rows].sort((a, b) => (Number(b.importance) || 0) - (Number(a.importance) || 0));
+        for (const r of sorted) {
+          if (handled.has(r.id)) continue;
+          let c: Record<string, unknown> = {};
+          try { c = JSON.parse(r.context_json || '{}'); } catch { c = {}; }
+          const peerId = typeof c.conflict_with === 'string' ? c.conflict_with.trim() : '';
+          const peer = peerId ? byId.get(peerId) : undefined;
+          handled.add(r.id);
+          if (peer && !handled.has(peer.id)) {
+            handled.add(peer.id);
+            let pc: Record<string, unknown> = {};
+            try { pc = JSON.parse(peer.context_json || '{}'); } catch { pc = {}; }
+            pc.superseded = true;
+            pc.superseded_by = r.id;
+            delete pc.conflict_flag; delete pc.potential_conflict; delete pc.conflict_with;
+            const cur = Number(peer.importance);
+            upd.run(JSON.stringify(pc), Math.max(0.05, (Number.isFinite(cur) ? cur : MEM_IMPORTANCE_DEFAULT) - 0.2), peer.id);
+            resolved++;
+          } else {
+            // 无成对 peer（或 peer 已被处理）：仅清本行冲突标记，不降权（没有可扬弃对象）。
+            delete c.conflict_flag; delete c.potential_conflict;
+            upd.run(JSON.stringify(c), Number.isFinite(Number(r.importance)) ? Number(r.importance) : MEM_IMPORTANCE_DEFAULT, r.id);
+          }
+        }
+        return { data: { ok: true, resolved } };
+      }
+      const getCtx = db.prepare('SELECT context_json, importance FROM wa_memories WHERE id = ?');
+      for (const id of (removeIds ?? [])) {
         if (id === keepId) continue;
         const row = getCtx.get(id) as { context_json: string; importance: number } | undefined;
         const c = row?.context_json ? (JSON.parse(row.context_json) as Record<string, unknown>) : {};
@@ -1216,8 +1281,111 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
           // 回归门自身出错不推翻人工闸结论，但如实回传。
           verify = { ok: false, status: r.status, skipped: `runner_error: ${(err as Error).message}` };
         }
+      } else if (r.status === 'applied') {
+        // zx_20261208_1 S4：开关只管「跑不跑」，管不了「有没有东西可跑」——载荷里根本没有
+        //   合法 `verify_cmds` 的提案，开关关着也必须落 `unverified`（否则它就顶着 `applied`
+        //   混进"已生效"，等于「未绑命令 ⇒ 视为通过」换个地方复活）。
+        const st = markUnverifiedIfNoVerifyCmds(db, String(payload.id));
+        if (st) verify = { ok: false, status: st };
       }
       return { data: { id: payload.id, status: verify?.status ?? r.status, detail: r.detail ?? '', verify } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  /**
+   * zx_20261208_4 S4「效能上屏」：自进化台账 + **效能判定**的唯一读口（自进化页的「效能」列吃这一份）。
+   *
+   * 三条口径（与方案 P5/P6 同一把尺）：
+   *   ① **只消费不重算**：`impact` 原样来自 `proposalImpact()`（`better / worse / flat / insufficient` +
+   *      `windowDays` / `daysSince` / `before` / `after`），本层一个字都不改；读不到就是 `null`；
+   *   ② **证据不足不许被显示成 0**：`insufficient` 连 `reason`（`too_early` / `no_before_sample` /
+   *      `no_signal_source` / `bad_payload`）一起带出去，界面据此显示"证据不足"；
+   *   ③ **退役建议只读**：`retire` 来自 `scanRetireCandidates()`（零写库），这里**不触发任何写**——
+   *      要真退役必须走下面的 `selfEvolve:retire` 人闸。
+   *
+   * 单条算不出影响时只让那一行 `impact === null`，不连累整张表（一条坏载荷不该让全表失明）。
+   */
+  ipcMain.handle('selfEvolve:impact', async (_event, payload?: { limit?: unknown }) => {
+    try {
+      const rows = listProposals(db, Number(payload?.limit) || 200);
+      const scan = scanRetireCandidates(db);
+      const retireById = new Map(scan.evaluated.map((v) => [v.id, v] as const));
+      const items = rows.map((row) => {
+        let impact: unknown = null;
+        try {
+          impact = proposalImpact(db, row);
+        } catch {
+          impact = null; // 单条算不出 ⇒ 这一格如实为空，不编判定
+        }
+        return {
+          id: row.id,
+          kind: row.kind,
+          target: row.target,
+          status: row.status,
+          note: row.note ?? '',
+          createdAt: row.created_at,
+          decidedAt: row.decided_at ?? null,
+          decidedBy: row.decided_by ?? null,
+          quarantineAt: row.quarantine_at ?? null,
+          quarantineReason: row.quarantine_reason ?? null,
+          retireAt: row.retire_at ?? null,
+          retireBy: row.retire_by ?? null,
+          retireReason: row.retire_reason ?? null,
+          retireEvidence: row.retire_evidence ?? null,
+          retired: isRetiredStatus(row.status),
+          impact,
+          /** 仅「已隔离 / 已退役」行有值：要不要建议退役、为什么（说得出因由才算数）。 */
+          retire: retireById.get(row.id) ?? null,
+        };
+      });
+      let summary: unknown = null;
+      let summaryError = '';
+      try {
+        summary = impactSummary(db);
+      } catch (err) {
+        // 读不到 ≠ 全 0：如实回因，界面显示"读不到"而不是四条 0。
+        summaryError = (err as Error).message;
+      }
+      return {
+        data: {
+          items,
+          summary,
+          summaryError,
+          retireScan: { scanned: scan.scanned, candidates: scan.candidates.length, error: scan.error ?? '' },
+        },
+      };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  /**
+   * zx_20261208_4 S4「退役终态」的**人闸**（唯一写口）。
+   *
+   * 只有 `payload.confirm === true`（界面点过确认）才落 `retired`；`by` 是 `system*` / `auto*` 一律拒
+   * （判据在 core 的 `isAutoActor`，本层不另写一份）。拒绝时状态**原样不动**，并如实回因
+   * （`not_eligible:<因由>` / `bad_state` / `needs_human_confirm`）——不做"点了没反应但状态变了"。
+   */
+  const handleConfirmRetire = async (_event: unknown, payload: { id: string; by?: string; confirm?: boolean; reason?: string }) => {
+    try {
+      const r = retireProposal(db, {
+        id: String(payload?.id ?? ''),
+        by: payload?.by,
+        confirmed: payload?.confirm === true,
+        ...(payload?.reason !== undefined ? { reason: String(payload.reason) } : {}),
+      });
+      if (!r.ok) return { error: { code: 'RETIRE_REJECTED', message: r.detail || r.reason || '未退役' } };
+      emitKnowledgeChanged('self_evolve.retire', { id: payload.id });
+      return { data: { id: payload.id, status: r.status ?? 'retired', detail: r.detail ?? '' } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  };
+  ipcMain.handle('selfEvolve:retire', handleConfirmRetire);
+
+  /** 撤回退役（`retired` → `quarantined`；**不会**因此重新生效，要生效走 `release`）。同样须人工确认。 */
+  ipcMain.handle('selfEvolve:unretire', async (_event, payload: { id: string; by?: string; confirm?: boolean }) => {
+    try {
+      const r = undoRetire(db, { id: String(payload?.id ?? ''), by: payload?.by, confirmed: payload?.confirm === true });
+      if (!r.ok) return { error: { code: 'UNRETIRE_REJECTED', message: r.detail || r.reason || '未恢复' } };
+      emitKnowledgeChanged('self_evolve.unretire', { id: payload.id });
+      return { data: { id: payload.id, status: r.status ?? 'quarantined', detail: r.detail ?? '' } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -1536,6 +1704,26 @@ export function initMemoryIpc(db: Database.Database, memory: MemoryManager): voi
       const projectId = typeof input?.projectId === 'string' && input.projectId ? input.projectId : undefined;
       const limit = typeof input?.limit === 'number' ? input.limit : undefined;
       return { data: injectionRoi(db, db, projectId, { limit }) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261206_1 S15「回执（shadow，只记录不生效）」：写一条「帮上了 / 误导了」。
+  //   本轮不参与强度/排序；写入失败如实回错，不静默吞。
+  ipcMain.handle('memory:feedback', async (_event, input?: { memoryId?: unknown; taskId?: unknown; verdict?: unknown }) => {
+    try {
+      const r = recordMemoryFeedback(db, input ?? {});
+      if (!r.ok) return { error: { code: r.code, message: r.message } };
+      return { data: { ok: true, id: r.id } };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // 只读计数（shadow 观察口径）；无筛选 ⇒ 全库。返回真 0，不是"读不到"。
+  ipcMain.handle('memory:feedbackStats', async (_event, input?: { memoryId?: unknown; taskId?: unknown; projectId?: unknown }) => {
+    try {
+      const memoryId = typeof input?.memoryId === 'string' ? input.memoryId : undefined;
+      const taskId = typeof input?.taskId === 'string' ? input.taskId : undefined;
+      const projectId = typeof input?.projectId === 'string' ? input.projectId : undefined;
+      return { data: memoryFeedbackStats(db, { memoryId, taskId, projectId }) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 

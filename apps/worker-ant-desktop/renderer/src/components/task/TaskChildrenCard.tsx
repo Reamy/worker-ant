@@ -6,6 +6,8 @@ import { Fragment, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, ClipboardList } from 'lucide-react';
 import { TASK_STATUS_LABEL, statusText } from '../../lib/status-view';
 import { formatTimeOrRaw, formatTokens } from '../../lib/format';
+// zx_20261205_3 B2：族同步的名实判据（有验收才叫通过；无验收先确认）。
+import { familyMilestoneSyncPlan } from '../../lib/family-milestone-sync';
 
 export interface TaskChildrenCardProps {
   children: { familyChildren: any[]; familyRows: any[]; familyDigest: any; famProgress: any };
@@ -27,6 +29,7 @@ export function TaskChildrenCard(props: TaskChildrenCardProps): ReactNode {
   const { childProg, stepStream, childStatus, childResume, childArchive } = props.live;
   const { openRemote, setOpenRemote, remoteNameOf, remoteReceiptOf, remoteResultNote, remoteAttemptsLabel, orchestrationLabel } = props.remote;
   const { navigate, toggleChildCollapse, syncFamilyMilestones, selectionReasonOf, digestLineText, ACCEPTANCE_SOURCE_LABEL } = props.actions;
+  const syncPlan = familyMilestoneSyncPlan(familyChildren as Parameters<typeof familyMilestoneSyncPlan>[0]);
   return (
                   <div className="bg-surface rounded-control border p-4">
                     {/* B2 (2026-09-04_2): 子任务推进中实时带（父页不静默） */}
@@ -99,6 +102,11 @@ export function TaskChildrenCard(props: TaskChildrenCardProps): ReactNode {
                             })()}
                             {score!=null && <span className={`shrink-0 font-medium ${score>=60?'text-ok':'text-bad'}`}>{score}分</span>}
                             {typeof c.tokens==='number' && c.tokens>0 && <span className="shrink-0 text-ink-mute">{formatTokens(c.tokens)}t</span>}
+                            {/* zx_20261210_1 S3（I14）：pending 子任务也给人工资格——标记完成/放弃（此前只能先“执行”）。 */}
+                            {c.status === 'pending' && <>
+                              <button type="button" onClick={()=>childStatus(c.id,'completed')} className="text-micro px-1.5 py-0.5 bg-ok-soft text-ok rounded hover:bg-ok-soft shrink-0">标记完成</button>
+                              <button type="button" onClick={()=>void childArchive(c.id)} className="text-micro px-1.5 py-0.5 bg-paper text-ink-soft rounded hover:bg-line shrink-0">放弃</button>
+                            </>}
                             {pend && <>
                               <button type="button" onClick={()=>childResume(c.id)} className="text-micro px-1.5 py-0.5 bg-accent-soft text-accent rounded hover:bg-accent-soft shrink-0">恢复</button>
                               <button type="button" onClick={()=>childStatus(c.id,'completed')} className="text-micro px-1.5 py-0.5 bg-ok-soft text-ok rounded hover:bg-ok-soft shrink-0">标记完成</button>
@@ -175,8 +183,17 @@ export function TaskChildrenCard(props: TaskChildrenCardProps): ReactNode {
                     ) : (
                       <p className="text-xs text-warn mt-2">仍有子任务未完成，父任务不应 finalize（B2 门已拦截）。</p>
                     )}
-                    {familyChildren.every(c=>c.status==='completed') && !familyChildren.some(c=> typeof c.score==='number' && c.score<60) && (
-                      <button type="button" onClick={syncFamilyMilestones} className="mt-2 text-mini px-2 py-1 bg-ok text-paper rounded hover:bg-ok">族验收通过 → 同步方案里程碑(done)</button>
+                    {syncPlan.skip.length === 0 && syncPlan.direct.length + syncPlan.needsConfirm.length > 0 && (
+                      <>
+                        {syncPlan.needsConfirm.length > 0 && (
+                          <p className="text-mini text-warn mt-2">{syncPlan.needsConfirm.length} 个子任务未验收（无验收账）；同步前会二次确认，并写入「未验收手动同步」留痕。</p>
+                        )}
+                        <button type="button" onClick={syncFamilyMilestones} className="mt-2 text-mini px-2 py-1 bg-ok text-paper rounded hover:bg-ok">
+                          {syncPlan.needsConfirm.length === 0
+                            ? '族验收通过 → 同步方案里程碑(done)'
+                            : `同步方案里程碑（${syncPlan.needsConfirm.length} 个未验收，按完成状态）`}
+                        </button>
+                      </>
                     )}
                   </div>
   );

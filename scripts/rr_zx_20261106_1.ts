@@ -19,6 +19,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+// S_final（zx_20261211_5）：S7 把 IM 页拆成 IMPage.tsx + components/im/*；旧断言扫描面重定向到「页面+子区」。
+import { withImSubareas } from './lib/rr-im-surface.js';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
@@ -65,7 +67,11 @@ function ok(cond: boolean, label: string, detail?: string): void {
 }
 const eq = (actual: unknown, expect: unknown, label: string) =>
   ok(JSON.stringify(actual) === JSON.stringify(expect), label, `${JSON.stringify(actual)} vs ${JSON.stringify(expect)}`);
-const rd = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+const rd = (rel: string) => {
+  const txt = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+  // S_final：IM 页已拆分为「页面 + components/im/*」——读页面时把子区拼回，旧断言口径不变。
+  return rel.endsWith('/pages/IMPage.tsx') ? withImSubareas(txt) : txt;
+};
 
 /* ═══ 夹具 ═══════════════════════════════════════════════════════════════ */
 /** 生产列形（database.ts）：意图账含 outcome/detail；其余表只建本套件用到的列。 */
@@ -222,7 +228,7 @@ function sectionB(): void {
   const mnf = rd(`${A}/src/main/core/im/im-notify.ts`);
   const iip = rd(`${A}/src/main/ipc/im.ipc.ts`);
   const reg = rd(`${A}/src/main/core/im/im-adapter-registry.ts`);
-  ok(idx.includes("import { pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables } from './core/im/im-notify.js'")
+  ok(idx.includes("import { pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables, resolveImNotifyTargets } from './core/im/im-notify.js'")
     && idx.includes("import { sendImText } from './core/im/im-send.js'")
     && idx.includes("import { enqueueImOutbox, outboxStats, retryImOutbox } from './core/im/im-outbox.js'"),
     'B1 index 静态引入通知/发送/补发账三处');

@@ -14,6 +14,9 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { resolveImNotifyTargets } from '../apps/worker-ant-desktop/src/main/core/im/im-notify.js';
 import { engineSrc, stripStepScopePrefix } from './lib/rr-engine-src.js';
+// zx_20261208_1 S1「一屏一事」：设置面拆成 pages/SettingsPage.tsx + components/settings/* + lib 词表，
+//   「设置页含某字面量」类断言须读**整份设置面**（不删断言、不放宽，只是把读源从旧单体扩到搬家后的并集）。
+import { readSettingsSource } from './lib/settings-src.js';
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: new (p?: string) => any };
 
@@ -174,7 +177,11 @@ console.log('A1·agent 判定介入暂停 → pauseTask(note) → markPauseNeede
   // zx_20261130_4 S4：外层 catch 新增「传输故障二次暂停」口（`transport` 首次自动重试、
   //   二次落 `ai_provider_failed`）⇒ 18→19。这是第 11 种：外部传输故障二次到顶（首次不暂停）。
   //   逐成员补入枚举，不放宽为 ">=18"。
-  ok(pauseCalls === 20, 'agent-executor 20 个暂停分支均经 pauseTask 带 note(即告知创建人)：6 个介入暂停(硬暂停级别2/无进展/产出多次未落盘/内容不充分/过早结束 + 补③ finalize partial 悬置) + 2 个等待子任务(finalize 收口闸/run_close 闸) + 1 个无产出证据(run_close，P0-1) + 1 个失败子未处置(blockFailedChildrenCompletion，P0-3c) + 1 个验收未通过(run_close 收口，zx_20260916_1 M1/A1) + 1 个验收未判成(run_close 收口，zx_20260923_1 M2) + 1 个 SDK 重试用尽(run 内，zx_20260923 M1-a/T1) + 1 个到顶且本轮无产出(run 收口，zx_20261104_1 M2) + 1 个执行中预算策略触发(exec-step，zx_20261108_1 B5) + 1 个有改动但未登记产出物(score<20 且步数达阈，zx_20261110_2 B6) + 1 个收口用户侧动作(exec-finalize，zx_20261113_2 M4，awaiting_input) + 1 个瞬时限流暂停(run 外层 catch，zx_20261116_1 M5，ai_sdk_unavailable) + 1 个传输故障二次暂停(run 外层 catch，zx_20261130_4 S4，ai_provider_failed) + 1 个验收不可用(finalize，zx_20261202_5 S3，ai_provider_failed)', `出现 ${pauseCalls} 处(期望20)`);
+  // zx_20261207_2 S3「闸」：exec-step 新增「探索配额连续拒绝熔断」暂停口（policy_paused + note）⇒ 20→21。
+  //   逐成员补入枚举，不放宽为 ">=20"。
+  // zx_20261210_1 S4（I12）：watchdog 判孤儿时按超时落暂停（pauseForWatchdogOrphan，调用在 agent-executor），
+  //   合法新增第 22 处（真实因由 ai_sdk_unavailable + 附注）。
+  ok(pauseCalls === 22, 'agent-executor 22 个暂停分支均经 pauseTask 带 note(即告知创建人)：6 个介入暂停(硬暂停级别2/无进展/产出多次未落盘/内容不充分/过早结束 + 补③ finalize partial 悬置) + 2 个等待子任务(finalize 收口闸/run_close 闸) + 1 个无产出证据(run_close，P0-1) + 1 个失败子未处置(blockFailedChildrenCompletion，P0-3c) + 1 个验收未通过(run_close 收口，zx_20260916_1 M1/A1) + 1 个验收未判成(run_close 收口，zx_20260923_1 M2) + 1 个 SDK 重试用尽(run 内，zx_20260923 M1-a/T1) + 1 个到顶且本轮无产出(run 收口，zx_20261104_1 M2) + 1 个执行中预算策略触发(exec-step，zx_20261108_1 B5) + 1 个有改动但未登记产出物(score<20 且步数达阈，zx_20261110_2 B6) + 1 个收口用户侧动作(exec-finalize，zx_20261113_2 M4，awaiting_input) + 1 个瞬时限流暂停(run 外层 catch，zx_20261116_1 M5，ai_sdk_unavailable) + 1 个传输故障二次暂停(run 外层 catch，zx_20261130_4 S4，ai_provider_failed) + 1 个验收不可用(finalize，zx_20261202_5 S3，ai_provider_failed) + 1 个探索配额连续拒绝熔断(exec-step，zx_20261207_2 S3，policy_paused) + 1 个预算硬闸暂停(exec-step，zx_20261210_2，policy_paused)', `出现 ${pauseCalls} 处(期望22)`);
   ok(exe.includes('疑似工具循环') && exe.includes('疑似空转') && exe.includes('产出文件多次未落盘') && exe.includes('充分性校验') && exe.includes('分未达交付标准'),
     'agent-executor 各分支理由文字正确(工具循环/空转/未落盘/不充分/过早结束质量)');
   // 补③(§十三): finalize partial 悬置分支(置 paused + paused_partial)须通知创建人
@@ -205,8 +212,10 @@ console.log('A1·agent 判定介入暂停 → pauseTask(note) → markPauseNeede
 console.log('A2/A1·共享助手接线(index pushImCompletion 收敛 / im.ipc 返回送达结果 / config 键)');
 {
   // zx_20261106_1 M1：动态 import 改静态引入（tsup clean 后旧 chunk 名会让动态导入整段静默失败，见 2026-11-05 三账零事件）。
-  ok(idxt.includes("import { pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables } from './core/im/im-notify.js'")
-    && idxt.includes('await pushImNotify(db, taskId, message)') && !idxt.includes("import('./core/im/im-notify.js')"),
+  // zx_20261210_1 S1：import 并集扩了 `resolveImNotifyTargets`；完成推送传 kind（`task_completed`）。
+  //   钉新形状（仍要求静态引入 + 走共享 pushImNotify，无动态 import）。
+  ok(/import \{ pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables, resolveImNotifyTargets \} from '\.\/core\/im\/im-notify\.js'/.test(idxt)
+    && /await pushImNotify\(db, taskId, message, kind\)/.test(idxt) && !idxt.includes("import('./core/im/im-notify.js')"),
     'index.pushImCompletion 收敛到共享 pushImNotify(创建人优先目标；静态引入，无动态 import)');
   ok(mnf.includes("settingOf(db, 'im.notify_to_creator', 'true')") && mnf.includes('resolveImNotifyTargets(db, taskId, notifyToCreator)'),
     'pushImNotify 按 im.notify_to_creator 决定 creatorOnly / 回落旧行为');
@@ -231,7 +240,7 @@ console.log('A2/A1·共享助手接线(index pushImCompletion 收敛 / im.ipc �
   ok(tns.includes('⚠️') && tns.includes('待复核') && tns.includes('可在桌面处理/恢复'),
     'A1 文案含状态语气+待复核标记+桌面处理引导(不含新命令词)——载体已搬至 task-notice.ts');
   // 补⑤(§十三): im.* 三键 GUI 可点(此前只能 DB 直改) —— Settings 组 + 写 'true'/'false' 口径
-  const setp = rd('apps/worker-ant-desktop/renderer/src/pages/SettingsPage.tsx');
+  const setp = readSettingsSource(ROOT);
   ok(setp.includes("key: 'notify_to_creator'") && setp.includes("key: 'notify_pause_needed'"),
     '补⑤ Settings 加「IM 通知」组两布尔开关行(notify_to_creator/notify_pause_needed)');
   // zx_20261108_1 B5：写口收敛到统一 `saveSetting`（写失败回滚 + 可见原因）。

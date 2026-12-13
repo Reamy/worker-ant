@@ -236,7 +236,7 @@ export function createDeliverable(db: Database.Database, input: CreateDeliverabl
   //    列清单与另三条创建路同形（`id, project_id, task_id, type, name, description, file_path, status`）。
   const id = crypto.randomUUID();
   db.prepare(
-    "INSERT INTO wa_deliverables (id, project_id, task_id, type, name, description, file_path, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')",
+    "INSERT INTO wa_deliverables (id, project_id, task_id, type, name, description, file_path, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', datetime('now'))",
   ).run(id, input.projectId, input.taskId || null, type, name, input.description || '', filePath || null);
 
   // ④ 通报：新行落库即广播（`forceEmit`——它本就没有"前一个状态"，同值不发的幂等判据在这里不适用），

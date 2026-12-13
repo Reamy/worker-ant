@@ -373,6 +373,20 @@ export function findStaleExecutingTasks(db: Database.Database, staleMs: number =
  *   （scheduler 直接 `markTaskFailed`、自愈直接 `pauseTask`，都不看状态），此处至少有守卫。
  *   不可改用"直写 `status='paused'` 的 CAS"：那是绕过唯一写入口（`zx_20260917 M0` 的纪律）。
  */
+/** zx_20261210_2 S3（I11）：ghost 回收时引用最近看门狗/模型错误（无则如实说无执行体）。 */
+function recentWatchdogNote(db: Database.Database, taskId: string): string {
+  try {
+    const row = db.prepare(
+      "SELECT event_type, json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.idleMs') AS idleMs FROM wa_event_log WHERE aggregate_id = ? AND event_type IN ('run.abort_sent','run.orphaned') AND datetime(occurred_at) >= datetime('now','-30 minutes') ORDER BY id DESC LIMIT 1",
+    ).get(taskId) as { event_type?: string; reason?: string; idleMs?: number } | undefined;
+    if (row?.event_type) {
+      const idle = typeof row.idleMs === 'number' ? `（idle ${Math.round(row.idleMs / 1000)}s）` : '';
+      return `无执行体（ghost）；最近看门狗：${row.event_type}${row.reason ? ` · ${row.reason}` : ''}${idle}`;
+    }
+  } catch { /* 事件读不到就如实说无执行体 */ }
+  return '无执行体（ghost），按执行态超时回收';
+}
+
 export function reclaimStaleExecutingTask(db: Database.Database, task: StaleExecTask): boolean {
   const cur = db.prepare('SELECT status FROM wa_tasks WHERE id = ?').get(task.id) as { status?: string } | undefined;
   if (!cur || !EXEC_STALE_STATUSES.includes(String(cur.status))) return false;
@@ -383,7 +397,9 @@ export function reclaimStaleExecutingTask(db: Database.Database, task: StaleExec
   //   晚于 `pauseTask` 的落库，执行体读到的必是 `paused`，不会误记成 failed。
   const hadHandle = abortTaskRun(task.id, 'self_heal_stale_exec: 执行超时无心跳，自愈回收已中止本轮回合');
   // zx_20260917 M1: 因由 `exec_timeout`——执行中超时无心跳（自愈/调度双路判定）；执行者"自愈监视器"进 label，不占因名。
-  pauseTask(db, { taskId: task.id, reason: PAUSE_REASON_EXEC_TIMEOUT });
+  // zx_20261210_2 S3（I11）：无在途句柄（真 ghost）时，附注引用最近看门狗事实，别只说“执行超时无心跳”。
+  const staleNote = hadHandle ? '执行态超时，已中止在途 run' : recentWatchdogNote(db, task.id);
+  pauseTask(db, { taskId: task.id, reason: PAUSE_REASON_EXEC_TIMEOUT, note: staleNote });
   // 如实记：**有没有找到可断的句柄**是两件事，不许都写成"已中止"（本轮红线：发了与停了分开记）。
   if (hadHandle) {
     eventBus.emit('run.abort_sent', {

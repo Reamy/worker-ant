@@ -271,6 +271,13 @@ export interface ModelRequirements {
   strategy?: MatchStrategy;
   /** 排除具备这些能力的模型（如排除 reasoning，避免 thinking 耗尽小 maxTokens 导致空输出） */
   excludeCapabilities?: ModelCapability[];
+  /**
+   * zx_20261212_2 B12（F9/F32）：排除能力后零命中时，是否允许放宽排除回退（缺省 `true`）。
+   * 辅助路"优先非 reasoning，没有则允许 reasoning"，不再 `no_model` 卡死任务；显式 `false` 保持硬排除。
+   */
+  allowExcludeFallback?: boolean;
+  /** zx_20261213_2 B3（F9）：端点避让 URL（冷却期内的挂起端点）。 */
+  excludeUrls?: string[];
   /** 最小上下文窗口（tokens）。与能力门槛取严：`max(能力下限, 本值)`。未给则不设此闸。 */
   minContextWindow?: number;
   /**

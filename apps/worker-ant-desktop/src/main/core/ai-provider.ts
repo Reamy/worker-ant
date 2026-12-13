@@ -38,6 +38,10 @@ export function createSafeProvider(options: {
   return createOpenAI({
     baseURL: options.baseURL,
     apiKey: options.apiKey,
+    // zx_20261212_2 B1（F18）：Ark 端点的流式响应默认不回 usage（`promptTokens/completionTokens`
+    //   全 null ⇒ 每步只能按字符估，实测少报 6–10 倍）。`@ai-sdk/openai` 只在 `compatibility:'strict'`
+    //   时带 `stream_options:{include_usage:true}`；仅对 Ark 打开，DeepSeek/Ollama 等保持原行为。
+    compatibility: options.baseURL.includes('volces.com') ? 'strict' : 'compatible',
     fetch: createReasoningAwareFetch({
       onReasoningDelta: options.onReasoningDelta,
       probe: options.probe,

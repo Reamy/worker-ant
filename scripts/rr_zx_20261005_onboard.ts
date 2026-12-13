@@ -29,6 +29,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
+import { readSettingsSource } from './lib/settings-src.js';
 // G-1：判据引用的生产符号**全部静态导入** ⇒ 被删/改名即**编译期失败**（而非"扫了个空、静默假绿"）。
 import { firstRunState } from '../apps/worker-ant-desktop/src/main/core/first-run.js';
 import {
@@ -258,9 +259,11 @@ async function main(): Promise<void> {
 
     // renderer 第二落点：SettingsPage 不再硬写 dev-key/dev-secret。
     const SET = RD(`${A}/renderer/src/pages/SettingsPage.tsx`);
+    // zx_20261208_1：三态引导文案已下沉 ServiceSection；M16-14 仍是「不许有」判据，保持窄读。
+    const SET_ALL = readSettingsSource(root);
     crit('M16', !/'dev-key'/.test(SET) && !/'dev-secret'/.test(SET),
       'M16-14 ★renderer `SettingsPage` **零处**硬写 `dev-key`/`dev-secret`（此前 `|| \'dev-key\'` 兜底会把开发凭据预填给生产用户）');
-    crit('M16', /ansApi\.status\(\)/.test(SET) && /尚未配置 ANS 凭据/.test(SET),
+    crit('M16', /ansApi\.status\(\)/.test(SET_ALL) && /尚未配置 ANS 凭据/.test(SET_ALL),
       'M16-15 renderer 读 `ans:status` 并**三态如实上屏**（未配置 ⇒ 引导，不把缺身份当"服务没起"）');
     const assetsDir = path.join(root, A, 'renderer/dist/assets');
     const setChunks = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir).filter((f) => /^SettingsPage-.*\.js$/.test(f)) : [];

@@ -23,6 +23,9 @@ import {
 } from './tool-result-fold.js';
 import { ToolOutputStore } from './tool-output-store.js';
 import { makeRetrieveTool } from './tools/tool-output.js';
+// zx_20261207_1 S6（裁定 A）「入口即折」：live 工具返回进上下文之前的折叠与句柄回取。
+import { wrapToolsWithEntryFold } from './entry-fold-run.js';
+import type { ContextPayloadDb } from './context-payloads.js';
 
 export interface ToolFoldRunStats {
   mode: ToolFoldMode;
@@ -142,9 +145,19 @@ export function getToolFoldRun(tools: Record<string, unknown>): ToolFoldRun | nu
  */
 export function finalizeToolFace(
   tools: Record<string, Tool>,
-  opts: { db: FoldSettingDb; taskId: string },
+  opts: { db: FoldSettingDb & ContextPayloadDb; taskId: string },
 ): Record<string, Tool> {
-  return wrapToolsWithFold(tools, { taskId: opts.taskId, mode: readToolFoldMode(opts.db, opts.taskId) }).tools;
+  const foldedFace = wrapToolsWithFold(tools, { taskId: opts.taskId, mode: readToolFoldMode(opts.db, opts.taskId) }).tools;
+  // zx_20261207_1 S6（裁定 A）「入口即折」：**live 工具返回**在进入上下文之前那一刀，接在装配唯一出口。
+  //   · 三态闸 `engine.entry_fold`（缺省 `shadow`：只记账、模型输入逐字不变）；
+  //   · 折叠器/判据/白名单复用 `exec-context.foldToolResultAtEntry` 与 `context-question-prune`，本处不复制；
+  //   · `off` ⇒ 原样返回同一工具面；`on` ⇒ 真替换 + 注册 `retrieve_context_payload`（与本机原文仓同源）；
+  //   · 接线失败 ⇒ 返回原工具面（fail-open，折不了不能拖垮任务）。
+  try {
+    return wrapToolsWithEntryFold(foldedFace, { db: opts.db, taskId: opts.taskId });
+  } catch {
+    return foldedFace;
+  }
 }
 
 /** 本 run 的折叠计数；未装配 ⇒ 全 0（`off` 也写账，读方不必猜"没记"还是"没折"）。 */

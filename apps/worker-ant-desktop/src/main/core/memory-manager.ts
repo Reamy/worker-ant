@@ -67,14 +67,16 @@ import { INJECTION_SOURCE } from './injection-sources.js';
 import { preludeProjectContext } from './exec-task-dir.js';
 // zx_20260930 M6: **时间基准的四个常数与两把派生尺**收进 `core/memory-decay.ts` 一处真源
 //   （本轮之前它们散在本文件里当裸字面量：14 / 21 / 30 / 0.1）。
-import { dbTimeMs } from './memory-decay.js';
+import {
+  dbTimeMs, decayFactor, baseHalfLifeDays, MEM_HALF_LIFE_DAYS,
+} from './memory-decay.js';
 // zx_20260930 M7-d: 检索层的"分层与择要"算式收进 `core/memory-select.ts`（零依赖纯函数）——
 //   受控回归直接引**生产这一份**去度量，不必自造等价物。
 // zx_20260930 M7-e: 分词器（`extractKeywords`）与工作记忆的**池/焦点两把尺**同出该处——
 //   注入侧够不到本类的私有方法，故分词器成为**一处真源**（本类的 `_extractKeywords` 改为委托）。
 // zx_20260930 M7-f: 图式重构召回（`applySchemaRecall`）亦同出该处——同一条纪律（判据调生产这一份）。
 import {
-  extractKeywords, rankWorkingMemory, WM_POOL_CAP, type WorkingMemoryItem,
+  extractKeywords, rankWorkingMemory, WM_POOL_CAP, WM_WINDOW_CAP, type WorkingMemoryItem,
 } from './memory-select.js';
 // zx_20260930 M8(空性·无常 / 维特根斯坦·一个规则一处): 记忆的**生命周期分级与墓碑**收进
 //   `core/memory-lifecycle.ts`（零依赖纯函数）——哨兵/缘由词表/指纹算法/墓碑语句形状**只此一处**。
@@ -243,6 +245,13 @@ export { dbTimeMs };
 
 /** 同 run 共现（赫布）强化的单次加权幅度（`_reinforceCooccurrence` 一处消费）。 */
 export const CO_OCCUR_BOOST = 0.02;
+
+/**
+ * zx_20261206_2 §9 S4（M4 同源衰减）: 共现强化用的**时间尺度**直接取 `MEM_HALF_LIFE_DAYS` 的 `default`（天）。
+ * 为什么需要这个回落：`baseHalfLifeDays()` 对未知类型已回落 `default`，但"表被清空/类型缺省里没有 default"
+ * 这种坏数据下仍需一个**同源**的数——不许在这里另写 `0.9` 之类自造系数（S4 判据 5 的 grep 就是在守这条）。
+ */
+export const CO_OCCUR_HALF_LIFE_FALLBACK_DAYS = MEM_HALF_LIFE_DAYS.default ?? 30;
 
 /**
  * zx_20261018_1 批七：`usage_score` 作为**小幅**排序因子的权重。
@@ -1075,9 +1084,25 @@ export class MemoryManager {
     let boosted = 0;
     for (const id of ids) {
       try {
+        // zx_20261206_2 §9 S4（M4）: 先取这条记忆的**时间锚点**（与主衰减读同一组语义时间戳：
+        //   last_used_at / last_reinforced_at / created_at；updated_at 永不参与——系统改写不是"被用过"）。
+        const row = this.db.prepare(
+          'SELECT memory_type, valence, source, use_count, is_exemplar, last_used_at, last_reinforced_at, created_at FROM wa_memories WHERE id = ?',
+        ).get(id) as {
+          memory_type?: string | null; valence?: string | null; source?: string | null; use_count?: number | null;
+          is_exemplar?: number | null; last_used_at?: string | null; last_reinforced_at?: string | null; created_at?: string | null;
+        } | undefined;
+        if (!row) continue;
+        // **同源衰减**：一次共现加多少，按这条记忆**自身**的时间权重算 —— `decayFactor` 内部即
+        //   `MEM_HALF_LIFE_DAYS` 的类型基准 × 效价 × 核心豁免（与主衰减曲线同一把尺，禁自造系数）。
+        //   三个月前同期入文的组合，其 `decayFactor` 已接近 0 ⇒ 今天不再被算作「强关联」；本函数**只加不减**（不忘却）。
+        const halfLifeDays = baseHalfLifeDays(row.memory_type) || CO_OCCUR_HALF_LIFE_FALLBACK_DAYS;
+        if (!(halfLifeDays > 0)) continue;
+        const weight = CO_OCCUR_BOOST * decayFactor(row);
+        if (!(weight > 0)) continue;
         const r = this.db.prepare(
           "UPDATE wa_memories SET importance = MIN(1.0, importance + ?), updated_at = datetime('now') WHERE id = ?",
-        ).run(CO_OCCUR_BOOST, id);
+        ).run(weight, id);
         if ((r?.changes ?? 0) > 0) boosted++;
       } catch (err) { recordMemoryFailure(MEM_FAIL.cooccurBump, err, { id }); }
     }
@@ -1550,6 +1575,56 @@ export class MemoryManager {
       }
       this.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), taskId);
     } catch (err) { recordMemoryFailure(MEM_FAIL.workingMemoryAdd, err, { taskId }); }
+  }
+
+  /**
+   * zx_20261206_2 §9 S4（R4）「焦点可钉住」: 读用户钉住的工作记忆（存 `wa_tasks.context_json.pinned_working_memory`）。
+   * 钉的是**内容**不是下标：池按值择要排序，下标会随排序漂移，而内容是这条笔记的身份（与 `addWorkingMemory` 的 500 字截断同口径）。
+   */
+  getPinnedWorkingMemory(taskId: string): string[] {
+    try {
+      const row = this.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined;
+      if (!row) return [];
+      const ctx = JSON.parse(row.context_json || '{}') as { pinned_working_memory?: unknown };
+      const list = ctx.pinned_working_memory;
+      return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+    } catch { return []; }
+  }
+
+  /**
+   * zx_20261206_2 §9 S4（R4）: 钉住 / 取消钉住一条工作记忆。
+   * 三条边界（都可判定）：
+   *   · 钉的内容必须在池里 ⇒ 否则 `NOT_FOUND`（钉一条不存在的笔记是笔误，不该悄悄写进库）；
+   *   · 钉住数 > `WM_WINDOW_CAP`（焦点 7±2）⇒ `PIN_OVERFLOW` 且**不写库**（不静默丢、也不悄悄越界）；
+   *   · 取消钉住幂等（没钉过的取消 = 成功）。
+   */
+  pinWorkingMemory(
+    taskId: string,
+    content: string,
+    pinned = true,
+  ): { ok: boolean; code: 'OK' | 'NOT_FOUND' | 'PIN_OVERFLOW'; pinned: number; limit: number } {
+    const text = String(content ?? '').slice(0, 500);
+    const limit = WM_WINDOW_CAP;
+    try {
+      const row = this.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined;
+      if (!row) return { ok: false, code: 'NOT_FOUND', pinned: 0, limit };
+      const ctx = JSON.parse(row.context_json || '{}') as Record<string, unknown>;
+      const current = this.getPinnedWorkingMemory(taskId);
+      const pool = Array.isArray(ctx.working_memory) ? (ctx.working_memory as WorkingMemoryItem[]) : [];
+      if (pinned && !pool.some((w) => w?.content === text)) {
+        return { ok: false, code: 'NOT_FOUND', pinned: current.length, limit };
+      }
+      const next = pinned
+        ? (current.includes(text) ? current : [...current, text])
+        : current.filter((c) => c !== text);
+      if (next.length > limit) return { ok: false, code: 'PIN_OVERFLOW', pinned: current.length, limit };
+      ctx.pinned_working_memory = next;
+      this.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), taskId);
+      return { ok: true, code: 'OK', pinned: next.length, limit };
+    } catch (err) {
+      recordMemoryFailure(MEM_FAIL.workingMemoryAdd, err, { taskId });
+      return { ok: false, code: 'NOT_FOUND', pinned: 0, limit };
+    }
   }
 
   /** 稳定字符串哈希（djb2），用于工作记忆分槽去重。 */
