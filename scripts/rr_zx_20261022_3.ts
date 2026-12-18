@@ -1949,8 +1949,9 @@ function groupH(): void {
     const teamPage = read(TEAM_PAGE);
     ok(/kind === 'project_profile'\) return payload\.local\.profiles/.test(teamPage),
       'H-8o 第五列候选取 local.profiles（与主进程载荷字段对齐）');
-    ok(/item\.kind === 'project_profile' \? targetProjectId : null/.test(teamPage),
-      'H-8p 画像导入真把目标项目 id 传到 IPC');
+    // zx_20261218_10 改钉（更强）：目标项目选择器同时服务画像与技能导入，两者都必须把 targetProjectId 传到 IPC。
+    ok(/item\.kind === 'project_profile' \|\| item\.kind === 'skill' \? targetProjectId : null/.test(teamPage),
+      'H-8p 画像/技能导入真把目标项目 id 传到 IPC');
     ok(/xl:grid-cols-5/.test(teamPage) && /默认未启用/.test(teamPage),
       'H-8q 五列齐且如实写明"导入默认不启用"');
 

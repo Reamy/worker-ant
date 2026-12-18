@@ -31,7 +31,9 @@ import type Database from 'better-sqlite3';
 import { CENTER_SLOT, SOURCE_KIND_SLOT, isKnownCenter } from './injection-vocab.js';
 import { estimateTokensFromChars, TOKEN_CHARS_PER_UNIT } from './token-estimate.js';
 // zx_20261204_8 S7「账」：句柄前缀只认真源（`ctx:` 不在此文件另写一份字面量）。
-import { CONTEXT_PAYLOAD_HANDLE_PREFIX, normalizeContextPayloadHandle } from './context-payloads.js';
+// zx_20261216_4 S6（修 M-24）：真源改从零依赖 `context-handle-view.ts` 取（原从 `context-payloads.ts`，
+//   会把 `node:crypto` 拖进 renderer 链：`exec-metrics.ts` → 本文件 ⇒ Vite 构建 `createHash` 报错）。
+import { CONTEXT_PAYLOAD_HANDLE_PREFIX, normalizeContextPayloadHandle } from './context-handle-view.js';
 
 export { CENTER_SLOT, SOURCE_KIND_SLOT, isKnownCenter };
 
@@ -695,7 +697,12 @@ export function persistInjectionBill(db: Database.Database, taskId: string, bill
   try {
     const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: unknown } | undefined;
     if (!row) return false;
-    const { json } = mergeInjectionBill(row.context_json, bill);
+    // zx_20261216_4 S3「步级上下文瘦身」：新 run 重写账单时**续写**既有步级归因（同一账单键的兄弟字段，不因换 run 断链）。
+    const prevSteps = readStepAttribution(row.context_json);
+    const nextBill: InjectionBill = prevSteps.length > 0
+      ? ({ ...bill, [STEP_ATTRIBUTION_FIELD]: prevSteps } as InjectionBill)
+      : bill;
+    const { json } = mergeInjectionBill(row.context_json, nextBill);
     db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(json, taskId);
     return true;
   } catch {
@@ -871,4 +878,264 @@ export function readInjectionBill(rawCtx: unknown): InjectionBill | null {
   for (const it of b.dropped) { if (!sanitizeDropped(it)) return null; }
   // 形状校验通过后**原样返回**（保留原键序/数值，往返读写逐字节可比）。
   return b as unknown as InjectionBill;
+}
+
+// ══════════════════════════════════════════════════════════════════
+// 六、步级归因（zx_20261216_4 S3「步级上下文瘦身」）
+// ══════════════════════════════════════════════════════════════════
+//
+// 病根（本轮实测）：单步 promptTokens 从 27,989 涨到 92,313——总量看得到，**涨在哪一源**看不到：
+//   `execution_metrics.token_breakdown` 只有收口一份静态七源账，而 `tool_fold` 因接线断链恒报 `off`。
+// 治法（不新建表、不另造注入器）：每步在既有 `context_json.injection_bill.step_attribution`
+//   （同一账单键的兄弟字段）追加一行——五源（tools/history/memory/knowledge/output）字符·token·占比
+//   ＋折叠命中（工具结果折叠 + 入口折叠，本步增量与累计快照）；收口时 `execution_metrics.token_breakdown.step_attribution`
+//   取末行汇总（`summarizeStepAttribution`，由 exec-metrics 的 `writeExecutionMetrics` 挂上）。
+// 口径一律复用：token = `estimateTokensFromChars`（chars÷4，与账单同一把尺）；五源名与
+//   `token-ledger.TOKEN_SOURCES` 同名同义（子集，不另立词表）。
+
+/** 步级归因在 `injection_bill` 里的字段名（唯一一处；读方不手抄）。 */
+export const STEP_ATTRIBUTION_FIELD = 'step_attribution';
+
+/** 步级归因行上限（滑窗，防长任务把 `context_json` 撑大）。 */
+export const STEP_ATTRIBUTION_MAX_ROWS = 120;
+
+/** 步级归因的五个源（`token-ledger.TOKEN_SOURCES` 的子集，名字逐字相同）。 */
+export const STEP_ATTRIBUTION_SOURCES = ['tools', 'history', 'memory', 'knowledge', 'output'] as const;
+export type StepAttributionSource = (typeof STEP_ATTRIBUTION_SOURCES)[number];
+export type StepAttributionCounts = Record<StepAttributionSource, number>;
+
+/** 折叠命中快照（工具结果折叠 `tool-result-fold-wire` ＋ 入口折叠 `entry-fold-run` 两本账合成一行）。 */
+export interface StepFoldSnapshot {
+  /** 工具结果折叠：可折工具调用次数。 */
+  toolCalls: number;
+  /** 工具结果折叠：真折（`shadow` 下为「若开启将折」）次数。 */
+  toolFoldedCalls: number;
+  /** 工具结果折叠：原始字符合计。 */
+  toolRawChars: number;
+  /** 工具结果折叠：折叠后字符合计（`shadow` 下为「若开启将折」的文本长度）。 */
+  toolFoldedChars: number;
+  /** 入口折叠：命中折叠的条数（`shadow` 下为「若开启将折」）。 */
+  entryFolded: number;
+  /** 入口折叠：真替换的条数（只有 `on` 才 > 0）。 */
+  entryApplied: number;
+  /** 入口折叠：折掉的字符数（`shadow` 下为「若开启将省」）。 */
+  entryFoldedChars: number;
+}
+
+/** 全 0 的折叠快照（没有折叠账时用它，读方不必判 `undefined`）。 */
+export function emptyStepFoldSnapshot(): StepFoldSnapshot {
+  return { toolCalls: 0, toolFoldedCalls: 0, toolRawChars: 0, toolFoldedChars: 0, entryFolded: 0, entryApplied: 0, entryFoldedChars: 0 };
+}
+
+/** 一步的上下文归因行（`injection_bill.step_attribution[]` 的一条）。 */
+export interface StepAttributionRow {
+  /** 步号（`computeStepsTotal(stepsTotalBase, stepCount)` 口径，与 `task.step_finished.step` 同源）。 */
+  step: number;
+  /** 本步 provider 实测 promptTokens（usage 缺席时为字符估，并如实标 `promptEstimated`）。 */
+  promptTokens: number;
+  promptEstimated: boolean;
+  /** 五源字符数（非负整数）。 */
+  chars: StepAttributionCounts;
+  /** 五源 token（`estimateTokensFromChars`，与账单同一把尺）。 */
+  tokens: StepAttributionCounts;
+  /** 五源占比（0..1，四位小数；五源 token 之和为 0 ⇒ 全 0，不编）。 */
+  share: StepAttributionCounts;
+  /** 本步折叠命中（对上一行 `foldTotal` 的增量）。 */
+  fold: StepFoldSnapshot;
+  /** 至本步的折叠累计快照（末行即本 run 折叠总账）。 */
+  foldTotal: StepFoldSnapshot;
+  /** 生成时刻（ISO）。 */
+  at: string;
+}
+
+export interface BuildStepAttributionInput {
+  step: number;
+  promptTokens: number;
+  promptEstimated?: boolean;
+  /** 装配期七源字符账（`context_watermark.token_breakdown.chars`）；缺 ⇒ 五源全 0（不编）。 */
+  ledgerChars?: Partial<Record<string, number>> | null;
+  /** 装配期消息字符之和（七源里除 tools/output）；缺/0 ⇒ 不推 run 内增长（不编）。 */
+  assembledMsgChars?: number;
+  /** 本步当前上下文消息字符（`ctxAssembledChars`）；超出装配基线的差额计入 history（回放变长）。 */
+  ctxChars?: number;
+  /** 累计完成 token（→ output 字符，公式与 `buildTokenBreakdown` 同一处）。 */
+  completionTokens?: number;
+  at: string;
+}
+
+/** 非负整数取数（负数/NaN/Infinity/缺省 ⇒ 0）。 */
+function nonNegFloor(v: unknown): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** 装配期消息字符之和（七源里除 `tools` / `output` 的其余五源）——`ctxAssembledChars` 的同口径基线。 */
+export function assembledMsgCharsOf(ledgerChars: Partial<Record<string, number>> | null | undefined): number {
+  const lc = (ledgerChars ?? {}) as Record<string, unknown>;
+  return nonNegFloor(lc.system) + nonNegFloor(lc.memory) + nonNegFloor(lc.knowledge) + nonNegFloor(lc.history) + nonNegFloor(lc.user);
+}
+
+/**
+ * 纯函数：造一行的五源字符 / token / 占比（不读库、不取时钟）。
+ *
+ * · `history` = 装配期回放 + 本 run 内上下文增长（`ctxChars − assembledMsgChars`，两者都 > 0 才计）；
+ * · `output` = 累计完成 token × `TOKEN_CHARS_PER_UNIT`（与收口 `token_breakdown` 的 output 同公式）；
+ * · 缺账（`ledgerChars` 缺席）⇒ 对应源记 0，方向不猜（不编）。
+ */
+export function buildStepAttributionRow(input: BuildStepAttributionInput): StepAttributionRow {
+  const lc = (input.ledgerChars ?? {}) as Record<string, unknown>;
+  const ctxChars = nonNegFloor(input.ctxChars);
+  const baseMsgChars = nonNegFloor(input.assembledMsgChars);
+  const growth = baseMsgChars > 0 && ctxChars > baseMsgChars ? ctxChars - baseMsgChars : 0;
+  const outputChars = Math.max(0, Math.round(Number(input.completionTokens) || 0)) * TOKEN_CHARS_PER_UNIT;
+  const chars: StepAttributionCounts = {
+    tools: nonNegFloor(lc.tools),
+    history: nonNegFloor(lc.history) + growth,
+    memory: nonNegFloor(lc.memory),
+    knowledge: nonNegFloor(lc.knowledge),
+    output: outputChars,
+  };
+  const tokens = {} as StepAttributionCounts;
+  for (const s of STEP_ATTRIBUTION_SOURCES) tokens[s] = estimateTokensFromChars(chars[s]);
+  const total = STEP_ATTRIBUTION_SOURCES.reduce((n, s) => n + tokens[s], 0);
+  const share = {} as StepAttributionCounts;
+  for (const s of STEP_ATTRIBUTION_SOURCES) share[s] = total > 0 ? Math.round((tokens[s] / total) * 10000) / 10000 : 0;
+  return {
+    step: nonNegFloor(input.step),
+    promptTokens: nonNegFloor(input.promptTokens),
+    promptEstimated: input.promptEstimated === true,
+    chars,
+    tokens,
+    share,
+    fold: emptyStepFoldSnapshot(),
+    foldTotal: emptyStepFoldSnapshot(),
+    at: String(input.at ?? ''),
+  };
+}
+
+/**
+ * 本步折叠增量：`total − prev`（逐字段非负）。
+ * `prev` 缺失或本 run 重置过计数器（任一字段小于 prev）⇒ 以全 0 为基线（新 run 的累计本来就是从 0 起）。
+ */
+export function stepFoldDeltaOf(total: StepFoldSnapshot, prev: StepFoldSnapshot | null): StepFoldSnapshot {
+  const fields = Object.keys(emptyStepFoldSnapshot()) as Array<keyof StepFoldSnapshot>;
+  const t = { ...emptyStepFoldSnapshot(), ...(total ?? {}) } as StepFoldSnapshot;
+  const p = prev ? ({ ...emptyStepFoldSnapshot(), ...prev } as StepFoldSnapshot) : null;
+  const reset = !p || fields.some((k) => Number(t[k]) < Number(p[k]));
+  const out = emptyStepFoldSnapshot();
+  for (const k of fields) {
+    const v = reset ? Number(t[k]) : Number(t[k]) - Number(p[k]);
+    out[k] = Number.isFinite(v) && v > 0 ? v : 0;
+  }
+  return out;
+}
+
+export interface RecordStepAttributionInput extends Omit<BuildStepAttributionInput, 'at'> {
+  db: Database.Database;
+  taskId: string;
+  /** 至本步的折叠累计快照（由 `stepFoldSnapshotOf(tools)` 给）；缺 ⇒ 全 0。 */
+  foldTotal?: StepFoldSnapshot;
+  /** 显式给的装配期七源字符账（缺 ⇒ 读 `context_watermark.token_breakdown.chars`）。 */
+  ledgerChars?: Partial<Record<string, number>> | null;
+  /** 生成时刻（缺省取当前时刻——写库函数可取时钟，纯函数 `buildStepAttributionRow` 不取）。 */
+  at?: string;
+}
+
+/**
+ * 落库：把本步归因行追加进 `context_json.injection_bill.step_attribution`（读-合并-写，只改这一键的兄弟字段）。
+ *
+ * 纪律：
+ *   · 任务行/账单不存在 ⇒ `false`，不凭空造账单（同 `persistInjectionContextHandles` 的既有纪律）；
+ *   · **永不抛**（失败返回 `false`，调用方 best-effort）；
+ *   · 只追加，不重写既有行；超过 `STEP_ATTRIBUTION_MAX_ROWS` 丢最旧（滑窗）。
+ */
+export function recordStepAttribution(input: RecordStepAttributionInput): boolean {
+  try {
+    const row = input.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(input.taskId) as { context_json?: unknown } | undefined;
+    if (!row) return false;
+    const s = rawCtxToString(row.context_json) ?? '';
+    let obj: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(s.trim() ? s : '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      obj = parsed as Record<string, unknown>;
+    } catch { return false; }
+    const billRaw = obj[INJECTION_BILL_CONTEXT_KEY];
+    if (!billRaw || typeof billRaw !== 'object' || Array.isArray(billRaw)) return false;
+    const bill = billRaw as Record<string, unknown>;
+    const wm = obj.context_watermark as { token_breakdown?: { chars?: Record<string, number> } } | undefined;
+    const ledgerChars = input.ledgerChars ?? wm?.token_breakdown?.chars ?? null;
+    const foldTotal: StepFoldSnapshot = { ...emptyStepFoldSnapshot(), ...(input.foldTotal ?? {}) };
+    const prevRows = Array.isArray(bill[STEP_ATTRIBUTION_FIELD]) ? (bill[STEP_ATTRIBUTION_FIELD] as StepAttributionRow[]) : [];
+    const prevTotal = prevRows.length > 0 ? (prevRows[prevRows.length - 1]?.foldTotal ?? null) : null;
+    const built = buildStepAttributionRow({
+      step: input.step,
+      promptTokens: input.promptTokens,
+      promptEstimated: input.promptEstimated,
+      ledgerChars,
+      assembledMsgChars: assembledMsgCharsOf(ledgerChars),
+      ctxChars: input.ctxChars,
+      completionTokens: input.completionTokens,
+      at: input.at ?? new Date().toISOString(),
+    });
+    const nextRow: StepAttributionRow = { ...built, fold: stepFoldDeltaOf(foldTotal, prevTotal), foldTotal };
+    bill[STEP_ATTRIBUTION_FIELD] = [...prevRows, nextRow].slice(-STEP_ATTRIBUTION_MAX_ROWS);
+    input.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(obj), input.taskId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 从**已解析的** `context_json` 对象取归因行（收口汇总用；与 `readStepAttribution` 同一判断）。 */
+export function stepAttributionRowsOf(ctx: unknown): StepAttributionRow[] {
+  if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) return [];
+  const bill = (ctx as Record<string, unknown>)[INJECTION_BILL_CONTEXT_KEY];
+  if (!bill || typeof bill !== 'object' || Array.isArray(bill)) return [];
+  const rows = (bill as Record<string, unknown>)[STEP_ATTRIBUTION_FIELD];
+  return Array.isArray(rows) ? (rows as StepAttributionRow[]) : [];
+}
+
+/** 从账上读步级归因行（`injection_bill.step_attribution`）——读方（收口汇总 / rr）共用；没有 ⇒ `[]`。 */
+export function readStepAttribution(rawCtx: unknown): StepAttributionRow[] {
+  // 已解析的 context 对象直接读（与字符串/Buffer 同判）。
+  if (rawCtx && typeof rawCtx === 'object' && !Buffer.isBuffer(rawCtx)) return stepAttributionRowsOf(rawCtx);
+  const s = rawCtxToString(rawCtx);
+  if (!s || !s.trim()) return [];
+  try { return stepAttributionRowsOf(JSON.parse(s)); } catch { return []; }
+}
+
+/** 收口汇总（挂 `execution_metrics.token_breakdown.step_attribution`）：首/末/峰值 promptTokens + 末行占比与折叠总账。 */
+export interface StepAttributionSummary {
+  /** 有归因行的步数。 */
+  steps: number;
+  firstPromptTokens: number;
+  lastPromptTokens: number;
+  peakPromptTokens: number;
+  /** 末行五源占比（当前上下文构成）。 */
+  share: StepAttributionCounts;
+  /** 末行折叠累计快照（本 run 折叠总账）。 */
+  fold: StepFoldSnapshot;
+}
+
+/** 从归因行求汇总（纯函数）；没有行 / 形状不对 ⇒ `null`（不编）。 */
+export function summarizeStepAttribution(rows: unknown): StepAttributionSummary | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const valid = rows.filter(
+    (r): r is StepAttributionRow => !!r && typeof r === 'object' && Number.isFinite(Number((r as StepAttributionRow).promptTokens)),
+  );
+  if (valid.length === 0) return null;
+  const prompts = valid.map((r) => Number(r.promptTokens) || 0);
+  const last = valid[valid.length - 1]!;
+  const share = {} as StepAttributionCounts;
+  const lastShare = (last.share ?? {}) as Record<string, unknown>;
+  for (const s of STEP_ATTRIBUTION_SOURCES) share[s] = Number(lastShare[s]) || 0;
+  return {
+    steps: valid.length,
+    firstPromptTokens: prompts[0]!,
+    lastPromptTokens: prompts[prompts.length - 1]!,
+    peakPromptTokens: Math.max(...prompts),
+    share,
+    fold: { ...emptyStepFoldSnapshot(), ...(last.foldTotal ?? {}) },
+  };
 }

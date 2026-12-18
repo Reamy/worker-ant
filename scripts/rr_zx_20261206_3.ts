@@ -90,7 +90,11 @@ async function groupA(): Promise<void> {
   }
 
   const cf = read(`${A}/src/main/core/tools/control-finalize.ts`);
-  ok(cf.includes('shouldAutoBoardPlanMilestones'), 'A14 finalize 接线 gate');
+  // zx_20261218_12 S7（M-04）改钉（更强）：gate + 回填收进唯一实现 `autoBoardPlanMilestones`——
+  //   finalize_task 路与 run_close 路都只调它；control-finalize 不再自己拼 gate/回填。
+  ok(cf.includes('autoBoardPlanMilestones('), 'A14 finalize 接线自动登板唯一实现 autoBoardPlanMilestones（S7 改钉）');
+  ok(!cf.includes('shouldAutoBoardPlanMilestones(') && !cf.includes('backfillPlanMilestones('),
+    'A14b 反证：control-finalize 不另写第二套 gate/回填（只调 autoBoardPlanMilestones）');
   ok(cf.includes('topLevelOnly: true'), 'A15 finalize 读文档走 topLevelOnly');
   const bfSrc = read(`${A}/src/main/core/plan-milestone-backfill.ts`);
   ok(bfSrc.includes('topLevelOnly: true'), 'A16 backfill 读文档走 topLevelOnly');

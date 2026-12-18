@@ -130,10 +130,87 @@ export function createPositionSkillDraft(db: PositionDb, input: CreatePositionSk
 }
 
 /**
+ * zx_20261218_12 S3「岗·零」：**技能草案拒因的唯一判据**（纯函数，不碰库）。
+ *
+ * 为什么单独抽出来（维特根斯坦·意义即用法，不写第二把尺）：
+ *   · 写路 `ensurePositionSkillDraftFromLesson`（生成草案）；
+ *   · 读路 `explainPositionSkillDraftability`（「为什么 wa_position_skills 是 0」的分诊）；
+ *   · 批量扫表 `ensurePositionSkillDraftsFromLessons` 的回执 reasons 快照。
+ * 三处共用这一份判据与**既有理由字面量**（一字不改，老断言仍成立）：
+ *   `not_accepted` / `not_reusable` / `not_promoted_to_skills` / `retired_or_superseded`。
+ * 判据顺序与既有 if/else 逐行一致；`null` = 通过（可生成草案）。
+ */
+export type SkillDraftRejectionReason =
+  | 'not_accepted'
+  | 'not_reusable'
+  | 'not_promoted_to_skills'
+  | 'retired_or_superseded';
+
+/** `wa_position_lessons` 判据所需的最小列形（写路 SELECT 与分诊 SELECT 都满足）。 */
+export interface SkillDraftLessonRowLike {
+  status?: string | null;
+  reusable?: number | null;
+  promoted_to?: string | null;
+  retired_at?: string | null;
+  superseded_by?: string | null;
+}
+
+/** 判据唯一真源：返回第一条拒因；`null` = 通过（`accepted ∧ reusable ∧ promoted_to='skills' ∧ 未退役/未被替代`）。 */
+export function skillDraftRejection(row: SkillDraftLessonRowLike): SkillDraftRejectionReason | null {
+  if (row.status !== 'accepted') return 'not_accepted';
+  if (!row.reusable) return 'not_reusable';
+  if (row.promoted_to !== 'skills') return 'not_promoted_to_skills';
+  if (row.retired_at || row.superseded_by) return 'retired_or_superseded';
+  return null;
+}
+
+/** 经验正文 → 技能名（写路与分诊同一份派生，避免两把尺）。 */
+export function skillDraftNameFromContent(text: string): string {
+  return String(text ?? '').replace(/[，。；;、,.\s]+/g, ' ').trim().slice(0, Math.min(24, POSITION_SKILL_NAME_MAX)) || '经验技能';
+}
+
+/**
+ * zx_20261218_12 S3「岗·零」：分诊计数（**键名与 `skillDraftRejection` 同源** + 既有写路拒因）。
+ * `already` / `duplicate` / `empty_content` / `other` 保持既有写路语义（不改名）。
+ */
+export interface SkillDraftabilityReasons {
+  not_accepted: number;
+  not_reusable: number;
+  not_promoted_to_skills: number;
+  retired_or_superseded: number;
+  already: number;
+  duplicate: number;
+  empty_content: number;
+  other: number;
+}
+
+/** 分诊计数键（顺序固定，供界面/断言逐键遍历）。 */
+export const SKILL_DRAFTABILITY_REASON_KEYS = [
+  'not_accepted', 'not_reusable', 'not_promoted_to_skills', 'retired_or_superseded',
+  'already', 'duplicate', 'empty_content', 'other',
+] as const satisfies readonly (keyof SkillDraftabilityReasons)[];
+
+function emptySkillDraftabilityReasons(): SkillDraftabilityReasons {
+  return {
+    not_accepted: 0, not_reusable: 0, not_promoted_to_skills: 0, retired_or_superseded: 0,
+    already: 0, duplicate: 0, empty_content: 0, other: 0,
+  };
+}
+
+/** 只读分诊报告（`readable:false` = 旧库缺表，读不到 ≠ 0：此时 total/eligible/reasons 全 0）。 */
+export interface PositionSkillDraftabilityReport {
+  readable: boolean;
+  total: number;
+  eligible: number;
+  reasons: SkillDraftabilityReasons;
+}
+
+/**
  * zx_20261129_4 乙：**已采纳且晋升为「技能」的经验** ⇒ 幂等生成 `wa_position_skills` 草案。
  *
  * 纪律：
- *   · 只认 `accepted ∧ reusable=1 ∧ promoted_to='skills' ∧ 未退役/未被替代`（与晋升同一把尺）；
+ *   · 只认 `accepted ∧ reusable=1 ∧ promoted_to='skills' ∧ 未退役/未被替代`（与晋升同一把尺，
+ *     判据由 `skillDraftRejection` 唯一提供，本函数不再自带 if/else）；
  *   · 以 `source_lesson_id` 去重（一条经验至多一条技能草案）；
  *   · 只产 `draft`——**永不自动批准**（`createPositionSkillDraft` 固定写 draft）。
  */
@@ -148,17 +225,15 @@ export function ensurePositionSkillDraftFromLesson(db: PositionDb, lessonId: str
     promoted_to?: string | null; retired_at?: string | null; superseded_by?: string | null;
   } | undefined;
   if (!row) return { created: false, reason: 'lesson_not_found' };
-  if (row.status !== 'accepted') return { created: false, reason: 'not_accepted' };
-  if (!row.reusable) return { created: false, reason: 'not_reusable' };
-  if (row.promoted_to !== 'skills') return { created: false, reason: 'not_promoted_to_skills' };
-  if (row.retired_at || row.superseded_by) return { created: false, reason: 'retired_or_superseded' };
+  const rejected = skillDraftRejection(row);
+  if (rejected) return { created: false, reason: rejected };
   const exists = db.prepare('SELECT 1 AS n FROM wa_position_skills WHERE source_lesson_id = ? LIMIT 1')
     .get(id) as { n?: number } | undefined;
   if (exists?.n) return { created: false, reason: 'already' };
 
   const text = String(row.content ?? '').trim();
   if (!text) return { created: false, reason: 'empty_content' };
-  const name = text.replace(/[，。；;、,.\s]+/g, ' ').trim().slice(0, Math.min(24, POSITION_SKILL_NAME_MAX)) || '经验技能';
+  const name = skillDraftNameFromContent(text);
   const r = createPositionSkillDraft(db, {
     positionId: String(row.position_id ?? ''),
     name,
@@ -171,8 +246,62 @@ export function ensurePositionSkillDraftFromLesson(db: PositionDb, lessonId: str
   return { created: false, reason: r.code };
 }
 
-/** 扫全表：把所有「已采纳 + 已晋升为技能」的经验补成草案（幂等；晋升后调用一次即可）。 */
-export function ensurePositionSkillDraftsFromLessons(db: PositionDb): { created: number; skipped: number } {
+/**
+ * zx_20261218_12 S3「岗·零」：**只读分诊**——「为什么 `wa_position_skills` 是 0」。
+ *
+ * 纪律：与写路**同一把尺**（`skillDraftRejection` + 既有 `already` / `empty_content` / `duplicate` 语义与顺序），
+ * `duplicate` 只读判定（同名技能已存在）不写库；每行经验恰好落一格；不抛异常。
+ * 旧库缺 `wa_position_lessons` 或 `wa_position_skills` 表 ⇒ `readable:false` + 全 0（读不到 ≠ 0）。
+ */
+export function explainPositionSkillDraftability(db: PositionDb): PositionSkillDraftabilityReport {
+  const reasons = emptySkillDraftabilityReasons();
+  const unreadable = (): PositionSkillDraftabilityReport => ({ readable: false, total: 0, eligible: 0, reasons });
+
+  type Row = SkillDraftLessonRowLike & { id?: string; position_id?: string; content?: string };
+  let rows: Row[];
+  try {
+    rows = db.prepare(
+      `SELECT id, position_id, content, status, reusable, promoted_to, retired_at, superseded_by
+       FROM wa_position_lessons`,
+    ).all() as Row[];
+  } catch { return unreadable(); }
+  // 技能表读不到 ⇒ already / duplicate / eligible 都无法判定：如实 readable:false（不编 0 冒充已统计）。
+  try {
+    db.prepare('SELECT 1 AS n FROM wa_position_skills LIMIT 1').get();
+  } catch { return unreadable(); }
+
+  let eligible = 0;
+  for (const row of rows) {
+    const rejected = skillDraftRejection(row);
+    if (rejected) { reasons[rejected] += 1; continue; }
+    const id = String(row.id ?? '').trim();
+    const already = id
+      ? (db.prepare('SELECT 1 AS n FROM wa_position_skills WHERE source_lesson_id = ? LIMIT 1').get(id) as { n?: number } | undefined)?.n
+      : 0;
+    if (already) { reasons.already += 1; continue; }
+    const text = String(row.content ?? '').trim();
+    if (!text) { reasons.empty_content += 1; continue; }
+    const positionId = String(row.position_id ?? '').trim();
+    // 与 `createPositionSkillDraft` 的前置校验同序：缺岗位 / 单步超长 ⇒ BAD_INPUT ⇒ other（如实归「其他」）。
+    if (!positionId || text.length > POSITION_SKILL_STEP_MAX) { reasons.other += 1; continue; }
+    const name = skillDraftNameFromContent(text);
+    const dup = db.prepare('SELECT 1 AS n FROM wa_position_skills WHERE position_id = ? AND name = ? LIMIT 1')
+      .get(positionId, name) as { n?: number } | undefined;
+    if (dup) { reasons.duplicate += 1; continue; }
+    eligible += 1;
+  }
+  return { readable: true, total: rows.length, eligible, reasons };
+}
+
+/**
+ * 扫全表：把所有「已采纳 + 已晋升为技能」的经验补成草案（幂等；晋升后调用一次即可）。
+ *
+ * zx_20261218_12 S3：返回值增量加 `reasons`（写后只读分诊快照，与 `explainPositionSkillDraftability`
+ * 同一份形状与判据）——既有 `{ created, skipped }` 字段与语义一字不动。
+ */
+export function ensurePositionSkillDraftsFromLessons(
+  db: PositionDb,
+): { created: number; skipped: number; reasons: SkillDraftabilityReasons } {
   const rows = db.prepare(
     `SELECT id FROM wa_position_lessons
      WHERE status = 'accepted' AND reusable = 1 AND promoted_to = 'skills'
@@ -186,7 +315,7 @@ export function ensurePositionSkillDraftsFromLessons(db: PositionDb): { created:
     if (ensurePositionSkillDraftFromLesson(db, id).created) created += 1;
     else skipped += 1;
   }
-  return { created, skipped };
+  return { created, skipped, reasons: explainPositionSkillDraftability(db).reasons };
 }
 
 export function listPositionSkills(db: PositionDb, positionId: string, status?: PositionSkillStatus): PositionSkill[] {

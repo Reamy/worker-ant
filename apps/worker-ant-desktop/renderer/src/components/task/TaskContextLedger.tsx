@@ -7,7 +7,7 @@
  *   ② 三态分家：**未记录**（旧任务没有账）/ 已记录 / **读失败**（解析错误）——不把读不到说成 0；
  *   ③ 来源词表不复制第二份：注入来源的人话名引 main 侧 `injection-sources.ts`（零依赖）。
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronRight, Gauge } from 'lucide-react';
 import { injectionSourceLabel } from '../../../../src/main/core/injection-sources.js';
 // zx_20261204_8 S7「省」：省账文案的唯一生成口（一律 inferred + 估算器名；空/非正数 ⇒ 不写行）。
@@ -26,6 +26,8 @@ import { formatTokens } from '../../lib/format';
 import { InjectionBillBody, useInjectionBill } from './TaskInjectionBillCard';
 // 合账口径的唯一判据（纯函数；rr 脚本直引这一份，不另算）。
 import { totalLedgerOf } from '../../lib/context-total-ledger';
+// zx_20261218_12 S1「任务记忆回执」：回执姿态纯判据（终态才自动展开账单卡，让回执默认可见）。
+import { isTaskMemoryReceiptStatus } from '../../../../src/main/core/memory-receipt.js';
 
 export type { ContextLedgerView };
 
@@ -77,6 +79,7 @@ export default function TaskContextLedger({
   roiBudget,
   compress,
   entryFold,
+  taskStatus,
 }: {
   /** 任务 id：总账卡内嵌「注入账单明细」的读取键（S5）。 */
   taskId: string;
@@ -93,8 +96,15 @@ export default function TaskContextLedger({
    * 旧任务/未跑到 live 折叠 ⇒ 不传/全空，不渲染，不补 0。
    */
   entryFold?: { mode?: string; folded?: number; foldedChars?: number } | null;
+  /** zx_20261218_12 S1：任务状态——终态（completed/failed）才呈记忆回执姿态并默认展开。 */
+  taskStatus?: string | null;
 }) {
   const [open, setOpen] = useState(false);
+  // zx_20261218_12 S1：任务进入终态（completed / failed）时自动展开这张卡（回执默认可见）；
+  //   非终态（run_in_progress/paused 等）保持原折叠态，不打扰（判据只此一处 `isTaskMemoryReceiptStatus`）。
+  useEffect(() => {
+    if (isTaskMemoryReceiptStatus(taskStatus)) setOpen(true);
+  }, [taskStatus]);
   const total = Number(ledger?.totalTokens) || 0;
   const hasInjection = injections.length > 0;
   const compressSummary = compress ? contextCompressSummary(compress) : null;
@@ -271,7 +281,7 @@ export default function TaskContextLedger({
         </div>
         {/* S5：同一张卡的下半段——注入账单明细（组行 ≤7，含「其余 N 条」折叠行）。 */}
         <div className="pt-1 border-t border-line">
-          <InjectionBillBody taskId={taskId} bill={bill} error={billError} />
+          <InjectionBillBody taskId={taskId} bill={bill} error={billError} taskStatus={taskStatus} />
         </div>
       </div>}
     </div>

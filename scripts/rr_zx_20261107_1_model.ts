@@ -80,8 +80,17 @@ function sectionA(): void {
     'A3 文本行**由结构化 reason 派生**（不是另拼一份中文）');
   ok(exec.includes('selection.reason = formatModelSelectionReason(selection);'),
     'A4 reason 唯一生成处被调用（与 A1 同一函数）');
-  ok(exec.includes("json_set(COALESCE(context_json, '{}'), '$.model_selection', json(?))"),
-    'A5 结构化副本单键 json_set（不整份覆写 context_json）');
+  // zx_20261214_2 S3（换路留痕）：写点收成 `persistModelSelection` **一处**——SQL 原文一个字不变，
+  //   位置由引擎文件挪到 `model-selection.ts`。此处断言**跟到新位置**且强度不减（仍要求逐字这句 SQL、
+  //   仍只允许一个 json_set，且引擎侧不再有第二处内联写）。
+  const msMod = CODE('apps/worker-ant-desktop/src/main/core/model-selection.ts');
+  eq((msMod.match(/json_set\(COALESCE\(context_json/g) ?? []).length, 1,
+    'A5a 结构化副本单键 json_set 只在写点一处（model-selection.ts）');
+  ok(msMod.includes("json_set(COALESCE(context_json, '{}'), '$.model_selection', json(?))"),
+    'A5b 那句 SQL 逐字不变（不整份覆写 context_json）');
+  eq((exec.match(/json_set\(COALESCE\(context_json/g) ?? []).length, 0, 'A5c 引擎侧已无内联 json_set');
+  ok(/persistModelSelection\(db, taskId, selection\)/.test(exec),
+    'A5d 引擎侧改调 persistModelSelection（同键同形状）');
   eq((exec.match(/formatModelSelectionReason\(/g) ?? []).length, 1,
     'A6 该函数在文件内恰一处调用（无第二处手拼）');
 

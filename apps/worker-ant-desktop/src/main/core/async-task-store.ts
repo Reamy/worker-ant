@@ -13,6 +13,9 @@
  *      的配额判据同一把尺（"终态"只此一处）。
  *   ③ **叫停真落账**：`cancel` 把非终态行置 `archived`（本仓的"停"就是归档；不新增状态值）。
  *      已终态 ⇒ 返回 false（不谎称"停成功"）。
+ *   ④ **定时任务的 cron 行不沾端**（zx_20261215_2 S2）：`source='cron'` 的定时计划任务行
+ *      不属于任何端——`ownerOf` 对它回 null（端口查它 403）；`inFlight` 只数 `source='terminal'`，
+ *      故 cron 行天然不占端配额（不新增配额代码）。
  *
  * 零 electron：只认一个窄 DB 面（`prepare().get/all/run`），rr 用 node:sqlite 内存库直跑真实现。
  */
@@ -149,6 +152,7 @@ export function createAsyncTaskStore(deps: AsyncTaskStoreDeps): AsyncTaskStore {
   };
 
   const inFlight = (terminalId: string): number => {
+    // 只数 `source = 'terminal'` 的行：`source='cron'` 的定时任务行与用户/中继行不占任何端的在途配额。
     const row = db.prepare(
       `SELECT COUNT(*) AS c FROM wa_tasks
         WHERE source = 'terminal'
@@ -163,6 +167,8 @@ export function createAsyncTaskStore(deps: AsyncTaskStoreDeps): AsyncTaskStore {
       | { source?: string; context_json?: string }
       | undefined;
     // 只认端交的任务：用户/中继/cron 的任务不属于任何端（返回 null ⇒ 端口回 403 not_your_task）。
+    // 归属排除：**`source='cron'` 的定时计划任务行即便在库，也回 null**（见 `isCronTaskSource`）。
+    if (row?.source && isCronTaskSource(row.source)) return null;
     if (!row || row.source !== 'terminal') return null;
     const ctx = contextOf(row.context_json);
     const tid = typeof ctx.terminal_id === 'string' ? ctx.terminal_id.trim() : '';
@@ -183,4 +189,17 @@ export function createAsyncTaskStore(deps: AsyncTaskStoreDeps): AsyncTaskStore {
 /** 终态清单（供 rr 与调用方引用，避免在两处各抄一份字面量）。 */
 export function isTerminalAsyncStatus(status: unknown): boolean {
   return TERMINAL_STATUSES.includes(String(status ?? ''));
+}
+
+/** 定时计划促发的任务行来源值（`wa_schedules` → `wa_tasks`，见 core/schedule-trigger.ts）。 */
+export const CRON_TASK_SOURCE = 'cron';
+
+/**
+ * 是否定时计划促发的任务行（`source='cron'`）。
+ *
+ * 这是「归属排除」与「配额排除」的同一把尺：cron 行**不属于任何端**（`ownerOf` 回 null）且
+ *   **不占端在途配额**（`inFlight` 只数 `source='terminal'`）。rr 多源归属标本直跑本谓词。
+ */
+export function isCronTaskSource(source: unknown): boolean {
+  return String(source ?? '') === CRON_TASK_SOURCE;
 }

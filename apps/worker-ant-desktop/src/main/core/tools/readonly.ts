@@ -22,6 +22,30 @@ import { listUserPreferences } from '../user-preferences-store.js';
 // zx_20261209_2 S5「址」：抄错一位的 id 给出可自纠候选（只建议、不改写）。
 import { resolveTaskId, type TaskIdDb } from '../task-id-suggest.js';
 
+/**
+ * zx_20261214_3 B4（M12）：把已读区间合并成升序、不重叠的闭区间（1-based；相邻 `b+1` 视为连续）。
+ * 纯函数，越界/非法区间忽略；不改入参。
+ */
+function mergeReadRanges(ranges: Array<[number, number]>): Array<[number, number]> {
+  const valid = ranges
+    .map(([s, e]) => [Math.floor(s), Math.floor(e)] as [number, number])
+    .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && s >= 1 && e >= s)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of valid) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1] + 1) last[1] = Math.max(last[1], e);
+    else merged.push([s, e]);
+  }
+  return merged;
+}
+
+/** 合并后的区间是否覆盖 [1, totalLines]（恰好一段且首尾贴合）。 */
+function isReadCoverageComplete(ranges: Array<[number, number]>, totalLines: number): boolean {
+  if (totalLines <= 0) return true;
+  return ranges.length === 1 && ranges[0]![0] <= 1 && ranges[0]![1] >= totalLines;
+}
+
 export function readonlyTools(deps: ToolDeps) {
   const { ctx, db, taskId, projectId, workingDir } = deps;
   return {
@@ -105,8 +129,28 @@ export function readonlyTools(deps: ToolDeps) {
         deps.readFiles.add(resolvedFp);
         const page = paginateReadFile(full, { offset: args.offset, limit: args.limit });
         // zx_20261027_1 M4: 截断不是"读过"，是"读到一半"——入册留痕；后续读到末尾即出册。
-        if (page.truncated) deps.truncatedReads?.add(resolvedFp);
-        else deps.truncatedReads?.delete(resolvedFp);
+        // zx_20261214_3 B4（M12）：改为按**已读行区间覆盖**判定——显式 offset/limit 定向切片是“读到一段”，
+        //   多段拼齐全文才算读完；越界读（startLine===0）不得清空既有覆盖/截断标记（旧实现会误删）。
+        const hasRange = page.startLine > 0 && page.endLine >= page.startLine;
+        if (hasRange) {
+          // 保留旧判据形状：没有覆盖表（旧夹具）时沿用 page.truncated 的入册/出册语义。
+          if (page.truncated) deps.truncatedReads?.add(resolvedFp);
+          else deps.truncatedReads?.delete(resolvedFp);
+          const cov = deps.readCoverage;
+          if (cov) {
+            const prev = cov.get(resolvedFp);
+            const merged = mergeReadRanges([...(prev?.ranges ?? []), [page.startLine, page.endLine]]);
+            cov.set(resolvedFp, { totalLines: page.totalLines, ranges: merged });
+            if (isReadCoverageComplete(merged, page.totalLines)) deps.truncatedReads?.delete(resolvedFp);
+            else deps.truncatedReads?.add(resolvedFp);
+          }
+        }
+        // startLine === 0（offset 越界/空文件）：不是“已读”证据，不更新覆盖表、不清截断标记。
+        // zx_20261217_1 B5（修 M-12）：显式读归档件仍放行，但前置「已归档·非现行」警示，避免被当现行实现引用。
+        const relToWd = path.relative(workingDir, resolvedFp).split(path.sep).join('/');
+        if (/(^|\/)_archive(\/|$)/.test(relToWd)) {
+          return `⚠ [已归档·非现行] 该文件位于归档目录（如 apps/_archive，非现行代码），结论请勿当作当前实现。\n\n${page.text}`;
+        }
         return page.text;
       },
     },
@@ -197,6 +241,8 @@ export function readonlyTools(deps: ToolDeps) {
             try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; /* 目录不可读：跳过 */ }
             for (const entry of entries) {
               if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+              // zx_20261217_1 B5（修 M-12）：归档目录默认不列（apps/_archive 非现行代码）。
+              if (entry.name === '_archive') continue;
               const full = path.join(dir, entry.name);
               const rel = path.relative(workingDir, full);
               if (entry.isDirectory()) {
@@ -273,6 +319,11 @@ export function readonlyTools(deps: ToolDeps) {
       }),
       execute: async (args: { dirPath: string; pattern?: string }) => {
         const dp = path.isAbsolute(args.dirPath) ? args.dirPath : path.join(workingDir, args.dirPath);
+        // zx_20261217_1 B5（修 M-12）：归档目录（apps/_archive）默认不列出/不进入——非现行代码。
+        if (/(^|[\\/])_archive([\\/]|$)/.test(dp)) {
+          return JSON.stringify({ error: `该目录为已归档（非现行代码，如 apps/_archive），默认不提供列举：${dp}`
+            + '；结论请勿当作当前实现。确需查阅请用终端/编辑器直接打开。', archived: true });
+        }
         if (!fs.existsSync(dp)) return JSON.stringify({ error: `目录不存在: ${dp}` });
         try {
           // zx_20260916_2 M2: 目录列举 + 逐条 stat 改异步（全库 446 步）。返回结构字段一字未动。
@@ -285,7 +336,9 @@ export function readonlyTools(deps: ToolDeps) {
             const regex = new RegExp('^' + args.pattern.replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
             files = files.filter(f => regex.test(f.name));
           }
-          return JSON.stringify({ path: dp, count: files.length, files: files.slice(0, 50) });
+          const hadArchive = files.some((f) => f.isDir && f.name === '_archive');
+          if (hadArchive) files = files.filter((f) => !(f.isDir && f.name === '_archive'));
+          return JSON.stringify({ path: dp, count: files.length, files: files.slice(0, 50), ...(hadArchive ? { archivedOmitted: true } : {}) });
         } catch (e) { return JSON.stringify({ error: (e as Error).message }); }
       },
     },

@@ -15,6 +15,9 @@
  *   也才能被 `rr_zx_20261202_4_s8.ts` 逐例钉住（缺哪件、报哪个原因码）。
  */
 
+// zx_20261217_2 S4：维度前后值解析只认标准卡五维（`eval-rubric.ts` 唯一真源，不另抄一份维度名）。
+import { RUBRIC_DIMENSIONS, type RubricDimensionId } from './eval-rubric.js';
+
 /**
  * 方案 §4.5 表头逐字列出的五字段（顺序即展示顺序）。
  *
@@ -61,6 +64,12 @@ export interface ImprovementAccount {
   shadow_verify?: string;
   /** 前后指标（成功/时长/返工率任选其一，须有前后两个值） */
   before_after?: string;
+  /**
+   * zx_20261217_2 S4：账本条目所依的**标准卡版本**（`context_json.quality_rubric.version`）。
+   * 有值 ⇒ 采纳闸要求 `before_after` 至少有一个**维度前后值**（`correctness: 62→78`）；
+   * 缺省（旧账）⇒ 仍按自由文本放行（不改写旧账、不追溯）。
+   */
+  rubric_version?: string;
   /** 回滚点（一条能退回的命令或提交） */
   rollback_point?: string;
   /** 证据（可复核的文件:行 / 命令与输出） */
@@ -177,6 +186,48 @@ export interface AdoptionVerdict {
 }
 
 /**
+ * `before_after` 里的**结构化维度记法**（`correctness: 62→78`；可多段，用 `;` / `、` / 换行分隔）。
+ *
+ * 只认标准卡五维（`RUBRIC_DIMENSIONS` 唯一真源）；前后各一个数（0–100）。
+ * 认不出就是认不出——**不把自由文本猜成维度**（猜错比不认更坏）。
+ */
+export interface DimBeforeAfter {
+  dim: RubricDimensionId;
+  before: number;
+  after: number;
+}
+
+const DIM_BEFORE_AFTER_RE =
+  /(correctness|completeness|traceability|efficiency|reliability)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:→|->|=>|⇒|~|至|到)\s*(\d+(?:\.\d+)?)/g;
+
+/** 解析 `before_after` 文本里的维度前后值（无匹配 ⇒ 空数组）。 */
+export function parseDimBeforeAfter(input: unknown): DimBeforeAfter[] {
+  const src = String(input ?? '');
+  const out: DimBeforeAfter[] = [];
+  const re = new RegExp(DIM_BEFORE_AFTER_RE.source, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src)) !== null) {
+    const dim = m[1] as RubricDimensionId;
+    const before = Number(m[2]);
+    const after = Number(m[3]);
+    if (!RUBRIC_DIMENSIONS.includes(dim) || !Number.isFinite(before) || !Number.isFinite(after)) continue;
+    out.push({ dim, before, after });
+  }
+  return out;
+}
+
+/** 把维度前后值渲染回 `before_after` 文本（与 `parseDimBeforeAfter` 往返一致）。 */
+export function formatDimBeforeAfter(entries: readonly DimBeforeAfter[]): string {
+  return entries.map((e) => `${e.dim}: ${e.before}→${e.after}`).join('；');
+}
+
+/** `judgeAdoption` 的可选上下文（传 rubric 版本 ⇒ 走「按维度校验」那一支）。 */
+export interface JudgeAdoptionOptions {
+  /** 标准卡版本（有值 ⇒ 要求 at least 一维前后值；也可写在 account.rubric_version 上）。 */
+  rubricVersion?: string | null;
+}
+
+/**
  * 采纳闸门（方案 §4.5 纪律的可执行形态）。
  *
  * 允许 `adopted` 的条件（缺一不可）：
@@ -186,13 +237,19 @@ export interface AdoptionVerdict {
  *   ④ 有可复核证据（`missing_evidence`）；
  *   ⑤ 观察窗 ≥ 7 天（`observation_too_short`）。
  *
+ * zx_20261217_2 S4（按维度校验）：**存在 rubric 版本**时，②不再是"有字就行"——
+ *   `before_after` 至少要有**一个维度前后值**（`parseDimBeforeAfter` 非空），否则同样报
+ *   `missing_before_after`；**旧格式自由文本（无 rubric 版本）仍可通过**（不追溯、不改旧账）。
+ *
  * 注意 ⑤：**未填**观察窗也算不足——"没说看多久"与"看得太短"同样不能证明有效。
  */
-export function judgeAdoption(account: ImprovementAccount): AdoptionVerdict {
+export function judgeAdoption(account: ImprovementAccount, opts?: JudgeAdoptionOptions): AdoptionVerdict {
   const reasons: AdoptionRejectReason[] = [];
   const v = validateImprovementAccount(account);
   if (!v.ok) reasons.push('account_incomplete');
+  const rubricVersion = text(opts?.rubricVersion ?? '').trim() || text(account.rubric_version);
   if (!isFieldFilled(account, 'before_after')) reasons.push('missing_before_after');
+  else if (rubricVersion && parseDimBeforeAfter(account.before_after).length === 0) reasons.push('missing_before_after');
   if (!isFieldFilled(account, 'rollback_point')) reasons.push('missing_rollback_point');
   if (text(account.evidence).length === 0) reasons.push('missing_evidence');
   const days = typeof account.observation_days === 'number' && Number.isFinite(account.observation_days)
@@ -213,3 +270,67 @@ export function judgeAdoption(account: ImprovementAccount): AdoptionVerdict {
 export const ADOPTION_REQUIREMENT_TEXT =
   `采纳前须四件齐：前后指标、回滚点（一条能退回的命令）、可复核证据（文件:行 / 命令输出）、`
   + `观察窗 ≥ ${ADOPTION_MIN_OBSERVATION_DAYS} 天；缺一不得标「已采纳」。`;
+
+// ==================== zx_20261216_4 S5：参数回流的观察期闸（纯函数，与采纳闸门同一把尺） ====================
+
+/**
+ * 参数回流的最小观察天数——**直接复用**采纳闸门的 `ADOPTION_MIN_OBSERVATION_DAYS`（7 天）。
+ *
+ * 方案 §S5「以真实指标与用户反馈为唯一定标依据」：一条 feedback → 参数回流不能立刻改生效值，
+ * 先落「待观察提案」（`proposedAt`），观察满 7 天才转生效。天数不另写一份（改一处两处一起变）。
+ */
+export const PARAM_TUNING_OBSERVATION_DAYS = ADOPTION_MIN_OBSERVATION_DAYS;
+
+/** 一天的毫秒数（观察期换算用；集中一处免得到处写 86_400_000）。 */
+export const MS_PER_DAY = 86_400_000;
+
+/** 两个时刻之间**整过**的天数（不足一天按 0 计；非法值/时间倒挂也 0，不抛）。 */
+export function observationDaysBetween(fromMs: number, toMs: number): number {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return 0;
+  return Math.floor((toMs - fromMs) / MS_PER_DAY);
+}
+
+/** 参数回流未满观察期的唯一原因码。 */
+export type TuningActivationReject = 'observation_too_short';
+
+/** `judgeTuningActivation` 的判决。 */
+export interface TuningActivationVerdict {
+  allowed: boolean;
+  /** 实算观察天数（时钟口径与声明口径取大）。 */
+  days: number;
+  /** 未满观察期时的原因码；可生效时为 null。 */
+  reason: TuningActivationReject | null;
+  /** 人读一句话（与 allowed/reason 同源）。 */
+  text: string;
+}
+
+/**
+ * 参数回流能否转生效：观察期 ≥ `PARAM_TUNING_OBSERVATION_DAYS`（7 天）天才放行。
+ *
+ * 两个口径取大：`nowMs - proposedAtMs` 的**时钟**口径（主口径，防「刚提就生效」），
+ * 以及调用方声明的 `observationDays`（可选，兼容已有「前后指标已观测 N 天」的账）。
+ * 未满 7 天 ⇒ `allowed=false / reason='observation_too_short'`，生效值保持不动。
+ *
+ * 纯函数、零 IO：`nowMs` 由调用方注入 ⇒ rr 可直接喂 0 天 / 3 天 / 6 天 23h / 7 天的钟。
+ */
+export function judgeTuningActivation(input: {
+  proposedAtMs: number;
+  nowMs: number;
+  /** 调用方声明的观察天数（可选；与时钟口径取大，不替代时钟）。 */
+  observationDays?: number;
+}): TuningActivationVerdict {
+  const elapsed = observationDaysBetween(input.proposedAtMs, input.nowMs);
+  const declared = typeof input.observationDays === 'number' && Number.isFinite(input.observationDays)
+    ? Math.max(0, Math.floor(input.observationDays))
+    : 0;
+  const days = Math.max(elapsed, declared);
+  const allowed = days >= PARAM_TUNING_OBSERVATION_DAYS;
+  return {
+    allowed,
+    days,
+    reason: allowed ? null : 'observation_too_short',
+    text: allowed
+      ? `观察 ${days} 天 ≥ ${PARAM_TUNING_OBSERVATION_DAYS} 天，可转生效`
+      : `观察 ${days} 天 < ${PARAM_TUNING_OBSERVATION_DAYS} 天，暂不生效`,
+  };
+}

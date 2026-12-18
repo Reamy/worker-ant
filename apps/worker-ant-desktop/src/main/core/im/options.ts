@@ -8,8 +8,8 @@
  * 本模块收口为一套规则：渲染一律 ` / `，解析接受 ` / | , 、 ; ；`（历史数据均仍可解析）。
  */
 
-/** 选项分隔符：一个或多个 / | , 、 ; ； 及其两侧空白 */
-export const OPTION_SEP_RE = /\s*[/|,、;；]\s*/;
+/** 选项分隔符：一个或多个 / | , 、 ; ； ｜ 及其两侧空白（全角「｜」见 zx_20261214_3 M6） */
+export const OPTION_SEP_RE = /\s*[/|,、;；｜]\s*/;
 
 /** 从 `[选项: A / B]` 中提取选项原文；无标记时视为整段即选项原文。
  *  zx_20260930 M3-e: 一并导出——调用方要能先问"这段文本里**有没有**选项块"
@@ -35,7 +35,7 @@ export const OPTION_BLOCK_RE = /\[选项[:：]\s*([^\]]*)\]/;
  *   GUI 的 `<button>` 把四个候选连成一行。只认「分隔符 + 大写字母 + 标点」，
  *   不拆中文括号内的普通分号（如「（a；b）」）。
  */
-const INLINE_OPTION_SEP_RE = /[;；、,，]\s*(?=(?:[A-Z]|\d{1,2}|[一二三四五六七八九十]{1,3})\s*[.、:：)）])/g;
+const INLINE_OPTION_SEP_RE = /[;；、,，|｜]\s*(?=(?:[A-Z]|\d{1,2}|[一二三四五六七八九十]{1,3})\s*[.、:：)）])/g;
 
 function splitInlineOptions(line: string): string[] {
   return line.split(INLINE_OPTION_SEP_RE).map((s) => s.trim()).filter(Boolean);
@@ -54,13 +54,56 @@ export function normalizeOptionItems(options: readonly string[]): string[] {
  * （真标本 S5：`批准，执行 …；不批准，改用 …`）。`splitInlineOptions` 只认「；」后跟
  * A/1/中文序号，故不拆 ⇒ 渲染成一个长按钮，用户读成“连在一起”。
  *
- * 只在**恰好一个元素**且含「；」/「;」时拆；已有多个元素/带标号的仍交给 `normalizeOptionItems`。
+ * 只在**恰好一个元素**且含「；」/「;」/「|」/「｜」时拆；已有多个元素/带标号的仍交给 `normalizeOptionItems`。
  * 不按逗号拆（选项正文里常有“批准，执行…”这类逗号）。
+ * zx_20261214_3 M6：全角「｜」同「；」——模型把多个候选写进同一个 option 字符串时一并拆开。
  */
 export function expandSingleCombinedOption(options: readonly string[]): string[] {
   const list = options.map((s) => String(s ?? '')).filter((s) => s.trim() !== '');
-  if (list.length !== 1 || !/[;；]/.test(list[0]!)) return list;
-  return list[0]!.split(/[;；]/).map((s) => s.trim()).filter(Boolean);
+  if (list.length !== 1 || !/[;；|｜]/.test(list[0]!)) return list;
+  return list[0]!.split(/[;；|｜]/).map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * zx_20261214_3 M6：工具入参（`ask_user` / `escalate_to_human`）的 options 解析**唯一入口**。
+ *
+ * 此前 `control.ts` 只写 `args.options.split(',')`：模型按「｜」或换行/分号写多个候选时，
+ * 整串落成一个元素，GUI 渲染成一行大按钮。现在数组/字符串两侧共用同一套选项规则：
+ * - 数组：逐项展平（单元素合并串按 `;；|｜` 拆、行内标号按 `normalizeOptionItems` 拆）。
+ * - 字符串：先按「单元素」完整走一遍 `expandSingleCombinedOption` + `normalizeOptionItems`
+ *   （覆盖换行/分号/全角｜/带标号的行内分隔）；若仍只剩 1 条，再回落到旧逗号分隔，
+ *   使历史调用 `'是,否'` 继续得到两条（不因升级而退化）。
+ * - 空/纯空白 ⇒ `null`（调用方据此保持“未给选项”的语义）。
+ */
+export function parseToolOptionsInput(raw: string | string[] | undefined | null): string[] | null {
+  if (raw == null) return null;
+  if (Array.isArray(raw)) {
+    if (raw.every((s) => String(s ?? '').trim() === '')) return null;
+    const out = normalizeOptionItems(expandSingleCombinedOption(raw));
+    return out.length > 0 ? out : null;
+  }
+  const text = String(raw);
+  const trimmed = text.trim();
+  if (trimmed === '') return null;
+  // zx_20261216_1 B3（M-22）：模型把选项写成 JSON 数组字符串（`'["A…","B…","C…"]'`）时，旧实现只按逗号 split
+  //   ⇒ 落成 3 条带 `["` / `"]` / 引号残缺的选项（真库标本 S4 ask_user options）。先按 JSON 数组解析，
+  //   解析失败再回落到原文本规则（不改变历史「A,B」逗号写法）。
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    try {
+      const arr = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(arr) && arr.every((x) => typeof x === 'string')) {
+        const items = arr.map((x) => String(x).trim()).filter(Boolean);
+        const out = normalizeOptionItems(expandSingleCombinedOption(items));
+        return out.length > 0 ? out : null;
+      }
+    } catch { /* 非法 JSON 数组 ⇒ 回落文本规则 */ }
+  }
+  const structured = normalizeOptionItems(expandSingleCombinedOption([text]));
+  if (structured.length > 1) return structured;
+  const legacy = text.split(',')
+    .map((s) => s.trim().replace(/^["'\[]+|["'\]]+$/g, '').trim())
+    .filter(Boolean);
+  return legacy.length > 0 ? legacy : null;
 }
 
 /**

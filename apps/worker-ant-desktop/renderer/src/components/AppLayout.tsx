@@ -21,6 +21,7 @@ import NotificationBell from './NotificationBell';
 import ActionNeeded from './ActionNeeded';
 import CommandPalette from './CommandPalette';
 import PresenceBar from './PresenceBar';
+import AdSlot from './AdSlot';
 
 function decodeToken(token: string): { email?: string; role?: string } | null {
   try { const parts = token.split('.'); if (parts.length !== 3) return null; return JSON.parse(atob(parts[1]!)); } catch { return null; }
@@ -306,6 +307,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       </main>
       {/* G2 (2026-09-04_2): Cmd/Ctrl+K 命令面板 */}
       <CommandPalette />
+      {/* zx_20261218_14 S3：社区版非侵入赞助卡（仅 community 档、空闲/长后台任务时由 main 放行） */}
+      <AdSlot />
     </div>
   );
 }

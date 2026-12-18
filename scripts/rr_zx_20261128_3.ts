@@ -232,7 +232,8 @@ function main(): void {
     const P = path.join(root, 'apps/worker-ant-desktop/renderer/src/pages');
     const files = fs.readdirSync(P).filter((f) => f.endsWith('.tsx'));
     // zx_20261208_4 S4：自进化退役终态上屏，新增 `SelfEvolvePage.tsx`（335 行）——合法新增页，29 → 30。
-    eq(files.length, 30, 'P2-1 页面数为 30（新增 SelfEvolvePage）');
+    // zx_20261215_2 S2：定时任务管理页新增 `SchedulesPage.tsx`（走 PageHeader + Section 原语）——合法新增页，30 → 31。
+    eq(files.length, 31, 'P2-1 页面数为 31（新增 SelfEvolvePage + SchedulesPage）');
     let cardLike = 0;
     for (const f of files) {
       cardLike += (read(path.join(P, f)).match(/<div className="[^"]*\bbg-white\b[^"]*\bborder\b[^"]*"/g) ?? []).length;
@@ -252,11 +253,11 @@ function main(): void {
     };
     const missing = files.filter((f) => !primitivePages.includes(f) && !exceptions[f]);
     eq(missing, [], 'P2-4 每页要么用原语，要么在具名例外里');
-    // 30 = 27 原语页（含新页 SelfEvolvePage 走 Section 原语）+ 3 具名例外；不变量不变（每页要么原语要么具名例外）。
-    eq(primitivePages.length + Object.keys(exceptions).length, 30, 'P2-5 原语页 + 例外 = 30');
+    // 31 = 28 原语页（含 SelfEvolvePage / SchedulesPage 走 Section 原语）+ 3 具名例外；不变量不变（每页要么原语要么具名例外）。
+    eq(primitivePages.length + Object.keys(exceptions).length, 31, 'P2-5 原语页 + 例外 = 31');
     const ph = files.filter((f) => read(path.join(P, f)).includes('PageHeader'));
-    // SelfEvolvePage 用 PageHeader ⇒ 26/30；4 具名例外（Login/PreferencesWizard/Setup/TaskDetail）不变。
-    eq(ph.length, 26, 'P2-6 PageHeader 覆盖 26/30（4 具名例外不变）');
+    // SelfEvolvePage / SchedulesPage 用 PageHeader ⇒ 27/31；4 具名例外（Login/PreferencesWizard/Setup/TaskDetail）不变。
+    eq(ph.length, 27, 'P2-6 PageHeader 覆盖 27/31（4 具名例外不变）');
     ok(read(path.join(root, 'scripts/tool-card-primitives.ts')).includes('padded={false}'), 'P2-7 迁移工具在册且保留原内边距');
   }
 
@@ -343,8 +344,10 @@ function main(): void {
     //   棘轮按实测抬到 2553（本页自身功能增量，与新增页 SelfEvolvePage 无关；仍是上限）。
     // zx_20261208_5 S1/S3 后 2588；zx_20261208_6 S1 重新判卷 UI +13 ⇒ 2588 → 2601（仍是上限）。
     // zx_20261212_1 F6/F8/F19b ⇒ 2627；zx_20261211_5 S2/S3（首屏三问条 + 预算账位，净增 44 行，
-    //   主体已落在 FirstScreenBar / TaskBudgetSeat 等子组件）⇒ 棘轮按实测抬到 2671（仍是上限）；zx_20261213_4 B2 当前模型实时刷新净增 5 行，按实测再抬到 2676。
-    ok(lines <= 2676, 'P4-5 页面行数不超过本轮受控基线（≤2676；zx_20261213_4 B2 实时刷新按实测抬）', `实测 ${lines}`);
+    //   主体已落在 FirstScreenBar / TaskBudgetSeat 等子组件）⇒ 棘轮按实测抬到 2671（仍是上限）；zx_20261213_4 B2 当前模型实时刷新净增 5 行，按实测再抬到 2676；
+    //   zx_20261213_3 S5 首屏预算水位（主体在 exec-metrics / TaskBudgetSeat，页内净增 9 行）⇒ 按实测抬到 2734（仍是上限）。
+    //   zx_20261214_2 S2 详情页动作直达 +40 / S3 +2 / S5 +1 ⇒ 按实测抬到 2777（仍是上限，后续须继续下降）。
+    ok(lines <= 2777, 'P4-5 页面行数不超过本轮受控基线（≤2777；zx_20261214_2 S2/S3/S5 按实测抬）', `实测 ${lines}`);
     console.log(`  · 如实登记：≤800 目标未达成（实测 ${lines}）——1,400 行逻辑迁移 + ~93 个读页面套件重定向需独立一轮`);
   }
 
@@ -390,8 +393,9 @@ function main(): void {
     ok(chi >= 0 && ri > chi, 'P4d-2 子任务族上移到复盘卡之前');
     const logs = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskLogs.tsx'));
     ok(logs.includes('<details') && logs.includes('FOLD_DETAILS_CLASS') && !/<details[^>]*\bopen\b/.test(logs), 'P4d-3 执行流默认折叠');
-    const cost = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskCost.tsx'));
-    ok(cost.includes('useState(false)') && cost.includes('{open && (<>'), 'P4d-4 预算/运行参数默认折叠');
+    // zx_20261217_1 B3（修 M-25）：TaskCost 并入首屏 TaskBudgetSeat（常显读数+形态选择，调整面板默认收起）。
+    const cost = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSeat.tsx'));
+    ok(cost.includes('useState(false)') && cost.includes('{open && ('), 'P4d-4 预算/运行参数调整面板默认收起（B3 后在 TaskBudgetSeat）');
     const stream = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskFileStream.tsx'));
     ok(stream.includes('<details className={FOLD_DETAILS_CLASS}>') && /文件变更.*\(\{Math.max\(fileStream.length, fileTotal\)\}\)/.test(stream), 'P4d-5 文件变更默认折叠且件数常显（组件内）');
     const ledger = read(path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskContextLedger.tsx'));
@@ -400,7 +404,9 @@ function main(): void {
     // zx_20261208_4 S1/S6：合法功能增量（同 P4-5 说明），棘轮按实测抬到 2553。
     // zx_20261208_6 S1：重新判卷 UI 合法增量（同 P4-5 说明），棘轮按实测抬到 2601。
     // zx_20261211_5 S2/S3：同 P4-5 说明（净增 44 行）⇒ 棘轮按实测抬到 2671；zx_20261213_4 B2 再抬到 2676。
-    ok(page.split('\n').length - 1 <= 2676, 'P4d-7 页面行数不超棘轮（≤2676；zx_20261213_4 B2 实时刷新按实测抬）', `实测 ${page.split('\n').length - 1}`);
+    // zx_20261213_3 S5：首屏预算水位合法增量（口径同 P4-5），棘轮按实测抬到 2734（2676→2697 为 S5 起点既有实测）。
+    // zx_20261214_2 S2/S3/S5：动作直达 +40 / +2 / +1（口径同 P4-5），棘轮按实测抬到 2777（仍是上限）。
+    ok(page.split('\n').length - 1 <= 2777, 'P4d-7 页面行数不超棘轮（≤2777；zx_20261214_2 S2/S3/S5 按实测抬）', `实测 ${page.split('\n').length - 1}`);
   }
 
   console.log('\n【P4e】任务列表「更多」只展开、不进详情');

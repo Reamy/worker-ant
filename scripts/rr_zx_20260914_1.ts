@@ -36,6 +36,8 @@ import { buildCreateReplay } from '../apps/worker-ant-desktop/src/main/core/acce
 // zx_20261112_1 B2：切片窗口内新增「指派岗位先验再插」——判据以**真实现**注入，不在脚本里复刻。
 import { defaultPositionForProject, deriveTaskPosition, positionContextFields, resolveDispatchPosition, resolveTaskPosition, POSITIONS_DDL } from '../apps/worker-ant-desktop/src/main/core/positions.js';
 import { readBoolSetting } from '../apps/worker-ant-desktop/src/main/core/settings-bool.js';
+// zx_20261217_2 热修（M-17）：task:create 切片窗口新增 depends_on 原子落库——归一用真实现注入（不在脚本里复刻）。
+import { parseDepIds } from '../apps/worker-ant-desktop/src/main/core/dep-graph.js';
 
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
@@ -146,6 +148,7 @@ const mkCreate = (db: AnyDb) => new Function(
   'position_explicit', 'readBoolSetting', 'defaultPositionForProject',
   'deriveTaskPosition', 'resolveDispatchPosition', 'positionContextFields',
   'deadline_at', 'permission_scope', 'deliverable_format',
+  'depends_on', 'parseDepIds',
   `${branch}\nreturn { data: db.prepare('SELECT * FROM wa_tasks WHERE id = ?').get(id) };`,
 ) as (db: AnyDb, crypto: { randomUUID: () => string }, projectId: string, title: string,
   description: string | undefined, priority: number | undefined, acceptance_criteria: string | undefined,
@@ -169,7 +172,7 @@ const create = (db: AnyDb, key: string | undefined, title = '同名任务', proj
     // zx_20261127_10 DSP-1：生产分支改调统一口 —— 沙箱同步喂**真实现**（比喂旧名更强）。
     resolveDispatchPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
     positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>,
-    undefined, undefined, undefined);
+    undefined, undefined, undefined, undefined, parseDepIds);
 
 // §S1-0（zx_20261105_1 M7）：重放回执体是**具名纯函数**——原行键一个不少，候选只读附上。
 {
@@ -228,6 +231,7 @@ const snap = (db: AnyDb) => {
     'position_explicit', 'readBoolSetting', 'defaultPositionForProject',
     'deriveTaskPosition', 'resolveDispatchPosition', 'positionContextFields',
     'deadline_at', 'permission_scope', 'deliverable_format',
+    'depends_on', 'parseDepIds',
     `${stripped}\nreturn { data: { id } };`) as (db: AnyDb, crypto: { randomUUID: () => string }, projectId: string,
       title: string, description: string | undefined, priority: number | undefined,
       acceptance_criteria: string | undefined, client_request_id: string | undefined,
@@ -244,7 +248,7 @@ const snap = (db: AnyDb) => {
     deriveTaskPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
     resolveDispatchPosition as unknown as (db: AnyDb, opts: Record<string, unknown>) => Record<string, unknown>,
     positionContextFields as unknown as (d: Record<string, unknown>) => Record<string, unknown>,
-    undefined, undefined, undefined);
+    undefined, undefined, undefined, undefined, parseDepIds);
   callCreate(noDedupe, 'key-A');
   callCreate(noDedupe, 'key-A');
   eq(rowCount(db), 2, '反证③：摘掉去重分支 ⇒ 同键两次 2 行（正是 M0.6 修前的实机现象）⇒ ①的判据真的抓得住缺陷');
@@ -349,7 +353,9 @@ console.log('\n【S3】渲染层两处入口均：在途标志 + 一会话一键
     //   钉**更强的形状**（在途文案 + 两条来路各自的出口都在），而不是放宽成"含某个字面量"。
     const createBtnText = file === 'TaskDetailPage.tsx'
       ? /\{creating \? '创建中…' : createCtx\.mode === 'archive' \? '创建任务' : '创建子任务'\}/
-      : new RegExp(`\\{creating \\? '创建中…' : '${label}'\\}`);
+      // zx_20261215_5：TasksPage 按钮文案按「定时执行」开关分支（保存定时计划 / 创建）；
+      //   钉更强形状：在途文案 + 定时出口 + 立即创建出口都在。
+      : new RegExp(`\\{creating \\? '创建中…' : schedEnabled \\? '保存定时计划' : '${label}'\\}`);
     ok(createBtnText.test(src), `${file}：在途文案「创建中…」/「${label}」（用户看得见"这一次已经在建"）`);
     // 键真的被传进 API 的**正确槽位**（否则去重键到不了主进程；传错位则是"参数不一致"的另一种形态）
     const callSrc = extractCall(body, /(?:tasksApi|tasks)\.create\(/);

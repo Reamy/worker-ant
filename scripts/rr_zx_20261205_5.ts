@@ -76,7 +76,8 @@ async function main(): Promise<void> {
     const ipc = readCode(`${A}/src/main/ipc/project.ipc.ts`);
     ok(/readTaskAcceptanceCriteria\(db, id\)/.test(ipc), 'B1 读任务判据');
     ok(/checkAcceptanceCriteria\(ctx, db, id, criteria\)/.test(ipc), 'B2 人工完成走同一判卷器');
-    ok(/ac\?\.verified !== true/.test(ipc), 'B3 已有已验账则不重复判');
+    // zx_20261214_1 B6（A1b）：补判决策收进纯函数——已验过 / 无判据 / 人已确认未达 都不再二次判卷。
+    ok(/shouldRunAcceptanceBeforeHumanComplete\(\{ criteria, verified: ac\?\.verified === true, confirmUnmet \}\)/.test(ipc), 'B3 已有已验账/人已确认则不重复判');
     ok(/ansGetter/.test(ipc) && /getAnsClient: async \(\) => \(await ansGetter\(\)\)/.test(ipc), 'B4 最小 ctx 注入 ANS 客户端');
     const idx = readCode(`${A}/src/main/index.ts`);
     ok(/initProjectIpc\(db, dataDir, \(\) => memory, \(\) => getAnsClient\(\)\)/.test(idx), 'B5 装配层传入 getAnsClient');

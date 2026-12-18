@@ -52,7 +52,15 @@ import { applyAutoDispatchOnboarding, autoDispatchPolicy, dispatchBoard, isAutoD
 // zx_20261017_1 批四: 改档留痕——写点收 `core/audit-log.ts`（一处），此处只转调。
 import { recordAudit, recordNodeUpdate, type AuditDb } from '../core/audit-log.js';
 // zx_20261130_2 S7（M3 · 批三）「问」：按需拉卡——只读探测对端能力卡（复用发现模块的四条边界，不新开网络栈）。
-import { probeNodeCard } from '../core/node-probe.js';
+// zx_20261217_4 S2「免手填」：`probeNodeCardFromLedger` 负责「address 优先 / 缺省按 nodeId 查同一份台账的 reach_addr」的取址编排。
+import { probeNodeCardFromLedger } from '../core/node-probe.js';
+// zx_20261218_14 S5：跨机接单管理员确认——读/写口复用 core 唯一状态机与词表。
+import {
+  RELAY_APPROVAL_DECISIONS, RELAY_APPROVAL_STAGES, RELAY_CONFIRM_MODES,
+  answerRelayClarify, decideRelayAccept, decideRelayComplete, readRelayConfirmMode, writeRelayConfirmMode,
+  type RelayApprovalStage,
+} from '../core/node-relay-approval.js';
+import { scheduleNavBadgesRefresh } from '../core/nav-badges.js';
 
 /**
  * 本机台账行的投影——`nodes:list` / `nodes:card` 共用。
@@ -348,22 +356,16 @@ export function initNodesIpc(db: Database.Database): void {
   });
 
   // zx_20261130_2 S7（M3）「按需拉卡」：单次点击单次请求（5 分钟缓存），只读、不落库、不当成授权。
-  //   地址由调用方给出——台账 `AnsNode` 不含主机地址（已知缺口，如实拒，不虚构默认地址）。
+  // zx_20261217_4 S2「免手填」: `address` 缺省且给了 `nodeId` ⇒ 经 `probeNodeCardFromLedger` 按 `nodeId` 查
+  //   **同一份**集群台账（`fetchNodes` ⇒ `GET /api/v1/nodes`，全仓唯一取数口，不新开第二条）里该节点的
+  //   `reach_addr` 当探测地址；台账里没有 / 未共享 ⇒ 如实拒且**零请求**（不猜地址、不试默认端口）。
+  //   手填 `address` 仍优先（兜底）；`nodeId` 原样回显。
   ipcMain.handle('nodes:probeCapability', async (_event, input?: { address?: unknown; nodeId?: unknown }) => {
     try {
-      const address = typeof input?.address === 'string' ? input.address.trim() : '';
-      const nodeId = typeof input?.nodeId === 'string' ? input.nodeId.trim() : '';
-      if (!address) {
-        return {
-          data: {
-            ok: false,
-            nodeId: nodeId || null,
-            reason: '未提供对端地址——环境卡不含主机地址，请从「发现」或手填地址再问',
-          },
-        };
-      }
-      const result = await probeNodeCard({ address });
-      return { data: { ...result, nodeId: nodeId || null } };
+      const data = await probeNodeCardFromLedger(input ?? {}, {
+        loadLedger: async () => (await fetchNodes(db, ensureNodeIdentity(settingDb).id)).nodes,
+      });
+      return { data };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }
@@ -641,6 +643,58 @@ export function initNodesIpc(db: Database.Database): void {
       if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
       const r = await cancelNodeRequest(db, id);
       return { data: r };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  // zx_20261218_14 S5：跨机派单接收端管理员确认——判定写口（过 Team 软闸，与授权台 gates.relays 同源）。
+  ipcMain.handle('nodes:relayDecide', async (_event, input?: { requestId?: unknown; stage?: unknown; decision?: unknown; text?: unknown }) => {
+    try {
+      const refusal = teamFeatureRefusal(licDb, 'multi_node');
+      if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
+      const requestId = typeof input?.requestId === 'string' ? input.requestId.trim() : '';
+      const stage = String(input?.stage ?? '');
+      const decision = String(input?.decision ?? '');
+      const text = typeof input?.text === 'string' ? input.text : '';
+      if (!requestId) return { error: { code: 'INVALID_REQUEST', message: '缺少 requestId' } };
+      if (!(RELAY_APPROVAL_STAGES as readonly string[]).includes(stage)) return { error: { code: 'INVALID_REQUEST', message: 'stage 非法（accept/clarify/complete）' } };
+      if (!(RELAY_APPROVAL_DECISIONS as readonly string[]).includes(decision) || decision === 'pending') {
+        return { error: { code: 'INVALID_REQUEST', message: 'decision 非法（approved/rejected）' } };
+      }
+      let result: { ok: boolean; reason?: string };
+      if (stage === 'accept') result = decideRelayAccept(db, requestId, decision as 'approved' | 'rejected', text);
+      else if (stage === 'complete') result = decideRelayComplete(db, requestId, decision as 'approved' | 'rejected', text);
+      else if (decision === 'approved') result = answerRelayClarify(db, requestId, text);
+      else return { error: { code: 'INVALID_REQUEST', message: '执行中提问只支持 approved 答复' } };
+      if (!result.ok) {
+        return { error: { code: 'CONFLICT', message: `这单已不在待确认里（${result.reason || 'not_pending'}）` } };
+      }
+      try { scheduleNavBadgesRefresh(db); } catch { /* 刷新失败不影响结果 */ }
+      return { data: { ok: true } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+
+  // zx_20261218_14 S5：本机「跨机派来的任务」确认模式（off/accept/full；纯本地设置）。
+  ipcMain.handle('nodes:getRelayConfirm', () => {
+    try {
+      return { data: { mode: readRelayConfirmMode(db), modes: [...RELAY_CONFIRM_MODES] } };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
+    }
+  });
+  ipcMain.handle('nodes:setRelayConfirm', async (_event, { mode }: { mode?: unknown }) => {
+    try {
+      const refusal = teamFeatureRefusal(licDb, 'multi_node');
+      if (refusal) return { error: { code: 'TEAM_REQUIRED', message: refusalWithContext(db, refusal, { requiredTier: 'team' }) } };
+      if (!writeRelayConfirmMode(settingDb, mode)) {
+        return { error: { code: 'INVALID_REQUEST', message: '模式非法（off/accept/full）' } };
+      }
+      const m = String(mode);
+      broadcastSetting(NODE_SETTING_KEYS.relayConfirmMode, m);
+      return { data: { ok: true, mode: m as RelayApprovalStage | string } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }

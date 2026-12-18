@@ -343,12 +343,14 @@ async function main(): Promise<void> {
     const six: Array<[TaskArchetype, string | null]> = [
       ['code', 'code'], ['configuration', 'code'], ['analysis', 'code'],
       ['research', 'research'], ['document', 'text'], ['conversation', null],
+      // zx_20261213_3 S3 补「界面交互 / 设计形态档」后映射表由六形态转八形态（此处逐成员枚举，须同步）
+      ['ui', 'code'], ['design', 'text'],
     ];
     for (const [archetype, category] of six) {
       eq(routeCategoryForArchetype(archetype), category, `R-1 形态 ${archetype} ⇒ ${String(category)}`);
     }
     eq(Object.keys(ARCHETYPE_NODE_CATEGORY).sort(), six.map(([a]) => a).sort(),
-      'R-1b 映射表恰六形态（逐成员枚举，不多不少）');
+      'R-1b 映射表恰八形态（逐成员枚举，不多不少；zx_20261213_3 S3 补 ui/design）');
 
     eq(routeCategoryForTask('实现登录模块', '写代码并跑通测试'), 'code', 'R-2a 代码任务 ⇒ code');
     eq(routeCategoryForTask('调研技术方案', ''), 'research', 'R-2b 调研任务 ⇒ research');
@@ -966,7 +968,7 @@ async function main(): Promise<void> {
     // zx_20261022_3 批八：`project_profile` 入册（4→5；逐成员枚举仍不放宽）。
     // zx_20261115_4 M7：`position` 入册（5→6；逐成员枚举仍不放宽——加类目必须是一次有意的动作）。
     // zx_20261202_8：`bundle` 入册（6→7；团队包 = manifest + 一组岗位/模板的可安装单元）。
-    eq([...TEAM_ITEM_KINDS], ['template', 'memory', 'deliverable', 'domain_pack', 'project_profile', 'position', 'bundle'],
+    eq([...TEAM_ITEM_KINDS], ['template', 'memory', 'deliverable', 'domain_pack', 'project_profile', 'position', 'skill', 'bundle'],
       'R-34a 共享类型词表**逐成员枚举**（唯一定处 `packages/shared-types/src/team.ts`）');
     for (const k of TEAM_ITEM_KINDS) {
       ok(isTeamItemKind(k) && TEAM_ITEM_KIND_LABEL[k].length > 0,
@@ -1015,7 +1017,7 @@ async function main(): Promise<void> {
     const candidateSlots: Array<[string, unknown[]]> = [
       ['template', local.templates], ['memory', local.memories], ['deliverable', local.deliverables],
       ['domain_pack', local.domainPacks], ['project_profile', local.profiles], ['position', local.positions],
-      ['bundle', local.bundles],
+      ['skill', local.skills], ['bundle', local.bundles],
     ];
     eq(candidateSlots.map(([k]) => k).sort(), [...TEAM_ITEM_KINDS].sort(),
       'R-34e3 ★每个共享类目都有本机候选槽（bundle 槽 v1 恒空；由 `TEAM_ITEM_KINDS` 派生）');

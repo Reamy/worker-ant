@@ -102,8 +102,11 @@ function groupE(): void {
     'E1 拒绝计数在 ExploreQuotaLedger（每 run 新实例 ⇒ 从 0 起）');
   ok(step.includes('d.quotaLedger.noteDenial()'), 'E2 拒绝桩逐次计数');
   ok(step.includes('d.quotaLedger.noteDenial() === 5'), 'E3 第 5 次触发');
-  ok(step.includes('PAUSE_REASON_POLICY_PAUSED'), 'E4 暂停原因在册（策略暂停 + 明确 note）');
-  ok(step.includes("d.controller.abort(new Error('探索配额连续拒绝熔断'))"), 'E5 abort 停止本 run');
+  // zx_20261217_1 B2（修 M-23）：配额熔断不再暂停/中止任务——改为落提示、探索调用继续拒、任务继续运行。
+  ok(step.includes('探索类调用已限流（继续按配额拒绝）') && step.includes('任务继续运行'),
+    'E4 熔断只落限流提示（不再 paused）');
+  ok(!step.includes("d.controller.abort(new Error('探索配额连续拒绝熔断'))"),
+    'E5 不再 abort 本 run（任务保持 executing 以便非探索工具收尾）');
   const exec = read(`${A}/src/main/core/agent-executor.ts`);
   ok(exec.includes('new ExploreQuotaLedger()') && reg.includes('noteDenial'),
     'E6 每 run 新建账本（额度续算、拒绝计数不续），执行体不增行');

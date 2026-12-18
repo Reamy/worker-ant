@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPlanOrImplTask } from "./task-accounting.js";
 import { deliverableScopeSql, docNotProbe, markTaskVerifiedVia } from "./deliverable-lifecycle.js";
-import { proposeAcceptanceCriteria, recordProposedCheck, recordAcceptanceOutcome, decideAcceptanceOutcome, parseAcceptanceChecks, enforceEvidenceBoundChecks, attachCommandEvidence, bindMatchingCommandEvidence, splitCriteriaLines, summarizeAcceptanceFailures, type AcceptanceOutcome, type AcceptanceCheckPayload, type EvidenceCommandIndex, type ProposedCriteria } from "./acceptance-check.js";
+import { proposeAcceptanceCriteria, recordProposedCheck, recordAcceptanceOutcome, decideAcceptanceOutcome, parseAcceptanceChecks, enforceEvidenceBoundChecks, attachCommandEvidence, bindMatchingCommandEvidence, splitCriteriaLines, summarizeAcceptanceFailures, acceptancePromptAddendum, type AcceptanceOutcome, type AcceptanceCheckPayload, type EvidenceCommandIndex, type ProposedCriteria } from "./acceptance-check.js";
 import { addSideUsage, logger, type AgentContext } from "./agent-executor.js";
 import { usagePairOf } from "./usage-accounting.js";
 import { acceptanceBackedVerificationEvidence, collectEvidence, renderEvidence } from "./exec-evidence.js";
@@ -138,6 +138,50 @@ function _retryableAcceptanceErr(err: unknown): boolean {
   return k === 'timeout' || k === 'network';
 }
 
+/**
+ * zx_20261215_1 B4（M-11）：判据路径**跨任务解析范围**——只认「同父链」任务（祖先/兄弟/子孙），
+ * 不认同项目里不相干的任务（真事故 `cdc12813` 把上一轮旧任务 `73e7de0b` 登记的旧文件当本任务证据）。
+ * `parent_task_id` 为空的根任务只与自己子孙相关，不把其他根任务（上一轮父任务等）当兄弟。
+ * 读库失败 ⇒ 空集（不跨任务解析，但不阻断判卷）。
+ */
+function relatedTaskIdsForAcceptance(db: Database.Database, taskId: string, projectId: string): string[] {
+  if (!projectId) return [];
+  try {
+    const rows = db.prepare(
+      'SELECT id, parent_task_id FROM wa_tasks WHERE project_id = ?',
+    ).all(projectId) as Array<{ id: string; parent_task_id?: string | null }>;
+    const parentOf = new Map<string, string>();
+    for (const r of rows) {
+      const id = String(r.id ?? '');
+      const p = String(r.parent_task_id ?? '').trim();
+      if (id && p) parentOf.set(id, p);
+    }
+    const related = new Set<string>();
+    // 祖先链（含父/祖父…）
+    const seen = new Set<string>([taskId]);
+    let cur = parentOf.get(taskId) ?? '';
+    while (cur && !seen.has(cur)) { seen.add(cur); related.add(cur); cur = parentOf.get(cur) ?? ''; }
+    // 同父兄弟（仅在有共同的非空父任务时成立）
+    const immediateParent = parentOf.get(taskId) ?? '';
+    if (immediateParent) {
+      for (const [id, p] of parentOf) {
+        if (p === immediateParent && id !== taskId) related.add(id);
+      }
+    }
+    // 子孙（直接/间接子任务）
+    for (const id of parentOf.keys()) {
+      let x = parentOf.get(id) ?? '';
+      for (let hops = 0; x && hops < 64; hops++) {
+        if (x === taskId) { related.add(id); break; }
+        x = parentOf.get(x) ?? '';
+      }
+    }
+    return [...related];
+  } catch {
+    return [];
+  }
+}
+
 export async function checkAcceptanceCriteria(
   ctx: AgentContext,
   db: Database.Database,
@@ -177,6 +221,11 @@ export async function checkAcceptanceCriteria(
    */
   let preexistingHint = '';
   /**
+   * zx_20261215_1 B4（M-11）：判据路径**外借**提示——解析到的文件登记在同父链其他任务名下时，
+   *   必须如实告知判卷模型「外借文件存在 ≠ 本任务已实现/交付」，不得拿它当本任务成果证据。
+   */
+  let borrowedHint = '';
+  /**
    * zx_20261110_2 B6：**非 own** 的判据路径解析账（跨任务/快照）。四处结局都随载荷走——
    * 结论要说清，`resolved_as`/`resolved_from` 也要留得下（事故 `68c0a607` 教训：只记"缺了什么"，
    * 就永远看不出"其实在父任务名下"）。
@@ -201,14 +250,17 @@ export async function checkAcceptanceCriteria(
       const ownRows = db.prepare(
         `SELECT task_id, file_path FROM wa_deliverables WHERE ${ownScope.sql} AND file_path IS NOT NULL`,
       ).all(...ownScope.params) as Array<{ task_id: string; file_path: string }>;
-      // 同项目其他任务（父/兄弟）的登记——本轮的**主要增量**：工程级查重会把行留在别的任务名下，
-      //   只认"本任务 + 工作目录"就会把真存在的文件判成"路径不存在"。
+      // 同父链其他任务（祖先/兄弟/子孙）的登记——工程级查重会把行留在别的任务名下，
+      //   只认"本任务 + 工作目录"就会把真存在的文件判成"路径不存在"；
+      //   zx_20261215_1 B4（M-11）：**收窄到同父链**，不认同项目里不相干的旧轮任务（否则张冠李戴）。
       const projScope = deliverableScopeSql({ projectId, alias: 'd' });
-      const projectRows = projectId ? db.prepare(
+      const relatedTaskIds = relatedTaskIdsForAcceptance(db, taskId, projectId);
+      const projectRows = projectId && relatedTaskIds.length > 0 ? db.prepare(
         `SELECT d.task_id AS task_id, d.file_path AS file_path FROM wa_deliverables d
            JOIN wa_tasks t ON t.id = d.task_id
-          WHERE ${projScope.sql} AND d.task_id != ? AND d.file_path IS NOT NULL`,
-      ).all(...projScope.params, taskId) as Array<{ task_id: string; file_path: string }> : [];
+          WHERE ${projScope.sql} AND d.task_id != ? AND d.file_path IS NOT NULL
+            AND d.task_id IN (${relatedTaskIds.map(() => '?').join(',')})`,
+      ).all(...projScope.params, taskId, ...relatedTaskIds) as Array<{ task_id: string; file_path: string }> : [];
       const resolved = resolveCriteriaPaths({
         refs,
         ownDeliverables: ownRows.map((r) => ({ taskId: r.task_id, path: r.file_path })),
@@ -228,10 +280,16 @@ export async function checkAcceptanceCriteria(
         // "进会话"：判据点名的文件不在本任务名下、却真存在——这是本轮最该被看见的一笔事实。
         const cross = pathResolved.filter((r) => r.resolved_from.startsWith('project_deliverable:'));
         if (cross.length > 0) {
+          const crossList = cross.map((c) => `${c.ref} ← ${c.resolved_from.replace('project_deliverable:', '').slice(0, 8)}`).join('；');
           try {
             db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-              .run(crypto.randomUUID(), taskId, `[判据路径] ${cross.length} 条判据引用的文件不在本任务名下，已按同项目其他任务登记的产出物解析：${cross.map((c) => `${c.ref} ← ${c.resolved_from.replace('project_deliverable:', '').slice(0, 8)}`).join('；')}`);
+              .run(crypto.randomUUID(), taskId, `[判据路径] ${cross.length} 条判据引用的文件不在本任务名下，已按同父链其他任务登记的产出物外借解析（外借文件存在不证明本任务已实现）：${crossList}`);
           } catch { /* 留痕失败不阻断判卷 */ }
+          borrowedHint = `\n\n【判据路径外借（引擎实测，非本任务产出）】下列判据引用的文件不在本任务名下，`
+            + `而是按同父链其他任务（父/兄弟/子任务）登记的产出物解析到：${crossList}。`
+            + `外借文件在盘上存在只证明文件存在，不证明本任务已实现或交付它：`
+            + `若判据要求的是「本任务产出/写入/新建」该文件，须判 passed:false 并说明；`
+            + `若该判据只要求「该文件存在/可复核」（如源码定位类），如实按存在判。`;
         }
         logger.info({ taskId: taskId.slice(0, 8), resolved: pathResolved.slice(0, 5), resolvedCount: pathResolved.length },
           '判据路径经非本任务来源解析（own 之外）');
@@ -240,6 +298,8 @@ export async function checkAcceptanceCriteria(
         const decided = { outcome: { ran: false, reason: 'criteria_path_missing' } as AcceptanceOutcome, checks: [] as [] };
         const payload = recordAcceptanceOutcome(db, taskId, decided, {
           criteriaPathMissing: missing, ambiguousPaths: ambiguous, criteriaPathResolved: pathResolved,
+          // zx_20261218_2 B2（M-22）：判据文本条数如实记（criteria_total 仍为 0，不伪造 0/0 达成）
+          declaredCriteriaTotal: splitCriteriaLines(criteria).length,
         });
         logger.warn({
           taskId: taskId.slice(0, 8), missing: missing.slice(0, 5), missingCount: missing.length,
@@ -344,6 +404,8 @@ export async function checkAcceptanceCriteria(
       // zx_20261212_1 P0「度」：验收调用超时可配（缺省 180s，取代写死的 60s）——慢端点/大证据体 60s 不够，
       //   超时会被落成 verified:false/error，把"真通过"误判、并让 finalize 判 ai_provider_failed 暂停。
       const acceptanceTimeoutMs = readNumberSetting(db, ACCEPTANCE_TIMEOUT_SETTING_KEY, ACCEPTANCE_TIMEOUT_DEFAULT_MS, { min: ACCEPTANCE_TIMEOUT_MIN_MS, max: ACCEPTANCE_TIMEOUT_MAX_MS });
+      // zx_20261214_1 B5（M22）：rr:all 判据的跳过口径补充（不含 rr:all 的判据逐字不变）。
+      const acceptanceAddendum = acceptancePromptAddendum(criteria);
       const _once = () => generateText({
         model: provider.chat(m.model_name as string),
         temperature: 0.1,
@@ -362,6 +424,8 @@ export async function checkAcceptanceCriteria(
             ? `\n\n${projectHintBlock}\n\n判据引用的路径若在仓库中不存在，须判 passed:false 或说明无法核实，不得因"框架通常如此"判通过。`
             : '')
           + preexistingHint
+          + borrowedHint
+          + (acceptanceAddendum ? `\n\n${acceptanceAddendum}` : '')
           + `\n\n输出 JSON 数组：[{"criterion":"...","passed":true/false,"reason":"...","evidence_refs":["run:<id>", ...]}]，每条验收标准对应一项。只输出 JSON，不要其他文字。`,
       });
       // A_20261205_5 C：超时/网络类异常重试一次（业务失败不重试）；仍失败如实落 error。
@@ -406,7 +470,7 @@ export async function checkAcceptanceCriteria(
   // zx_20260923_1 M1: 返回值是**账上生效的那一笔**——若本条是"非结论"而账上已有真结论，
   //   守卫会保留旧账（`maySupersedeLedger`），此时 `payload.verified === true` 表明"我这笔没落上"。
   //   如实留痕：不得让"这次没判成"悄悄把旧结论顶掉（真库标本 §1.1 正是这样被洗成"没证据"的）。
-  const payload = recordAcceptanceOutcome(db, taskId, decided, { errorDetail: errDetail });
+  const payload = recordAcceptanceOutcome(db, taskId, decided, { errorDetail: errDetail, criteriaPathResolved: pathResolved, declaredCriteriaTotal: splitCriteriaLines(criteria).length });
   // zx_20261110_2 B6：结论为"真通过"、且判据路径里有靠**别的任务登记**解析的 ⇒ 给本任务自己的
   //   成果补一笔 `verified_via='criteria:<ref>'`（唯一写口 `markTaskVerifiedVia`，只动 task_id = 本任务）。
   //   不通过/未核/异常一律不动——否则就是拿一条"没核成"的账去盖章。

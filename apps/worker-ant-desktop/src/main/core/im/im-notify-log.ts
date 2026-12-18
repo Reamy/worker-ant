@@ -24,21 +24,41 @@
 import crypto from 'node:crypto';
 import type { ImDb } from './im-db.js';
 import { createLogger } from '../logger.js';
+// zx_20261218_12 S5「IM 通知少而准」：任务级短窗冷却的**纯判据**（零 DB、零钟）与窗口键真源。
+//   `decideTaskNoticeCooldown` 只管判；本文件负责取行（既有 `wa_im_notify_log`）与落账。
+import {
+  decideTaskNoticeCooldown,
+  parseTaskNoticeCooldownMs,
+  NOTICE_NON_WINDOW_OUTCOMES,
+  TASK_NOTICE_COOLDOWN_SETTING_KEY,
+  TASK_NOTICE_COOLDOWN_DEFAULT_MS,
+  type TaskNoticeCooldownRow,
+} from './task-notice-format.js';
 
 const log = createLogger('im-notify-log');
 
-/** 失败类通知的聚并窗口：同项目同类型此窗内至多真发一条。 */
+/** 聚并窗口：同项目同类型此窗内至多真发一条。 */
 export const IM_FAIL_AGG_WINDOW_MS = 5 * 60_000;
 
-/** 参与聚并的类目。其余类目照样入账（留痕），但 `suppressed` 恒 0。 */
-export const IM_AGG_KINDS: readonly string[] = ['task_failed'];
+/**
+ * 参与聚并的类目。其余类目照样入账（留痕），但 `suppressed` 恒 0。
+ *
+ * zx_20261214_4 S3：把 `model_degrade`（降级选型）与 `admin_notify`（策略通知）也纳入聚并——
+ * 故障期同项目 5 分钟窗至多真发一条，其余入账 `suppressed=1`（只降噪，不改发送路径/outbox）。
+ * `task_failed` 既有语义零回归（`skipped`/`error` 仍不占用窗口，见 `NON_WINDOW_OUTCOMES`）。
+ */
+export const IM_AGG_KINDS: readonly string[] = ['task_failed', 'model_degrade', 'admin_notify'];
 
 /** 一条通知意图的**结果**词表（一处真源；renderer/查询按此展示）。 */
 export const NOTIFY_OUTCOMES = ['intent', 'sent', 'skipped', 'suppressed', 'error'] as const;
 export type NotifyOutcome = (typeof NOTIFY_OUTCOMES)[number];
 
-/** 不占用失败聚并窗口的结果——"没发出去"不等于"发过"。 */
-const NON_WINDOW_OUTCOMES: readonly NotifyOutcome[] = ['skipped', 'error'];
+/**
+ * 不占用失败聚并窗口的结果——"没发出去"不等于"发过"。
+ * zx_20261218_12 S5：词表收到 `task-notice-format.ts` 的 `NOTICE_NON_WINDOW_OUTCOMES` 一处真源，
+ * 项目级聚并与任务级冷却**同一把尺**（`skipped`/`error` 两边都不刷新窗口）。
+ */
+const NON_WINDOW_OUTCOMES: readonly NotifyOutcome[] = NOTICE_NON_WINDOW_OUTCOMES as readonly NotifyOutcome[];
 
 export interface NotifyIntent {
   projectId?: string | null;
@@ -50,6 +70,28 @@ export interface NotifyIntent {
   outcome?: NotifyOutcome;
   /** 结果原因/目标数（人读，不记通知正文）。 */
   detail?: string;
+  /**
+   * zx_20261218_12 S5：任务级短窗冷却窗口（毫秒）。`0` = 关。
+   * 调用方（`pushImNotify`）读 `im.task_notice_cooldown_ms` 后传入；缺省走 `readTaskNoticeCooldownMs`。
+   */
+  windowMs?: number;
+}
+
+/**
+ * 读「同任务非终态短窗冷却」窗口（毫秒）——键 `im.task_notice_cooldown_ms`（一处真源）。
+ *
+ * 缺省/读不到/坏值 ⇒ `TASK_NOTICE_COOLDOWN_DEFAULT_MS`（120000）；`0` ⇒ 关。
+ * `pushImNotify` 传 setting 走这一口（也可直接传 `windowMs` 给 `recordNotifyIntent`）。
+ */
+export function readTaskNoticeCooldownMs(db: ImDb): number {
+  try {
+    const r = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(TASK_NOTICE_COOLDOWN_SETTING_KEY) as
+      | { value?: string }
+      | undefined;
+    return parseTaskNoticeCooldownMs(r?.value);
+  } catch {
+    return TASK_NOTICE_COOLDOWN_DEFAULT_MS;
+  }
 }
 
 function shortId(id: string): string {
@@ -59,11 +101,21 @@ function shortId(id: string): string {
 /**
  * 登记一次"决定要发"的通知意图，并回答**本次是否被聚并**。
  *
- * 返回 `{ suppressed: true, id }` ⇒ 调用方应**跳过发送**；
+ * 返回 `{ suppressed: true, id, reason }` ⇒ 调用方应**跳过发送**；
  * `false` ⇒ 应继续发送（发送完成后用 `finishNotifyIntent` 回填结果）。
  * 表缺席/缺列（老库、旧夹具）⇒ 退化为 `{ suppressed: false, id: null }`（不聚并照发，绝不因记账失败吞通知）。
+ *
+ * zx_20261218_12 S5：在项目级聚并（`IM_AGG_KINDS` × 5min，`reason='agg_window'`）之外，
+ * 增加按 `(task_id, kind)` 的任务级短窗冷却（纯判据 `decideTaskNoticeCooldown`，
+ * `reason='task_cooldown'`；窗口 `windowMs` 缺省读 `im.task_notice_cooldown_ms`，`0`=关）。
+ * 被合掉的行照样**落一行** `wa_im_notify_log`（`suppressed=1`），不静默吞。
+ * 终态白名单 `FINAL_NOTICE_KINDS` 永不被任务级冷却合掉；当前结果本身是 `skipped`/`error`
+ * （没真正发出去）也不进冷却判断——它不占用窗口。
  */
-export function recordNotifyIntent(db: ImDb, intent: NotifyIntent): { suppressed: boolean; id: string | null } {
+export function recordNotifyIntent(
+  db: ImDb,
+  intent: NotifyIntent,
+): { suppressed: boolean; id: string | null; reason?: string } {
   const now = intent.now ?? Date.now();
   const projectId = intent.projectId ?? '';
   const taskId = intent.taskId ?? '';
@@ -72,6 +124,8 @@ export function recordNotifyIntent(db: ImDb, intent: NotifyIntent): { suppressed
   const detail = intent.detail ?? '';
   try {
     let suppressed = false;
+    /** 被合掉的原因词：调用方据此写 `detail`（`agg_window` / `task_cooldown` 区分记因）。 */
+    let reason: string | undefined;
     if (IM_AGG_KINDS.includes(kind)) {
       // 缺列（旧库/旧夹具）时回退到旧查询——不能因本列缺失把整条通知吞掉。
       try {
@@ -84,6 +138,30 @@ export function recordNotifyIntent(db: ImDb, intent: NotifyIntent): { suppressed
           .prepare('SELECT at FROM wa_im_notify_log WHERE project_id = ? AND kind = ? AND suppressed = 0 ORDER BY at DESC LIMIT 1')
           .get(projectId, kind) as { at?: number } | undefined;
         if (last && typeof last.at === 'number' && now - last.at < IM_FAIL_AGG_WINDOW_MS) suppressed = true;
+      }
+      if (suppressed) reason = 'agg_window';
+    }
+    // zx_20261218_12 S5：任务级 `(task_id, kind)` 短窗冷却——既有项目级聚并**之后**再判，
+    //   不替换、不弱化既有语义；纯判据不碰 DB，这里只取同任务同类的既有意图行喂它。
+    if (!suppressed && taskId && outcome !== 'skipped' && outcome !== 'error') {
+      const windowMs = intent.windowMs ?? readTaskNoticeCooldownMs(db);
+      if (Number.isFinite(windowMs) && windowMs > 0) {
+        let rows: TaskNoticeCooldownRow[] = [];
+        try {
+          rows = db
+            .prepare('SELECT task_id, kind, suppressed, outcome, at FROM wa_im_notify_log WHERE task_id = ? AND kind = ? ORDER BY at DESC LIMIT 50')
+            .all(taskId, kind) as TaskNoticeCooldownRow[];
+        } catch {
+          // 旧库无 outcome 列：降级只取旧形状列（缺列不吞通知）。
+          rows = db
+            .prepare('SELECT task_id, kind, suppressed, at FROM wa_im_notify_log WHERE task_id = ? AND kind = ? ORDER BY at DESC LIMIT 50')
+            .all(taskId, kind) as TaskNoticeCooldownRow[];
+        }
+        const verdict = decideTaskNoticeCooldown({ taskId, kind, now, windowMs, rows });
+        if (verdict.suppress) {
+          suppressed = true;
+          reason = verdict.reason ?? 'task_cooldown';
+        }
       }
     }
     const id = crypto.randomUUID();
@@ -109,7 +187,7 @@ export function recordNotifyIntent(db: ImDb, intent: NotifyIntent): { suppressed
         now,
       );
     }
-    return { suppressed, id };
+    return suppressed ? { suppressed, id, ...(reason ? { reason } : {}) } : { suppressed, id };
   } catch (err) {
     // zx_20261106_1 M1（私人语言 → 公共账）: 记账失败**不再无声**——按天日志留一行，仍不阻断通知。
     log.error({ taskId: shortId(taskId), kind, outcome, error: (err as Error).message || String(err) }, '通知意图记账失败');

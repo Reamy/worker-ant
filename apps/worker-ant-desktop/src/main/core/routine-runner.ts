@@ -23,6 +23,7 @@ import {
   routineFireDecision,
   updateRoutineRunForTask,
   type RoutineSkipReason,
+  type PositionRoutine,
 } from './position-routines.js';
 
 export interface RoutineRunResult {
@@ -41,6 +42,10 @@ export interface RoutineRunOpts {
   enqueue: (taskId: string, projectId: string) => void;
   /** 注入时钟（ISO），rr 用。 */
   nowIso?: string;
+  /** zx_20261215_4 S2：扫描器按统一 `wa_schedules` 行触发时，期次键用该行自己的 cron 表达式。 */
+  cronOverride?: string;
+  /** zx_20261215_4 S2：直接给出行装配好的例行对象（免再查聚合）。 */
+  routineOverride?: PositionRoutine;
 }
 
 /**
@@ -53,13 +58,14 @@ export function runRoutine(db: Database.Database, routineId: string, opts: Routi
   const nowIso = opts.nowIso ?? new Date().toISOString();
   const fail = (reason: string): RoutineRunResult => ({ ok: false, taskId: '', runId: '', skipped: null, reason });
   try {
-    const routine = getRoutine(db, routineId);
+    const routine = opts.routineOverride ?? getRoutine(db, routineId);
     if (!routine) return fail('not_found');
 
     const fireAt = opts.fireAt ?? nowIso;
+    const periodCron = opts.cronOverride ?? routine.cron;
     const periodKey = opts.trigger === 'manual'
       ? `manual:${new Date(fireAt).toISOString()}:${randomUUID().slice(0, 8)}`
-      : periodKeyOf(routine.cron, fireAt);
+      : periodKeyOf(periodCron, fireAt);
     if (!periodKey) return fail('bad_fire_time');
 
     const bind = routineBindingVerdict(db, routine.position_id, routine.project_id);

@@ -60,9 +60,11 @@ export function runS19(h: RrHarness): void {
     const finSrc = stripKeepingLines(fs.readFileSync(path.join(h.root, h.A, 'src/main/core/tools/control-finalize.ts'), 'utf-8')).join('\n');
     h.ok(finSrc.includes("code === 'milestone_declaration'"), '收口读取 declaration 问题');
     h.ok(finSrc.includes('milestone_declaration_missing'), '收口拒绝回执带 milestone_declaration_missing');
-    h.ok(finSrc.includes('backfillPlanMilestones'), '收口调用自动登板唯一实现');
-    h.ok(finSrc.includes('方案里程碑已登板'), '收口账上有登板回执');
+    // zx_20261218_12 S7（M-04）改钉（更强）：gate + 回填收进唯一实现 `autoBoardPlanMilestones`（两条收口路都只调它）；
+    //   账行文案（`方案里程碑已登板`）同源在 plan-milestone-backfill 的该函数里，finalize 只 push 返回的 infoLine。
     const backfillSrc = stripKeepingLines(fs.readFileSync(path.join(h.root, h.A, 'src/main/core/plan-milestone-backfill.ts'), 'utf-8')).join('\n');
+    h.ok(finSrc.includes('autoBoardPlanMilestones('), '收口调用自动登板唯一实现（S7 改钉：autoBoardPlanMilestones）');
+    h.ok(finSrc.includes('autoBoard.infoLine') && backfillSrc.includes('方案里程碑已登板'), '收口账上有登板回执（S7 改钉：同源 autoBoardPlanMilestones.infoLine）');
     h.ok(backfillSrc.includes('resolvePlanDocRows'), '回填取文档走唯一口');
     h.ok(backfillSrc.includes('pruneUndeclaredPendingMilestones'), '回填对账走唯一口');
   } finally {

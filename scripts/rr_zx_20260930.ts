@@ -2092,7 +2092,9 @@ function groupEe(): void {
   ok(aiTask.length > 10_000, 'E-e-1 扫描面自证：`jobs/ai-task.ts` 原文非空', `${aiTask.length} 字节`);
 
   // ① 失败知识的判据是**终局状态**，不是"这一笔是不是本次落的"
-  ok(/if \(status === 'failed'\) \{\s*\n\s*try \{ writeFailureKnowledge\(db, hooks\?\.memory, taskId, projectId, err\); \}/.test(aiTask),
+  // zx_20261217_1 B1 在本分支先调 revertMilestoneDoingForTask（失败任务关联里程碑复位），再写失败知识；
+  //   判据改为「同一 status==='failed' 块内紧邻写失败知识」（仍钉终局状态判据，未放宽到 recorded）。
+  ok(/if \(status === 'failed'\) \{[\s\S]{0,300}?try \{ writeFailureKnowledge\(db, hooks\?\.memory, taskId, projectId, err\); \}/.test(aiTask),
     'E-e-2 ★★`recordExecutionFailure` 的失败知识写点判 **`status === \'failed\'`**（终局状态）而非 `recorded`——'
     + '`executeTask` 自己先标 `failed` 再 `throw` ⇒ 按 `recorded` 判，最常走的异常失败路一条也写不出来');
   ok(!/if \(recorded\) \{[\s\S]{0,160}writeFailureKnowledge/.test(aiTask),
@@ -3443,6 +3445,8 @@ function groupIa(): void {
     `${A}/src/main/ipc/license.ipc.ts`,
     // zx_20261120_1 M9：运维概览要显示 ANS 地址并做 2s 有界探活 ⇒ 现取身份（只读，不签请求）。
     `${A}/src/main/ipc/ops.ipc.ts`,
+    // zx_20261218_14 S2：广告源拉取/回传（`core/ads/ad-feed.ts`）经唯一出路 `ansSignedRequest` ⇒ 现取身份。
+    `${A}/src/main/core/ads/ad-feed.ts`,
   ].sort(),
     'I-a-16 ★★身份解析（DB→env→缺省）的消费面**恰这些生产落点 + 真源**'
     + '（`skill-registry`/`task-decompose` 收 `creds` 形参而不自己解析——所以不在此列表，这是刻意的；'
@@ -3811,7 +3815,14 @@ function groupKa(): void {
   console.log('\n【K-a】工具面：类目表一处真源 · 档内集由它派生 · ★注释与构造同真');
   const src = RD(`${A}/src/main/core/task-archetype.ts`);
   const cats = Object.keys(ARCHETYPE_TOOL_CATEGORIES) as TaskArchetype[];
-  eq(cats.length, 6, 'K-a-0 六档在册（code/configuration/analysis/research/document/conversation）');
+  // zx_20261213_3 S3：形态由六扩八（`ui`/`design`）。判据**只增强不放宽**：原「恰六档」的语义是
+  //   "老六档都在册"，现在同时要求「老六档俱在 ∧ 总档数 = 8」——老档少一个仍红，新档漏一个也红。
+  const LEGACY_SIX: TaskArchetype[] = ['code', 'research', 'document', 'analysis', 'configuration', 'conversation'];
+  eq(
+    [cats.length, LEGACY_SIX.filter((a) => !cats.includes(a)).length],
+    [8, 0],
+    'K-a-0 八档在册（老六档 code/configuration/analysis/research/document/conversation 俱在 + ui/design）',
+  );
 
   // ① 底线四类：**由构造落地**，不是靠提示词里写一句"你有这些工具"（写进提示词、不过滤＝本轮病根）
   //    ⚠ zx_20261014_2 扩底（实机 E2E 后）：`device` 由"只给 code/configuration"升为**第四类底线**——
@@ -3940,11 +3951,12 @@ function groupKc(): void {
   // zx_20261022_3 批六（知行合一）: **换路点数不变、可用性两支合流**——tier2/tier3 现在先比能力挑候选，
   //   再经**同一处** `applySwap(chosen.hop, 'reuse')` 换路（此前各写一次 `'reuse'`）。
   //   故按**符号形状**钉死：四个换路点、`'drop'` 只归账户级故障、可用性路恰两处 `'reuse'`。
-  eq((src.match(/applySwap\(/g) ?? []).length, 4,
-    "K-c-3a **四个换路调用点**（sdk_fallback / 可用性备用 / 上下文升级 / zx_20261211_2 成本护栏）共走一处实现（`const applySwap = (` 定义不计数）");
+  // zx_20261217_1 B1 新增第五个换路点（硬需能力纠偏 `[选型·纠偏]`）——仍走同一 applySwap 实现，不另写换路。
+  eq((src.match(/applySwap\(/g) ?? []).length, 5,
+    "K-c-3a **五个换路调用点**（sdk_fallback / 可用性备用 / 上下文升级 / 成本护栏 / 能力纠偏）共走一处实现（`const applySwap = (` 定义不计数）");
   eq((src.match(/applySwap\([^)]*'drop'\)/g) ?? []).length, 1,
     "K-c-3b `sdk_fallback` 恰一次 `'drop'`（换的是**另一家** provider，旧钥匙属于那个触发账户级故障的**坏账户**，带过去只会再失败一次）");
-  eq((src.match(/applySwap\([^)]*'reuse'\)/g) ?? []).length, 2,
+  eq((src.match(/applySwap\([^)]*'reuse'\)/g) ?? []).length, 3,
     "K-c-3c 可用性路恰两处 `'reuse'`：候选备用（tier2/tier3 合流处）+ 上下文升级");
   ok(/const chosen = capable \?\? cands\[0\];[\s\S]{0,80}applySwap\(chosen\.hop, 'reuse'\)/.test(src),
     "K-c-3d ★tier2/tier3 **不再各换一次**：候选先比能力、再由同一处换路（偏好只排序，不另立第二道关）");

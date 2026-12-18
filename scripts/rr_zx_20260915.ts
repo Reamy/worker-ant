@@ -79,6 +79,7 @@ import { BOOL_SETTING_KEYS } from '../apps/worker-ant-desktop/src/main/core/sett
 import {
   SAFE_READONLY_COMMANDS, SHELL_REJECT_CHARS, firstRejectedShellChar, classifyShellReject,
   shellRejectPayload, shellRejectPayloadForChar, buildToolConstraintBrief, validateReadonlyBashCommand,
+  SHELL_UNSUPPORTED_FORMS_HINT,
 } from '../apps/worker-ant-desktop/src/main/core/tool-guards.js';
 import { EventStore } from '../apps/worker-ant-desktop/src/main/core/event-store.js';
 import {
@@ -1032,8 +1033,11 @@ async function main(): Promise<void> {
     eq(r5.finalMsg, 'FF', '反证：无横幅 + 自造块缺失 + forceFinalize ⇒ 仍是原整合指令（分支未被横幅逻辑污染）');
 
     // ── (e) cron 路的 `pending` 转移补事件（SQL 原文就地执行 + emit）──
-    const cronSql = (idxSrc.match(/"(UPDATE wa_tasks SET status = 'pending' WHERE id = \?)"/) || [])[1];
-    ok(typeof cronSql === 'string', '静态：从 index.ts 取到 cron 恢复循环的 SQL 原文（就地执行，不复刻一份判据）');
+    // zx_20261215_4 S2（M-06）：项目 cron 恢复分支已从 index.ts 迁入 core/schedule-trigger.ts
+    //   （统一动作 project_resume）；断言改从新真源取 SQL 与分支，钉更强形状（不再要求留在 index.ts）。
+    const triggerSrc = stripComments(RD(`${A}/src/main/core/schedule-trigger.ts`));
+    const cronSql = (triggerSrc.match(/"(UPDATE wa_tasks SET status = 'pending' WHERE id = \?)"/) || [])[1];
+    ok(typeof cronSql === 'string', '静态：从 schedule-trigger.ts 取到 cron 恢复循环的 SQL 原文（就地执行，不复刻一份判据）');
     addTask(db, 'cron-t1', 'paused');
     eq(statusOf(db, 'cron-t1'), 'paused', '前置：cron 任务停在 paused');
     let cronEvt = 0;
@@ -1047,11 +1051,11 @@ async function main(): Promise<void> {
     eq(statusOf(db, 'cron-t1'), 'pending', '① 该 SQL 原文在内存库里确实把 paused 改成了 pending（判据不是抄来的）');
     eq(cronEvt, 1, '★ ② cron 路 `task.status_changed{pending}` **0→1**（此前这个转移在事件溯源里不存在，界面停在 paused 需手刷）');
     ok(countEvt('task.status_changed') >= 1, '② 且经真 EventStore 落进 `wa_event_log`（事件溯源可自证，不只在内存订阅者手里）');
-    const cronAt = idxSrc.indexOf('const cronTasks = db.prepare(');
-    const cronBody = cronAt >= 0 ? idxSrc.slice(cronAt, idxSrc.indexOf('console.log(`[Cron] 恢复', cronAt)) : '';
-    ok(cronBody.includes("eventBus.emit('task.status_changed'") && cronBody.includes("newStatus: 'pending'"),
-      '静态：该 emit 与 UPDATE 在**同一个** cron 恢复分支内（不在别处另起一处"看起来像"的 emit）',
-      cronBody ? 'cron 分支已定位' : '未定位 cron 分支');
+    const cronAt = triggerSrc.indexOf('function resumePausedProjectCronTasks(');
+    const cronBody = cronAt >= 0 ? triggerSrc.slice(cronAt, triggerSrc.indexOf('return first;', cronAt)) : '';
+    ok(cronBody.includes('deps.emitTaskStatusChanged?.(') && cronBody.includes("newStatus: 'pending'"),
+      '静态：该 emit（经注入 deps.emitTaskStatusChanged）与 UPDATE 在**同一个** cron 恢复分支内（统一 project_resume 动作）',
+      cronBody ? 'cron 恢复分支已定位（schedule-trigger）' : '未定位 cron 恢复分支');
 
     // ── (f) 静态：五处 `task.awaiting_input` 同形 + 缺省方向 + 入队点标注 ──
     // zx_20261113_2 M4：新增「用户侧动作请求」收口路径（`exec-finalize.ts`，同为引擎侧）⇒ 2→3、4→5。
@@ -1343,12 +1347,22 @@ async function main(): Promise<void> {
       ok(e.startsWith('重定向被禁止，写文件请用 write_file') && e.includes('execute_command') && e.includes('bash 管道'),
         '★ 重定向支文案保留前缀并给出替代出路', e);
     }
-    eq((validateReadonlyBashCommand('bash -c "ls"').payload as { message?: string }).message, '禁止直接执行shell解释器。请使用 ask_user 请求批准，用户批准后 run_privileged 执行。',
-      '★ 解释器支文案一字未动');
+    {
+      // zx_20261215_3 B3：拒绝文案按方案追加 `SHELL_UNSUPPORTED_FORMS_HINT` 出路速查（判据未变）。
+      //   按符号重定向为更强形状：原句前缀逐字保留 + 必须含同一真源提示常量（不删断言、不放宽）。
+      const interpMsg = String((validateReadonlyBashCommand('bash -c "ls"').payload as { message?: string }).message ?? '');
+      ok(interpMsg.startsWith('禁止直接执行shell解释器。请使用 ask_user 请求批准，用户批准后 run_privileged 执行。')
+        && interpMsg.includes(SHELL_UNSUPPORTED_FORMS_HINT),
+        '★ 解释器支保留原句前缀并附不支持形态提示');
+    }
     eq((validateReadonlyBashCommand('rm -rf /tmp/x').payload as { error?: string }).error, '破坏性命令被拦截',
       '★ 破坏性支文案一字未动（校验顺序未变）');
-    eq((validateReadonlyBashCommand('curl https://x').payload as { error?: string }).error, 'curl 不在只读白名单。特权命令(安装依赖/启动服务)请用 ask_user→run_privileged。',
-      '★ 白名单支文案一字未动（特权指引留在它该在的地方——**不**被 M5 撤掉）');
+    {
+      const wlMsg = String((validateReadonlyBashCommand('curl https://x').payload as { error?: string }).error ?? '');
+      ok(wlMsg.startsWith('curl 不在只读白名单。特权命令(安装依赖/启动服务)请用 ask_user→run_privileged。')
+        && wlMsg.includes(SHELL_UNSUPPORTED_FORMS_HINT),
+        '★ 白名单支保留原句前缀（特权指引留在它该在的地方）并附不支持形态提示');
+    }
     eq(shellRejectPayloadForChar(';', 'bash', CWD).error,
       shellRejectPayload('ls; pwd', 'bash', CWD, true)?.error,
       '同字符经两条入口产出**同一句**文案（一处真源，不是两份模板）');
@@ -1379,8 +1393,10 @@ async function main(): Promise<void> {
       '★ 注入受 `engine.shell_advice_honest` 门控（关 ⇒ 不注入；判据仍可被本回归直调）');
     ok(BOOL_SETTING_KEYS.includes('engine.shell_advice_honest'),
       '★ 开关已登记进 `BOOL_SETTING_KEYS`（与判据同源的那一份白名单）');
-    ok(aeSrc9.includes("shellRejectPayload(args.command, 'execute_command', workingDir, readBoolSetting(db, 'engine.shell_advice_honest'))"),
-      '★ `execute_command` 调用点接到了真源（工具内**读侧**也受同一开关）');
+    // zx_20261218_3 S2（M-01）：调用点增传**可选** `{ writeScope }`（拒绝建议按任务写范围说话，不再把模型
+    //   引向 `/tmp` 死路）——原 4 参前缀逐字保留，改钉为**含第 5 参**的更强形状（不是放宽）。
+    ok(aeSrc9.includes("shellRejectPayload(args.command, 'execute_command', workingDir, readBoolSetting(db, 'engine.shell_advice_honest'), { writeScope: shellWriteScope })"),
+      '★ `execute_command` 调用点接到了真源（工具内**读侧**也受同一开关；并传任务写范围 writeScope）');
     const exeDesc = /execute_command: \{\s*description: '([^']*)'/.exec(aeSrc9)?.[1] ?? '';
     const bashDesc = /bash: \{\s*description: '([^']*)'/.exec(aeSrc9)?.[1] ?? '';
     ok(exeDesc.includes('无需'), '★ `execute_command` 的 description 含「无需 `cd`」（分工写进 description）');

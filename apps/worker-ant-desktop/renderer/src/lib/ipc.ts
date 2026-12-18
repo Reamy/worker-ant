@@ -51,6 +51,9 @@ import type { DispatchResult, DispatchReadResult } from '../../../src/main/core/
 import type { NodeEnrollmentReason } from '../../../src/main/core/node-heartbeat.js';
 // zx_20261005 M8: 许可状态形状取 main 侧**零依赖真源**（`core/license.ts`），不手抄镜像。仅类型引用。
 import type { LicenseState } from '../../../src/main/core/license.js';
+// zx_20261218_14 S3：广告卡形状取 main 侧零依赖真源 `core/ads/ad-policy.ts`（仅类型，打包期擦除）。
+import type { AdCampaign } from '../../../src/main/core/ads/ad-policy.js';
+export type { AdCampaign };
 // zx_20261113_4 B2「荐」：首屏业务知识状态的返回形状取 main IPC 真源（仅类型，打包期擦除）。
 import type { KnowledgeBusinessStatus } from '../../../src/main/ipc/knowledge.ipc.js';
 export type { KnowledgeBusinessStatus };
@@ -358,6 +361,14 @@ export interface ProjectModelOverridePayload {
   effective: PinnedModel | null;
 }
 
+/** `task:model_override_get` 载荷（zx_20261217_2 S5：任务级覆盖 + 继承链现状 + 裁定生效项）。 */
+export interface TaskModelOverridePayload {
+  task_override: string | null;
+  project_override: string | null;
+  default_model: string | null;
+  effective: PinnedModel | null;
+}
+
 // ===== Knowledge pack（zx_20261017_1 批七）=====
 // 预览与注入同一把尺（main 侧 `previewProjectKnowledge` / `selectKnowledgeForInject`）；
 // 导出仅落 JSONL，文件内 `training:false`。
@@ -508,6 +519,19 @@ import type { OpsOverview } from '../../../src/main/core/ops-overview.js';
 
 export const ops = {
   overview: () => ipcCall<OpsOverview>('ops:overview'),
+};
+
+// zx_20261215_2 S2（主线一·定时任务）：定时计划管理面——形状取 main 侧真源（仅类型，打包期擦除）。
+export type { ScheduleView, ScheduleCreateInput, ScheduleUpdatePatch } from '../../../src/main/core/schedule-store.js';
+import type { ScheduleView, ScheduleCreateInput, ScheduleUpdatePatch } from '../../../src/main/core/schedule-store.js';
+
+/** 定时计划管理面（四个 IPC：`schedule:list/create/toggle/delete`，与 main 侧 schedule.ipc.ts 一一对应）。 */
+export const schedules = {
+  list: () => ipcCall<{ items: ScheduleView[] }>('schedule:list'),
+  create: (input: ScheduleCreateInput) => ipcCall<{ item: ScheduleView }>('schedule:create', input),
+  toggle: (id: string, enabled?: boolean) => ipcCall<{ item: ScheduleView }>('schedule:toggle', id, enabled),
+  update: (id: string, patch: ScheduleUpdatePatch) => ipcCall<{ item: ScheduleView }>('schedule:update', id, patch),
+  remove: (id: string) => ipcCall<{ ok: boolean; id: string }>('schedule:delete', id),
 };
 
 // zx_20261204_11 A「放」：首屏三行预检的**本机生效口径**（只读）。
@@ -675,6 +699,14 @@ export const tasks = {
   modelSelection: (id: string) =>
     ipcCall<{ modelSelection: ModelSelection | null }>('task:modelSelection', { id }),
 
+  // zx_20261217_2 S5：任务级模型覆盖（`wa_tasks.context_json.model_override` 单键，第三级覆盖）。
+  //   `effective` 是优先级 resume > task > project > default 的**裁定结果**（渲染层只显示，不自己算第二份）。
+  modelOverride: {
+    get: (taskId: string) => ipcCall<TaskModelOverridePayload>('task:model_override_get', { taskId }),
+    set: (taskId: string, model: string | null) =>
+      ipcCall<{ ok: boolean; task_override: string | null }>('task:model_override_set', { taskId, model }),
+  },
+
   // zx_20260930 M4-2: 对话与成果各自分页。`*Total` 是**服务端全量口径**（与当页明细同集合、同范围真源），
   //   页面据此写"已加载 K / 共 M"并决定是否出「加载更多」——不得用当页长度冒充总数。
   get: (id: string, page?: { convLimit?: number; convOffset?: number; delivLimit?: number; delivOffset?: number }) =>
@@ -728,7 +760,9 @@ export const tasks = {
   // zx_20260914 M0.6: clientRequestId 可选——**一次表单提交 = 一个键**，main 侧据此幂等去重（双击不再建两份）。
   // zx_20261013_1 批二(K7): attachmentPaths 可选——建任务时就把本地件挂上（main 侧落盘并写 `context_json.attachments`）。
   // zx_20261112_1 B2「任」: positionId 可选——建单即指派岗位（main 侧先验「岗位启用 ∧ 项目绑定启用」）。
-  create: (projectId: string, title: string, description?: string, priority?: number, acceptance_criteria?: string, parentTaskId?: string, planTaskId?: string, clientRequestId?: string, attachmentPaths?: string[], positionId?: string, positionExplicit?: boolean, contract?: { deadline_at?: string; permission_scope?: string; deliverable_format?: string }) =>
+  // zx_20261217_2 S6: contract 增 `model_override` —— 建单即写任务级模型覆盖（`context_json.model_override` 单键，
+  //   与 INSERT 同一段同步代码；选「自动」则不传该键 ⇒ 不写覆盖）。
+  create: (projectId: string, title: string, description?: string, priority?: number, acceptance_criteria?: string, parentTaskId?: string, planTaskId?: string, clientRequestId?: string, attachmentPaths?: string[], positionId?: string, positionExplicit?: boolean, contract?: { deadline_at?: string; permission_scope?: string; deliverable_format?: string; depends_on?: string; model_override?: string }) =>
     ipcCall<Record<string, unknown>>('task:create', { projectId, title, description, priority, acceptance_criteria, parent_task_id: parentTaskId, plan_task_id: planTaskId, client_request_id: clientRequestId, attachment_paths: attachmentPaths, positionId, position_explicit: positionExplicit, ...(contract ?? {}) }),
 
   // zx_20261105_1 M7: 判据候选（只读）——建单弹窗实时预览，人点「采用」后才经 `update` 入列。
@@ -1105,8 +1139,8 @@ export const skills = {
   reject: (draftId: string) =>
     ipcCall<{ rejected: boolean }>('skills:reject', { draftId }),
 
-  list: () =>
-    ipcCall<{ skills: LocalSkillRow[] }>('skills:list'),
+  list: (input?: { limit?: number; offset?: number }) =>
+    ipcCall<{ skills: LocalSkillRow[]; total?: number; limit?: number | null; offset?: number; has_more?: boolean }>('skills:list', input),
 
   /** zx_20261121_1 M3：显式把已批准的项目技能提升为全局（冲突即拒）。 */
   promote: (id: string) =>
@@ -1340,6 +1374,8 @@ export interface ShareBundleInput {
   requiresMcpServers?: string[];
   positionIds: string[];
   templateIds: string[];
+  /** zx_20261218_10：本机技能 id（项目/全局已批准技能）随团队包一起走。 */
+  skillIds?: string[];
   /** zx_20261203_3：模板 id → 每步角色名（岗位名）；`null` = 显式继承/自动；省略 = 不改。 */
   templateRoles?: Record<string, Array<string | null | undefined>>;
 }
@@ -1377,8 +1413,8 @@ export const team = {
     ipcCall<{ templates: BundleTemplateSteps[] }>('team:bundleTemplateSteps', { templateIds }),
   shareBundle: (input: ShareBundleInput) => ipcCall<TeamItem>('team:shareBundle', input),
   // 失败分支由 main 转成 `{ error }` ⇒ `ipcCall` 抛出；成功时只会是 `ok:true` 这一支。
-  installBundle: (item: TeamItem) =>
-    ipcCall<Extract<InstallBundleResult, { ok: true }>>('team:installBundle', { item }),
+  installBundle: (item: TeamItem, projectId?: string | null) =>
+    ipcCall<Extract<InstallBundleResult, { ok: true }>>('team:installBundle', { item, ...(projectId ? { projectId } : {}) }),
   uninstallBundle: (installedId: string) =>
     ipcCall<Extract<UninstallBundleResult, { ok: true }>>('team:uninstallBundle', { installedId }),
 };
@@ -1436,6 +1472,11 @@ export const nodes = {
     ipcCall<{ enabled: boolean; source?: 'explicit' | 'default'; reason?: string }>('nodes:set-auto-dispatch', { mode }),
   /** 首次满足条件时的**一次性告知**应答（`true`=知道了保持开启、`false`=一键关闭；Team 已解锁才可达）。 */
   confirmAutoDispatch: (accept: boolean) => ipcCall<{ enabled: boolean; prompted: boolean }>('nodes:confirm-auto-dispatch', { accept }),
+  // zx_20261218_14 S5：跨机派单接收端管理员确认——判定写口与本机三态模式设置。
+  relayDecide: (input: { requestId: string; stage: 'accept' | 'clarify' | 'complete'; decision: 'approved' | 'rejected'; text?: string }) =>
+    ipcCall<{ ok: boolean }>('nodes:relayDecide', input),
+  getRelayConfirm: () => ipcCall<{ mode: 'off' | 'accept' | 'full'; modes: string[] }>('nodes:getRelayConfirm'),
+  setRelayConfirm: (mode: 'off' | 'accept' | 'full') => ipcCall<{ ok: boolean; mode: string }>('nodes:setRelayConfirm', { mode }),
 };
 
 // ===== External（「门」·外部 AI 终端接入，zx_20261014_4 批二/批三）=====
@@ -1523,13 +1564,9 @@ export const external = {
 // 形状取 main 侧真源（`ipc/approval.ipc.ts` + `core/im/approval-inbox.ts`），仅类型引用。
 /** 一段待办的动作可否执行（锁定态只影响动作，不影响可见）。 */
 export interface ApprovalActionGate { unlocked: boolean; detail: string }
-export interface ApprovalInboxPayload {
-  terminals: PendingTerminalPublic[];
-  devices: AnsDevice[];
-  questions: NodeDispatchRecord[];
-  counts: { terminals: number; devices: number; questions: number; total: number };
-  gates: { terminals: ApprovalActionGate; devices: ApprovalActionGate; questions: ApprovalActionGate };
-}
+// zx_20261218_14 S5：授权台形状取 main 真源（含第五段 relays）——不再手抄镜像（手抄会漂）。
+import type { ApprovalInboxPayload as MainApprovalInboxPayload } from '../../../src/main/ipc/approval.ipc.js';
+export type ApprovalInboxPayload = MainApprovalInboxPayload;
 export const approvalApi = {
   /** 三本账一次读齐（只读；与 IM「授权待办」同一份派生）。 */
   inbox: () => ipcCall<ApprovalInboxPayload>('approval:inbox'),
@@ -1799,6 +1836,29 @@ export const license = {
   founder: () => ipcCall<FounderModeState>('license:founder'),
   /** 创始人模式开关（仅开发版）；写库 + 即时生效，返回最新状态。 */
   founderSet: (on: boolean) => ipcCall<FounderModeState>('license:founderSet', on),
+};
+
+// ===== 社区版广告位（zx_20261218_14 S2/S3）=====
+export interface AdsStatePayload {
+  tier: string;
+  adsRelevant: boolean;
+  enabled: boolean;
+  feed: { available: boolean; stale: boolean; campaignCount: number; fetchedAt: number | null };
+}
+export interface AdTickPayload {
+  show: boolean;
+  trigger?: 'idle' | 'long_task';
+  surface?: string;
+  campaign?: AdCampaign;
+  reason?: string;
+}
+export const ads = {
+  tick: (input: { visible: boolean; lastActivityAtMs: number }) => ipcCall<AdTickPayload>('ads:tick', input),
+  open: (campaignId: string) => ipcCall<{ ok: boolean; reason?: string }>('ads:open', { campaignId }),
+  dismiss: (campaignId: string, mode: 'close' | 'mute' = 'close') =>
+    ipcCall<{ ok: boolean; reason?: string }>('ads:dismiss', { campaignId, mode }),
+  getState: () => ipcCall<AdsStatePayload>('ads:getState'),
+  setEnabled: (enabled: boolean) => ipcCall<{ ok: boolean; enabled: boolean }>('ads:setEnabled', { enabled }),
 };
 
 // ===== ANS 端口/托管（zx_20261005 M21 / K-11）=====

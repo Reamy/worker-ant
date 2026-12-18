@@ -187,6 +187,202 @@ export function contentChars(content: unknown): number {
  * 口径：完全相同 / 旧的是新的后缀 / 新的是旧的前缀 ⇒ 不重复；否则按 `[续]` 拼接。
  * 超长截断仍由调用方负责（本函数只做"是否重复"这一件事）。
  */
+// ═══════════════ zx_20261213_3 S6「少重复提交」：不变件 / 可变件分账 + 装配即裁剪 ═══════════════
+//
+// 病根（T6）：每步都要把**同一批静态块**重发给模型——系统提示 / 工具清单 / 项目须知 / 沙箱 / 自我规则
+//   （`exec-context.ts` 的 `STABLE_PREFIX_BLOCKS`，其末尾下标即 `stablePrefixEnd`）。这些块逐字不变，
+//   却**每步付费一次**；而既有压缩只在**总预算（64K）被撑破后**才动手，且动的是尾部低优先级层。
+//   即："浪费最大的那批字，从来没有被单独计量过，更没有在装配时被单独压过。"
+//
+// 本轮口径（只压不变件、只删不编、不改语义）：
+//   ① 分账：`splitContextParts` 把装配结果按 `stablePrefixEnd` 切成**不变件 / 可变件**并各自估 token；
+//      字符先分、再折算 token——故 `totalTokens` 与水位读数（`estimateTokensFromChars(Σ contentChars)`）
+//      **同一真源同一个值**（不是第二套估法）。
+//   ② 前置裁剪：`compactUnchangedParts` 在装配时立刻对稳定前缀做一次**结构性**去冗余——
+//      逐字相同的段落（≥ `UNCHANGED_DEDUPE_MIN_CHARS`）只留首次出现、空白折叠；
+//      **不摘要、不改写、不新增一个字**（删掉的每一段都还能在上面找到原文）。
+//   ③ 预算：`UNCHANGED_PARTS_BUDGET_TOKENS` 是**不变件自己的**预算，与 64K 总预算分开——不变件超了
+//      如实告警，但**不靠删语义**去凑数。
+
+/**
+ * 不变件预算（token）：稳定前缀（系统提示/工具清单/项目须知/沙箱/自我规则）每步原样重发的总量上限。
+ *
+ * 取值依据 S1 线三的量化基线：稳定前缀是**常数项**，不随步数增长，却每步重发一次；
+ * 16K 约为常见稳定前缀体量的 1.5–2 倍，作为一个"该回头看看是不是又塞了整份文档"的告警线，
+ * 而不是一条需要牺牲语义去满足的硬闸。
+ */
+export const UNCHANGED_PARTS_BUDGET_TOKENS = 16_000;
+
+/**
+ * 段落去重的**最小长度**（字符）：太短的重复（`---`、单行标题、列表符号）不算冗余。
+ * 折叠它们只会让上下文看起来"被动过手脚"，收益却近零——不划算，故设下限。
+ */
+export const UNCHANGED_DEDUPE_MIN_CHARS = 120;
+
+/** 不变件 / 可变件的分账结果（`totalTokens` 与水位读数同尺同值）。 */
+export interface ContextPartsSplit {
+  /** 稳定前缀里参与计量的消息条数（`[0, stablePrefixEnd)`）。 */
+  unchangedMessages: number;
+  /** 其余消息条数（随步增长：岗位/技能/记忆/历史/user）。 */
+  variableMessages: number;
+  /** 不变件的**字符**量（= Σ `contentChars`），与 `ctxAssembledChars` 同一口径。 */
+  unchangedChars: number;
+  /** 可变件的字符量。 */
+  variableChars: number;
+  /** 不变件估算 token（`estimateTokensFromChars(unchangedChars)`）。 */
+  unchangedTokens: number;
+  /** 可变件估算 token。 */
+  variableTokens: number;
+  /** 全量估算 token（= 水位 `approxTokens`，由**总字符**一次折算，故无累加误差）。 */
+  totalTokens: number;
+  unchangedBudgetTokens: number;
+  /** 不变件是否超出它**自己的**预算（与 64K 总预算无关）。 */
+  unchangedOverBudget: boolean;
+}
+
+/**
+ * 把装配结果切成**不变件（稳定前缀）/ 可变件（其余）**并分别估算 token——纯函数，可被回归直跑。
+ *
+ * 为什么用字符先分再折算：`estimateTokensFromChars` 是 `ceil(字/4)`，**逐条折算再相加 ≠ 总量折算**
+ *   （差最多 1/条）。水位读数是"总字符一次折算"，故这里也按字符分组、各组一次折算，
+ *   这样 `unchangedChars + variableChars === 总字符`、`totalTokens === 水位 approxTokens` 严格成立。
+ */
+export function splitContextParts(
+  messages: ReadonlyArray<{ role: string; content: unknown }>,
+  stablePrefixEnd: number,
+  unchangedBudgetTokens: number = UNCHANGED_PARTS_BUDGET_TOKENS,
+): ContextPartsSplit {
+  const len = messages.length;
+  const split = Math.max(0, Math.min(len, Math.floor(Number(stablePrefixEnd)) || 0));
+  let unchangedChars = 0;
+  let variableChars = 0;
+  for (let i = 0; i < len; i++) {
+    const chars = contentChars(messages[i]!.content);
+    if (i < split) unchangedChars += chars;
+    else variableChars += chars;
+  }
+  const budget = Math.max(1, Math.floor(Number(unchangedBudgetTokens)) || UNCHANGED_PARTS_BUDGET_TOKENS);
+  const unchangedTokens = estimateTokensFromChars(unchangedChars);
+  return {
+    unchangedMessages: split,
+    variableMessages: len - split,
+    unchangedChars,
+    variableChars,
+    unchangedTokens,
+    variableTokens: estimateTokensFromChars(variableChars),
+    totalTokens: estimateTokensFromChars(unchangedChars + variableChars),
+    unchangedBudgetTokens: budget,
+    unchangedOverBudget: unchangedTokens > budget,
+  };
+}
+
+/** 不变件前置裁剪的结果（`messages` 为**新数组**，不改入参；`stablePrefixEnd` 已按删除条数前移）。 */
+export interface UnchangedCompactionResult<T> {
+  messages: T[];
+  /** 裁剪后仍在原位的稳定前缀末尾下标（整条重复块被删时随之前移）。 */
+  stablePrefixEnd: number;
+  /** 裁剪前不变件估算 token。 */
+  beforeTokens: number;
+  /** 裁剪后不变件估算 token。 */
+  afterTokens: number;
+  /** 省下的估算 token（`estimateTokensFromChars(beforeChars - afterChars)`）。 */
+  savedTokens: number;
+  /** 被删掉的重复段落字符数。 */
+  dedupedChars: number;
+  /** 空白折叠省下的字符数（行尾空白 / 连续空行）。 */
+  foldedChars: number;
+  /** 因"整条都是已出现过的段落"而被移除的消息条数（只发生在稳定前缀内的 system 消息上）。 */
+  removedMessages: number;
+}
+
+/** 段落切分：空行（≥2 换行）即段落边界；保持原序。 */
+const PARAGRAPH_SEP = /\n{2,}/;
+
+/** 段落归一化：只用于**判等**，不回写正文（内部空白折成单空格后比较）。 */
+function normalizeParagraph(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 装配阶段的**不变件前置裁剪**——纯函数，只动 `[0, stablePrefixEnd)` 里的 `role === 'system'` 且
+ * `content` 为字符串的消息；其余原样返回。三条硬约束（皆可在本函数上直接断言）：
+ *
+ * ① **只删不编**：不摘要、不改写、不新增任何字——被删段落必能在**更早**位置逐字（归一化后）找到；
+ * ② **只压不变件**：可变件（历史/记忆/user）一个字都不碰，它们仍走既有 `planSystemContextCompaction`
+ *    （总预算闸）与 `compactTaskConversations`（LLM 摘要）；
+ * ③ **无需等超预算**：装配时就跑一次（结构性去冗余的代价近零），不靠"总预算被撑破"来触发。
+ *
+ * 整条 system 消息若全由"已出现过的段落"组成，则该条不再携带新语义 ⇒ 移除，并让 `stablePrefixEnd`
+ * 同步前移（调用方据此修正历史区间下标）。
+ */
+export function compactUnchangedParts<T extends { role: string; content: unknown }>(
+  messages: ReadonlyArray<T>,
+  opts: { stablePrefixEnd: number; dedupeMinChars?: number },
+): UnchangedCompactionResult<T> {
+  const len = messages.length;
+  const end = Math.max(0, Math.min(len, Math.floor(Number(opts.stablePrefixEnd)) || 0));
+  const minChars = Math.max(1, Math.floor(Number(opts.dedupeMinChars)) || UNCHANGED_DEDUPE_MIN_CHARS);
+  const seen = new Set<string>();
+  const out: T[] = [];
+  let beforeChars = 0;
+  let afterChars = 0;
+  let dedupedChars = 0;
+  let foldedChars = 0;
+  let removedMessages = 0;
+
+  for (let i = 0; i < len; i++) {
+    const msg = messages[i]!;
+    const content = msg.content;
+    const inPrefix = i < end;
+    const isPlainSystem = msg.role === 'system' && typeof content === 'string';
+    if (inPrefix) beforeChars += contentChars(content);
+    // 可变件 / 非字符串 content（多模态）：一个字都不动。
+    if (!inPrefix || !isPlainSystem) {
+      out.push(msg);
+      if (inPrefix) afterChars += contentChars(content);
+      continue;
+    }
+    const raw = content as unknown as string;
+    const kept: string[] = [];
+    for (const paragraph of raw.split(PARAGRAPH_SEP)) {
+      const norm = normalizeParagraph(paragraph);
+      if (norm.length === 0) continue; // 纯空白段：直接折掉（不携带语义）
+      if (norm.length >= minChars) {
+        if (seen.has(norm)) {
+          // 前面已有逐字相同的段落 ⇒ 删掉这一份（原文仍在上面，语义不丢）。
+          dedupedChars += paragraph.length;
+          continue;
+        }
+        seen.add(norm);
+      }
+      // 空白折叠：行尾空白去除、连续空行压成两行——只改排版，不改文字。
+      const folded = paragraph.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+      if (folded.length < paragraph.length) foldedChars += paragraph.length - folded.length;
+      kept.push(folded);
+    }
+    const next = kept.join('\n\n');
+    if (next.length === 0) {
+      // 整条都是"已出现过的段落"/空白 ⇒ 该条不再携带新语义，移除。
+      dedupedChars += raw.length;
+      removedMessages++;
+      continue;
+    }
+    out.push(next === raw ? msg : ({ ...msg, content: next } as unknown as T));
+    afterChars += contentChars(next);
+  }
+
+  return {
+    messages: out,
+    stablePrefixEnd: end - removedMessages,
+    beforeTokens: estimateTokensFromChars(beforeChars),
+    afterTokens: estimateTokensFromChars(afterChars),
+    savedTokens: estimateTokensFromChars(Math.max(0, beforeChars - afterChars)),
+    dedupedChars,
+    foldedChars,
+    removedMessages,
+  };
+}
+
 export function mergeCompactionSummaries(prev: string, next: string): string {
   const p = (prev || '').trim();
   const n = (next || '').trim();

@@ -37,6 +37,8 @@ import { useAppEvent, useAppEventRefresher } from '../lib/useAppEvents';
 import type { PendingTerminalPublic } from '../../../src/main/core/external-terminals.js';
 import type { AnsDevice } from '../../../src/main/core/device-registry.js';
 import type { NodeDispatchRecord } from '../../../src/main/core/node-dispatch-log.js';
+// zx_20261218_14 S5：跨机派单待确认行的形状取 main 真源（仅类型，打包期擦除）。
+import type { PendingRelayApproval } from '../../../src/main/core/node-relay-approval.js';
 
 function terminalName(t: PendingTerminalPublic): string {
   return t.name?.trim() || t.id.slice(0, 8);
@@ -79,6 +81,8 @@ export default function InboxPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  // zx_20261218_14 S5：跨机派单每行输入（补充说明 / 答复 / 退回理由），键 `${requestId}:${stage}`。
+  const [relayText, setRelayText] = useState<Record<string, string>>({});
 
   // zx_20261121_3 M3「用·门」：知识待办（经验 / 技能 / 领域包 / 提案）——只读读模型，决定走既有写口。
   const kq = useLiveQuery(() => knowledgeApi.inbox(50), [], {
@@ -370,6 +374,126 @@ export default function InboxPage() {
                           回答
                         </button>
                       </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Section>
+
+          {/* ── 待确认的跨机派单（zx_20261218_14 S5）────────────── */}
+          <Section padded={false} className="p-4">
+            <SectionTitle label="待确认的跨机派单" count={data.counts.relays} />
+            <GateNote gate={data.gates.relays} />
+            {data.counts.relays === 0 ? (
+              <p className="text-xs text-ink-mute mt-1">当前没有待确认的跨机派单。</p>
+            ) : (
+              <div className="mt-2 space-y-3">
+                {(data.relays ?? []).map((r: PendingRelayApproval) => {
+                  const key = `${r.requestId}:${r.stage}`;
+                  const txt = relayText[key] ?? '';
+                  const setTxt = (v: string) => setRelayText((p) => ({ ...p, [key]: v }));
+                  const clearTxt = () => setRelayText((p) => { const next = { ...p }; delete next[key]; return next; });
+                  const stageLabel = r.stage === 'accept' ? '待确认接单' : r.stage === 'clarify' ? '执行中提问' : '待确认完成';
+                  const locked = busy !== null || !data.gates.relays.unlocked;
+                  const decide = (decision: 'approved' | 'rejected', text: string) =>
+                    act(`relay:${key}:${decision}`, async () => {
+                      await nodes.relayDecide({ requestId: r.requestId, stage: r.stage, decision, text });
+                      clearTxt();
+                    });
+                  return (
+                    <div key={key} className="rounded bg-paper px-2 py-1.5 space-y-1.5">
+                      <div className="text-xs text-ink break-words">
+                        <div className="flex items-center gap-2 flex-wrap text-ink-mute">
+                          <span className="font-mono">码 {r.shortCode}</span>
+                          <span className="text-micro px-1.5 py-0.5 rounded bg-surface border border-line text-ink-soft">{stageLabel}</span>
+                          {r.category && <span>{r.category}</span>}
+                          {r.requesterKeyPrefix && <span>来自 {r.requesterKeyPrefix}</span>}
+                        </div>
+                        {r.stage === 'clarify' ? (
+                          <div className="mt-0.5">{r.question || '（未附问题）'}</div>
+                        ) : r.stage === 'complete' ? (
+                          <div className="mt-0.5">{r.outcomeSummary || r.title || '（无摘要）'}</div>
+                        ) : (
+                          <div className="mt-0.5">
+                            <span className="font-medium">{r.title || '（无标题）'}</span>
+                            {r.summary && <span className="text-ink-mute"> — {r.summary}</span>}
+                          </div>
+                        )}
+                      </div>
+                      {r.stage === 'clarify' ? (
+                        <div className="flex items-center gap-2">
+                          <input
+                            value={txt}
+                            onChange={(e) => setTxt(e.target.value)}
+                            placeholder="输入答复…"
+                            className="flex-1 min-w-0 text-xs border border-line-strong rounded px-2 py-1"
+                          />
+                          <button
+                            type="button"
+                            disabled={locked || !txt.trim()}
+                            title={data.gates.relays.unlocked ? '回复管理员答复' : data.gates.relays.detail}
+                            onClick={() => void decide('approved', txt.trim())}
+                            className="shrink-0 text-micro px-2 py-1 bg-accent-soft text-accent rounded disabled:opacity-40"
+                          >
+                            回复
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={txt}
+                              onChange={(e) => setTxt(e.target.value)}
+                              placeholder={r.stage === 'accept' ? '补充要求 / 拒绝理由（可选）' : '退回理由（可选）'}
+                              className="flex-1 min-w-0 text-xs border border-line-strong rounded px-2 py-1"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {r.stage === 'accept' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={locked}
+                                  title={data.gates.relays.unlocked ? '接受接单（可附补充要求）' : data.gates.relays.detail}
+                                  onClick={() => void decide('approved', txt.trim())}
+                                  className="shrink-0 text-micro px-2 py-1 bg-ok-soft text-ok rounded disabled:opacity-40"
+                                >
+                                  接受接单
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={locked}
+                                  onClick={() => void decide('rejected', txt.trim())}
+                                  className="shrink-0 text-micro px-2 py-1 bg-surface border border-line text-ink-soft rounded disabled:opacity-40"
+                                >
+                                  拒绝
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={locked}
+                                  title={data.gates.relays.unlocked ? '确认完成并回传结果' : data.gates.relays.detail}
+                                  onClick={() => void decide('approved', '')}
+                                  className="shrink-0 text-micro px-2 py-1 bg-ok-soft text-ok rounded disabled:opacity-40"
+                                >
+                                  确认完成
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={locked}
+                                  onClick={() => void decide('rejected', txt.trim())}
+                                  className="shrink-0 text-micro px-2 py-1 bg-surface border border-line text-ink-soft rounded disabled:opacity-40"
+                                >
+                                  退回
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
                   );
                 })}

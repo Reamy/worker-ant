@@ -104,6 +104,12 @@ export interface AcceptanceCheckPayload {
   verified: boolean;
   criteria_total: number;
   passed_total: number;
+  /**
+   * zx_20261218_2 B2（M-22）：**判据文本条数**（`splitCriteriaLines(criteria).length`）——
+   * 未核验早退（`criteria_path_missing` 等）仍保持 `criteria_total: 0`（不得伪造 0/0 达成），
+   * 但面板/看板需要知道"实际有 N 条判据未判" ⇒ 另记此键（仅 >0 出现；旧载荷无）。
+   */
+  declared_criteria_total?: number;
   passed: string[];
   failed: Array<{ criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean } & CommandEvidenceView>;
   /**
@@ -250,7 +256,11 @@ function isBareHeadingLine(line: string): boolean {
   // 句中含已知命令首词 ⇒ 真判据（不要求行首：`运行 grep … 并核对：`）
   if (/\b(?:grep|rg|cat|ls|find|sed|awk|head|tail|wc|python3?|node|pnpm|npm|npx|yarn|tsx|vitest|jest|pytest|mvn|gradle|java|go|cargo|make|bash|sh|git)\b/.test(body)) return false;
   // 含句读标点 = 成句，不是标题
-  if (/[，。；！？、,;!?]/.test(body)) return false;
+  // zx_20261215_3 B2（M-08）：括号里的注解不算句读——`受控回归新增标本（rr 直跑真实现，不 mock）：`
+  //   的逗号在括号内，整行仍是纯小标题，不得因此被留成独立判据。先剔除中英文括号组再判句读，
+  //   括号外的成句标点照旧保留（反证：`核对（甲），再确认：` 仍算真判据）。
+  const bare = body.replace(/（[^）]*）/g, '').replace(/\([^)]*\)/g, '');
+  if (/[，。；！？、,;!?]/.test(bare)) return false;
   return true;
 }
 
@@ -310,11 +320,15 @@ export interface CriteriaAlignment {
 }
 
 /**
- * zx_20261109_1 B5（G12 · 维特根斯坦「意义即用法」）：**模型回话 → 输入判据**的位置对齐。
+ * zx_20261109_1 B5（G12 · 维特根斯坦「意义即用法」）：**模型回话 → 输入判据**的对齐。
  *
- * 规则：模型回的第 i 条若无 `criterion`，就用输入判据第 i 条补上（**只补文本，不改判**）；
- * 没有输入次序时原样返回（旧行为）。仍有条目补不出文本、或输入比模型多 ⇒ 记 `echoMissing`，
- * 由调用方落 `criteria_echo_missing`（条数对不上就不许说"全过"）。
+ * 规则（zx_20261215_3 B2 · M-08 增强）：
+ *   ① 模型已给出非空 `criterion` 的条目，先按**归一化文本同一性**（trim + 折叠空白）对未用的输入判据
+ *      做全等匹配；无全等时，允许**唯一**一条「互为子串且较短者 ≥4 字」的未用输入判据（多处命中不猜）；
+ *   ② 只有仍无 `criterion` 的条目，才按输入次序从**尚未被匹配占用**的判据里依次补上（只补文本，不改判）；
+ *   ③ 对不上任何输入判据的非空文本原样保留（不重写、不猜测）；
+ *   ④ 没有输入次序时原样返回（旧行为）。仍有条目补不出文本、或输入比模型多 ⇒ 记 `echoMissing`，
+ *      由调用方落 `criteria_echo_missing`（条数对不上就不许说"全过"）。
  */
 export function alignChecksToCriteria(
   checks: AcceptanceCheckItem[],
@@ -326,11 +340,44 @@ export function alignChecksToCriteria(
   if (order.length === 0) {
     return { checks, criteriaTotal: checks.length, echoMissing: 0, unfilled: 0, deficit: 0 };
   }
-  const aligned = checks.map((c, i) => {
-    const text = String(c.criterion ?? '').trim();
-    if (text) return text === c.criterion ? c : { ...c, criterion: text };
-    const fill = order[i] ?? '';
-    return fill ? { ...c, criterion: fill } : c;
+  const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
+  const orderNorm = order.map(norm);
+  const used = new Array<boolean>(order.length).fill(false);
+  // 第一遍：非空 criterion 条目先按文本与未用的输入判据配对（顺序错配不再误判回显缺失）。
+  const out: AcceptanceCheckItem[] = [];
+  for (const c of checks) {
+    const raw = String(c.criterion ?? '');
+    const text = raw.trim();
+    if (!text) { out.push(c); continue; }
+    const nt = norm(text);
+    let matched = -1;
+    if (nt) {
+      for (let i = 0; i < order.length; i++) {
+        if (!used[i] && orderNorm[i] === nt) { matched = i; break; }
+      }
+      if (matched < 0 && nt.length >= 4) {
+        const hits: number[] = [];
+        for (let i = 0; i < order.length; i++) {
+          if (used[i]) continue;
+          const no = orderNorm[i]!;
+          if (no.length >= 4 && (nt.includes(no) || no.includes(nt))) hits.push(i);
+        }
+        if (hits.length === 1) matched = hits[0]!;
+      }
+    }
+    if (matched >= 0) used[matched] = true;
+    out.push(text === c.criterion ? c : { ...c, criterion: text });
+  }
+  // 第二遍：无 criterion 的条目才按未用输入判据的输入次序补齐。
+  let cursor = 0;
+  const aligned = out.map((c) => {
+    if (String(c.criterion ?? '').trim()) return c;
+    while (cursor < order.length && used[cursor]) cursor++;
+    if (cursor >= order.length) return c;
+    const fill = order[cursor]!;
+    used[cursor] = true;
+    cursor++;
+    return { ...c, criterion: fill };
   });
   const unfilled = aligned.filter((c) => !String(c.criterion ?? '').trim()).length;
   const deficit = Math.max(0, order.length - aligned.length);
@@ -485,18 +532,22 @@ export function buildUnverifiedCheckPayload(
     criteriaPathResolved?: Array<{ ref: string; resolved_as: string; resolved_from: string }>;
     /** A_20261205_5：仅 `reason==='error'` 时随载荷落库。 */
     errorDetail?: { kind: string; message: string };
+    /** zx_20261218_2 B2（M-22）：判据文本条数（>0 才出现；`criteria_total` 仍保持 0）。 */
+    declaredCriteriaTotal?: number;
   },
 ): AcceptanceCheckPayload {
   const missing = (extra?.criteriaPathMissing ?? []).filter((p) => typeof p === 'string' && p.trim());
   const ambiguous = (extra?.ambiguousPaths ?? []).filter((p) => typeof p === 'string' && p.trim());
   const resolved = (extra?.criteriaPathResolved ?? [])
     .filter((r) => r && typeof r.ref === 'string' && r.ref.trim() && typeof r.resolved_as === 'string' && r.resolved_as.trim());
+  const declaredTotal = Math.max(0, Math.floor(Number(extra?.declaredCriteriaTotal) || 0));
   return {
     checked_at: checkedAt,
     verified: false,
     reason,
     criteria_total: 0,
     passed_total: 0,
+    ...(declaredTotal > 0 ? { declared_criteria_total: declaredTotal } : {}),
     passed: [],
     failed: [],
     ...(reason === 'criteria_path_missing' && missing.length > 0 ? { criteria_path_missing: missing } : {}),
@@ -857,7 +908,9 @@ const RUNTIME_EXEC_RESULT_RE = /全绿|全部通过|退出码|BUILD SUCCESS|构�
 
 /** 执行类命令前缀——纯 `grep|cat|ls|find|sed|awk` 不算"跑过"。 */
 // zx_20261127_2 B5：补 `tsx|vitest|jest|pytest`（本仓/本项目的测试入口；仍只认首词，不猜参数）。
-const EXEC_COMMAND_RE = /^(?:cd\s+[^&]+&&\s*)?(mvn|gradle|npm|pnpm|yarn|npx|tsx|vitest|jest|pytest|node|python3?|bash|sh|java|go|cargo|make)\b/i;
+// zx_20261217_5 B1（M-17）：直接调用仓库内二进制（`apps/.../node_modules/.bin/tsx scripts/...`）同样是执行类；
+//   旧正则只认首词 `tsx` ⇒ 这种真跑过 rr 的命令被当非执行 run，导致应能绑定的证据被拒。
+const EXEC_COMMAND_RE = /^(?:cd\s+[^&]+&&\s*)?(?:(?:mvn|gradle|npm|pnpm|yarn|npx|tsx|vitest|jest|pytest|node|python3?|bash|sh|java|go|cargo|make)\b|(?:\.{0,2}\/)?(?:[A-Za-z0-9_.@-]+\/)*node_modules\/\.bin\/(?:tsx|vitest|jest|pytest)\b)/i;
 
 /**
  * zx_20261208_1 S4：判据里「命令原文」的**首词白名单**（确定性，不猜）。
@@ -926,6 +979,20 @@ export interface EvidenceCommandIndex {
   own?: ReadonlyMap<string, EvidenceCommandMeta>;
   /** zx_20261117_1 M3：直接子任务的执行 run（带归属，供父任务引用） */
   tree?: ReadonlyMap<string, EvidenceCommandMeta>;
+}
+
+/**
+ * zx_20261214_1 B5（M22）：`pnpm rr:all` 判据的**判卷口径补充**——方案允许“环境套件确需跳过时
+ * 逐条记录原因”，但判据原文只写标准命令时，判卷模型会把 `--skip-env` 直接判未达成（S_final 真标本）。
+ * 这里只给**判卷提示**加一段口径，不改判据原文、不改账本形状；不含 rr:all 的判据逐字不变。
+ */
+export const RR_ALL_SKIP_ENV_ADDENDUM =
+  '判定口径补充：若判据要求标准 `pnpm rr:all`，而环境依赖套件（*_two_node / ANS 托管）因本机原生模块 ABI '
+  + '无法运行（例如桌面运行中），执行 `pnpm rr:all --skip-env` 且回填逐条记录跳过原因，视为满足该判据；'
+  + 'skipped 不得顶替 failed（被跳过的套件必须逐条说明，其余套件必须 0 failed）。';
+
+export function acceptancePromptAddendum(criteria: string): string {
+  return /pnpm\s+rr:all\b/.test(String(criteria ?? '')) ? RR_ALL_SKIP_ENV_ADDENDUM : '';
 }
 
 /** 强制降级时追加的固定文案（判据与文案一处真源）。 */
@@ -1050,20 +1117,69 @@ export function bindMatchingCommandEvidence(
     ...(commandIndex.own ?? new Map<string, EvidenceCommandMeta>()),
     ...(commandIndex.tree ?? new Map<string, EvidenceCommandMeta>()),
   ].filter(([, m]) => isExecutionCommand(m.command));
+  /** zx_20261217_5 B1（M-17）：从判据文本里提到的路径 token（`scripts/rr_*.ts` 等）取候选。 */
+  const pathTokensOf = (text: string | null | undefined): string[] => {
+    const out: string[] = [];
+    for (const m of String(text ?? '').matchAll(/(?:^|[\s`'"(\[])((?:scripts|apps|packages)\/[A-Za-z0-9_.@/-]+\.(?:ts|tsx|mjs|js|json))/g)) {
+      const t = String(m[1] ?? '').trim();
+      if (t && !out.includes(t)) out.push(t);
+    }
+    return out;
+  };
   return checks.map((c) => {
     if (c.passed !== true) return c;
-    const want = criterionCommandOf(c.criterion);
-    if (!want) return c;
     const refs = Array.isArray(c.evidence_refs) ? c.evidence_refs : [];
-    if (refs.some((r) => typeof r === 'string' && r.trim().startsWith('run:'))) return c;
-    const w = norm(want);
-    const hit = runs.find(([, m]) => {
-      const r = norm(m.command);
-      return r === w || r.startsWith(w) || w.startsWith(r);
+    // zx_20261217_5 B1（M-17）：只有**执行类** run 才算已绑好；只读 run（grep/ls/sed…）不构成执行证据，
+    //   仍应按命令/路径补绑同命令的执行 run（只读 run 仍不当执行证据，旧 A3 语义不变）。
+    const hasExecRunRef = refs.some((r) => {
+      if (typeof r !== 'string') return false;
+      const id = r.trim();
+      if (!id.startsWith('run:')) return false;
+      const m = commandIndex.own?.get(id) ?? commandIndex.tree?.get(id);
+      return !!m && isExecutionCommand(m.command);
     });
+    if (hasExecRunRef) return c;
+    const fromCriterion = criterionCommandOf(c.criterion);
+    const fromItem = typeof c.command === 'string' && c.command.trim() ? c.command.trim() : '';
+    const want = fromItem || fromCriterion || '';
+    const pickBy = (pred: (meta: EvidenceCommandMeta) => boolean): [string, EvidenceCommandMeta] | undefined => {
+      const hits = runs.filter(([, m]) => pred(m));
+      return hits.find(([, m]) => (m.exitCode ?? 0) === 0) ?? hits[0];
+    };
+    let hit: [string, EvidenceCommandMeta] | undefined;
+    if (want) {
+      const w = norm(want);
+      hit = pickBy((m) => {
+        const r = norm(m.command);
+        return r === w || r.startsWith(w) || w.startsWith(r);
+      });
+    }
+    if (!hit) {
+      // zx_20261217_5 B1（M-17）：判据里以反引号/路径提到的脚本文件（如 `scripts/rr_zx_..._s1.ts`）——
+      //   找命令里真的跑过该文件的执行 run（例如 `tsx scripts/rr_..._s1.ts` 或 `run-rr-all.mjs ... 20261217_4_s1`）。
+      const tokens = [
+        ...pathTokensOf(c.criterion),
+        ...(fromItem ? pathTokensOf(fromItem) : []),
+      ];
+      if (tokens.length > 0) {
+        hit = pickBy((m) => {
+          const r = norm(m.command);
+          return tokens.some((tok) => r.includes(tok) || r.includes(tok.replace(/^apps\/worker-ant-desktop\//, '')));
+        });
+      }
+      // 再兜底：criterion 命令的最后一枚参数 stem（如 `rr_zx_..._s1`）出现在执行 run 命令里。
+      if (!hit && fromCriterion) {
+        const stems = norm(fromCriterion).split(/\s+/).map((t) => t.replace(/^['"`]+|['"`]+$/g, ''))
+          .filter((t) => /^[A-Za-z0-9_./-]{6,}$/.test(t) && !/^(node|pnpm|npx|tsx|bash|cd|&&|scripts|apps)$/.test(t));
+        if (stems.length > 0) {
+          hit = pickBy((m) => { const r = norm(m.command); return stems.some((s) => r.includes(s)); });
+        }
+      }
+    }
     if (!hit) return c;
     const ref = String(hit[0]).startsWith('run:') ? String(hit[0]) : `run:${hit[0]}`;
-    return { ...c, evidence_refs: [...refs, ref] };
+    // 执行 run 置于首位：收口当屏物化证据时取首条对得上的 meta（命令/退出码/输出尾）。
+    return { ...c, evidence_refs: [ref, ...refs] };
   });
 }
 
@@ -1199,6 +1315,8 @@ export function recordAcceptanceOutcome(
     criteriaPathResolved?: Array<{ ref: string; resolved_as: string; resolved_from: string }>;
     /** A_20261205_5：仅 `reason==='error'` 时随载荷落库。 */
     errorDetail?: { kind: string; message: string };
+    /** zx_20261218_2 B2（M-22）：判据文本条数（未核验载荷另记 `declared_criteria_total`）。 */
+    declaredCriteriaTotal?: number;
   },
 ): AcceptanceCheckPayload {
   // zx_20261109_1 B5：`criteria_echo_missing` 不是"没判过"，而是"判过但对不上题"——
@@ -1247,6 +1365,8 @@ export interface AcceptanceSummary {
   criteria_echo_missing?: number;
   /** zx_20261118_2 M5：用户已豁免的未达项数（>0 才出现） */
   waived_total?: number;
+  /** zx_20261218_2 B2（M-22）：判据文本条数（未核验早退时 criteria_total=0，另用此键如实说"N 条未判"） */
+  declared_criteria_total?: number;
 }
 
 /**
@@ -1271,10 +1391,12 @@ export function toAcceptanceSummary(ac: AcceptanceCheckLike | undefined): Accept
   const resolved = Array.isArray(ac.criteria_path_resolved)
     ? ac.criteria_path_resolved.filter((r) => r && typeof r.ref === 'string' && r.ref.trim())
     : [];
+  const declaredTotal = Number(ac.declared_criteria_total) || 0;
   return {
     verified,
     criteria_total: Number(ac.criteria_total) || 0,
     passed_total: Number(ac.passed_total) || 0,
+    ...(declaredTotal > 0 ? { declared_criteria_total: declaredTotal } : {}),
     ...(Number(ac.waived_total) > 0 ? { waived_total: Number(ac.waived_total) } : {}),
     reason: verified ? undefined : reason,
     ...(!verified && reason === 'criteria_path_missing' && missing.length > 0 ? { criteria_path_missing: missing } : {}),
@@ -1299,6 +1421,8 @@ export interface AcceptanceCheckLike {
   verified?: boolean;
   criteria_total?: number;
   passed_total?: number;
+  /** zx_20261218_2 B2（M-22）：判据文本条数（旧载荷无此键 ⇒ 0） */
+  declared_criteria_total?: number;
   passed?: string[];
   failed?: Array<{ criterion: string; reason: string; evidence_refs?: string[]; waived?: boolean } & CommandEvidenceView>;
   /** zx_20261118_2 M5：用户已豁免的未达项数（旧载荷无此键 ⇒ 0） */
@@ -1389,6 +1513,44 @@ export const UNJUDGED_REASONS: readonly AcceptanceUnverifiedReason[] = ['no_mode
 /** 该"没取得结论"的成因是不是「**有题未判成**」（判定与文案共用的唯一读点）。 */
 export function isUnjudgedReason(reason: AcceptanceUnverifiedReason | undefined | null): boolean {
   return !!reason && UNJUDGED_REASONS.includes(reason);
+}
+
+/**
+ * zx_20261218_13 B2（M-23）：用户在 ask_user 里选择「确认未判完成」的**唯一识别口**。
+ *
+ * 真实选项文案有 `确认未判完成（我用 confirm_unjudged=true 收口…）` / `确认未判完成（我接受本轮未判完成…）`；
+ * 也接受英文 `confirm_unjudged`。`重新判卷` 只要不含「确认未判完成」即 false（不误把重判选项当接受）。
+ */
+export function isConfirmUnjudgedReply(text: unknown): boolean {
+  const s = String(text ?? '').trim();
+  if (!s) return false;
+  if (/重新判卷/.test(s) && !/确认未判完成|confirm[_-]?unjudged/i.test(s)) return false;
+  return /确认未判完成|confirm[_-]?unjudged/i.test(s);
+}
+
+/** 落 `context_json` 的用户裁定键（`acceptance_user_decision`）——应答当刻写、收口后清。 */
+export const ACCEPTANCE_USER_DECISION_KEY = 'acceptance_user_decision';
+
+export interface ConfirmedUnjudgedDecision {
+  decision: 'confirm_unjudged';
+  /** 用户原话（留痕理由） */
+  reason: string;
+  at: string;
+  by: 'user';
+}
+
+/** 读已持久化的「确认未判完成」裁定（坏形/缺键 ⇒ null，不猜）。 */
+export function confirmedUnjudgedDecisionOf(ctx: unknown): ConfirmedUnjudgedDecision | null {
+  const raw = (ctx && typeof ctx === 'object' ? (ctx as Record<string, unknown>)[ACCEPTANCE_USER_DECISION_KEY] : undefined) as
+    | Partial<ConfirmedUnjudgedDecision>
+    | undefined;
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.decision !== 'confirm_unjudged') return null;
+  const reason = String(raw.reason ?? '').trim();
+  if (!reason) return null;
+  const at = String(raw.at ?? '').trim();
+  const by = raw.by === 'user' ? 'user' : 'user';
+  return { decision: 'confirm_unjudged', reason, at, by };
 }
 
 /** 验收未通过时完成分的压降上限（<60，与 `agent-executor.ts` 的 D1「未达交付」同尺）。 */

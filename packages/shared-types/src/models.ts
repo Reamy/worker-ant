@@ -45,7 +45,14 @@ export type ModelCapability =
   | 'code' // 代码生成专项
   | 'image-generation' // 图片生成(输出)
   | 'audio' // 音频输入（chat/completions 里收），见 AUDIO_CAPABILITY_SEMANTICS
-  | 'translation'; // zx_20260930 M15-⑦：活库在册（`qwen3.5:9b`）——此前只在这张表外"野生"存在
+  | 'translation' // zx_20260930 M15-⑦：活库在册（`qwen3.5:9b`）——此前只在这张表外"野生"存在
+  // zx_20261215_2 S4（主线二·选型尾账）：闭集新增 `ui`/`design` 两值，把「会做界面 / 会做设计」
+  //   从「借 code / reasoning 顶替」里独立出来（此前「能写代码」≈「会做界面」、「会推理」≈「会设计」）。
+  //   ⚠ 三处同源同批（缺一即全中池空、ui/design 任务只能 partial 回落）：
+  //     本表（闭集真源）+ `apps/ans-server/src/data/recommended-models.json`（目录打标）
+  //     + `apps/worker-ant-desktop/src/main/core/model-request.ts`（桌面映射）。
+  | 'ui' // 界面交互（前端页面/组件交互，要能写前端代码 + 看界面截图/设计稿）—— zx_20261215_2 S4 新增
+  | 'design'; // 视觉设计（配色/版式/视觉层级，要能视觉推理/取舍 + 看图）—— zx_20261215_2 S4 新增
 
 /** 模型能力元数据：描述、是否影响路由、所需最低context */
 export const MODEL_CAPABILITY_META: Record<
@@ -90,6 +97,21 @@ export const MODEL_CAPABILITY_META: Record<
   // zx_20260930 M15-⑦：补上活库在册的第 11 值（此前 ANS 侧无枚举校验，故这个值一直在库里"说得通"、
   //   在表里"查不到"；补进本表后本表即 **ANS schema 的真源**，两边同集）。label/描述按本表句式给。
   translation: { label: '翻译', description: '多语种翻译专项能力', minContext: 4000, category: 'specialized' },
+  // zx_20261215_2 S4：与闭集 `ui`/`design` 两值同步（本表键集即 ANS 校验表 `MODEL_CAPABILITIES` 的派生源）。
+  //   minContext 参照 `code`(16K)/`reasoning`(32K) 档：界面交互按编码档、视觉设计按推理档；
+  //   category 用 `specialized`（专项能力，与「界面交互/视觉设计」语义一致）。
+  ui: {
+    label: '界面交互',
+    description: '前端页面/组件交互、表单与状态反馈、动效与可用性',
+    minContext: 16000,
+    category: 'specialized',
+  },
+  design: {
+    label: '视觉设计',
+    description: '配色/版式/视觉层级、设计规范与视觉一致性',
+    minContext: 32000,
+    category: 'specialized',
+  },
 };
 
 /**

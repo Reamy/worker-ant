@@ -68,7 +68,9 @@ function main(): void {
   //   （差异逐条核过：git show c3a4a881:…TaskDetailPage.tsx 为 2556；属合法结构增量，棘轮按实测重记，仍是上限）
   // zx_20261211_5 S2/S3（首屏三问条 + 预算账位；主体在 FirstScreenBar / TaskBudgetSeat 等子组件，页内净增 44 行）
   //   ⇒ 棘轮按实测抬到 2671（仍是上限，不取消；后续每片仍须继续下降/提取）；zx_20261213_4 B2 实时刷新净增 5 行，按实测抬到 2676。
-  const BASELINE = 2676;  // zx_20261211_5 S2/S3 2671 → zx_20261213_4 B2 实测 2676（仍是上限，每片须继续下降）
+  // zx_20261214_2 S2 详情页核心信息「可操作」（动作区一次直达 + 降档徽标接线）页内净 +40、S3 +2、S5 +1
+  //   ⇒ 按实测抬到 2777（仍是上限，不取消；后续每片仍须继续下降/提取）。留痕见 plans/improve/zx_20261214_2/S_final_回填.md。
+  const BASELINE = 2777;  // zx_20261211_5 S2/S3 2671 → zx_20261213_4 B2 实测 2676 → zx_20261213_3 S5 预算水位 2734 → zx_20261214_2 S2/S3/S5 实测 2777（仍是上限，每片须继续下降）
   ok(lines.length - 1 <= BASELINE, 'B1 页面行数不超过本轮起点', `实测 ${lines.length - 1} 行 / 上限 ${BASELINE}`);
   // 锚点已随片 1 搬进组件（C2 钉住）；这里只钉页面侧不残留旧块。
   ok(!lines.join('\n').includes('id="acceptance-check"'), 'B2 页面里不再残留旧验收块');
@@ -226,7 +228,7 @@ function main(): void {
     ok(c.includes('子任务') && c.includes('props.children') && c.includes('props.remote'), 'M2 内容与四组 props 在册');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskChildrenCard'), 'M3 页面已改用组件');
-    ok(page.split('\n').length - 1 <= 2676, 'M4 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2777, 'M4 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【N】片 9：产出校验卡');
@@ -235,7 +237,7 @@ function main(): void {
     ok(fs.existsSync(cm), 'N1 组件文件在册');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskValidationCard'), 'N2 页面已改用组件');
-    ok(page.split('\n').length - 1 <= 2676, 'N3 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2777, 'N3 行数继续下降', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【O】片 10：依赖关系面板');
@@ -246,7 +248,7 @@ function main(): void {
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskDepsCard'), 'O3 页面已改用组件');
     // zx_20261208_6 S1：重新判卷 UI 合法增量（同 B1 说明），棘轮按实测抬到 2601（仍是上限）。
-    ok(page.split('\n').length - 1 <= 2676, 'O4 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2777, 'O4 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【P】片 11：收口复盘三卡（运行证据 / 扬弃小结 / 任务复盘）');
@@ -264,7 +266,7 @@ function main(): void {
     //   棘轮只按实测抬到 2508（新增功能的结构性增量，非失控增长；仍是上限，不取消）。
     // zx_20261208_4 S1/S6：合法功能增量（同 B1 说明），棘轮按实测抬到 2553（仍是上限）。
     // zx_20261208_6 S1：同 B1，棘轮按实测抬到 2601（仍是上限）。
-    ok(page.split('\n').length - 1 <= 2676, 'P6 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2777, 'P6 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【Q】片 12：完成态交付报告卡');
@@ -272,7 +274,8 @@ function main(): void {
     const cm = path.join(root, 'apps/worker-ant-desktop/renderer/src/components/task/TaskCompletionReport.tsx');
     ok(fs.existsSync(cm), 'Q1 组件文件在册');
     const c = fs.readFileSync(cm, 'utf-8');
-    ok(c.includes('交付报告') && c.includes('完成质量分') && c.includes('达成凭据'), 'Q2 报告三要素都在组件里');
+    // zx_20261214_1 B0（M25）：完成质量/产出物已并入首屏 StateCoreInfo；交付明细只留复盘/待关注/达成凭据。
+    ok(c.includes('交付明细') && c.includes('复盘教训') && c.includes('达成凭据'), 'Q2 交付明细三要素都在组件里');
     ok(c.includes('props.report') && c.includes('completionNotAchieved'), 'Q3 语义分组 props 在册');
     const page = fs.readFileSync(PAGE, 'utf-8');
     ok(page.includes('<TaskCompletionReport'), 'Q4 页面已改用组件');
@@ -288,7 +291,7 @@ function main(): void {
     //   （不是放宽到任意值；S2 前 2436 → 2452 的 +16 由 ≤7/折叠头统一的结构改动解释）。
     // zx_20261208_2 S2：等待横幅内嵌权限边界编辑器 +6 行后实测 2458；棘轮按实测抬到 2458（仍是上限，不取消）。
     // zx_20261208_4 S1/S6：合法功能增量（同 B1 说明），棘轮按实测抬到 2553（仍是上限）。
-    ok(page.split('\n').length - 1 <= 2676, 'Q6 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2777, 'Q6 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【R】片 13：对话历史卡');
@@ -306,7 +309,7 @@ function main(): void {
     // zx_20261203_4 S5：题面快照 stale 的读写收进 useSchemeDocStale / useMilestoneBoard 出口，
     //   页面不持状态、不重算。zx_20261206_1 S11/S12 后基线随轮抬到 2435；zx_20261206_2 §5 S5 合卡后抬到 2450。
     // zx_20261208_4 S1/S6：合法功能增量（同 B1 说明），棘轮按实测抬到 2553（仍是上限）。
-    ok(page.split('\n').length - 1 <= 2676, 'R7 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
+    ok(page.split('\n').length - 1 <= 2777, 'R7 行数不超过本轮受控基线', `实测 ${page.split('\n').length - 1} 行`);
   }
 
   console.log('\n【S】§31 折叠头统一（用户 2026-11-28 点名：三种折叠方式统一）');

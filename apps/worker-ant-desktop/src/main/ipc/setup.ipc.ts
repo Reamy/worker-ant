@@ -27,12 +27,17 @@ const MODELS_PROBE_PATH = '/api/v1/models';
 async function probeModel(db: Database.Database): Promise<ModelProbe> {
   return probeModelAvailability({
     request: async () => {
-      const r = await ansSignedRequest(resolveAnsCreds(db), MODELS_PROBE_PATH, { timeoutMs: 3000, retries: 0 });
+      // zx_20261214_1 B13（M26）：3s 在机器高负载（如全量 rr）时会误超时——放宽到 8s；
+      // zx_20261218_6 B1（M-28）：启动/高负载下 8s 仍可能瞬时超时（探针只探一次且无重试）——
+      //   保持单次 8s 有界，但允许**一次**传输失败重试（ansSignedRequest 既有语义，不另写重试）。
+      const r = await ansSignedRequest(resolveAnsCreds(db), MODELS_PROBE_PATH, { timeoutMs: 8000, retries: 1 });
       let body: unknown;
       if (r.ok && r.response) {
         try { body = await r.response.json(); } catch { body = undefined; }
       }
-      return { ok: r.ok, status: r.status, body, detail: r.detail };
+      const timedOut = !r.ok && r.status === 0 && /aborted|timeout|timed out/i.test(String(r.detail ?? ''));
+      const detail = timedOut ? `请求超时（${r.attempts} 次尝试）` : r.detail;
+      return { ok: r.ok, status: r.status, body, detail };
     },
   });
 }

@@ -293,6 +293,9 @@ export function initTeamIpc(db: Database.Database): void {
         templateIds: Array.isArray(o.templateIds)
           ? o.templateIds.filter((x): x is string => typeof x === 'string')
           : [],
+        skillIds: Array.isArray(o.skillIds)
+          ? o.skillIds.filter((x): x is string => typeof x === 'string')
+          : [],
         templateRoles,
       });
       if (!built.ok) return { error: { code: built.code, message: built.message } };
@@ -318,7 +321,7 @@ export function initTeamIpc(db: Database.Database): void {
     }
   });
 
-  ipcMain.handle('team:installBundle', async (_event, input?: { item?: unknown }) => {
+  ipcMain.handle('team:installBundle', async (_event, input?: { item?: unknown; projectId?: unknown }) => {
     try {
       const gate = gateError(db);
       if (gate) return gate;
@@ -367,6 +370,7 @@ export function initTeamIpc(db: Database.Database): void {
         remoteItemId: item.id,
         appVersion: app.getVersion(),
         knownMcp: known.ok ? known.names : null,
+        projectId: typeof input?.projectId === 'string' ? input.projectId : undefined,
       });
       if (!result.ok) return { error: { code: result.code, message: result.message } };
       recordAudit(db as unknown as AuditDb, {

@@ -34,7 +34,16 @@ import {
   type DeviceDb,
 } from '../device-registry.js';
 // zx_20261101_2 M2（王阳明·知行合一）: 控制后的**有界回读**——下发成功不等于生效。
-import { readbackAfterControl, STATE_READBACK_PROTOCOLS, type DeviceStateReader } from '../device-readback.js';
+import { readbackAfterControl, STATE_READBACK_PROTOCOLS, type DeviceStateReader, type ReadbackOutcome } from '../device-readback.js';
+// zx_20261217_4 S3「设备控制失败收口」（管子·度量衡 / 大野耐一·自働化）: 失败**唯一判据 + 唯一话术真源**——
+//   三档归类 / 有界重试 1 次 / 回读是否已生效 / 失败回执 reason+next（零 IO，rr 直跑）。
+import {
+  classifyControlFailure,
+  controlFailureView,
+  CONTROL_RETRY_BACKOFF_MS,
+  readbackConfirmsApplied,
+  type ControlFailureClassification,
+} from '../device-retry.js';
 // 回读结果 → `live` 补丁（与面板"刷新状态"同一份规范化，不各写一遍）。
 import { livePatchFromProviderState } from '../device-state-refresh.js';
 // zx_20261014_1 批三: "我们叫它什么"（别名优先、回退自述名）——与面板/留痕**同一份**实现（零依赖可同引）。
@@ -155,6 +164,29 @@ export async function defaultDeviceControl(
   return httpDeviceControl(dev, action, args);
 }
 
+/** 有界退避等待（只用于 transient 失败重试前的那 300ms）。 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
+/**
+ * 一次回读结论的**规范化落账**：有状态 ⇒ 写 `live` 并标 `reported_at`；无状态 ⇒ 只写 `verify_error`。
+ * （zx_20261101_2 M2 既有实现原样提出——「成功后的回读」与「重试前回读已生效」同一份，不各写一遍。）
+ */
+function applyReadbackOutcome(ddb: DeviceDb, deviceId: string, rb: ReadbackOutcome): void {
+  const patch = livePatchFromProviderState(rb);
+  if (patch) {
+    const withLive = setDeviceLiveState(ddb, deviceId, patch);
+    const at = withLive ? deviceLiveStateOf(withLive.status)?.at : undefined;
+    markDeviceDesiredVerify(ddb, deviceId,
+      at ? { reported_at: at } : { verify_error: '回读成功但未取到可记录的状态时刻' });
+  } else {
+    markDeviceDesiredVerify(ddb, deviceId, {
+      verify_error: rb.error || (rb.unsupported ? '该 Provider 未提供状态查询（无法核验实况）' : '回读未取到状态'),
+    });
+  }
+}
+
 /**
  * 控制一台设备的**唯一编排**：闸（K-6）→ 传动 → 审计 →（授权通过才）写状态 → 发事件。
  *
@@ -162,6 +194,14 @@ export async function defaultDeviceControl(
  * "判据一处、编排两处"是同一类漂移（罗尔斯·同一把尺），故编排也收成一函数。
  * 传动由调用方传入：工具走 `deps.controlDevice ?? httpDeviceControl`，面板走 `httpDeviceControl`；
  * 两条各有取法，但**次序**只有这一份。
+ *
+ * zx_20261217_4 S3「失败收口」（《管子》·度量衡 / 大野耐一·自働化）: 传动失败不再只是「一句记账」——
+ *   ① `classifyControlFailure` **三档归类**（transient 只重试 1 次 + 退避 300ms；permanent/unknown 一次也不重试）；
+ *   ② 重试前**先回读**确认是否已生效（只 cloud/miio，`readbackConfirmsApplied`；已生效即不再发第二次）；
+ *   ③ 每次尝试**各一行审计**（`recordDeviceAction` 的 `attempt`）——溯源可查；
+ *   ④ 仍失败 ⇒ `controlFailureView` 的唯一话术 `reason`/`next` + 一条 `device.control_failed` 事件
+ *      （通知订阅见 `notification-core.subscribeDeviceNotifications`，同设备 5 分钟冷却）。
+ *   ⚠ 控制闸（`deviceControlVerdict`）与审计口径**不动**：被拒那一支照旧早退、不重试、不进失败归类。
  */
 export async function runDeviceControl(
   ddb: DeviceDb,
@@ -185,34 +225,63 @@ export async function runDeviceControl(
   // 能执行的判据**只问这一处**（K-6 一处真源）——未授权不改设备状态、真发命令。
   const verdict = deviceControlVerdict(dev);
   if (!verdict.ok) {
-    recordDeviceAction(ddb, { deviceId: raw.deviceId, action: raw.action, args: actionArgs, result: 'denied', taskId: raw.taskId, actor, planId: raw.planId });
+    recordDeviceAction(ddb, { deviceId: raw.deviceId, action: raw.action, args: actionArgs, result: 'denied', taskId: raw.taskId, actor, planId: raw.planId, attempt: 1 });
     return {
       ok: false, denied: true, reason: verdict.reason,
       deviceId: raw.deviceId, action: raw.action,
       error: `控制被拒（${verdict.reason}）`, how_to_authorize: verdict.how,
     };
   }
-  const r = await transport(dev!, raw.action, actionArgs);
-  recordDeviceAction(ddb, { deviceId: raw.deviceId, action: raw.action, args: actionArgs, result: r.ok ? 'ok' : 'error', taskId: raw.taskId, actor, planId: raw.planId });
+  // ── zx_20261217_4 S3「失败收口」第 1 次尝试 ───────────────────────────────
+  //   每次尝试**各落一行审计**（`attempt`）——审计仍只有 `recordDeviceAction` 这一个写口。
+  let attempt = 1;
+  let r = await transport(dev!, raw.action, actionArgs);
+  recordDeviceAction(ddb, { deviceId: raw.deviceId, action: raw.action, args: actionArgs, result: r.ok ? 'ok' : 'error', taskId: raw.taskId, actor, planId: raw.planId, attempt });
+
+  let retried = false;
+  /** 最终失败的归类（成功 / 回读确认已生效时为 null）。 */
+  let classified: ControlFailureClassification | null = null;
+  /** 重试前那次「回读确认已生效」的结论（只有 cloud/miio 才问；mqtt/ha 无直查，不猜）。 */
+  let confirmedByReadback: ReadbackOutcome | null = null;
+
+  if (!r.ok) {
+    classified = classifyControlFailure(r);
+    if (classified.retryable) {
+      // ① **重试前先回读**确认是否已生效（`STATE_READBACK_PROTOCOLS` 才问：cloud/miio 有状态查询入口）。
+      if (dev && STATE_READBACK_PROTOCOLS.has(dev.protocol)) {
+        const rb = await readbackAfterControl(dev, { timeoutMs: raw.readbackTimeoutMs, reader: raw.readback });
+        if (readbackConfirmsApplied(rb, raw.action, actionArgs)) confirmedByReadback = rb;
+      }
+      if (!confirmedByReadback) {
+        // ② 有界重试：**只 1 次**、退避 `backoffMs`（transient 才走到这里；permanent/unknown 一次也不重试）。
+        await sleep(classified.backoffMs ?? CONTROL_RETRY_BACKOFF_MS);
+        attempt += 1;
+        retried = true;
+        r = await transport(dev!, raw.action, actionArgs);
+        recordDeviceAction(ddb, { deviceId: raw.deviceId, action: raw.action, args: actionArgs, result: r.ok ? 'ok' : 'error', taskId: raw.taskId, actor, planId: raw.planId, attempt });
+        if (!r.ok) classified = classifyControlFailure(r);
+      }
+    }
+  }
+
+  // 回读确认已生效 ⇒ 当作「已达成」：下发没收到确认，但设备确实到了目标态（如实说清楚，不改写传动原文）。
+  const finalOk = r.ok || confirmedByReadback != null;
+  const finalResult = confirmedByReadback
+    ? `${r.result}（下发未收到确认；回读确认设备已处于目标状态）`
+    : r.result;
+
   // 授权通过才写状态（未授权那一支**不落**——"不改设备状态"是判据）。
-  setDeviceStatus(ddb, raw.deviceId, { last_action: raw.action, last_ok: r.ok, last_result: r.result, at: new Date().toISOString() });
+  setDeviceStatus(ddb, raw.deviceId, { last_action: raw.action, last_ok: finalOk, last_result: finalResult, at: new Date().toISOString() });
   // zx_20261101_2 M2（知行合一）: 下发成功才写**期望态**；无实时订阅的协议再做**有界回读**。
   //   ⚠ 回读失败只写 `verify_error`，**不改控制结果**（下发是结果，核验另算）。
-  if (r.ok && dev) {
-    setDeviceDesired(ddb, raw.deviceId, { action: raw.action, args: actionArgs, actor, ok: true, result: r.result });
-    if (STATE_READBACK_PROTOCOLS.has(dev.protocol)) {
+  if (finalOk && dev) {
+    setDeviceDesired(ddb, raw.deviceId, { action: raw.action, args: actionArgs, actor, ok: true, result: finalResult });
+    if (confirmedByReadback) {
+      // 重试前那次回读已经读到状态：同一份规范化写进 live + 影子核验（不再多问一遍）。
+      applyReadbackOutcome(ddb, raw.deviceId, confirmedByReadback);
+    } else if (STATE_READBACK_PROTOCOLS.has(dev.protocol)) {
       const rb = await readbackAfterControl(dev, { timeoutMs: raw.readbackTimeoutMs, reader: raw.readback });
-      const patch = livePatchFromProviderState(rb);
-      if (patch) {
-        const withLive = setDeviceLiveState(ddb, raw.deviceId, patch);
-        const at = withLive ? deviceLiveStateOf(withLive.status)?.at : undefined;
-        markDeviceDesiredVerify(ddb, raw.deviceId,
-          at ? { reported_at: at } : { verify_error: '回读成功但未取到可记录的状态时刻' });
-      } else {
-        markDeviceDesiredVerify(ddb, raw.deviceId, {
-          verify_error: rb.error || (rb.unsupported ? '该 Provider 未提供状态查询（无法核验实况）' : '回读未取到状态'),
-        });
-      }
+      applyReadbackOutcome(ddb, raw.deviceId, rb);
     }
   }
   // 状态流转事件（持久化）——面板据此实时刷新。未授权那一支不发（设备状态没变）。
@@ -222,7 +291,37 @@ export async function runDeviceControl(
     device: updated,
     shadow: updated ? deviceShadow(updated) : null,
   }).catch(() => {});
-  return { ok: r.ok, deviceId: raw.deviceId, action: raw.action, result: r.result };
+
+  if (finalOk) {
+    // 向后兼容：没重试过 / 未经回读确认的普通成功**照旧只回那四个字段**（旧调用方看到的形状一字不变）。
+    if (!retried && !confirmedByReadback) {
+      return { ok: true, deviceId: raw.deviceId, action: raw.action, result: finalResult };
+    }
+    return { ok: true, deviceId: raw.deviceId, action: raw.action, result: finalResult, retried, attempts: attempt };
+  }
+
+  // 仍失败（重试耗尽 / 不可重试 / 认不出）⇒ **唯一话术真源** gives reason + next，并落一条
+  //   `device.control_failed` 事件（通知由此起，溯源由此查；`EVENT_AGGREGATE_MAP` 已同步注册 → 可落库）。
+  const view = controlFailureView(classified!, r, { retried });
+  eventBus.emit('device.control_failed', {
+    deviceId: raw.deviceId,
+    deviceName: deviceCallName((updated ?? dev)!),
+    action: raw.action,
+    args: actionArgs,
+    attempts: attempt,
+    retried: view.retried,
+    failure_kind: classified!.kind,
+    rule: classified!.rule,
+    reason: view.reason,
+    next: view.next,
+    detail: view.detail,
+    taskId: raw.taskId ?? '',
+  }).catch(() => {});
+  return {
+    ok: false, deviceId: raw.deviceId, action: raw.action, result: view.detail,
+    retried: view.retried, reason: view.reason, next: view.next,
+    failure_kind: classified!.kind, attempts: attempt,
+  };
 }
 
 /**

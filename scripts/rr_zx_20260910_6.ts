@@ -49,7 +49,8 @@ const TD = 'apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx';
 const PD = 'apps/worker-ant-desktop/renderer/src/pages/ProjectDetailPage.tsx';
 const PP = 'apps/worker-ant-desktop/renderer/src/pages/ProjectsPage.tsx';
 // zx_20261107_1 B9：费用卡由 TaskDetailPage 抽进 `TaskCost`——「任务详情」侧的落点随之重定向。
-const TC = 'apps/worker-ant-desktop/renderer/src/components/task/TaskCost.tsx';
+// zx_20261217_1 B3（修 M-25）：TaskCost 并入 TaskBudgetSeat；TC 指向唯一统一账位。
+const TC = 'apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSeat.tsx';
 const td = rd(TD); const pd = rd(PD); const pp = rd(PP); const tc = rd(TC);
 // zx_20261211_5 S3：费用/Token 预算的**编辑表单**从 TaskCost 搬到首屏 `TaskBudgetSeat`（只搬不改）——
 //   与"表单占位/标签"相关的判据按落点重定向到该组件（语义不变）。
@@ -180,7 +181,7 @@ const se = rd('apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSe
   {
     ok(td.includes('cost_budget_src'), 'TaskDetail：读 cost_budget_src 作为判据');
     ok(/costSrc === 'none' \|\| \(costMax != null && costMax <= 0\)/.test(td), '★TaskDetail：无上限判据覆盖"来源 none"与"数值 ≤0"');
-    ok(tc.includes('未设置金额上限'), '★TaskDetail：如实提示本任务未设金额上限（TaskCost）');
+    ok(tc.includes('未设置金额上限'), '★TaskDetail：如实提示本任务未设金额上限（B3 后在 TaskBudgetSeat）');
     // zx_20261104_1 M6: 「已设但未定价」提示改由三态原因承载（cost_gate_reason === 'no_price'），
     // 旧任务无该字段时仍回退读 cost_gate_active —— 判据换成更精确的载体，覆盖面反而更宽。
     // zx_20261107_1 B9：渲染分支随卡片进 `TaskCost`；页面仍持旧字段回退（costGateActive === true），
@@ -197,7 +198,7 @@ const se = rd('apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSe
   {
     ok(tc.includes('（¥ 人民币）'), 'TaskDetail 费用卡标题仍标 ¥ 人民币（C1 口径不可回退）');
     ok(se.includes('费用预算（¥ 人民币/任务'), 'TaskDetail 预算编辑器标签未改名（S3 后编辑器在 TaskBudgetSeat）');
-    ok(/¥\$\{ctxForm\.max_cost_usd_per_task\}/.test(tc), 'TaskDetail 仍展示该值（名实：按 ¥ 存/用/展）');
+    ok(/¥\$\{props\.ctxForm\.max_cost_usd_per_task\}/.test(tc), 'TaskDetail 仍展示该值（名实：按 ¥ 存/用/展；B3 后在 TaskBudgetSeat）');
     ok(pd.includes('费用上限(¥)/任务'), 'ProjectDetail 标签未改名');
     // zx_20261107_1 B6：数值改由共享 `formatMoney` 出（CNY ⇒ ¥；币种单源），不再内联 `¥{…}`。
     ok(pd.includes('formatMoney(ctx.budget.max_cost_usd_per_task)'), 'ProjectDetail 仍展示该值');

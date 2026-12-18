@@ -54,6 +54,13 @@ import { RUNTIME_EVIDENCE_DDL } from './core/runtime-evidence.js';
 import { normalizeSqlTimestamps } from './core/db-compat.js';
 // zx_20261121_2 M4：设备联动规则/运行账 DDL 真源（rr 夹具同引）。
 import { DEVICE_AUTOMATION_DDL } from './core/device-automation.js';
+// zx_20261215_2 S2（定时任务·同源约束）：`wa_schedules` 表 DDL 真源在 core/schedule-engine.ts（S1 定），
+//   此处接入生产建表；rr 夹具同引这一份（防夹具建表与生产漂移）。
+import { WA_SCHEDULES_DDL } from './core/schedule-engine.js';
+import { ensureAdEventsTable } from './core/ads/ad-store.js';
+import { RELAY_APPROVALS_DDL } from './core/node-relay-approval.js';
+// zx_20261215_4 S2（M-06）：三类定时机制统一——旧表/项目 cron 幂等迁入统一 wa_schedules + wa_schedule_runs。
+import { migrateLegacySchedules } from './core/schedule-sync.js';
 import { withTransaction } from './core/db-compat.js';
 
 /**
@@ -477,6 +484,10 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     // zx_20261018_1 批五（王阳明·知行合一 / 维特根斯坦·意义即用法）: 预期计划来路列——审计行与
     //   `wa_intent_plans` 一一对得上（"这件事是按哪份计划做的"）。空串＝非意图路（点按/工具直调）。
     "ALTER TABLE wa_device_actions ADD COLUMN plan_id TEXT DEFAULT ''",
+    // zx_20261217_4 S3（管子·度量衡 / 大野耐一·自働化）: 控制审计的**第几次尝试**列——有界重试下
+    //   每次尝试各落一行（`attempt=1` 首次、`attempt=2` 重试那一次），审计与事件双溯源可查。
+    //   语义单一真源在 `core/device-registry.ts` 的 `recordDeviceAction`（唯一审计写口）。
+    "ALTER TABLE wa_device_actions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1",
     // zx_20261018_3 批一（王阳明·知行合一 / 维特根斯坦·意义即用法）: 注入与使用**分账**。
     //   `use_count` 只记"模型主动取用"（`memory_search` 显式检索）；注入上下文另记这两列——
     //   此前注入直接把 `use_count + 1`，"见过"与"用过"一个数，注入越勤的记忆越像"被用过"。
@@ -616,6 +627,11 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   // ===== 系统设置表 =====
   db.exec(`CREATE TABLE IF NOT EXISTS wa_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT DEFAULT (datetime('now')))`);
 
+  // zx_20261218_14 S2：本地广告事件账（建表 DDL 与 ad-store.ts 同源，rr 可直跑）。
+  try { ensureAdEventsTable(db); } catch { /* 建表失败不阻断启动；广告是可选面 */ }
+  // zx_20261218_14 S4：跨机派单接收端管理员确认台账（DDL 真源 `core/node-relay-approval.ts`）。
+  try { db.exec(RELAY_APPROVALS_DDL); } catch { /* 建表失败不阻断启动；确认门默认 off 不受影响 */ }
+
   // ===== 通知中心表（A3 2026-09-03：wa_event_log 的用户侧物化视图 + 已读状态）=====
   db.exec(`CREATE TABLE IF NOT EXISTS wa_notifications (
     id TEXT PRIMARY KEY,
@@ -745,6 +761,17 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   // zx_20261121_2 M4：设备联动规则 + 运行账（DDL 真源 `device-automation.ts`）。
   db.exec(DEVICE_AUTOMATION_DDL);
 
+  // ===== 定时计划表（zx_20261215_2 S2: 到点促发落任务行的数据源）=====
+  //   DDL 真源在 `core/schedule-engine.ts` 的 `WA_SCHEDULES_DDL`（S1 定，rr 夹具同引这一份）。
+  //   `IF NOT EXISTS`：旧库自动补表，无数据迁移；cron / interval_seconds 互斥由 CHECK 兜底。
+  db.exec(WA_SCHEDULES_DDL);
+  // zx_20261215_4 S2（M-06）：补齐统一增量列/运行账表，并把旧岗位例行/项目 cron 幂等迁入统一计划表。
+  try {
+    migrateLegacySchedules(db as unknown as Parameters<typeof migrateLegacySchedules>[0]);
+  } catch (e) {
+    console.warn('[工蚁] 定时调度统一迁移跳过:', (e as Error).message);
+  }
+
   // ===== 局域网设备台账 + 控制审计（zx_20261004 M7/M9: K-3 协议无关发现 / K-6 显式授权白名单）=====
   //   语义单一真源在 `core/device-registry.ts`（upsert 去重/控制闸/审计全在那里），此处只建表。
   //   两条硬约束：**去重键 = protocol + address**（唯一索引即是它，"同一设备"只此一判据）；
@@ -791,6 +818,8 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
     actor_ref TEXT DEFAULT '',
     -- zx_20261018_1 批五: 意图计划 id（审计行 ⇄ wa_intent_plans 一一对应）；空串＝非意图路。
     plan_id TEXT DEFAULT '',
+    -- zx_20261217_4 S3: 第几次尝试（1 = 首次；2 = 有界重试那一次）——每次尝试各一行审计。
+    attempt INTEGER NOT NULL DEFAULT 1,
     created_at TEXT DEFAULT (datetime('now'))
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wa_device_actions_device ON wa_device_actions(device_id, created_at DESC)`);

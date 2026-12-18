@@ -15,6 +15,7 @@ import { eventBus } from './event-bus.js';
 import { isAcceptanceVerified, type AcceptanceCheckLike } from './acceptance-check.js';
 import { boolSetting, readBoolSetting } from './settings-bool.js';
 import { ACCEPTANCE_TYPES, PRIMARY_TYPES, FILE_DELIVERABLE_TYPES, isAcceptanceType, isDocPath, isModuleFilePath, isServiceType, typeIn } from './deliverable-types.js';
+import { realOrResolved } from './real-path.js';
 
 export interface DeliverableRow {
   id: string;
@@ -426,6 +427,7 @@ const ENGINE_DATA_DIRS = new Set([
   'locks',
   'remote-workspaces',
   'notification_payloads',
+  'tmp',
 ]);
 const ENGINE_DATA_ROOT_FILES = new Set(['rr-timings.json', 'cron_heartbeat.json']);
 
@@ -435,7 +437,8 @@ export function isEngineDataArtifact(absPath: string, dataDir: string): boolean 
   if (!p || !root) return false;
   let rel = '';
   try {
-    rel = path.relative(path.resolve(root), path.resolve(p));
+    // zx_20261214_3 B2（M26）：两侧同尺真实路径归一（macOS /var ↔ /private/var 前缀差不误放行）。
+    rel = path.relative(realOrResolved(root), realOrResolved(p));
   } catch {
     return false;
   }

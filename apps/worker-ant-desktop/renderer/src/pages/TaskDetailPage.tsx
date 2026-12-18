@@ -26,6 +26,11 @@ import { useCollapseMode } from '../lib/useCollapseMode';
 import { FirstScreenBar } from '../components/task/FirstScreenBar';
 // zx_20261209_1 S1：五状态卡——页面算好事实、组件只摆（字段词表在 main 纯函数 state-matrix.ts，renderer 零自拼）。
 import { StateMatrixCard } from '../components/task/StateMatrixCard';
+import { StateCoreInfo } from '../components/task/StateCoreInfo';
+// zx_20261214_2 S2：降档（指定模型未采用）从「藏在证据区标题行」升为**首屏显著徽标**——
+//   组件只摆页面用 `modelDowngradeView` 算好的视图，判据不在这里另立。
+import { ModelDowngradeBadge } from '../components/task/ModelDowngradeBadge';
+import { TaskModelOverrideCard } from '../components/task/TaskModelOverrideCard';
 // S2（方案 §5 S2）：标准页头（眉题项目名 / 标题任务名 / 一句主张「此刻状态+凭什么+下一步」）。
 import { PageHeader } from '../components/ui/PageHeader';
 import { AcceptanceWaiveDialog } from '../components/task/AcceptanceWaiveDialog';
@@ -45,6 +50,7 @@ import { TaskEventTimeline } from '../components/task/TaskEventTimeline';
 import { TaskGoalCard } from '../components/task/TaskGoalCard';
 import { TaskMilestones } from '../components/task/TaskMilestones';
 import { TaskAcceptance } from '../components/task/TaskAcceptance';
+import { TaskRubricCard } from '../components/task/TaskRubricCard'; // zx_20261217_2 S4：证据段五维标准卡小表
 import { usePositionSuggestion } from '../components/task/usePositionSuggestion';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { confirmDialog, confirmRetireBeforeRetry } from '../lib/dialog';
@@ -128,14 +134,16 @@ import { nextActionForTask, resolveNextActionRoute, type NextActionId } from '..
 import { decideFirstScreen, elapsedMsBetweenDbTimes } from '../../../src/main/core/task-first-screen.js';
 // zx_20261209_1 S1：事实归一在 lib/state-matrix-facts（口径真源仍是 main/state-matrix.ts）。
 import { buildStateMatrixView } from '../lib/state-matrix-facts';
+import { resolveCoreStateKey, type CoreAction, type CoreInfoFacts } from '../lib/state-core-info';
 // zx_20261107_1 B9: 格式化单源——本页此前的 `formatToken`/`formatTime`/`formatDuration` 与看板/列表各写一份且已漂开
-import { formatTokens, formatTimeOrRaw, formatMoney, stepsLedgerOf } from '../lib/format';
+import { formatTokens, formatTimeOrRaw, formatMoney, stepsLedgerOf, budgetToneOf } from '../lib/format';
+// zx_20261213_3 S5「做准」：步数 / Token / 预算水位只经 `exec-metrics` 一处派生（首屏与账本同一份）。
+import { deriveExecMetricsView, budgetWaterOf, liveMetricsOf } from '../../../src/main/core/exec-metrics.js';
 // zx_20261107_1 B9（庄子·庖丁解牛）：任务详情按关节抽成五个只负责"摆"的组件，页面保留全部判据与状态。
 import TaskHeader from '../components/task/TaskHeader';
 import TaskProgress from '../components/task/TaskProgress';
 import TaskArtifacts from '../components/task/TaskArtifacts';
 import TaskContextLedger, { type ContextLedgerView, type InjectionSummaryRow, type RoiBudgetView, type ContextCompressStatsView } from '../components/task/TaskContextLedger';
-import TaskCost from '../components/task/TaskCost';
 import TaskBudgetSeat from '../components/task/TaskBudgetSeat';
 import TaskBudgetPauseBanner from '../components/task/TaskBudgetPauseBanner';
 import TaskLogs from '../components/task/TaskLogs';
@@ -167,6 +175,8 @@ import type { AcceptanceSource } from '../../../src/main/core/task-decompose.js'
 // zx_20261107_1 B6: 本次执行的选型记录（main 由 `model_selection` 洗形后回传）；来源词表取同一份，
 //   页面不解析 context_json、不拼第二句理由。
 import { PIN_SOURCE_LABEL, modelDowngradeView, modelChipText, modelChipTitle, type ModelSelection } from '../../../src/main/core/model-selection.js';
+// zx_20261217_2 S6「建任务模型推荐」：子任务表单默认「自动（推荐：top1）」+ top-3 候选 + 「其他…（全目录）」；选候选 ⇒ 建单即写任务级覆盖（与 TasksPage 同一组件、同一推荐算法）。
+import { ModelRecommendField } from '../components/task/ModelRecommendField'; import { AUTO_MODEL_CHOICE, modelChoiceToOverride } from '../../../src/main/core/model-recommend.js';
 // zx_20261105_1 M4: 子任务行可带子代理结构化结论（main 的 `tasks:children` 投影，renderer 不解析 context_json）。
 interface SubagentResultView {
   subagentType: string | null;
@@ -225,8 +235,10 @@ const ACCEPTANCE_SOURCE_LABEL: Record<AcceptanceSource, string> = {
   derived_parent: '派生判据（随父）', derived_generic: '派生判据（自动）',
   missing: '未设判据', intentional_empty: '空判据（有意）',
 };
-// 手动覆盖的六档（值与 core `ARCHETYPE_BUDGETS` 同键）。中文名与 `ADAPTIVE_STRATEGIES.label` 一致，
+// 手动覆盖的八档（值与 core `ARCHETYPE_BUDGETS` 同键）。中文名与 `ADAPTIVE_STRATEGIES.label` 一致，
 //   但那份模块运行时要 pino/fs，故只能在此列一份；「按默认」= 空串，提交时写 null 清除覆盖。
+// zx_20261213_3 S3：补 `ui`（界面交互）/ `design`（视觉设计）——形态扩容须穷举读取谓词，
+//   渲染层这份是「用户手动改形态」的选项表：少一档，新形态就只能自动判出、不能被人工干预。
 const ARCHETYPE_OVERRIDE_OPTIONS: Array<{ value: TaskArchetype; label: string }> = [
   { value: 'code', label: '编码实现' },
   { value: 'research', label: '调查研究' },
@@ -234,6 +246,8 @@ const ARCHETYPE_OVERRIDE_OPTIONS: Array<{ value: TaskArchetype; label: string }>
   { value: 'analysis', label: '数据分析' },
   { value: 'configuration', label: '配置管理' },
   { value: 'conversation', label: '对话交互' },
+  { value: 'ui', label: '界面交互' },
+  { value: 'design', label: '视觉设计' },
 ];
 function toolNamesFromStr(s: string): string[] { const names: string[] = []; const re = /([a-z][a-z0-9_]*)\s*\(/g; let m: RegExpExecArray | null; while ((m = re.exec(s)) !== null && names.length < 4) { const n = m[1]!; if (!names.includes(n)) names.push(n); } return names; }
 
@@ -300,6 +314,22 @@ export const TITLE_ROW_BADGES = [
   'model-downgraded',
   'release-ghost',
 ] as const;
+
+/**
+ * zx_20261214_2 S2：核心信息「下一步」的动作直达——**只做滚动**，不新造动作。
+ *
+ * 为什么需要它：里程碑块在「过程」段、产出物在「证据」段，两者都在收起状态的 `<details>` 里；
+ * 直接 `scrollIntoView` 只会滚到收起的段头，等于「点了个寂寞」。故先打开祖先 `details` 再滚
+ * （与 `TaskStageNav` 用同一批锚点 id、同一个 `scrollIntoView`，不引入第二套跳转实现）。
+ * 不写任何状态、不落偏好：一次跳转不改用户的展开档（`wa.collapseMode.*` 不动）。
+ */
+function jumpToStage(anchorId: string): void {
+  const el = document.getElementById(anchorId);
+  if (!el) return;
+  const fold = el.closest('details');
+  if (fold && !fold.open) fold.open = true;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 
 export default function TaskDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -425,7 +455,7 @@ export default function TaskDetailPage() {
   //   （照归档原题面另起一单，挂原任务原来的父级、不复活原任务）。父级/项目一律由此上下文给出，
   //   不在 `handleCreate` 里各自手拼。
   const [createCtx, setCreateCtx] = useState<{ mode: 'child' | 'archive'; projectId?: string; parentTaskId?: string | null; parentTitle?: string }>({ mode: 'child' });
-  const [newTask, setNewTask] = useState({ title: '', description: '', acceptance_criteria: '', planTaskId: '', deadlineAt: '', permissionScope: '', deliverableFormat: '' }); useScopePrefill(showCreate, newTask, setNewTask);
+  const [newTask, setNewTask] = useState({ title: '', description: '', acceptance_criteria: '', planTaskId: '', deadlineAt: '', permissionScope: '', deliverableFormat: '' }); useScopePrefill(showCreate, newTask, setNewTask); const [newTaskModel, setNewTaskModel] = useState<string>(AUTO_MODEL_CHOICE);
   // M4：no_criteria 面板的补填草稿（只存输入，提交走既有 task:update）
   const [criteriaDraft, setCriteriaDraft] = useState('');
   // zx_20261105_1 M7：判据候选——详情回传（引擎登记 + 文本推导）；子任务建单弹窗另有实时候选。
@@ -465,7 +495,7 @@ export default function TaskDetailPage() {
   const [ctxForm, setCtxForm] = useState({ max_tokens_per_task: '', max_cost_usd_per_task: '' });
   const [similarTasks, setSimilarTasks] = useState<Array<Record<string, unknown>>>([]);
   const [showReply, setShowReply] = useState(false);
-  const [replyText, setReplyText] = useState('');
+  const [replyText, setReplyText] = useState(''); const [awaitPicked, setAwaitPicked] = useState<string[]>([]); // zx_20261216_4 S6：多选 ask_user 已勾选项
   // zx_20261118_2 M5「豁」：逐条验收豁免的页内裁定弹窗（理由必填；不自动收口）。
   const [waiveTarget, setWaiveTarget] = useState<{ criteria: string[] } | null>(null);
   const [waiveReason, setWaiveReason] = useState('');
@@ -718,7 +748,9 @@ export default function TaskDetailPage() {
           timer = setTimeout(() => void loadProject(), 300);
           return;
         }
-        if (event.type === 'task.step_model') { modelRefresh.onStepModel(); return; }
+        // zx_20261214_2 S3：把事件本身交给补读判定——「还没选型」与「已有选型但这一步换了路」
+        //   （重试升档 / 闪档回落）都补读，其余按档路由不补读（防每步重读的 IPC 浪费）。
+        if (event.type === 'task.step_model') { modelRefresh.onStepModel(event); return; }
         // Phase A: 逐步执行事件实时累积（过程可见，不触发全量刷新）
         if (event.type === 'task.step_finished') {
           setStepStream(prev => [...prev.slice(-199), { ...event, ts: Date.now() }]);
@@ -1175,6 +1207,12 @@ export default function TaskDetailPage() {
   //   刷新完成后再解锁：暂停后界面尚未翻到 paused 时就把「暂停」放开，等于又给了一次反向点击的机会。
   async function handleStatus(taskId: string, status: string) {
     if (!beginAction()) return;
+    // zx_20261214_1 B6（A1）：完成前主进程可能补判验收（最长约 180s）——立即给可见反馈，不再是死按钮。
+    const completing = presentTaskStatus(status).flags.isCompleted;
+    if (completing) {
+      setActionMsg('正在核验验收判据（最多约 3 分钟，请勿重复点击）…');
+      if (actionTimerRef.current !== undefined) window.clearTimeout(actionTimerRef.current);
+    }
     try {
       try {
         await tasks.updateStatus(taskId, status);
@@ -1190,6 +1228,10 @@ export default function TaskDetailPage() {
       }
       await loadProject();
       if (taskId===selectedId) await selectTask(taskId);
+      if (completing) {
+        setActionMsg('已标记完成');
+        actionTimerRef.current = window.setTimeout(() => setActionMsg(''), 6000);
+      }
     } catch (e) { reportAction(e); } finally { endAction(); }
   }
   // zx_20261012_2 批二: 「归档（放弃）」——独立动作（`task:archive`），与"标失败"分开：
@@ -1210,6 +1252,8 @@ export default function TaskDetailPage() {
     } finally { endAction(); }
   }
   async function handleRetry(taskId: string) {
+    // zx_20261214_1 B6（A1c）：已完成任务若被“以为没反应”误点重试，先明确确认（A股真标本：完成 3 分钟后被 gui_retry 整轮重跑）。
+    if (task?.status === 'completed' && !(await confirmDialog({ title: '任务已完成。确定重新执行？这会退休当前成果并重跑整轮。' }))) return;
     if (!(await confirmRetireBeforeRetry(delivTotal || delivs.length))) return;
     if (!beginAction()) return; try { await tasks.retry(taskId); await loadProject(); } catch (e) { reportAction(e); } finally { endAction(); }
   }
@@ -1241,7 +1285,7 @@ export default function TaskDetailPage() {
     } finally { endAction(); }
   }
   async function handleResume(taskId: string) { await submitPauseOp(() => tasks.resume(taskId)); }
-  async function handleReply(taskId: string) { const text = replyText.trim(); if (!text) return; await submitPauseOp(async () => { await tasks.resume(taskId, text); setShowReply(false); setReplyText(''); }); }
+  async function handleReply(taskId: string) { const text = replyText.trim(); if (!text) return; await submitPauseOp(async () => { await tasks.resume(taskId, text); setShowReply(false); setReplyText(''); setAwaitPicked([]); }); }
   // zx_20261118_2 M5「豁」：先写豁免账（`task:waiveAcceptance`），可选随后走**既有**收口路
   //   `task:updateStatus('completed')`——不新造第二条完成路，也不把豁免写成"模型判过"。
   async function handleWaiveAcceptance(taskId: string, criteria: string[], andComplete: boolean) {
@@ -1366,6 +1410,8 @@ export default function TaskDetailPage() {
         deadline_at: newTask.deadlineAt || undefined,
         permission_scope: newTask.permissionScope || undefined,
         deliverable_format: newTask.deliverableFormat || undefined,
+        // zx_20261217_2 S6：选了候选模型 ⇒ 建单即写 S5 任务级覆盖；「自动」⇒ 不传该键（不覆盖）。
+        model_override: modelChoiceToOverride(newTaskModel) ?? undefined,
       });
       if (createCtx.mode === 'archive') {
         const newId = String((created as { id?: string }).id ?? '');
@@ -1380,7 +1426,7 @@ export default function TaskDetailPage() {
         if (actionTimerRef.current !== undefined) window.clearTimeout(actionTimerRef.current);
         actionTimerRef.current = window.setTimeout(() => setActionMsg(''), 8000);
       }
-      setShowCreate(false); setNewTask({title:'',description:'',acceptance_criteria:'',planTaskId:'',deadlineAt:'',permissionScope:'',deliverableFormat:''}); setCreateCtx({ mode: 'child' }); setPickedPositionId(''); loadProject();
+      setShowCreate(false); setNewTask({title:'',description:'',acceptance_criteria:'',planTaskId:'',deadlineAt:'',permissionScope:'',deliverableFormat:''}); setNewTaskModel(AUTO_MODEL_CHOICE); setCreateCtx({ mode: 'child' }); setPickedPositionId(''); loadProject();
     } catch (e) { reportAction(e); } finally { setCreating(false); }
   }
   // zx_20261105_1 M9: 「以原题面新建」——草稿由 main 读原行生成（不在此手拼字段）；确认前不写库。
@@ -1423,6 +1469,16 @@ export default function TaskDetailPage() {
   // zx_20261119_2 M7「度」：工具拒绝与步数账（无账不显示——"没记过"不等于"是 0"）
   const denialSummary = (ctx as { tool_denials?: { total?: number; byKind?: Record<string, number> } }).tool_denials || null;
   const stepsLedger = stepsLedgerOf(ctx);
+  // zx_20261213_3 S5「做准」：首屏步数 / Token 与账本**同源**——只经 `exec-metrics` 一处派生
+  //   （`liveMetricsOf` 归一化心跳、`deriveExecMetricsView` 读落账 + 实时值）；本页不另算第二份，
+  //   下方「预算账位」收同一份 `execView`，预算水位（`budgetWaterOf` 换算）也用它。
+  const liveExecMetrics = liveMetricsOf(liveStatus);
+  const execView = deriveExecMetricsView(ctx, liveExecMetrics);
+  // zx_20261214_1 B9（M6）：完成后也能看到「实际 vs 开工预估」的偏差（执行中另有 liveBias 实时显示）。
+  // zx_20261214_2 S5：**偏差不再自成一段另算**——此前这里直接读 `ctx.execution_metrics.estBiasPct`，
+  //   而 `liveBias` 又另读 `liveStatus.estBiasPct`，与首屏「预算账位」那三数不是同一次派生；
+  //   现统一取 `execView.estBiasPct`（运行中取心跳 live、收口后读落账），口径只有一份。
+  const estBiasPct = execView.estBiasPct;
   // zx_20261117_1 M1「案」：纯文本「留到后续批」的未落地登记——有才显示，点开看原文。
   const deferredItems: string[] = Array.isArray((ctx as { verification_deferred_items?: unknown }).verification_deferred_items)
     ? ((ctx as { verification_deferred_items?: unknown }).verification_deferred_items as unknown[]).filter((x): x is string => typeof x === 'string')
@@ -1458,7 +1514,9 @@ export default function TaskDetailPage() {
     };
   })();
   // zx_20260904_7 I1: 实际 vs 预估 token 偏差%（优先 step 实时值）
-  const liveBias = liveStatus && liveStatus.estBiasPct != null ? Number(liveStatus.estBiasPct) : null;
+  // zx_20261214_2 S5：值已在上面由 `execView.estBiasLive` / `execView.estBiasPct` 给出，此处只做「运行中才实时」的分流，
+  //   不再自读 `liveStatus.estBiasPct`（否则同一个偏差又成一式两份）。
+  const liveBias = execView.estBiasLive ? execView.estBiasPct : null;
   // zx_20260924_1 M9-c（循名责实）: `via` 此前**没有任何消费面**——同一个 `completion_quality` 有两条互不相干
   //   的产生路径（收口方自评 / 引擎六维），界面上却只看得见一个分 ⇒ 父任务的 95（自评）与子任务的 45（六维）
   //   看起来像同一把尺量出来的。本处把它读出来显示（见下方「完成来源」那行）。
@@ -1662,7 +1720,7 @@ export default function TaskDetailPage() {
   const awaitDisplayOpts = awaitView.options;
   // zx_20261208_1 D7：模型给的「建议：选项 + 一句理由」——原样上屏，不重写；空串 = 未给建议（不显示）。
   const awaitRecommend = String(awaitStruct?.recommendation ?? '').trim();
-  const awaitType = awaitStruct?.decision_type || 'ask_user';
+  const awaitType = awaitStruct?.decision_type || 'ask_user'; const awaitMulti = (ctx as { awaiting_input?: { multiSelect?: boolean } }).awaiting_input?.multiSelect === true; // zx_20261216_4 S6：多选标记（落库真源；缺省 false = 单选）
   // 审批类（路径/特权/覆盖）必须走 task:respond——只有它写 wa_approvals 指纹（二次免询问），task:resume 不写
   // zx_20261127_4 B1-a：新增 `overwrite_approval`（整篇覆盖他人文档）。它同样**必须**走 respond，
   //   否则用户点了「允许」也不会落 `kind='overwrite'` 指纹，模型重试时再撞同一道闸 = 死循环。
@@ -1684,6 +1742,8 @@ export default function TaskDetailPage() {
   const { thinkingSec, execBadgeView, execLine, liveToolNames, executingNow, displayTokens, hbFresh, liveBudgetRatio, liveBudgetMax, effBudgetTok } = useExecutionView({
     task, execState, liveStatus, nowTick, thinkingSince, lastProgressAt, stuckMs, pendingJobAgeMs, heartbeat, streamingText, tokensUsed, effectiveBudget, ctxForm,
   });
+  // zx_20261213_3 S5「预算水位」：已用 / 生效上限 → 水位与剩余（换算只在 `exec-metrics` 一处）。
+  const budgetWater = budgetWaterOf(execView.tokensUsed, effBudgetTok);
   const curRatio = liveBudgetRatio != null ? liveBudgetRatio : (budgetUsage != null ? Number(budgetUsage) : (effBudgetTok > 0 && displayTokens > 0 ? Math.min(1, displayTokens / effBudgetTok) : null));
   const BAND_OF = (r: number): number => (r >= 0.98 ? 5 : r >= 0.95 ? 4 : r >= 0.75 ? 3 : r >= 0.60 ? 2 : 1);
   const curBand = curRatio == null ? 0 : BAND_OF(curRatio);
@@ -1759,6 +1819,23 @@ export default function TaskDetailPage() {
     if (route === 'reply') setShowReply(true);
     else if (route === 'start') void handleStatus(task.id, 'running');
     else if (route === 'resume') void handleResume(task.id);
+  }
+  /**
+   * zx_20261214_2 S2：`StateCoreInfo` 的「下一步」项把动作名回交到这里——**转调既有函数**，不新造动作：
+   *   · `resume`         → 既有 `handleResume`（与暂停横幅 / 动作条同一个恢复入口）；
+   *   · `adjustBudget`   → 既有「预算账位」锚点 `#stage-budget`（本页既有块，先于结论段）；
+   *   · `openMilestones` → 既有「里程碑」锚点 `#stage-milestones`（过程段内）；
+   *   · `openDeliverables` → 既有「产出物」锚点 `#stage-artifacts`（证据段内）。
+   * 只滚不改：不新增状态、不动展开档、不直接改任务状态（改状态仍只走横幅/动作条/按钮的真实入口）。
+   */
+  function handleCoreAction(action: CoreAction): void {
+    if (!task) return;
+    switch (action) {
+      case 'resume': void handleResume(task.id); break;
+      case 'adjustBudget': jumpToStage('stage-budget'); break;
+      case 'openMilestones': jumpToStage('stage-milestones'); break;
+      case 'openDeliverables': jumpToStage('stage-artifacts'); break;
+    }
   }
   // zx_20261112_1 B4「诊」: 操作分层与子任务树——判据全在纯模块，页面只负责画与转调用。
   const actionLayout = task ? taskActionLayout(task.status) : null;
@@ -1958,9 +2035,33 @@ export default function TaskDetailPage() {
     injectionSummary, curRatio, pauseReasonCode, pauseNote, awaitingInput, autoResume: task.autoResume,
     completionQuality, completionOverride, delivs, failureReason: (ctx as { failure_reason?: unknown }).failure_reason,
   });
+  // ── S2（zx_20261213_3 §S2）六态核心信息：清单唯一真源 lib/state-core-info.ts::STATE_CORE_INFO，值由本页既有真源填（缺写「未采集」）。
+  const coreStateKey = resolveCoreStateKey(task.status);
+  const coreInfoFacts: CoreInfoFacts = {
+    nextStep: taskNextAction.action?.label || statusView.nextAction || undefined,
+    model: modelChipText(modelSelection) ?? undefined,
+    steps: stepsLedger?.used != null ? `本轮 ${stepsLedger.used} 步` : undefined,
+    budgetWater: typeof curRatio === 'number' ? `已用 ${Math.round(curRatio * 100)}%` : undefined,
+    pauseReason: pauseReasonText || pauseNote || undefined,
+    needYou: firstScreen.needYou.text || undefined,
+    failureReason: typeof (ctx as { failure_reason?: unknown }).failure_reason === 'string' ? String((ctx as { failure_reason?: unknown }).failure_reason).trim() || undefined : undefined,
+    // zx_20261214_1 B0（M25）：结论用真实结论文本（finalize 摘要），不再拿质量分冒充；
+    //   完成质量/目标达成在同一块补齐，证据段交付报告不再重复这两项。
+    conclusion: statusView.flags.isCompleted && typeof completionQuality?.feedback === 'string'
+      ? completionQuality.feedback.trim() || undefined
+      : undefined,
+    deliverables: typeof delivTotal === 'number' ? `${delivTotal} 件` : undefined,
+    quality: statusView.flags.isCompleted && typeof completionQuality?.score === 'number'
+      ? `★${completionQuality.score} 分${completionQuality?.via === 'finalize_task' ? '（自评）' : ''}`
+      : undefined,
+    goal: statusView.flags.isCompleted
+      ? (goalInfo?.goal ? String(goalInfo.goal) : (completionNotAchieved ? '未达成' : '已达成'))
+      : undefined,
+    archiveReason: statusView.flags.isArchived ? archiveReason || '未填写理由' : undefined,
+  };
   // ── S11 四段默认展开态由状态机定（不读历史）：结论段常开，执行中开过程，已收口/归档开证据。
   const stageProcessOpen = statusView.flags.isRunningNow;
-  const stageEvidenceOpen = statusView.flags.isCompleted || statusView.flags.isArchived;
+  const stageEvidenceOpen = statusView.flags.isCompleted || statusView.flags.isArchived || (statusView.flags.isPaused && !!acceptanceCheck && (acceptanceCheck.verified === false ? ((acceptanceCheck.failed ?? []).length > 0 || (acceptanceCheck.criteria_total ?? 0) > 0) : acceptanceFailed));
   // ── S12 暂停/策略横幅置于动作条之上：暂停态 横幅 → 三问条 → 动作条（理由先于动作，孙子·先胜后战）。
   const pauseBanner = statusView.flags.isPaused && !awaitingInput ? (policyResume ? (
     <PolicyPauseBanner view={policyResume} onWriteLimit={async (next) => {
@@ -1971,7 +2072,7 @@ export default function TaskDetailPage() {
       await invoke('settings:set', 'policy.budget_tokens', String(next));
     }} onResume={() => handleResume(task.id)} onMessage={setActionMsg} disabled={actionLocked} />
   ) : (
-    <div className="p-2 mb-3 bg-warn-soft border border-warn/30 rounded-control"><div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-warn animate-pulse"/><span className="text-lead text-warn font-medium">{pausedBannerHeadline({ reason: pauseReasonCode, reasonLabel: pauseReasonText, failed: (acceptanceCheck?.failed ?? []).length, total: acceptanceCheck?.criteria_total ?? 0, autoResume: task.autoResume ?? null })}</span><span className="text-xs text-warn">{pausedBannerHint(pauseReasonCode, task.autoResume ?? null)}</span>{acceptanceFailed && <button type="button" onClick={() => document.getElementById('acceptance-check')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="text-xs px-2 py-1 bg-surface border border-warn/30 text-warn rounded hover:bg-warn-soft">查看验收块</button>}<button onClick={()=>handleResume(task.id)} disabled={actionLocked} className="ml-auto flex items-center gap-1 px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"><RotateCcw className="w-3 h-3"/>{task.autoResume?.due ? '立即恢复（接管）' : '恢复'}</button></div>
+    <div className="p-2 mb-3 bg-warn-soft border border-warn/30 rounded-control"><div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-warn animate-pulse"/><span className="text-lead text-warn font-medium">{pausedBannerHeadline({ reason: pauseReasonCode, reasonLabel: pauseReasonText, failed: (acceptanceCheck?.failed ?? []).length, total: acceptanceCheck?.criteria_total ?? 0, autoResume: task.autoResume ?? null })}</span><span className="text-xs text-warn">{pausedBannerHint(pauseReasonCode, task.autoResume ?? null)}</span>{(acceptanceFailed || (!!acceptanceCheck && acceptanceCheck.verified === false && (acceptanceCheck.failed ?? []).some((f: any) => (f as { waived?: boolean }).waived !== true))) && <button type="button" onClick={() => document.getElementById('acceptance-check')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="text-xs px-2 py-1 bg-surface border border-warn/30 text-warn rounded hover:bg-warn-soft">查看验收块</button>}<button onClick={()=>handleResume(task.id)} disabled={actionLocked} className="ml-auto flex items-center gap-1 px-2 py-1 bg-accent text-paper rounded text-xs hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"><RotateCcw className="w-3 h-3"/>{task.autoResume?.due ? '立即恢复（接管）' : '恢复'}</button></div>
       {pauseNote && <p className="mt-2 text-xs text-warn whitespace-pre-wrap break-words bg-warn-soft/60 rounded p-2">{pauseNote}</p>}
       <div className="flex items-center gap-2 mt-2"><input value={bannerReply} onChange={e=>setBannerReply(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleResumeWithNote(task.id);}} className="flex-1 px-2 py-1 border border-warn/30 rounded text-xs bg-surface" placeholder="附言（可选）：告诉它恢复后要注意什么，随本次恢复注入执行"/><button onClick={()=>handleResumeWithNote(task.id)} disabled={!bannerReply.trim()||actionLocked} className="shrink-0 px-2 py-1 bg-ok text-paper rounded text-xs hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">附言并恢复</button></div></div>
   )) : null;
@@ -2099,9 +2200,19 @@ export default function TaskDetailPage() {
             {pauseBanner}
             {/* S12：首屏三问（先于结论段）—— needYou 行是唯一着色处，同屏 accent ≤1 */}
             <FirstScreenBar answer={firstScreen} execChip={execChipText} ledgerChip={ledgerChipText} modelChip={modelChipText(modelSelection) ?? undefined} modelChipTitle={modelChipTitle(modelSelection)} />
+            {/* zx_20261214_2 S2（治 G1）：降档显著徽标——`modelDowngrade` 就是 `modelDowngradeView(...)` 的返回值，
+                非 null 才渲染（正常指定 / applied=true ⇒ 组件返回 null，首屏干净）。放在三问条与状态核心信息之间，
+                与首屏同屏可见；着色走既有 warn 档 token，零新增色。 */}
+            <ModelDowngradeBadge view={modelDowngrade} />
+            {/* zx_20261217_2 S5：任务级模型指定（第三级覆盖）——来源五态 + 指定/清除动作（自包含读写 IPC）。 */}
+            <TaskModelOverrideCard taskId={task.id} recorded={modelSelection} />
+            {/* zx_20261214_1 B14（M27）：completed 的“已完成”只由下方 TaskCompletionDigest 一块承担——此处不再渲染第二块。 */}<StateCoreInfo stateKey={coreStateKey === 'completed' ? null : coreStateKey} facts={coreInfoFacts} statusLabel={statusView.label} statusToneClass={statusView.tone} onCoreAction={handleCoreAction} />
             {/* zx_20261211_5 S3（治 T7）：「预算账位」——首屏固定区、先于结论段；读只认 effectiveBudgetOf，写沿用 ctxForm / handleSaveContext，不新增 IPC。 */}
             <div id="stage-budget" tabIndex={-1}>
-              <TaskBudgetSeat task={task} projectBudget={projBudgetRef.current ?? undefined} ctxForm={ctxForm} setCtxForm={setCtxForm} onSaveContext={handleSaveContext} />
+              <TaskBudgetSeat task={task} projectBudget={projBudgetRef.current ?? undefined} ctxForm={ctxForm} setCtxForm={setCtxForm} onSaveContext={handleSaveContext} live={liveExecMetrics}
+                costUsed={costUsed} costMax={costMax} costUsageRatio={costUsageRatio} costBand={costBand} costSrcLabel={costSrcLabel}
+                costNoCapKnown={costNoCapKnown} costGateReason={costGateReason} costEstimate={costEstimate}
+                archetypeOverride={archetypeOverride} onArchetypeOverride={handleArchetypeOverride} archetypeOptions={ARCHETYPE_OVERRIDE_OPTIONS} />
               <TaskBudgetPauseBanner task={task} onDone={() => void selectTask(task.id)} />
             </div>
             {/* zx_20261209_1 S1 五状态卡（紧随首屏条）：字段词表在 main/state-matrix.ts；view=null ⇒ 不渲染。 */}
@@ -2110,7 +2221,7 @@ export default function TaskDetailPage() {
             <TaskStageSection id="stage-conclusion" title="结论" icon={<Target className="w-4 h-4" />} summary="这是什么任务" defaultOpen={stageOpenFor(collapseMode, 'stage-conclusion', true)} openKey={collapseMode ?? 'auto'}>
                 <div className="flex items-start justify-between mb-3">
                   <div>
-                    <div className="flex items-center gap-2 mb-1 flex-wrap"><button type="button" onClick={(e) => { e.stopPropagation(); void copyTaskId(task.id); }} title={`任务 ID：${task.id}（点击复制完整 ID）`} className="font-mono text-micro text-ink-mute hover:text-accent shrink-0">{task.id.slice(0, 8)}</button><button aria-label="该任务活动时间线" type="button" onClick={(e) => { e.stopPropagation(); navigate(`/activity?obj=${task.id}`); }} title="该任务活动时间线" className="shrink-0 p-0.5 text-ink-mute hover:text-accent"><History className="w-4 h-4" /></button>{showEvidence && ctx.verification_fix ? (<button type="button" onClick={(e) => { e.stopPropagation(); const src = String(ctx.verification_fix_of || ''); if (src) navigate(`/tasks/${src}`); }} title={ctx.verification_fix_of_title ? `引擎验收发现问题后自动立项的修复任务——修复自：${String(ctx.verification_fix_of_title)}（点击跳到来源任务）` : '引擎验收发现问题后自动立项的修复任务（来源任务标题未记录）'} className="shrink-0 text-micro px-inline py-hair rounded-full border border-accent/30 bg-accent-soft text-accent hover:bg-accent-soft">修复自：{ctx.verification_fix_of_title ? `${String(ctx.verification_fix_of_title).slice(0, 18)}${String(ctx.verification_fix_of_title).length > 18 ? '…' : ''}` : String(ctx.verification_fix_of || '').slice(0, 8)}</button>) : null}{showEvidence && (positionView ? (positionView.missing ? <span title={`原指派岗位 ${positionView.id} 已被删除——执行时不注入岗位知识与经验`} className="shrink-0 text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad">岗位：已删除</span> : <span title={positionView.enabled ? `指派岗位：${positionView.name}${positionSuggestionApi.matchSourceLabel ? ` · ${positionSuggestionApi.matchSourceLabel}` : ''}` : '岗位已停用——执行时不注入岗位知识与经验，重新启用后恢复'} className={`shrink-0 text-micro px-inline py-hair rounded-full border ${positionView.enabled ? 'border-ok/30 bg-ok-soft text-ok' : 'border-line-strong bg-paper text-ink-mute'}`}>岗位：{positionView.name}{positionView.enabled ? '' : '（已停用）'}</span>) : <span title="该任务未指派岗位——执行时不注入岗位知识与经验" className="shrink-0 text-micro px-inline py-hair rounded-full border border-dashed border-line-strong bg-surface text-ink-mute">未指派岗位</span>)}{showEvidence && ownMs[0]?<button type="button" onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${String(ownMs[0].plan_task_id)}`);}} className="text-micro px-inline py-hair rounded bg-ok-soft text-ok hover:bg-ok-soft shrink-0" title={`所属方案里程碑 ${ownMs[0].milestone}：${ownMs[0].status}`}>方案 {ownMs[0].milestone}: {ownMs[0].status==='done'?'已落地':ownMs[0].status==='doing'?'进行中':'待实施'}</button>:null}{modelDowngrade && (<span data-first-screen-badge="model-downgraded" title={modelDowngrade.title} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚠ {modelDowngrade.label}：{modelDowngrade.requested} → {modelDowngrade.actual}</span>)}<span data-first-screen-badge="status" className={`text-xs px-2 py-hair rounded-full ${statusView.tone}`}>{statusView.label}</span>{execBadgeView && !statusView.flags.isPaused && <span data-first-screen-badge="exec" title={`执行态由引擎按「状态词 + 是否有真执行体 + 排队作业」派生${execState?.reason ? `：${execState.reason}` : ''}`} className={`cursor-help text-micro px-inline py-hair rounded-full border font-medium ${execBadgeView.tone}`}>{execBadgeView.label}</span>}{showEvidence && execLine && !statusView.flags.isPaused && <span className="text-mini text-ink-mute">{execLine}</span>}{execState?.state === 'ghost' && <button type="button" disabled={submitting || actionCooldown} onClick={() => void handleReleaseAndRequeue(task.id)} title="状态写着在跑、实则无执行体——先真断再放回待执行队列" className="text-micro px-inline py-hair rounded border border-bad/30 bg-surface text-bad hover:bg-bad-soft disabled:opacity-50">释放并重排</button>}{acceptanceFailed && <span data-first-screen-badge="acceptance-failed" title={`账上验收有 ${(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条判据未达成（共 ${acceptanceCheck!.criteria_total ?? 0} 条）——「已完成」不等于「已验收」，详见下方验收块`} className="cursor-help text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">✗ 验收 {(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条未达</span>}{acceptanceWaivedCount > 0 && <span data-first-screen-badge="acceptance-waived" title={`用户已逐条豁免 ${acceptanceWaivedCount} 条未达验收（理由见下方验收块）`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚑ 豁免 {acceptanceWaivedCount} 条</span>}{showEvidence && archetypeLabel&&<span className="text-xs px-inline py-hair rounded bg-accent-soft text-accent cursor-help" title={[`形态：${archetypeLabel}`, archetypeSourceLabel&&`来源：${archetypeSourceLabel}`, archetypeReason&&`依据：${archetypeReason}`].filter(Boolean).join('\n')}>形态：{archetypeLabel}{archetypeSourceLabel?` · ${archetypeSourceLabel}`:''}</span>}{showEvidence && deferredItems.length>0&&<span title={deferredItems.map((s,i)=>`${i+1}. ${s}`).join('\n')} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">未落地 {deferredItems.length} 条</span>}{showEvidence && childrenAfterCompletion>0&&<span title={`父任务已完成；这 ${childrenAfterCompletion} 个子任务在父任务完成之后才创建——父的验收结论不会因此重算`} className="cursor-help text-micro px-inline py-hair rounded-full border border-line-strong bg-paper text-ink-soft font-medium">后补子任务 {childrenAfterCompletion} 个 · 父结论未重算</span>}{showEvidence && archetypeSource === 'fallback' && (statusView.flags.isPaused || statusView.flags.isFailed) && <span className="text-mini px-inline py-hair rounded bg-warn-soft text-warn">形态由长度兜底判定，可能偏窄<button type="button" onClick={() => setShowContext(true)} className="ml-1 underline text-accent">切换任务形态</button><span className="text-warn/80">（仅影响后续运行，不改历史账）</span></span>}<button type="button" onClick={() => setShowEvidence(v => !v)} className="text-micro px-inline py-hair rounded-full border border-line bg-paper text-ink-soft hover:text-accent" title="证据类徽标：预估/优先级/质量/目标/拒绝/步数/预算/成本">{showEvidence ? '证据收起' : '证据展开'}</button>{showEvidence && (<>{taskEstimate?.basedOn ? <span title={taskEstimate.basedOn < 3 ? `样本不足（${taskEstimate.basedOn}），预估仅供参考` : `基于 ${taskEstimate.basedOn} 个相似历史任务预估`} className="text-xs px-inline py-hair rounded-full bg-accent-soft text-accent">预估 {formatTokens(taskEstimate.tokens)} / {taskEstimate.steps}步{taskEstimate.basedOn < 3 ? '（样本不足）' : ''}</span> : null}{PRIORITY_LABEL[task.priority] && <span className="text-xs text-warn font-medium">{PRIORITY_LABEL[task.priority]}</span>}{completionQuality&&<span title={(snapshotActive ? '归档时快照 · ' : '') + (completionQuality.feedback||'') + (completionVia === 'finalize_task' ? ' · 自评：未跑引擎六维评估' : '')} className={`cursor-help text-xs px-inline py-hair rounded-full font-medium ${(completionQuality.score||0)>=80?'bg-ok-soft text-ok':(completionQuality.score||0)>=60?'bg-warn-soft text-warn':(completionQuality.score||0)>=40?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`}>★{completionQuality.score}分{completionVia === 'finalize_task' ? '（自评）' : ''}</span>}{completionNotAchieved && <span title="分数是收口质量分，不等于目标达成（goal_achieved=false 或 [过早结束]）" className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">{((completionQuality?.goal_evidence === 'acceptance_passed' || completionQuality?.goal_evidence === 'acceptance_passed_with_waivers') && completionQuality?.premature === true) ? '验收已过·被迫收尾' : '目标未达成'}</span>}{denialSummary && Number(denialSummary.total) > 0 && <span title={`本轮工具被拒 ${denialSummary.total} 次：${Object.entries(denialSummary.byKind || {}).map(([k, n]) => `${k} ${n}`).join(' / ')}`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn">工具拒绝 {denialSummary.total} 次</span>}{stepsLedger && <span title={`本轮步数 ${stepsLedger.used}${stepsLedger.estimate ? `（估算 ${stepsLedger.estimate}）` : ''}${stepsLedger.grants ? `，续额 ${stepsLedger.grants} 次` : ''}`} className="cursor-help text-micro px-inline py-hair rounded-full border border-line bg-paper text-ink-soft">步数 {stepsLedger.used}{stepsLedger.estimate ? `/${stepsLedger.estimate}` : ''}</span>}{autoCompletedNoOutput && <span title="该任务被直接标记完成但未产出真实成果（update_task_status 工具），未经 finalize 成果门禁——请人工复核" className="cursor-help text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">⚠ 未达成果门禁</span>}{statusView.flags.isCompleted&&delivTotal===0&&retiredCount>0&&<span title={`当前没有在册成果；旧成果可能在重试时被软退休（文件保留）。已退休 ${retiredCount} 个。`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚠ 当前无成果（退休 {retiredCount}）</span>}{budgetUsage!=null&&<span className={`text-xs px-inline py-hair rounded-full ${budgetUsage>=0.95?'bg-bad-soft text-bad':budgetUsage>=0.7?'bg-warn-soft text-warn':'bg-accent-soft text-accent'}`}>{Math.round(budgetUsage*100)}%预算</span>}{costEstimate?.cost!=null&&<span title={`本次执行成本估算（¥）${costEstimate.cost>0?'':'· 所选模型单价为 0/未计费'}${costEstimate.model?` · 模型 ${costEstimate.model}`:''}`} className="text-xs text-ink-mute">💰{costEstimate.cost>0?formatMoney(costEstimate.cost,{digits:4}):`${formatMoney(0,{digits:0})}${costEstimate.model?`(${costEstimate.model})`:''}`}</span>}</>)}</div>
+                    <div className="flex items-center gap-2 mb-1 flex-wrap"><button type="button" onClick={(e) => { e.stopPropagation(); void copyTaskId(task.id); }} title={`任务 ID：${task.id}（点击复制完整 ID）`} className="font-mono text-micro text-ink-mute hover:text-accent shrink-0">{task.id.slice(0, 8)}</button><button aria-label="该任务活动时间线" type="button" onClick={(e) => { e.stopPropagation(); navigate(`/activity?obj=${task.id}`); }} title="该任务活动时间线" className="shrink-0 p-0.5 text-ink-mute hover:text-accent"><History className="w-4 h-4" /></button>{showEvidence && ctx.verification_fix ? (<button type="button" onClick={(e) => { e.stopPropagation(); const src = String(ctx.verification_fix_of || ''); if (src) navigate(`/tasks/${src}`); }} title={ctx.verification_fix_of_title ? `引擎验收发现问题后自动立项的修复任务——修复自：${String(ctx.verification_fix_of_title)}（点击跳到来源任务）` : '引擎验收发现问题后自动立项的修复任务（来源任务标题未记录）'} className="shrink-0 text-micro px-inline py-hair rounded-full border border-accent/30 bg-accent-soft text-accent hover:bg-accent-soft">修复自：{ctx.verification_fix_of_title ? `${String(ctx.verification_fix_of_title).slice(0, 18)}${String(ctx.verification_fix_of_title).length > 18 ? '…' : ''}` : String(ctx.verification_fix_of || '').slice(0, 8)}</button>) : null}{showEvidence && (positionView ? (positionView.missing ? <span title={`原指派岗位 ${positionView.id} 已被删除——执行时不注入岗位知识与经验`} className="shrink-0 text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad">岗位：已删除</span> : <span title={positionView.enabled ? `指派岗位：${positionView.name}${positionSuggestionApi.matchSourceLabel ? ` · ${positionSuggestionApi.matchSourceLabel}` : ''}` : '岗位已停用——执行时不注入岗位知识与经验，重新启用后恢复'} className={`shrink-0 text-micro px-inline py-hair rounded-full border ${positionView.enabled ? 'border-ok/30 bg-ok-soft text-ok' : 'border-line-strong bg-paper text-ink-mute'}`}>岗位：{positionView.name}{positionView.enabled ? '' : '（已停用）'}</span>) : <span title="该任务未指派岗位——执行时不注入岗位知识与经验" className="shrink-0 text-micro px-inline py-hair rounded-full border border-dashed border-line-strong bg-surface text-ink-mute">未指派岗位</span>)}{showEvidence && ownMs[0]?<button type="button" onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${String(ownMs[0].plan_task_id)}`);}} className="text-micro px-inline py-hair rounded bg-ok-soft text-ok hover:bg-ok-soft shrink-0" title={`所属方案里程碑 ${ownMs[0].milestone}：${ownMs[0].status}`}>方案 {ownMs[0].milestone}: {ownMs[0].status==='done'?'已落地':ownMs[0].status==='doing'?'进行中':'待实施'}</button>:null}{modelDowngrade && (<span data-first-screen-badge="model-downgraded" title={modelDowngrade.title} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚠ {modelDowngrade.label}：{modelDowngrade.requested} → {modelDowngrade.actual}</span>)}<span data-first-screen-badge="status" className={`text-xs px-2 py-hair rounded-full ${statusView.tone}`}>{statusView.label}</span>{execBadgeView && !statusView.flags.isPaused && <span data-first-screen-badge="exec" title={`执行态由引擎按「状态词 + 是否有真执行体 + 排队作业」派生${execState?.reason ? `：${execState.reason}` : ''}`} className={`cursor-help text-micro px-inline py-hair rounded-full border font-medium ${execBadgeView.tone}`}>{execBadgeView.label}</span>}{showEvidence && execLine && !statusView.flags.isPaused && <span className="text-mini text-ink-mute">{execLine}</span>}{execState?.state === 'ghost' && <button type="button" disabled={submitting || actionCooldown} onClick={() => void handleReleaseAndRequeue(task.id)} title="状态写着在跑、实则无执行体——先真断再放回待执行队列" className="text-micro px-inline py-hair rounded border border-bad/30 bg-surface text-bad hover:bg-bad-soft disabled:opacity-50">释放并重排</button>}{acceptanceFailed && <span data-first-screen-badge="acceptance-failed" title={`账上验收有 ${(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条判据未达成（共 ${acceptanceCheck!.criteria_total ?? 0} 条）——「已完成」不等于「已验收」，详见下方验收块`} className="cursor-help text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">✗ 验收 {(acceptanceCheck!.failed ?? []).filter(f => (f as { waived?: boolean }).waived !== true).length} 条未达</span>}{acceptanceWaivedCount > 0 && <span data-first-screen-badge="acceptance-waived" title={`用户已逐条豁免 ${acceptanceWaivedCount} 条未达验收（理由见下方验收块）`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚑ 豁免 {acceptanceWaivedCount} 条</span>}{showEvidence && archetypeLabel&&<span className="text-xs px-inline py-hair rounded bg-accent-soft text-accent cursor-help" title={[`形态：${archetypeLabel}`, archetypeSourceLabel&&`来源：${archetypeSourceLabel}`, archetypeReason&&`依据：${archetypeReason}`].filter(Boolean).join('\n')}>形态：{archetypeLabel}{archetypeSourceLabel?` · ${archetypeSourceLabel}`:''}</span>}{showEvidence && deferredItems.length>0&&<span title={deferredItems.map((s,i)=>`${i+1}. ${s}`).join('\n')} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">未落地 {deferredItems.length} 条</span>}{showEvidence && childrenAfterCompletion>0&&<span title={`父任务已完成；这 ${childrenAfterCompletion} 个子任务在父任务完成之后才创建——父的验收结论不会因此重算`} className="cursor-help text-micro px-inline py-hair rounded-full border border-line-strong bg-paper text-ink-soft font-medium">后补子任务 {childrenAfterCompletion} 个 · 父结论未重算</span>}{showEvidence && archetypeSource === 'fallback' && (statusView.flags.isPaused || statusView.flags.isFailed) && <span className="text-mini px-inline py-hair rounded bg-warn-soft text-warn">形态由长度兜底判定，可能偏窄<button type="button" onClick={() => setShowContext(true)} className="ml-1 underline text-accent">切换任务形态</button><span className="text-warn/80">（仅影响后续运行，不改历史账）</span></span>}<button type="button" onClick={() => setShowEvidence(v => !v)} className="text-micro px-inline py-hair rounded-full border border-line bg-paper text-ink-soft hover:text-accent" title="证据类徽标：预估/优先级/质量/目标/拒绝/步数/预算/成本">{showEvidence ? '证据收起' : '证据展开'}</button>{showEvidence && (<>{taskEstimate?.basedOn ? <span title={taskEstimate.basedOn < 3 ? `样本不足（${taskEstimate.basedOn}），预估仅供参考` : `基于 ${taskEstimate.basedOn} 个相似历史任务预估`} className="text-xs px-inline py-hair rounded-full bg-accent-soft text-accent">预估 {formatTokens(taskEstimate.tokens)} / {taskEstimate.steps}步{taskEstimate.basedOn < 3 ? '（样本不足）' : ''}</span> : null}{PRIORITY_LABEL[task.priority] && <span className="text-xs text-warn font-medium">{PRIORITY_LABEL[task.priority]}</span>}{completionQuality&&<span title={(snapshotActive ? '归档时快照 · ' : '') + (completionQuality.feedback||'') + (completionVia === 'finalize_task' ? ' · 自评：未跑引擎六维评估' : '')} className={`cursor-help text-xs px-inline py-hair rounded-full font-medium ${(completionQuality.score||0)>=80?'bg-ok-soft text-ok':(completionQuality.score||0)>=60?'bg-warn-soft text-warn':(completionQuality.score||0)>=40?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`}>★{completionQuality.score}分{completionVia === 'finalize_task' ? '（自评）' : ''}</span>}{completionNotAchieved && <span title="分数是收口质量分，不等于目标达成（goal_achieved=false 或 [过早结束]）" className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">{((completionQuality?.goal_evidence === 'acceptance_passed' || completionQuality?.goal_evidence === 'acceptance_passed_with_waivers') && completionQuality?.premature === true) ? '验收已过·被迫收尾' : '目标未达成'}</span>}{denialSummary && Number(denialSummary.total) > 0 && <span title={`本轮工具被拒 ${denialSummary.total} 次：${Object.entries(denialSummary.byKind || {}).map(([k, n]) => `${k} ${n}`).join(' / ')}`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn">工具拒绝 {denialSummary.total} 次</span>}{estBiasPct != null && estBiasPct >= 100 && <span title={`实际用量 vs 开工预估（自评）：偏差 +${Math.round(estBiasPct)}%——预估仅供参考`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn">预估偏差 +{Math.round(estBiasPct)}%</span>}{stepsLedger && <span title={`本轮步数 ${stepsLedger.used}${stepsLedger.estimate ? `（估算 ${stepsLedger.estimate}）` : ''}${stepsLedger.grants ? `，续额 ${stepsLedger.grants} 次` : ''}`} className="cursor-help text-micro px-inline py-hair rounded-full border border-line bg-paper text-ink-soft">步数 {stepsLedger.used}{stepsLedger.estimate ? `/${stepsLedger.estimate}` : ''}</span>}{autoCompletedNoOutput && <span title="该任务被直接标记完成但未产出真实成果（update_task_status 工具），未经 finalize 成果门禁——请人工复核" className="cursor-help text-micro px-inline py-hair rounded-full border border-bad/30 bg-bad-soft text-bad font-medium">⚠ 未达成果门禁</span>}{statusView.flags.isCompleted&&delivTotal===0&&retiredCount>0&&<span title={`当前没有在册成果；旧成果可能在重试时被软退休（文件保留）。已退休 ${retiredCount} 个。`} className="cursor-help text-micro px-inline py-hair rounded-full border border-warn/30 bg-warn-soft text-warn font-medium">⚠ 当前无成果（退休 {retiredCount}）</span>}{budgetWater.waterPct!=null&&<span data-budget-water="1" title={`预算水位：已用 ${formatTokens(execView.tokensUsed)} / 上限 ${formatTokens(effBudgetTok)}${execView.live?'（运行中实时）':''} · 本次 ${execView.stepsUsed} 步 · 累计调用 ${execView.callsTotal} 次${execView.runsTotal>1?` / 重跑 ${execView.runsTotal} 次`:''}`} className={`text-xs px-inline py-hair rounded-full ${budgetToneOf(budgetWater.waterPct)}`}>水位 {Math.round(budgetWater.waterPct*100)}% · {execView.stepsUsed} 步{execView.live?' · 运行中':''}</span>}</>)}</div>
                     {acceptancePreflightWarn && (
                       <div className="mt-1 flex items-start gap-inline rounded border border-warn/30 bg-warn-soft px-2 py-1 text-mini text-warn">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-hair" />
@@ -2131,7 +2242,7 @@ export default function TaskDetailPage() {
       {/* S6（方案 §4.3.5）：完成态首屏三段摘要——顺序/文案/参数词边界都封在组件内，页内只决定"放哪"：
           页头之后、所有横幅与任务头部之前（非完成态不渲染，执行期不受影响）。 */}
       {statusView.flags.isCompleted && (
-        <TaskCompletionDigest {...completionDigestProps({ deliverables: delivs, deliverablesTotal: delivTotal, acceptanceCheck, acceptanceWaivedCount, conversationCount: convTotal, stepCount: stepsLedger?.used ?? 0, tokens: displayTokens ?? 0, qualityScore: completionQuality?.score ?? null, qualityVia: completionQuality?.via ?? null, cost: costEstimate?.cost ?? null, onOpenDeliverables: () => navigate('/deliverables'), onOpenFirstDeliverable: delivs[0] ? () => navigate(`/deliverables?open=${delivs[0]!.id}`) : undefined, onOpenProcess: () => document.getElementById('completion-process-fold')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) })} />
+        <TaskCompletionDigest {...completionDigestProps({ deliverables: delivs, deliverablesTotal: delivTotal, acceptanceCheck, acceptanceWaivedCount, conversationCount: convTotal, stepCount: stepsLedger?.used ?? 0, tokens: displayTokens ?? 0, qualityScore: completionQuality?.score ?? null, qualityVia: completionQuality?.via ?? null, conclusion: coreInfoFacts.conclusion ?? null, goal: coreInfoFacts.goal ?? null, cost: costEstimate?.cost ?? null, onOpenDeliverables: () => navigate('/deliverables'), onOpenFirstDeliverable: delivs[0] ? () => navigate(`/deliverables?open=${delivs[0]!.id}`) : undefined, onOpenProcess: () => document.getElementById('completion-process-fold')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) })} />
       )}
               {/* S2：需求理解卡（回看用底账）已收进段尾档案折叠组，不再与判断块平铺同层 */}
               {/* S2：终态「建议下一步」卡（确定性规则）已收进段尾档案折叠组 */}
@@ -2206,14 +2317,14 @@ export default function TaskDetailPage() {
                   <div className="flex items-start gap-2 flex-wrap"><span className="mt-inline w-2 h-2 rounded-full bg-warn animate-pulse shrink-0"/><span className="text-lead font-medium text-warn shrink-0">等待你的回复</span>{awaitType !== 'ask_user' && <span className="text-micro px-inline py-hair rounded-full bg-warn-soft/70 text-warn">{AWAIT_TYPE_LABEL[awaitType] || awaitType}</span>}</div>
                   {awaitDisplayQ && <p className="mt-inline text-lead leading-relaxed text-warn whitespace-pre-wrap break-words">{awaitDisplayQ}</p>}
                   {awaitRecommend && <p data-await-recommendation className="mt-inline px-2 py-1 rounded bg-warn-soft/70 text-xs text-warn whitespace-pre-wrap break-words"><span className="font-medium">建议：</span>{awaitRecommend}</p>}
-                  {!awaitIsApproval && awaitDisplayOpts.length > 0 && <ul className="mt-2 space-y-inline">{awaitDisplayOpts.map((o, i) => (<li key={i}><button type="button" onClick={() => { setReplyText(o); setShowReply(true); }} className="w-full text-left text-xs px-2.5 py-inline rounded-control bg-warn-soft/60 text-warn hover:bg-warn hover:text-paper transition-colors whitespace-pre-wrap break-words">{o}</button></li>))}</ul>}
+                  {!awaitIsApproval && awaitDisplayOpts.length > 0 && (awaitMulti ? (<div className="mt-2">{/* zx_20261216_4 S6：多选 ask_user 渲染复选框 +「确认所选」组合回复（单选分支原样保留） */}<ul className="space-y-inline">{awaitDisplayOpts.map((o, i) => (<li key={i}><label className="flex items-start gap-2 text-xs px-2.5 py-inline rounded-control bg-warn-soft/60 text-warn hover:bg-warn-soft cursor-pointer"><input type="checkbox" data-await-multi-option={i} checked={awaitPicked.includes(o)} onChange={(e) => setAwaitPicked((prev) => e.target.checked ? [...prev.filter((x) => x !== o), o] : prev.filter((x) => x !== o))} className="mt-0.5" /><span className="whitespace-pre-wrap break-words">{o}</span></label></li>))}</ul><button type="button" data-await-multi-confirm onClick={() => { setReplyText(awaitDisplayOpts.filter((o) => awaitPicked.includes(o)).join(' + ')); setShowReply(true); }} disabled={awaitPicked.length === 0 || actionLocked} className="mt-2 text-xs px-2 py-1 bg-warn text-paper rounded hover:bg-warn disabled:opacity-50 disabled:cursor-not-allowed">确认所选（{awaitPicked.length} 项）</button></div>) : (<ul className="mt-2 space-y-inline">{awaitDisplayOpts.map((o, i) => (<li key={i}><button type="button" onClick={() => { setReplyText(o); setShowReply(true); }} className="w-full text-left text-xs px-2.5 py-inline rounded-control bg-warn-soft/60 text-warn hover:bg-warn hover:text-paper transition-colors whitespace-pre-wrap break-words">{o}</button></li>))}</ul>))}
                   {awaitIsApproval && <div className="mt-2 flex gap-inline">
                     <button type="button" onClick={() => handleDecision(task.id, 'allow')} disabled={actionLocked} className="text-xs px-2 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">允许</button>
                     <button type="button" onClick={() => handleDecision(task.id, 'deny')} disabled={actionLocked} className="text-xs px-2 py-1 bg-surface border border-bad/30 text-bad rounded hover:bg-bad-soft disabled:opacity-50 disabled:cursor-not-allowed">拒绝</button>
                   </div>}
                   {/* zx_20261208_2 S2：卡在「仅读」时就在横幅里改——改完再回复并恢复，回复本身不写权限列。 */}
                   <div className="mt-2"><TaskScopeEditor taskId={task.id} value={task.permission_scope} onSaved={() => loadProject()} /></div>
-                  <button type="button" onClick={() => { setReplyText(''); setShowReply(true); }} disabled={actionLocked} className="mt-2 text-xs px-2 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">回复并恢复</button>
+                  <button type="button" onClick={() => { setReplyText(awaitMulti && awaitPicked.length > 0 ? awaitDisplayOpts.filter((o) => awaitPicked.includes(o)).join(' + ') : ''); setShowReply(true); }} disabled={actionLocked} className="mt-2 text-xs px-2 py-1 bg-ok text-paper rounded hover:bg-ok disabled:opacity-50 disabled:cursor-not-allowed">回复并恢复</button>
                 </div>}
                 {/* zx_20260930 M11-5: `stabilizing` 兜底横幅。此态由 `project-engine.updateStatus` 的「烹小鲜」
                     冷却检测写入（窗口内状态变更超阈值 ⇒ 自动操作停止、等人工确认）。**引擎侧不给它出口**：
@@ -2423,6 +2534,9 @@ export default function TaskDetailPage() {
 
               {/* zx_20261128_1 片 11：运行证据 / 本次扬弃小结 / 任务复盘 三卡 → `components/task/TaskReviewCards.tsx` */}
               <div>
+                {/* zx_20261217_2 S4：标准卡五维小表（旧任务无此账 ⇒ 「未按标准卡评分」，不补 0、不编分）。
+                    S7：与复盘卡组同容器（证据段顶层子块守米勒 ≤7，rr_zx_20261206_6 AST 快照钉）。 */}
+                <TaskRubricCard ctx={ctx} />
                 <TaskReviewCards
                   evidence={{ runtimeEvidence, showRunEvidence, setShowRunEvidence }}
                   digest={{ digest, digestLineText }}
@@ -2494,36 +2608,11 @@ export default function TaskDetailPage() {
                 <TaskDepsCard TASK_POSITION_SOURCE_LABEL={TASK_POSITION_SOURCE_LABEL} depCandidates={depCandidates} depIds={depIds} depInfo={depInfo} deadDepIds={deadDepIds} depPickId={depPickId} depPickerOpen={depPickerOpen} depSaving={depSaving} dispatchKnowledge={dispatchKnowledge} dispatchKnowledgeFrom={dispatchKnowledgeFrom} handleResume={handleResume} navigate={navigate} pausedDep={pausedDep} posOptions={posOptions} posSaving={posSaving} positionSource={positionSource} positionStep={positionStep} positionView={positionView} saveDeps={saveDeps} savePosition={savePosition} setDepPickId={setDepPickId} setDepPickerOpen={setDepPickerOpen} task={task} taskNameOf={taskNameOf} positionSuggestionView={positionSuggestionApi.view} onAdoptSuggestion={positionSuggestionApi.adopt} adoptingSuggestion={positionSuggestionApi.adopting} matchSourceLabel={positionSuggestionApi.matchSourceLabel} />
               )}
 
-              {/* 任务预算 + 上下文（zx_20261107_1 B9：摆法与编辑表单见 `TaskCost`，数字与判据仍在本页） */}
-              <TaskCost
-                displayTokens={displayTokens}
-                effectiveBudget={effectiveBudget}
-                effBudgetTok={effBudgetTok}
-                budgetFlash={budgetFlash}
-                curBand={curBand}
-                curRatio={curRatio}
-                executingNow={executingNow}
-                costUsed={costUsed}
-                costMax={costMax}
-                costUsageRatio={costUsageRatio}
-                costBand={costBand}
-                costSrcLabel={costSrcLabel}
-                costNoCapKnown={costNoCapKnown}
-                costGateReason={costGateReason}
-                costEstimate={costEstimate}
-                showContext={showContext}
-                onToggleContext={() => setShowContext((v) => !v)}
-                ctxForm={ctxForm}
-                archetypeOverride={archetypeOverride}
-                onArchetypeOverride={handleArchetypeOverride}
-                archetypeOptions={ARCHETYPE_OVERRIDE_OPTIONS}
-              />
-
               </TaskSubFold>
 
               {/* zx_20261115_3 M6「简」：上下文与成本——七源分账 + 注入摘要（只读派生；三态分家） */}
               {/* zx_20261206_2 §5 S5「一张总账」：注入账单明细并入同一张卡（独立卡已内嵌，避免两卡分居） */}
-              <TaskContextLedger ledger={contextLedger} taskId={task.id} error={contextLedgerError} injections={injectionSummary} roiBudget={roiBudget} compress={contextCompress} entryFold={(ctx as { entry_fold?: { mode?: string; folded?: number; foldedChars?: number } }).entry_fold} />
+              <TaskContextLedger ledger={contextLedger} taskId={task.id} error={contextLedgerError} injections={injectionSummary} roiBudget={roiBudget} compress={contextCompress} entryFold={(ctx as { entry_fold?: { mode?: string; folded?: number; foldedChars?: number } }).entry_fold} taskStatus={task.status} />
 
               {/* 相似任务面板（zx_20261107_1 B7: 默认折叠——条数在标题常显） */}
               {similarTasks.length > 0 && (
@@ -2562,6 +2651,8 @@ export default function TaskDetailPage() {
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
           <div className="bg-surface rounded-card shadow-raise p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
             <h3 className="font-display text-lead font-semibold mb-gap">{createCtx.mode === 'archive' ? '以原题面新建' : '新建子任务'}</h3>
+            {/* zx_20261217_2 S6：模型字段——默认「自动（推荐：top1）」，选候选即写本任务的任务级覆盖（建单同段落库）。 */}
+            <ModelRecommendField title={newTask.title} description={newTask.description} value={newTaskModel} onChange={setNewTaskModel} />
             {/* zx_20261105_1 M9: 两条来路的父级说清楚——照原题面新建挂回原任务原来的父级，不是挂在归档任务下；
                 原任务始终 `archived`（终态不可覆写），此处只是另起一单。 */}
             {createCtx.mode === 'archive'
@@ -2576,8 +2667,8 @@ export default function TaskDetailPage() {
       {showReply && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setShowReply(false)}>
           <div className="bg-surface rounded-card shadow-raise p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
-            <h3 className="font-display text-lead font-semibold mb-gap">回复任务</h3>
-            <div className="space-y-3"><div><label className="block text-lead font-medium mb-1">回复内容</label><textarea value={replyText} onChange={e=>setReplyText(e.target.value)} className="w-full px-3 py-2 border rounded-control text-lead focus:outline-none focus:ring-2 focus:ring-accent" rows={3} placeholder="输入回复内容后点击恢复即可继续任务" /></div></div>
+            <h3 className="font-display text-lead font-semibold mb-gap">回复任务{awaitMulti ? '（多选：已勾选组合已预填，可手改）' : ''}</h3>
+            <div className="space-y-3"><div><label className="block text-lead font-medium mb-1">回复内容</label><textarea value={replyText} onChange={e=>setReplyText(e.target.value)} className="w-full px-3 py-2 border rounded-control text-lead focus:outline-none focus:ring-2 focus:ring-accent" rows={3} placeholder={awaitMulti ? '已按勾选组合预填（A + B），可手改后点「回复并恢复」' : '输入回复内容后点击恢复即可继续任务'} /></div></div>
             <div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowReply(false)} className="px-4 py-2 border rounded-control text-lead hover:bg-paper">取消</button><button onClick={()=>handleReply(task!.id)} disabled={!replyText.trim() || actionLocked} className="px-4 py-2 bg-accent text-paper rounded-control text-lead hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed">回复并恢复</button></div>
           </div>
         </div>

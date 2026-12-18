@@ -104,12 +104,12 @@ function main(): void {
   }
 
   // ═══ W-3｜喊了没人应 ⇒ 判孤儿 ═══════════════════════════════════════════
-  console.log('\n【W-3】abort 后 31s 仍无 finally ⇒ orphaned');
+  console.log(`\n【W-3】abort 后 ${Math.round(DEFAULT_WATCHDOG.orphanMs / 1000)}s 仍无 finally ⇒ orphaned`);
   {
     const s = createWatchdogState(T0);
     noteAbortSent(s, T0);
-    eq(watchdogVerdict(s, T0 + 30_000).action, 'orphan', 'W-3a ★30s 未观测到 ⇒ 判孤儿（喊了没人应必须能被判出）');
-    const v = watchdogVerdict(s, T0 + 30_000);
+    eq(watchdogVerdict(s, T0 + DEFAULT_WATCHDOG.orphanMs).action, 'orphan', `W-3a ★${Math.round(DEFAULT_WATCHDOG.orphanMs / 1000)}s 未观测到 ⇒ 判孤儿（喊了没人应必须能被判出）`);
+    const v = watchdogVerdict(s, T0 + DEFAULT_WATCHDOG.orphanMs);
     eq(v.reason, 'abort_not_observed', 'W-3b 因由与"空闲超时"分开（两种死法不混）');
     eq(s.orphanedAt, null, 'W-3c 裁决是纯函数——取裁决不改状态');
 
@@ -149,7 +149,7 @@ function main(): void {
     eq(watchdogMode({ WATCHDOG_MODE: ' LOG ' } as NodeJS.ProcessEnv), 'log', 'W-5c 大小写与空白归一');
     eq(watchdogMode({ WATCHDOG_MODE: 'off' } as NodeJS.ProcessEnv), 'enforce', 'W-5d 不认识的取值回落 enforce（不猜）');
 
-    eq(watchdogConfig({} as NodeJS.ProcessEnv), DEFAULT_WATCHDOG, 'W-5e 缺省 180s / 30s / 15s');
+    eq(watchdogConfig({} as NodeJS.ProcessEnv), DEFAULT_WATCHDOG, 'W-5e 缺省 180s / 60s / 15s');
     // zx_20261209_2 S4「恒」：新增首包宽限 `firstTokenMs`；未显式设置时**随 idle 派生 2×**。
     //   钉派生关系（90s ⇒ 180s）而不是只补一个常量，旧断言按"重定向到更强真源"升级。
     eq(watchdogConfig({ WATCHDOG_IDLE_SEC: '90', WATCHDOG_ORPHAN_SEC: '10', WATCHDOG_POLL_SEC: '5' } as NodeJS.ProcessEnv),

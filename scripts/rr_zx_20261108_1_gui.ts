@@ -290,8 +290,8 @@ function sectionD(): void {
     'D8 反证：执行前无 `evaluatePolicies` 混评（成本条件不会在度量未产生处被判）');
 
   const sp = CODE(path.join(PAGES, 'SettingsPage.tsx'));
-  ok(sp.includes('执行中逐拍累计评估') && sp.includes('达到上限即暂停任务并告知'),
-    'D9 设置页文案如实说「执行中评估、达上限即暂停」');
+  ok(sp.includes('单任务累计真实 Token 达到此值即暂停') && sp.includes('策略闸每步另判'),
+    'D9 设置页文案如实说「执行中累计评估、达上限即暂停」（zx_20261216_1 B2/M-20 新措辞：全局策略硬停阈值）');
   ok(!/budget_tokens[\s\S]{0,160}仅记录/.test(sp),
     'D10 反证：文案不再自称「只用不拦」');
 }
@@ -307,7 +307,7 @@ function sectionE(): void {
     const blob = fs.readdirSync(DIST, { recursive: true })
       .map((f) => String(f)).filter((f) => f.endsWith('.js'))
       .map((f) => fs.readFileSync(path.join(DIST, f), 'utf-8')).join('\n');
-    ok(blob.includes('执行中逐拍累计评估'), 'E2 renderer 产物含预算闸如实文案');
+    ok(blob.includes('单任务累计真实 Token 达到此值即暂停'), 'E2 renderer 产物含预算闸如实文案（新措辞）');
     ok(blob.includes('请提供 API Key'), 'E3 renderer 产物含对话框就地错误文案');
   } else {
     ok(false, 'E2 renderer 产物缺失（须先跑 renderer build）', DIST);

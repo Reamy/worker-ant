@@ -30,7 +30,11 @@ function main(): void {
     'B2 按钮走既有 context+resume 产品闸');
   const page = read('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
   ok(page.includes('<TaskBudgetPauseBanner'), 'B3 首屏渲染横幅');
-  ok(page.split('\n').length - 1 <= 2676, 'B4 页面行数不超棘轮（zx_20261213_4 B2 当前模型实时刷新按实测抬 2671→2676）', String(page.split('\n').length - 1));
+  // 棘轮按实测抬升，逐次留痕（只抬到实测值，不多留余量）：
+  //   2671→2676  zx_20261213_4 B2 当前模型实时刷新
+  //   2676→2734  zx_20261213_3 S5 预算水位：S5 起点实测已 2697（上一轮抬棘轮后页面又长，未回填），S5 首屏预算水位净 +9 ⇒ 2734
+  //   2734→2777  zx_20261214_2 S2 详情页动作直达 +40 / S3 +2 / S5 +1（按实测抬，不多留余量）⇒ 2777
+  ok(page.split('\n').length - 1 <= 2777, 'B4 页面行数不超棘轮（zx_20261214_2 S2/S3/S5 按实测抬 2734→2777）', String(page.split('\n').length - 1));
 
   console.log(`\n汇总：${pass} 通过 / ${fail} 失败`);
   if (fail > 0) process.exit(1);

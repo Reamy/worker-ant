@@ -326,9 +326,12 @@ async function main(): Promise<void> {
     // zx_20261212_1 P1-d（A-F5，用户 2026-12-12 拍板）：**停止**"子进程落盘 → doc 交付物"自动登记——
     //   register 回调以 A-F5 标记早返（参数改 `_via`/`_win`），且不再出现 `ensureDocDeliverable(db,{...via,)` 建行调用。
     //   这不是放宽：把"子进程那一路不建行"钉成正面断言；write_file/edit_file 两入口仍走唯一写口（上一断言）。
-    ok(/register:\s*\(absPath: string, _via: string, _win: CommandWriteWindow\)/.test(exe)
+    // zx_20261218_4 B6 改钉（更强，非放宽）：子进程落盘**仍不**自动登记 doc 交付物（无 ensureDocDeliverable 建行调用），
+    //   并钉新事实——register 回调只补记本任务写入账（recordTaskFile，限工作目录内；M-21）。
+    ok(/register:\s*\(absPath: string, via: string, win: CommandWriteWindow\)/.test(exe)
+      && exe.includes('recordTaskFile(db, taskId, abs, via)')
       && !/ensureDocDeliverable\(db,\s*\{[^}]*\bvia,\s*\}\)/.test(exe),
-      '★ P-3 接线（A-F5）：子进程落盘那一路（execute_command/run_privileged）**不再**自动登记 doc 交付物；两显式入口照旧走唯一写口');
+      '★ P-3 接线（A-F5+B6）：子进程落盘**不**自动登记 doc 交付物；只补记本任务写入账；两显式入口照旧走唯一写口');
 
     // 不带 type 的旧式查行：**逐处点名**，且每处所在块**不写 status**
     const bare = FILES.flatMap((f) => hitsOf(f.src, /SELECT\s+id\s+FROM\s+wa_deliverables\s+WHERE\s+project_id\s*=\s*\?\s*AND\s+file_path\s*=\s*\?/).map((h) => ({ rel: f.rel, ...h })));

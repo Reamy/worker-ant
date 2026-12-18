@@ -533,7 +533,9 @@ async function main(): Promise<void> {
   // ═══ D｜批四 · 重活形态不被随机挑中（「选得明」续）══════════════════════════════════
   console.log('\n【D】批四 · 重活形态的选型下限（重活不被随机挑中）');
   {
-    eq([...HEAVY_ARCHETYPES], ['code', 'research', 'analysis'],
+    // zx_20261213_3 S3：形态扩容把 `ui`/`design` 一并算作重活（界面写半截 / 视觉方案复读一条同样不可用，
+    //   且两档自带策略均为确定性 `capability-best`）。名单**逐一枚举**，改名单必动此断言——语义不变。
+    eq([...HEAVY_ARCHETYPES], ['code', 'research', 'analysis', 'ui', 'design'],
       'D-0 ★"重活"不是形容词而是一份**名单**（由生产导出逐一枚举——改名单必动此断言）');
 
     // ── D-1 ★该命中：重活形态 + 随机策略 ⇒ 回落形态自带策略 ───────────────────────────
@@ -590,8 +592,9 @@ async function main(): Promise<void> {
 
     // ── D-6 ★一处真源（静态）：自带策略表只有一份，且下限**引**它不复制 ──────────────────
     const taSrc = CODE(`${A}/src/main/core/task-archetype.ts`);
-    eq((taSrc.match(/^ {4}modelStrategy: 'capability-best',$/gm) ?? []).length, 2,
-      'D-6a `ADAPTIVE_STRATEGIES` 表项里 `capability-best` **恰 2 处**（`code`/`analysis`；按缩进+逗号认表项，不把上方联合类型算进来）');
+    // zx_20261213_3 S3：`ui`/`design` 同为 `capability-best`（"选得对"不许抽签）⇒ 表内恰 4 处。
+    eq((taSrc.match(/^ {4}modelStrategy: 'capability-best',$/gm) ?? []).length, 4,
+      'D-6a `ADAPTIVE_STRATEGIES` 表项里 `capability-best` **恰 4 处**（`code`/`analysis`/`ui`/`design`；按缩进+逗号认表项，不把上方联合类型算进来）');
     ok(/const own = ADAPTIVE_STRATEGIES\[archetype\]\.modelStrategy/.test(taSrc),
       'D-6b ★下限**引** `ADAPTIVE_STRATEGIES` 取自带策略（改表即改闸，不散两份真源）');
   }

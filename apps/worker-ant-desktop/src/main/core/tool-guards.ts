@@ -13,6 +13,8 @@ import path from 'node:path';
 import type { Stats } from 'node:fs';
 // 多段层要在**每一段**上复跑同一个意图分类器（见 `evaluateMultiSegment`）——分类规则只此一处。
 import { classifyBashCommand } from './sandbox.js';
+// zx_20261218_3 S2（M-01）：拒绝建议要按**任务写范围**说话——口径真源在 `task-scope.ts`（此处只取类型）。
+import type { WriteScopeKind } from './task-scope.js';
 
 /**
  * E12 引号感知的管道切分：shell 里**只有引号外的裸 `|` 才是管道**。
@@ -58,6 +60,9 @@ export const SAFE_READONLY_COMMANDS = new Set([
   // zx_20261204_9 S7「器」：`test` 是 shell 内建、只读判断（-f/-e/-d/-s/-x…均不写盘）——
   //   验收判据此前被迫走 `execute_command`。只放命令名，不特判参数。
   'test',
+  // zx_20261215_1 B1（M-14）：`cut` 是纯 stdin→stdout 过滤器（无写文件参数），
+  //   `ps` 只读进程表；`sqlite3`/`tsx` 会写盘或执行任意代码，**刻意不收录**（仍拒）。
+  'cut', 'ps',
 ]);
 
 /**
@@ -110,6 +115,53 @@ export const SHELL_REJECT_CHARS: Record<ShellTool, readonly string[]> = {
  */
 export const MULTI_SEGMENT_SEPARATORS = ['&&', '||', ';'] as const;
 export const MAX_SHELL_SEGMENTS = 8;
+
+/**
+ * zx_20261215_1 B1（M-14）：子任务提交的**两步可执行模板**（单处真源）。
+ * `git-write-policy` 与 `secret-scan` 两处拒绝文案及能力简报同读这一句：先单独 add，再单独路径限定 commit。
+ * 判据本身不放宽——组合同一条命令仍被两道闸分别拒。
+ */
+export const COMMIT_TWO_STEP_TEMPLATE =
+  '两步分开执行：新文件先 `git add -- <你的文件...>`，再 `git commit -m "<说明>" -- <你的文件...>`。';
+export const COMMIT_NO_COMBO_HINT = '同一条命令里不要用 `&&`/`;` 组合这两步。';
+
+/**
+ * zx_20261215_3 B3：本轮监控里高频撞到的**不支持形态**速查与可执行出路（单处真源）。
+ *
+ * 病根（zx_20261215_2 全轮 7 个子任务合计 23 次拒绝）：`bash`/`execute_command` 的拒绝文案只说了
+ * "哪条不对"，没给出全局速查，模型在同一形态上反复重试——变量赋值 `D=...; ls $D`、`while`、`xargs`、
+ * `sh <script>`、多行 `python3 -c`、`execute_command` 的 `|` 管道。
+ * 只补**提示**、不改任何判据/白名单：拒绝仍按原规则拒绝，出路一次说清。
+ * 两处工具 `description`（`tools/shell.ts`）与多条拒绝文案同读这一常量，避免文案漂移。
+ */
+export const SHELL_UNSUPPORTED_FORMS_HINT =
+  '不支持的形态速查：变量赋值（如 `D=...; ls $D`）、`while`、`xargs`、`sh <脚本>`（直接执行 shell 解释器）、'
+  + '多行 `python3 -c`（含换行/heredoc）、以及 `execute_command` 里的 `|` 管道。'
+  + '替代出路：读文件用 `read_file`，或单条只读命令 `sed -n`/`grep`/`cat`；'
+  // zx_20261218_3 S2（M-01）：**去掉「写 /tmp/x.py 临时文件」的硬指引**——它与任务写范围打架
+  //   （仅方案任务只可写 `plans/**`、仅读任务不可写；`write.ts` 的 scope 拒绝会把 `/tmp` 拒掉 ⇒
+  //   两份拒绝文案互相把模型引向死路）。改为按**本任务可写范围**说话，并给出不必写文件的单行内联出路。
+  //   既有字面量（`python3 -c`/`python3 <file>`/`node <file>`/`heredoc`/`write_file`/`read_file`/`sed -n`/`cd`）全部保留。
+  + '确需脚本文件时用 `write_file` 写到**本任务可写范围**（仅方案任务通常只可写 `plans/**`、仅读任务不可写），再 `python3 <file>` / `node <file>`；'
+  + '单行只读探针直接用 `python3 -c` / `node -e`（不必写脚本文件）；'
+  + '管道只用单条只读 `bash` 命令；不要 `cd` 到其他目录。';
+
+/**
+ * zx_20261214_3 M9：段数超限的**唯一文案与拒绝载荷**（`bash` 与 `execute_command` 两路共用）。
+ *
+ * 病根：超 8 段被归成 `deny_kind=illegal_char`（类别名不副实，经验账把它记成“含非法字符”），
+ * 且旧文案只说“请拆成多次单独调用”，模型/用户不知道上限从哪来、该改哪一刀。
+ * 现统一为 `segment_limit`，报出段数、分隔符集合、上限与可执行分流（校验类改脚本/替代工具）。
+ */
+export function segmentLimitMessage(segmentCount: number): string {
+  const seps = MULTI_SEGMENT_SEPARATORS.map((s) => `「${s}」`).join('/');
+  return `命令共 ${segmentCount} 段（按 ${seps} 切分），超过单次上限 ${MAX_SHELL_SEGMENTS} 段。`
+    + `请拆成多次单独调用；校验类多条 grep/echo 可写成单个脚本或用 read_file/search_content 代替。`;
+}
+
+export function segmentLimitPayload(segmentCount: number): Record<string, unknown> {
+  return { error: segmentLimitMessage(segmentCount), deny_kind: 'segment_limit', segmentCount };
+}
 
 /**
  * 引号感知的分段：只切引号外的 `;` / `&&` / `||`。
@@ -223,26 +275,25 @@ export type MultiSegmentVerdict = { ok: true; segments: string[] } | ({ ok: fals
  * 整串**原检查**（DESTROY/整串 classify/解释器）在调用点仍先跑；本函数是**加一道**，不是替代。
  * 返回值里的 `payload` 与既有拒绝形状一致，调用点直接 `JSON.stringify`。
  */
-export function evaluateMultiSegment(command: string, tool: ShellTool, cwd: string): MultiSegmentVerdict {
+export function evaluateMultiSegment(command: string, tool: ShellTool, cwd: string, opts?: ShellRejectOptions): MultiSegmentVerdict {
   const fail = (
     segment: string, segmentIndex: number, payload: Record<string, unknown>, advice: string, char: string | null = null,
   ): MultiSegmentVerdict => ({ ok: false, segment, segmentIndex, char, advice, payload });
 
   if (DESTROY_PATTERNS.some((p) => command.includes(p))) {
-    return fail('', -1, { error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive' }, '破坏性命令被拦截，禁止执行。');
+    return fail('', -1, { error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive', hint: '临时文件请创建在 /tmp；沙箱不放行 rm，勿用 rm 清理仓库内临时件（收尾时写回执说明即可）。' }, '破坏性命令被拦截，禁止执行。');
   }
   const segments = splitShellSegments(command).map((s) => s.trim()).filter(Boolean);
   if (segments.length === 0) return fail('', -1, { error: '命令为空。' }, '命令为空。');
   if (segments.length > MAX_SHELL_SEGMENTS) {
-    const advice = `命令共 ${segments.length} 段（按 ${MULTI_SEGMENT_SEPARATORS.map((s) => `「${s}」`).join('/')} 切分），`
-      + `超过单次上限 ${MAX_SHELL_SEGMENTS} 段。请拆成多次单独调用。`;
-    return fail('', -1, { error: advice, segmentCount: segments.length }, advice);
+    const advice = segmentLimitMessage(segments.length);
+    return fail('', -1, segmentLimitPayload(segments.length), advice);
   }
 
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i]!;
     if (DESTROY_PATTERNS.some((p) => seg.includes(p))) {
-      return fail(seg, i, { error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive' }, '破坏性命令被拦截，禁止执行。');
+      return fail(seg, i, { error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive', hint: '临时文件请创建在 /tmp；沙箱不放行 rm，勿用 rm 清理仓库内临时件（收尾时写回执说明即可）。' }, '破坏性命令被拦截，禁止执行。');
     }
     const head = stripLeadingGroups(seg);
     const name = head.split(/\s+/)[0]?.split('/').pop()?.toLowerCase() || '';
@@ -255,7 +306,7 @@ export function evaluateMultiSegment(command: string, tool: ShellTool, cwd: stri
     }
     const intent = classifyBashCommand(head);
     if (intent === 'Destructive') {
-      return fail(seg, i, { error: '破坏性命令被沙箱拦截（rm/mkfs/dd 等）', deny_kind: 'destructive' }, '破坏性命令被沙箱拦截。');
+      return fail(seg, i, { error: '破坏性命令被沙箱拦截（rm/mkfs/dd 等）', deny_kind: 'destructive', hint: '临时文件请创建在 /tmp；沙箱不放行 rm，勿用 rm 清理仓库内临时件（收尾时写回执说明即可）。' }, '破坏性命令被沙箱拦截。');
     }
     if (intent === 'SystemAdmin') {
       const advice = '系统管理命令被沙箱拦截（sudo/apt/docker 等）。请用 ask_user→run_privileged 请求批准。';
@@ -263,8 +314,8 @@ export function evaluateMultiSegment(command: string, tool: ShellTool, cwd: stri
     }
     const ch = firstRejectedCharInSegment(stripSafeRedirections(seg), tool);
     if (ch) {
-      const advice = shellRejectAdvice(ch, tool, cwd);
-      return fail(seg, i, shellRejectPayloadForChar(ch, tool, cwd), advice, ch);
+      const advice = shellRejectAdvice(ch, tool, cwd, opts);
+      return fail(seg, i, shellRejectPayloadForChar(ch, tool, cwd, opts), advice, ch);
     }
   }
   return { ok: true, segments };
@@ -343,19 +394,52 @@ export function rejectedCharAlternative(ch: string, tool: ShellTool): string {
 }
 
 /**
+ * zx_20261218_3 S2（M-01）：拒绝文案可接收的**可选**上下文——任务写范围。
+ *
+ * 缺省不传 ⇒ 文案与改造前一致（旧调用点/旧 rr 兼容）；能取到任务权限边界的调用点
+ * （`tools/shell.ts` 的两个工具构造处）传它，拒绝建议才说得清「本任务到底能写到哪」。
+ */
+export interface ShellRejectOptions {
+  writeScope?: WriteScopeKind;
+}
+
+/**
+ * zx_20261218_3 S2（M-01）：按写范围补一句**可执行的**出路。
+ *
+ * 只在受限范围（仅读/仅方案）时说：`write_file` 建脚本会被 scope 拒，别把模型的下一手又指向
+ * 任务写范围之外的路径。`read-write`/缺省 ⇒ 空串（文案与改造前逐字一致）。
+ */
+function writeScopeHintFor(writeScope?: WriteScopeKind): string {
+  if (writeScope === 'read-only') {
+    return '本任务权限边界为「仅读」，不能写文件：`write_file` 建脚本会被拒，请直接用单行 `python3 -c` / `node -e` 或 `read_file`/`search_content`。';
+  }
+  if (writeScope === 'plans-only') {
+    return '本任务权限边界为「仅方案」，`write_file` 只可写 `plans/**`：范围外路径写不进，请写到 `plans/**` 下或直接用单行 `python3 -c` / `node -e`。';
+  }
+  return '';
+}
+
+/**
  * zx_20260915 M5/P0-7：被拒字符的**话术**（指名 + 给正解 + 撤掉误导）。
  *
  * 旧文案「请拆分命令或使用 run_privileged 执行特权命令」把**字符级**的语法问题说成**权限**问题——
  * 用户/模型据此去走审批通道，而命令根本不需要特权，只是用错了分隔符（本节病根：系统让模型猜规矩）。
  * 新文案**不再出现 `run_privileged`**：字符级拒绝与特权无关，特权指引留在它该在的地方
  * （`bash` 白名单拒绝那条、`run_privileged` 工具自身）。
+ *
+ * zx_20261218_3 S2（M-01）：`opts.writeScope` 可选——给了受限写范围就补一句「本任务写范围不允许该路径」的
+ *   出路（与 `tools/write.ts` 的 `TASK_SCOPE_HINT` 同源，两边不互指死路）；缺省不传 ⇒ 文案与改造前一致。
  */
-export function shellRejectAdvice(char: string, tool: ShellTool, cwd: string): string {
+export function shellRejectAdvice(char: string, tool: ShellTool, cwd: string, opts?: ShellRejectOptions): string {
   const d = displayChar(char);
   const toolName = tool === 'execute_command' ? '`execute_command`' : '`bash`';
-  return `命令含${rejectedCharKind(char)}「${d}」，${toolName} 不接受该字符。`
+  const base = `命令含${rejectedCharKind(char)}「${d}」，${toolName} 不接受该字符。`
     + rejectedCharAlternative(char, tool)
     + `当前工作目录**已是项目目录** \`${cwd}\`，一般**无需 \`cd\`**；写文件请用 \`write_file\`/\`edit_file\`。`;
+  // zx_20261215_3 B3：bash 字符级拒绝与 execute_command 的管道拒绝附不支持形态速查（只加提示，不改判据）。
+  const withHint = tool === 'bash' || char === '|' ? `${base} ${SHELL_UNSUPPORTED_FORMS_HINT}` : base;
+  const scopeHint = writeScopeHintFor(opts?.writeScope);
+  return scopeHint ? `${withHint} ${scopeHint}` : withHint;
 }
 
 /**
@@ -364,18 +448,20 @@ export function shellRejectAdvice(char: string, tool: ShellTool, cwd: string): s
  * 它只决定「拒了哪个字符、该说什么」。**勿把它当作合并两把工具的依据**。
  */
 export function classifyShellReject(
-  command: string, tool: ShellTool, cwd: string,
+  command: string, tool: ShellTool, cwd: string, opts?: ShellRejectOptions,
 ): { ok: true } | { ok: false; char: string; advice: string } {
   // zx_20261206_3 S3：改用引号感知判定——引号内的 `;`/`&`/`|` 是字符串内容，不是分隔符。
   //   `firstRejectedShellChar` 保留原语义（整串 oracle），不在此改动。
   const char = firstRejectedCharInSegment(stripSafeRedirections(command), tool);
   if (!char) return { ok: true };
-  return { ok: false, char, advice: shellRejectAdvice(char, tool, cwd) };
+  return { ok: false, char, advice: shellRejectAdvice(char, tool, cwd, opts) };
 }
 
 /** 由**已知**被拒字符产出如实 payload（`bash` 支路入口：字符判定已在 `validateReadonlyBashCommand` 内完成）。 */
-export function shellRejectPayloadForChar(char: string, tool: ShellTool, cwd: string): Record<string, unknown> {
-  const advice = shellRejectAdvice(char, tool, cwd);
+export function shellRejectPayloadForChar(
+  char: string, tool: ShellTool, cwd: string, opts?: ShellRejectOptions,
+): Record<string, unknown> {
+  const advice = shellRejectAdvice(char, tool, cwd, opts);
   return { error: `命令包含非法字符「${displayChar(char)}」。${advice}`, char, advice, deny_kind: 'illegal_char' };
 }
 
@@ -384,11 +470,13 @@ export function shellRejectPayloadForChar(char: string, tool: ShellTool, cwd: st
  *
  * `honest=false` ⇒ 回到**改动前**的两句原文（回退开关 `engine.shell_advice_honest`）。
  * 旧文案刻意与判据**同处一文件同处一函数**：否则"一键回退"会退化成"两个调用点各手改一次"。
+ *
+ * zx_20261218_3 S2（M-01）：`opts?.writeScope` 可选，透传给 `shellRejectAdvice`；缺省不传 ⇒ 与改造前一致。
  */
 export function shellRejectPayload(
-  command: string, tool: ShellTool, cwd: string, honest: boolean,
+  command: string, tool: ShellTool, cwd: string, honest: boolean, opts?: ShellRejectOptions,
 ): Record<string, unknown> | null {
-  const v = classifyShellReject(command, tool, cwd);
+  const v = classifyShellReject(command, tool, cwd, opts);
   if (v.ok) return null;
   if (!honest) {
     return {
@@ -398,7 +486,7 @@ export function shellRejectPayload(
       deny_kind: 'illegal_char',
     };
   }
-  return shellRejectPayloadForChar(v.char, tool, cwd);
+  return shellRejectPayloadForChar(v.char, tool, cwd, opts);
 }
 
 /**
@@ -441,7 +529,10 @@ export function buildToolConstraintBrief(): string {
     `- \`execute_command\` 的分段（开关 \`engine.shell_multi_segment\` 开启时）：可用 `
       + `${MULTI_SEGMENT_SEPARATORS.map((s) => `「${s}」`).join('/')} 连接，最多 ${MAX_SHELL_SEGMENTS} 段；`
       + '**每一段**都按同一套判据逐段检查（限制只看首段不算数）。后台 `&`、管道、命令替换、换行仍不支持。',
-    '- 两者的工作目录**都已是本任务的项目目录**，一般**无需 `cd`**；写文件一律用 `write_file`/`edit_file`。',
+    '- 两者的工作目录**都已是本任务的项目目录**，一般**无需 `cd`**；写文件一律用 `write_file`/`edit_file`。'
+      + '（`bash` 多段开启时，以 `cd <当前工作目录>` 开头的等价前缀会被安全剥离；异目录 `cd` 仍拒。）',
+    // zx_20261215_1 B1（M-14）：提交纪律写进简报，避免每个里程碑都撞组合命令双闸。
+    `- 提交纪律：子任务提交必须路径限定，${COMMIT_TWO_STEP_TEMPLATE}${COMMIT_NO_COMBO_HINT}勿用 \`-a/--all\` 与 \`--amend\`。`,
     // zx_20261120_2 M2「通」：标本里 5 次 `illegal_char` + 2 次 `not_in_whitelist` 都卡在同一个组合场景——
     //   要 cd 又要管道，两把工具各差一半。此处给出**两边都能跑通**的写法，不是让模型猜。
     '- 组合场景：需要 `cd` + 管道时——在 `execute_command` 里直接 `cd sub && cmd`（输出自动截断，别接 `| tail`），或在 `bash` 里用绝对路径/`-f` 参数避免 `cd`。',
@@ -472,20 +563,24 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
     return {
       ok: false,
       payload: {
-        error: `命令含${rejectedCharKind(rejCh)}「${displayChar(rejCh)}」，bash 不支持。${rejectedCharAlternative(rejCh, 'bash')}`,
+        error: `命令含${rejectedCharKind(rejCh)}「${displayChar(rejCh)}」，bash 不支持。${rejectedCharAlternative(rejCh, 'bash')} ${SHELL_UNSUPPORTED_FORMS_HINT}`,
         char: displayChar(rejCh),
         deny_kind: 'illegal_char',
       },
     };
   }
-  if (/\$\s*\(/.test(command) || /\$\{/.test(command)) return { ok: false, payload: { error: '命令替换 $()/${} 禁止执行。' } };
+  if (/\$\s*\(/.test(command) || /\$\{/.test(command)) {
+    // zx_20261218_2 B5（M-12）：补可行动出路——先跑内层再写结果（拆单条），多步改用 execute_command
+    //   （`execute_command` 同样拒 `$`，故只让它做多段串联，不引导再写 `$()`）。
+    return { ok: false, payload: { error: `命令替换 $()/\${} 禁止执行。请先单独执行内层命令、把结果直接写进命令（拆成单条）；或改用 execute_command 串联多步（不要用 $()）。 ${SHELL_UNSUPPORTED_FORMS_HINT}` } };
+  }
   for (const segment of splitShellPipes(command)) {
     const s = segment.trim();
     if (!s) return { ok: false, payload: { error: '管道存在空段，命令非法。' } };
     const sCheck = stripSafeRedirections(s);
     const name = s.split(/\s+/)[0]?.split('/').pop() || '';
     if (['sh', 'bash', 'zsh'].includes(name)) {
-      return { ok: false, payload: { requires_privilege: true, command, message: '禁止直接执行shell解释器。请使用 ask_user 请求批准，用户批准后 run_privileged 执行。' } };
+      return { ok: false, payload: { requires_privilege: true, command, message: `禁止直接执行shell解释器。请使用 ask_user 请求批准，用户批准后 run_privileged 执行。 ${SHELL_UNSUPPORTED_FORMS_HINT}` } };
     }
     if (name === 'cd') {
       // zx_20261113_2 M9：`cd` 不是特权命令，是「用错了工具」——点名 execute_command。
@@ -494,7 +589,7 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
       // zx_20261127_4 B3-d「度」：原文案先给 `mvn -f`（只对 Java 仓成立）与 execute_command，真标本
       //   `06f9ecf0` 因此白扔一次调用。改为先给**与语言无关**的两条真出路：读文件用 read_file / 列目录用
       //   list_files（都不占探索配额），确有 shell 需求再走 execute_command。
-      return { ok: false, payload: { error: 'bash 不支持 cd（本工具只做单条只读命令）。看文件用 read_file、列目录用 list_files（都不占探索配额）；确需在子目录跑 shell 命令时改用 execute_command（它可 cd）；mvn 另可用 -f <module>/pom.xml 免 cd。', deny_kind: 'not_in_whitelist' } };
+      return { ok: false, payload: { error: `bash 不支持 cd（本工具只做单条只读命令）。看文件用 read_file、列目录用 list_files（都不占探索配额）；确需在子目录跑 shell 命令时改用 execute_command（它可 cd）；mvn 另可用 -f <module>/pom.xml 免 cd。 ${SHELL_UNSUPPORTED_FORMS_HINT}`, deny_kind: 'not_in_whitelist' } };
     }
     if (name === 'sed' && s.includes(' -i')) return { ok: false, payload: { error: 'sed -i 禁止，用 write_file 修改文件' } };
     if (name === 'find' && /-exec|-delete/.test(s)) return { ok: false, payload: { error: 'find -exec/-delete 禁止' } };
@@ -509,7 +604,21 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
       };
     }
     if (!SAFE_READONLY_COMMANDS.has(name) && !isReadonlyIntrospectionCommand(s)) {
-      return { ok: false, payload: { error: `${name} 不在只读白名单。特权命令(安装依赖/启动服务)请用 ask_user→run_privileged。`, deny_kind: 'not_in_whitelist' } };
+      // zx_20261217_5 B2（M-20）：测试入口不在 bash 只读白名单——点名正确工具（execute_command 可跑测试），
+      //   原句前缀与提示常量逐字保留（护 rr_zx_20260915 断言）。
+      const testRunnerHint = /^(vitest|jest|pytest)$/.test(name)
+        ? '跑测试请改用 execute_command（如 `pnpm test` / `pnpm exec vitest run`）；`bash` 只做单条只读命令。 '
+        : '';
+      // zx_20261218_2 B5（M-12）：`npx` 与只读复合 shell（for/while/true 等）反复被拒——
+      //   判据/白名单一字不动（刻意**不**把 npx 纳入），只把可行动出路说清。前缀与提示常量保留。
+      const whitelistHint = name === 'npx'
+        ? '跑本地工具/脚本请改用 execute_command，如 `apps/worker-ant-desktop/node_modules/.bin/<tool>`（如 tsx）或 `pnpm exec <tool>`；`bash` 只做单条只读命令。 '
+        : name === 'tsx' || name === 'ts-node'
+          ? '跑脚本/校验请改用 execute_command（如 `./apps/worker-ant-desktop/node_modules/.bin/tsx scripts/<脚本>.ts`）；`bash` 只做单条只读命令。 '
+          : /^(for|while|until|if|case|true|false)$/.test(name)
+            ? 'for/while 等复合 shell 或 `|| true` 这类写法请改用 execute_command（可串联多步），或拆成单条只读命令；`bash` 只做单条只读命令。 '
+            : '';
+      return { ok: false, payload: { error: `${name} 不在只读白名单。特权命令(安装依赖/启动服务)请用 ask_user→run_privileged。 ${testRunnerHint}${whitelistHint}${SHELL_UNSUPPORTED_FORMS_HINT}`, deny_kind: 'not_in_whitelist' } };
     }
   }
   return { ok: true };
@@ -521,6 +630,119 @@ export interface ReadonlyBashOptions {
    * （`;` / `&&` / `||`，每段仍走同一份只读白名单）。关 ⇒ 逐字回到旧行为（分隔符一律拒）。
    */
   allowMultiSegment?: boolean;
+  /**
+   * zx_20261215_1 B1（M-03）：本任务的项目工作目录。提供时（且多段开关开），
+   * 以 `cd <该目录> && …` / `cd <该目录> ; …` 开头的前导等价段会被安全剥离后再逐段校验；
+   * 异目录 `cd` 不剥、仍按原提示拒绝。单段纯 `cd` 维持拒绝（最小改动）。
+   */
+  workingDir?: string;
+}
+
+/** 引号感知切出首段与首个分隔符之后的余串（只认 `&&` 与 `;`；`||`/管道不剥）。 */
+function splitLeadingSegment(command: string): { first: string; rest: string } | null {
+  const s = command;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (ch === ';') return { first: s.slice(0, i), rest: s.slice(i + 1) };
+    if (ch === '&' && s[i + 1] === '&') return { first: s.slice(0, i), rest: s.slice(i + 2) };
+    if (ch === '|') return null;
+  }
+  return null;
+}
+
+/** 引号感知分词（只为剥离前导 `cd <dir>` 服务）。 */
+function quoteAwareWords(segment: string): string[] {
+  const out: string[] = [];
+  for (const m of segment.matchAll(/"[^"]*"|'[^']*'|\S+/g)) {
+    const raw = m[0] ?? '';
+    out.push(raw.replace(/^(["'])(.*)\1$/, '$2'));
+  }
+  return out;
+}
+
+/**
+ * 安全剥离**等价前导 `cd <workingDir>`**（M-03）：解析后与 workingDir 相同才剥，异目录不剥。
+ * 仅在多段校验前调用；连续多个等价 `cd` 也一并剥离。单段纯 `cd` 不在剥离范围（保持拒绝）。
+ */
+function stripEquivalentLeadingCd(command: string, workingDir: string): string {
+  const cwd = path.resolve(workingDir);
+  const inside = (target: string): boolean => target === cwd || target.startsWith(cwd + path.sep);
+  let current = command;
+  while (true) {
+    const lead = splitLeadingSegment(current);
+    if (!lead) break;
+    const words = quoteAwareWords(lead.first.trim());
+    if (words.length !== 2 || words[0] !== 'cd') break;
+    const target = path.resolve(cwd, words[1]!);
+    // zx_20261217_1 B2（修 M-16）：允许 `cd <工作目录内子目录> && <只读命令>`（如 `cd sub && grep …`）——
+    //   仅**校验时**剥离前导 cd；原命令仍原样交 shell 执行（工作目录语义不变）。越出工作目录的 cd 仍拒。
+    if (!inside(target)) break;
+    const rest = lead.rest.trim();
+    if (!rest) break;
+    current = rest;
+  }
+  return current;
+}
+
+/**
+ * zx_20261217_1 B2（修 M-19）：98% 预算硬上限下允许的**收尾提交**窄口判据。
+ * 只认单条 `git add` / `git commit`（路径限定）；禁止组合命令/管道/重定向/命令替换/--amend/-A/--all。
+ * 其它命令在硬上限下一律拒——预算闸没被取消，只是给「把已完成改动提交入库」留合法出口。
+ */
+export function isHardCapGitClosingCommand(command: string): boolean {
+  const c = String(command ?? '').trim();
+  if (!c) return false;
+  if (/[\n\r]/.test(c)) return false;
+  if (/[;&|<>`]/.test(c) || /\$\(/.test(c) || /\$\{/.test(c)) return false;
+  if (/^git\s+add\b/.test(c)) {
+    if (/\s(-A|--all)\b/.test(c)) return false;
+    const rest = c.replace(/^git\s+add\s*/, '').trim();
+    if (!rest) return false;
+    const parts = rest.split(/\s+/).filter(Boolean);
+    // 至少一个非选项、非单纯的 `.` 路径（路径限定纪律）
+    const paths = parts.filter((x) => !x.startsWith('-'));
+    if (paths.length === 0 || paths.every((x) => x === '.')) return false;
+    return true;
+  }
+  if (/^git\s+commit\b/.test(c)) {
+    if (/--amend\b/.test(c)) return false;
+    if (/\s(-a|-am|--all)\b/.test(c)) return false;
+    if (!/\s-m\s+\S|\s--message(=|\s+)\S/.test(c)) return false;
+    const rest = c.replace(/^git\s+commit\s*/, '').trim();
+    return rest.length > 0;
+  }
+  return false;
+}
+
+/**
+ * zx_20261217_3 B2（M-30/M-31）：末步预留（剩余步数 ≤ 预留线）对 `execute_command` 的**收尾白名单**。
+ *
+ * 与 98% 硬上限的 `isHardCapGitClosingCommand` 分开：那条只放行 git add/commit 且被旧断言钉住
+ * （`pnpm build` 必须仍拒）；末步预留不是预算耗尽，而是给收尾留的窗口，需要能跑 typecheck/build/rr
+ * 与提交（S6 真标本：节点进入末步预留后 execute_command 被一并禁用，只能写 handoff 并 ask_user 求续跑）。
+ * 允许唯一前导形态 `cd <无壳元字符路径> && <单条收尾命令>`；其余组合/管道/重定向一律拒。
+ */
+export function isStepCapClosingCommand(command: string): boolean {
+  let c = String(command ?? '').trim();
+  if (!c || /[\n\r]/.test(c)) return false;
+  const cd = /^cd\s+([^\s;&|<>`$(){}]+)\s*&&\s*(.+)$/.exec(c);
+  if (cd) c = cd[2]!.trim();
+  if (/[;&|<>`]/.test(c) || /\$\(/.test(c) || /\$\{/.test(c)) return false;
+  if (isHardCapGitClosingCommand(c)) return true;
+  if (/^(?:pnpm|npx)\s+(?:--filter\s+\S+\s+)?(?:typecheck|build)\b/.test(c)) return true;
+  if (/^pnpm\s+rr:all\b/.test(c)) return true;
+  if (/^node\s+scripts\/run-rr-all\.mjs\b/.test(c)) return true;
+  if (/^(?:pnpm\s+exec\s+tsx\s+|(?:apps\/worker-ant-desktop\/node_modules\/\.bin\/)?tsx\s+)scripts\/rr_zx_[0-9A-Za-z_]+\.ts\b/.test(c)) return true;
+  if (/^git\s+(?:status(?:\s+--short)?|log\s+--oneline(?:\s+-\d+)?|diff\s+--stat)\s*$/.test(c)) return true;
+  return false;
 }
 
 /**
@@ -530,19 +752,17 @@ export interface ReadonlyBashOptions {
  * 多为把「几条只读命令串起来」塞进 `bash`。开关开时按引号感知切成段，**每段**复用同一份
  * 只读判定（解释器/`cd`/`sed -i`/`find -exec`/重定向/白名单一项不少）；任一不满足整串拒。
  * 关 ⇒ 旧路径逐字不变。
+ * zx_20261215_1 B1（M-03）：开关开且给了 workingDir 时，先剥离等价前导 `cd <workingDir>` 段。
  */
 export function validateReadonlyBashCommand(command: string, opts: ReadonlyBashOptions = {}): BashVerdict {
-  if (DESTROY_PATTERNS.some((p) => command.includes(p))) return { ok: false, payload: { error: '破坏性命令被拦截', deny_kind: 'destructive' } };
-  if (opts.allowMultiSegment && /;|&&|\|\|/.test(command)) {
-    const segments = splitShellSegments(command).map((s) => s.trim()).filter(Boolean);
+  if (DESTROY_PATTERNS.some((p) => command.includes(p))) return { ok: false, payload: { error: '破坏性命令被拦截', deny_kind: 'destructive', hint: '临时文件请创建在 /tmp；沙箱不放行 rm，勿用 rm 清理仓库内临时件（收尾时写回执说明即可）。' } };
+  const effective = opts.allowMultiSegment && opts.workingDir
+    ? stripEquivalentLeadingCd(command, opts.workingDir)
+    : command;
+  if (opts.allowMultiSegment && /;|&&|\|\|/.test(effective)) {
+    const segments = splitShellSegments(effective).map((s) => s.trim()).filter(Boolean);
     if (segments.length > MAX_SHELL_SEGMENTS) {
-      return {
-        ok: false,
-        payload: {
-          error: `命令共 ${segments.length} 段（按 ${MULTI_SEGMENT_SEPARATORS.map((s) => `「${s}」`).join('/')} 切分），超过单次上限 ${MAX_SHELL_SEGMENTS} 段。请拆成多次单独调用。`,
-          deny_kind: 'illegal_char',
-        },
-      };
+      return { ok: false, payload: segmentLimitPayload(segments.length) };
     }
     for (const seg of segments) {
       const v = validateReadonlyBashSingle(seg);
@@ -550,7 +770,7 @@ export function validateReadonlyBashCommand(command: string, opts: ReadonlyBashO
     }
     return { ok: true };
   }
-  return validateReadonlyBashSingle(command);
+  return validateReadonlyBashSingle(effective);
 }
 
 /**
@@ -684,6 +904,8 @@ export async function searchPathForPattern(opts: {
         if (depth > 12 || results.length >= max) return;
         const full = path.join(d, name);
         if (name.startsWith('.') || name === 'node_modules') continue;
+        // zx_20261217_1 B5（修 M-12）：归档目录默认不扫（真标本：模型把 `apps/_archive/...` 旧 server 当现行实现写进方案）。
+        if (name === '_archive') continue;
         try {
           const st = await fsp.stat(full);
           if (st.isDirectory()) { await walkDir(full, depth + 1); }
@@ -734,9 +956,19 @@ export function paginateReadFile(
   opts?: { offset?: number; limit?: number; maxChars?: number },
 ): ReadFilePage {
   const MAX = opts?.maxChars ?? READ_FILE_MAX_CHARS;
-  const lines = full.split('\n');
-  const totalLines = lines.length;
+  // zx_20261218_2 B5（M-21）：`totalLines` 口径与 `wc -l` / 编辑器行号对齐——末尾换行是**终止符**，
+  //   不另算一行（旧 `full.split('\n').length` 使 `foo\n` 多报 1 行：agent-executor 共 3999 行 vs wc -l 3998）。
+  //   内容保真：`lines` 去掉末尾空段，但读到文件尾时把原有末尾换行补回（既有逐字断言 `…\n` 原文仍成立）。
+  const rawLines = full.split('\n');
+  const trailingNewline = full.endsWith('\n');
+  const lines = trailingNewline ? rawLines.slice(0, -1) : rawLines;
+  const totalLines = full === '' ? 0 : lines.length;
   const totalChars = full.length;
+  if (totalLines === 0) {
+    return {
+      text: '', totalLines: 0, totalChars, startLine: 0, endLine: 0, truncated: false, nextOffset: null,
+    };
+  }
   const start = Math.max(0, Math.floor(opts?.offset ?? 0));
   const end = opts?.limit != null ? start + Math.max(0, Math.floor(opts.limit)) : totalLines;
 
@@ -747,7 +979,8 @@ export function paginateReadFile(
     };
   }
 
-  const body = lines.slice(start, end).join('\n');
+  const sliceEnd = Math.min(end, totalLines);
+  const body = lines.slice(start, sliceEnd).join('\n') + (sliceEnd >= totalLines && trailingNewline ? '\n' : '');
 
   if (body.length > MAX) {
     const head = body.slice(0, MAX);

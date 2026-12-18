@@ -1052,7 +1052,9 @@ async function main(): Promise<void> {
   {
     // 接线：runner 真把 fields.acceptanceCriteria 传进 create（不是只在别处算一遍）。
     const src = CODE(`${A}/src/main/core/node-request-runner.ts`);
-    ok(/const fields\s*=\s*relayTaskFields\(req\)/.test(src), 'R-7e runner 读结构化字段');
+    // zx_20261218_14 S4：runner 调用点增可选补充参（`relayTaskFields(req, runOpts?.supplement)`）——
+    //   按新真源改钉更强形状（仍必须是 const fields = relayTaskFields(req, …)）。
+    ok(/const fields\s*=\s*relayTaskFields\(req,\s*runOpts\?\.supplement\)/.test(src), 'R-7e runner 读结构化字段');
     ok(/acceptance_criteria:\s*fields\.acceptanceCriteria/.test(src),
       'R-7f ★★runner 把验收标准交给 `tasks.create`（读去注释后的代码）');
   }

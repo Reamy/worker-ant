@@ -196,6 +196,21 @@ export function goalAchievedOf(
   return score >= GOAL_ACHIEVED_MIN_SCORE;
 }
 
+/**
+ * zx_20261217_5 B1（M-19）：`finalize_task` 路径的 `premature` 派生——**唯一真源**。
+ *
+ * 旧实现 `finPremature = budgetCapReached(ctxJson)`：只要预算带 ≥4（≥95%）就标 `premature=true`，
+ * 使 `goalAchievedOf` 的 `premature⇒false` 契约把**验收全过、经 finalize_task 主动收口**的任务
+ * （真标本 S1：验收 6/6、95 分、97.9% 预算）也标成 `goal_achieved=false`。
+ * 现语义：只有「预算已触顶且**未**验收全过（含豁免）」才算被迫收尾；验收全过是明确达成，不算 premature。
+ * （`run_close` 出口的 `prematureEnd` 不走此函数，其撞顶被迫收尾语义不变。）
+ */
+export function finalizePrematureOf(budgetCap: boolean, evidence: GoalEvidence): boolean {
+  if (!budgetCap) return false;
+  if (evidence === 'acceptance_passed' || evidence === 'acceptance_passed_with_waivers') return false;
+  return true;
+}
+
 /** `ctx.completion_quality` 的规范形状 */
 export interface CompletionAccount {
   score: number;

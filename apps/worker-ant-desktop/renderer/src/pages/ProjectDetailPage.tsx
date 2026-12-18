@@ -462,14 +462,16 @@ export default function ProjectDetailPage() {
   // B6: `next` 省略 ⇒ 用输入框；显式传 `null` ⇒ 清除（删 `context_json.model_override` 一个键）。
   async function saveModelOverride(next?: string | null) {
     if (!id) return;
+    // zx_20261218_2 修复：以实际写入值判文案（旧实现留空点保存实际是清除，却提示「已保存」）。
+    const target = next === undefined ? (modelDraft.trim() || null) : (next && next.trim() ? next.trim() : null);
     setModelSaving(true);
     try {
-      await projects.modelOverride.set(id, next === undefined ? (modelDraft.trim() || null) : next);
+      await projects.modelOverride.set(id, target);
       const mo = await projects.modelOverride.get(id);
       setModelOv(mo);
       setModelOvErr('');
       setModelDraft(mo.project_override || '');
-      fb.ok(next === null ? '已清除项目指定模型' : '项目指定模型已保存');
+      fb.ok(target === null ? '已清除项目指定模型' : '项目指定模型已保存');
     } catch (e) { fb.fail('「项目指定模型」未保存', e); }
     setModelSaving(false);
   }

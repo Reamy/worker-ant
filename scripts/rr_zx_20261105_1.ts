@@ -225,7 +225,8 @@ function sectionA(): void {
   ok(accept.includes('每条判据须附 evidence_refs') && accept.includes('run:<id>'), 'A38 判卷提示词要求引用运行证据');
   const ev = readCode(`${A}/src/main/core/exec-evidence.ts`);
   // A_20261205_5 D：证据面带最后修改时刻 + 自测块（仍必须同源取运行证据）。
-  ok(ev.includes('listRuntimeEvidence(db, taskId)')
+  // zx_20261214_1 B1（M3）：取证索引改为全量（`limit=0`），仍是 `listRuntimeEvidence` 原件、不折叠。
+  ok(ev.includes('listRuntimeEvidence(db, taskId, 0)')
     && ev.includes('renderRuntimeEvidence(bundle.runtimeEvidence, { staleBefore: opts?.latestEditAt })')
     && ev.includes('renderSelfTests(bundle, opts?.latestEditAt)'),
     'A39 判卷证据面同源取运行证据（含新鲜度/自测块）');

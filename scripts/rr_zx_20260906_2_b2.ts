@@ -57,8 +57,10 @@ const fnStart = acceptSrc.indexOf('async function checkAcceptanceCriteria');
 // 收敛后的真源函数在 `exec-acceptance.ts` 且为该文件最后一个函数 ⇒ 体内取到文件尾（不跨相邻函数）。
 const fnBody = acceptSrc.slice(fnStart);
 ok(fnBody.includes('recordAcceptanceOutcome(db, taskId, decided)'), '验收证据经 recordAcceptanceOutcome 落库(四出口共用一笔)');
-// A_20261205_5 C：落账带 errorDetail（仅 error 结局）；无条件/2 空格缩进不变。
-ok(/^\s{2}const payload = recordAcceptanceOutcome\(db, taskId, decided, \{ errorDetail: errDetail \}\);/m.test(fnBody), '落库调用无条件(不再只有"通过"那一支落库 ⇒ 台账恒 0 的病根已除)');
+// A_20261205_5 C：落账带 errorDetail（仅 error 结局）+ zx_20261215_1 B4：非 own 判据路径解析来源随账落库；
+//   无条件/2 空格缩进不变（钉更强形状：两键同在，且调用仍无条件）。
+// zx_20261218_2 B2（M-22）改钉：调用仍无条件、2 空格缩进；新增 declaredCriteriaTotal 键（更强形状：三键同在）。
+ok(/^\s{2}const payload = recordAcceptanceOutcome\(db, taskId, decided, \{ errorDetail: errDetail, criteriaPathResolved: pathResolved, declaredCriteriaTotal: splitCriteriaLines\(criteria\)\.length \}\);/m.test(fnBody), '落库调用无条件(不再只有"通过"那一支落库 ⇒ 台账恒 0 的病根已除)');
 // zx_20261118_2 M5「豁」：判据前移到"未豁免的未达项"——豁免项不阻断，未豁免的拒收仍走同一处判定。
 //   断言钉的是**更强的新真源**（不是放宽：任何漏掉 `waived !== true` 的写法都会被这条抓住）。
 ok(acc.includes('const failed = checks.filter((c) => c.passed === false && c.waived !== true);'),

@@ -4,7 +4,7 @@ import { Section } from '../components/ui/Card';
 import { useState, useEffect } from 'react';
 import { notifyDialog, confirmDialog } from '../lib/dialog';
 import { ansProxy } from '../lib/ipc';
-import { Server, RefreshCw, Circle, Trash2, Pencil, Plus, Activity, RotateCcw, Eye, X } from 'lucide-react';
+import { Server, RefreshCw, Circle, Power, PowerOff, Pencil, Plus, Activity, RotateCcw, Eye, X } from 'lucide-react';
 // 库内时间列是 UTC 且不带 Z——换算只此一份（写在本行所示模块里），不在本页另抄
 import { formatDbTime } from '../lib/deliverable-view';
 
@@ -29,9 +29,18 @@ export default function McpPage() {
 
   useEffect(() => { load(); }, []);
   async function load() { setLoading(true); setError(''); try { const d = await ansProxy.get<McpServer[]>('/api/v1/mcp?all=1'); setItems(d as McpServer[]); } catch(e) { setError((e as Error).message); } setLoading(false); }
-  async function handleDelete(id: string) { if (!(await confirmDialog({ title: '确定删除？' }))) return; try { await ansProxy.delete(`/api/v1/mcp/${id}`); load(); } catch {} }
-  async function handleHealthCheck(id: string) { try { await ansProxy.post(`/api/v1/mcp/${id}/health-check`); load(); } catch { notifyDialog({ title: '健康检查失败', tone: 'error' }); } }
-  async function handleRefresh(id: string) { try { await ansProxy.post(`/api/v1/mcp/${id}/refresh`); load(); } catch { notifyDialog({ title: '刷新工具缓存失败', tone: 'error' }); } }
+  // zx_20261217_3 B3（M-23）：删除改为明确「禁用/启用」——禁用后执行/注入读点只认 active，工具不会被任务获取/注入。
+  async function handleDisable(m: McpServer) {
+    if (!(await confirmDialog({ title: `禁用「${m.name}」`, body: '禁用后任务执行时不再获取/注入该服务的工具；可在本页重新启用。', confirmText: '禁用', danger: true }))) return;
+    try { await ansProxy.post(`/api/v1/mcp/${m.id}/disable`); await load(); }
+    catch (e) { notifyDialog({ title: '禁用失败', body: (e as Error)?.message || String(e), tone: 'error' }); }
+  }
+  async function handleEnable(m: McpServer) {
+    try { await ansProxy.post(`/api/v1/mcp/${m.id}/enable`); await load(); }
+    catch (e) { notifyDialog({ title: '启用失败', body: (e as Error)?.message || String(e), tone: 'error' }); }
+  }
+  async function handleHealthCheck(id: string) { try { await ansProxy.post(`/api/v1/mcp/${id}/health-check`); load(); } catch (e) { notifyDialog({ title: '健康检查失败', body: (e as Error)?.message || String(e), tone: 'error' }); } }
+  async function handleRefresh(id: string) { try { await ansProxy.post(`/api/v1/mcp/${id}/refresh`); load(); } catch (e) { notifyDialog({ title: '刷新工具缓存失败', body: (e as Error)?.message || String(e), tone: 'error' }); } }
   async function showDetail(id: string) { try { const d = await ansProxy.get<McpServer>(`/api/v1/mcp/${id}`); setDetail(d as McpServer); } catch { setDetail(items.find(i => i.id === id) || null); } }
 
   const statusLabels: Record<string, string> = { active: '正常', error: '异常', disabled: '已禁用', healing: '恢复中', unknown: '未知' };
@@ -50,7 +59,9 @@ export default function McpPage() {
       {error && <p className="text-bad text-sm mb-4">错误: {error}</p>}
       {items.length === 0 ? <p className="text-ink-mute text-center py-12">暂无 MCP 服务</p> : (
         <div className="space-y-2">
-          {items.map(m => (
+          {items.map(m => {
+            const disabled = m.status === 'disabled';
+            return (
             <Section padded={false} className="p-4 flex items-center justify-between">
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <Server className="w-5 h-5 text-accent flex-shrink-0" />
@@ -60,18 +71,25 @@ export default function McpPage() {
                     <span className={`text-micro px-1.5 py-0.5 rounded cursor-pointer hover:underline text-accent`} onClick={() => showDetail(m.id)}><Eye className="w-3 h-3 inline" /> 详情</span>
                   </div>
                   <p className="text-xs text-ink-mute font-mono truncate">{m.endpoint || '—'}</p>
-                  <p className="text-xs text-ink-mute mt-0.5">传输: {m.transport || '—'} · 最近检查: {formatTime(m.health_check_at)}</p>
+                  <p className="text-xs text-ink-mute mt-0.5">传输: {m.transport || '—'} · 最近检查: {formatTime(m.health_check_at)}{disabled ? ' · 已禁用（任务不会获取/注入）' : ''}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
                 <span className={`text-xs px-2 py-0.5 rounded-full ${statusColors[m.status || 'unknown'] || 'bg-paper text-ink-mute'}`}>{statusLabels[m.status || 'unknown'] || m.status || '未知'}</span>
-                <button aria-label="健康检查" onClick={() => handleHealthCheck(m.id)} className="p-1 hover:bg-accent-soft rounded" title="健康检查"><Activity className="w-3.5 h-3.5 text-accent" /></button>
-                <button aria-label="刷新工具缓存" onClick={() => handleRefresh(m.id)} className="p-1 hover:bg-ok-soft rounded" title="刷新工具缓存"><RotateCcw className="w-3.5 h-3.5 text-ok" /></button>
-                <button aria-label="编辑" onClick={() => { setEditItem(m); setShowForm(true); }} className="p-1 hover:bg-accent-soft rounded" title="编辑"><Pencil className="w-3.5 h-3.5 text-accent" /></button>
-                <button aria-label="删除" onClick={() => handleDelete(m.id)} className="p-1 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-bad" /></button>
+                {disabled ? (
+                  <button aria-label="启用" onClick={() => handleEnable(m)} className="p-1 hover:bg-ok-soft rounded" title="启用"><Power className="w-3.5 h-3.5 text-ok" /></button>
+                ) : (
+                  <>
+                    <button aria-label="健康检查" onClick={() => handleHealthCheck(m.id)} className="p-1 hover:bg-accent-soft rounded" title="健康检查"><Activity className="w-3.5 h-3.5 text-accent" /></button>
+                    <button aria-label="刷新工具缓存" onClick={() => handleRefresh(m.id)} className="p-1 hover:bg-ok-soft rounded" title="刷新工具缓存"><RotateCcw className="w-3.5 h-3.5 text-ok" /></button>
+                    <button aria-label="编辑" onClick={() => { setEditItem(m); setShowForm(true); }} className="p-1 hover:bg-accent-soft rounded" title="编辑"><Pencil className="w-3.5 h-3.5 text-accent" /></button>
+                    <button aria-label="禁用" onClick={() => handleDisable(m)} className="p-1 hover:bg-bad-soft rounded" title="禁用"><PowerOff className="w-3.5 h-3.5 text-bad" /></button>
+                  </>
+                )}
               </div>
             </Section>
-          ))}
+            );
+          })}
         </div>
       )}
       {showForm && <McpDialog server={editItem} onClose={() => { setShowForm(false); setEditItem(null); }} onSuccess={load} />}

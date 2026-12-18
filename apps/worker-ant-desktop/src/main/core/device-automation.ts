@@ -73,6 +73,12 @@ export interface RuleControlResult {
   denied?: boolean;
   reason?: string;
   result?: string;
+  /** zx_20261217_4 S3：是否发生过有界重试（`runDeviceControl` 的结果形状原样透传）。 */
+  retried?: boolean;
+  /** zx_20261217_4 S3：失败时的下一步（唯一话术真源 `controlFailureView` 给的）——进运行账 detail。 */
+  next?: string;
+  /** zx_20261217_4 S3：实际尝试次数（1 = 未重试；2 = 重试过一次）。 */
+  attempts?: number;
 }
 
 export type RuleControl = (input: {
@@ -89,6 +95,8 @@ export interface RuleRunResult {
   reason?: string;
   deviceId?: string;
   action?: string;
+  /** zx_20261217_4 S3：失败时的「下一步」（与 `wa_device_rule_runs.detail.next` 同一句）。 */
+  next?: string;
 }
 
 export interface RuleRunRow {
@@ -383,14 +391,24 @@ export async function runDeviceRulesForEvent(
         name: rule.name,
         result: res.ok ? 'ok' : (res.denied ? 'denied' : 'error'),
         ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.next ? { next: res.next } : {}),
         deviceId: rule.action.deviceId,
         action: rule.action.action,
       };
-      recordRuleRun(db, { ruleId: rule.id, trigger: event, result: result.result, detail: { deviceId: rule.action.deviceId, action: rule.action.action, reason: res.reason ?? '', result: res.result ?? '' } });
+      // zx_20261217_4 S3：失败账多记 `attempt`（第几次尝试）与 `next`（下一步）——与工具/面板同一口径，
+      //   规则动作走同一个 `runDeviceControl`，失败收口策略（有界重试/降级话术/通知）自动继承。
+      recordRuleRun(db, {
+        ruleId: rule.id, trigger: event, result: result.result,
+        detail: {
+          deviceId: rule.action.deviceId, action: rule.action.action,
+          reason: res.reason ?? '', result: res.result ?? '',
+          attempt: res.attempts ?? 1, next: res.next ?? '',
+        },
+      });
       out.push(result); opts.onRun?.(result);
     } catch (e) {
       const result: RuleRunResult = { ruleId: rule.id, name: rule.name, result: 'error', reason: (e as Error)?.message || String(e), deviceId: rule.action.deviceId, action: rule.action.action };
-      recordRuleRun(db, { ruleId: rule.id, trigger: event, result: 'error', detail: { deviceId: rule.action.deviceId, action: rule.action.action, reason: result.reason } });
+      recordRuleRun(db, { ruleId: rule.id, trigger: event, result: 'error', detail: { deviceId: rule.action.deviceId, action: rule.action.action, reason: result.reason, attempt: 1, next: '' } });
       out.push(result); opts.onRun?.(result);
     } finally { running.delete(rule.id); }
   }

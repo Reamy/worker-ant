@@ -141,6 +141,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showNotification: (title: string, body: string): Promise<void> =>
     ipcRenderer.invoke('notifications:show', title, body),
 
+  // zx_20261215_2 S2（定时任务）：定时计划管理面（schedule:list/create/toggle/delete）。
+  //   通道名与 main 侧 `ipc/schedule.ipc.ts` 一一对应；renderer 的 `lib/ipc.ts` schedules.* 消费同一组。
+  scheduleList: (): Promise<unknown> => ipcRenderer.invoke('schedule:list'),
+  scheduleCreate: (input: unknown): Promise<unknown> => ipcRenderer.invoke('schedule:create', input),
+  scheduleToggle: (id: string, enabled?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('schedule:toggle', id, enabled),
+  scheduleUpdate: (id: string, patch: unknown): Promise<unknown> => ipcRenderer.invoke('schedule:update', id, patch),
+  scheduleDelete: (id: string): Promise<unknown> => ipcRenderer.invoke('schedule:delete', id),
+
   // C1 (2026-09-04_2): 设置变更实时推送（免打扰/声音运行中即时生效）
   onSettingsChanged: (callback: (data: { key: string; value: string }) => void): void => {
     ipcRenderer.on('settings:changed', (_event, data) => callback(data as { key: string; value: string }));

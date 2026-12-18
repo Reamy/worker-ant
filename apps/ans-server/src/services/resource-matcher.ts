@@ -4,6 +4,13 @@ import { effectiveContextFloor } from './model-context-floor.js';
 
 const logger = createLogger('matcher');
 
+/**
+ * zx_20261218_2 B5（M-20）：排除能力后零命中回退的**告警去重表**。
+ * 同一组排除能力 + 同一选中端点只报一次 `warn`（重复命中降为 `debug`，文件日志最低 info 级不会刷屏）。
+ * 仅降噪，不改选型行为与返回字段。
+ */
+const capabilityFallbackWarned = new Set<string>();
+
 export type MatchStrategy = 'cost-optimal' | 'latency-optimal' | 'capability-best' | 'balanced';
 
 /** zx_20261002 M14: 主模型对请求能力集的满足度。`'partial'` = 全中池为空时的**降级选型**。 */
@@ -316,10 +323,18 @@ export function matchOptimalModel(db: Database.Database, req: MatchRequest, reso
         resourceGroups,
       );
       if (relaxed.primary) {
-        logger.warn(
-          { req, chosen: relaxed.primary.id, model: relaxed.primary.model_name },
-          `排除能力[${req.excludeCapabilities!.join(', ')}]后零命中 ⇒ 放宽排除回退选型（capabilityFallback=exclude）`,
-        );
+        // zx_20261218_2 B5（M-20）：同组合只 warn 一次，重复命中降 debug（选型/返回字段逐字不变）。
+        const warnKey = `${uniqueCaps(req.excludeCapabilities!).sort().join(',')}=>${relaxed.primary.id}`;
+        const fallbackMsg = `排除能力[${req.excludeCapabilities!.join(', ')}]后零命中 ⇒ 放宽排除回退选型（capabilityFallback=exclude）`;
+        if (!capabilityFallbackWarned.has(warnKey)) {
+          capabilityFallbackWarned.add(warnKey);
+          logger.warn({ req, chosen: relaxed.primary.id, model: relaxed.primary.model_name }, fallbackMsg);
+        } else {
+          logger.debug(
+            { req, chosen: relaxed.primary.id, model: relaxed.primary.model_name, deduped: true },
+            fallbackMsg,
+          );
+        }
         return {
           ...relaxed,
           capabilityFallback: 'exclude',

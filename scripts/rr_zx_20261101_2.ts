@@ -818,7 +818,10 @@ async function main(): Promise<void> {
     ok(regSrc.includes('desired_json') && regSrc.includes('desired: row.desired_json == null'), 'I41 台账行投影读期望态');
 
     const toolSrc = CODE('apps/worker-ant-desktop/src/main/core/tools/device.ts');
-    const controlBlock = toolSrc.slice(toolSrc.indexOf('if (r.ok && dev)'), toolSrc.indexOf('return { ok: r.ok'));
+    // zx_20261217_4 S3：成功分支的判据由「r.ok」扩成「finalOk（下发成功 或 回读确认已生效）」——
+    //   锚点随之更新到同一块（块内仍是：写期望态 → 仅需回读协议回读 → 不改判定），断言语义不变。
+    const successAt = toolSrc.indexOf('if (finalOk && dev)');
+    const controlBlock = toolSrc.slice(successAt, toolSrc.indexOf('if (finalOk) {', successAt));
     ok(controlBlock.includes('setDeviceDesired('), 'I42 控制成功写期望态');
     ok(controlBlock.includes('STATE_READBACK_PROTOCOLS.has(dev.protocol)'), 'I43 仅对需回读协议回读');
     ok(controlBlock.includes('readbackAfterControl('), 'I44 回读真被调用');

@@ -27,6 +27,68 @@ export function recordTaskFile(db: Database.Database, taskId: string, absPath: s
   }
 }
 
+/** 写账/快照路径归一：`\` → `/`、去前导 `./` 与多余前导 `/`（比较两侧用同一口径）。 */
+export function normalizeLedgerPath(p: string): string {
+  return String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').trim();
+}
+
+/**
+ * 该相对路径是否落在本任务写账内（归因的唯一路径判据）。
+ *
+ * 同路径直接命中；另允许「工作目录是 git 仓的子目录」时快照路径以 `/<写账相对路径>` 结尾
+ * （git 通道的路径相对仓根、写账路径相对工作目录，两者只差一层前缀）。
+ */
+export function isPathInLedger(rel: string, owned: ReadonlySet<string>): boolean {
+  const p = normalizeLedgerPath(rel);
+  if (!p) return false;
+  if (owned.has(p)) return true;
+  for (const o of owned) if (o && p.endsWith(`/${o}`)) return true;
+  return false;
+}
+
+/**
+ * zx_20261218_3 S3（归因同源）：**本任务写入账的单一只读口** —— `wa_task_files` 里本任务写过的路径。
+ *
+ * 归因（世界模型审计的 `[文件新增]` / 第二通道清单 / `data/` 非沙箱 WARN / `change_evidence`）
+ * 只认这一本账：工作树里多出来的 untracked 文件若不在这本账里，就不是本任务写的
+ * （监控轮询器、ANS、日志等其它进程的写入不再冒名；`fileMutationCount>0` 也不再作凭据）。
+ *
+ * 返回：相对 `workingDir`、`/` 归一、去重保序的相对路径清单；三种情况**分得清**：
+ *   · 表可读且有行 ⇒ 账内路径清单；
+ *   · 表可读但本任务 0 行 ⇒ `[]`（有表、确实没写过）；
+ *   · 表不存在 / 查询异常（老库、旧夹具手写 DDL）⇒ `null` —— 调用方据此**回落旧行为**
+ *     （mtime 窗口扫描），不把「读不到账」冒充成「没写过」。
+ */
+export function taskWrittenRelPaths(
+  db: Database.Database,
+  taskId: string,
+  workingDir: string,
+): string[] | null {
+  let rows: Array<{ path?: string | null }>;
+  try {
+    rows = db.prepare('SELECT path FROM wa_task_files WHERE task_id = ?').all(taskId) as Array<{ path?: string | null }>;
+  } catch {
+    return null; // 缺表/异常 ⇒ null（不是空账）
+  }
+  const wd = String(workingDir ?? '').trim();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const raw = String(r?.path ?? '').trim();
+    if (!raw) continue;
+    const abs = path.isAbsolute(raw) ? raw : path.resolve(wd || '.', raw);
+    const relRaw = wd ? (path.relative(wd, abs) || abs) : abs;
+    // zx_20261218_4 B8（M-23）：只认工作目录内的相对路径——`/tmp` 探针等外部路径过滤掉
+    //   （`path.relative` 对目录外给出 `../…` 前缀；缺 workingDir 时 abs 为绝对路径也过滤）。
+    if (!wd || !relRaw || relRaw === '.' || relRaw === '..' || relRaw.startsWith('..' + path.sep) || relRaw.startsWith('../') || path.isAbsolute(relRaw)) continue;
+    const rel = normalizeLedgerPath(relRaw);
+    if (!rel || rel.startsWith('..') || seen.has(rel)) continue;
+    seen.add(rel);
+    out.push(rel);
+  }
+  return out;
+}
+
 /** 本任务写过（账）∪ 已登记交付物（表）的绝对路径，去重、保序。 */
 export function ownedPaths(db: Database.Database, taskId: string): string[] {
   const out = new Set<string>();

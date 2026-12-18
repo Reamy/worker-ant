@@ -157,12 +157,12 @@ function sectionS2(): void {
   eq(count('grep -r foo .'), true, 'S2-A14 递归 grep 仍计配额');
 
   // S2-B 配额上限 30→40（小步数/其它原型逐值不变）
-  eq(resolveExplorationQuota(130, 'code'), { soft: 12, hard: 40 }, 'S2-B1 code 130 步 ⇒ hard 40（原 30）');
+  eq(resolveExplorationQuota(130, 'code'), { soft: 12, hard: 48 }, 'S2-B1 code 130 步 ⇒ hard 48（B6 改钉；原 40）');
   eq(resolveExplorationQuota(60, 'code').hard, 30, 'S2-B2 code 60 步 ⇒ 仍 30（比例未到上限）');
   eq(resolveExplorationQuota(10, 'conversation'), { soft: 4, hard: 6 }, 'S2-B3 conversation 逐值不变');
   eq(resolveExplorationQuota(80, 'code').hard, 40, 'S2-B4 code 80 步 ⇒ 封顶 40');
   const stepSrc = fs.readFileSync(path.join(root, A, 'src/main/core/step-budget.ts'), 'utf-8');
-  ok(/code:\s*40/.test(stepSrc) && /configuration:\s*30/.test(stepSrc), 'S2-B5 只抬 code，configuration 维持 30');
+  ok(/code:\s*48/.test(stepSrc) && /configuration:\s*30/.test(stepSrc), 'S2-B5 code 硬线 48（B6 改钉），configuration 维持 30');
 }
 
 // ── S3 鉴：高熵规则对结构化串收窄 ───────────────────────────────────────────

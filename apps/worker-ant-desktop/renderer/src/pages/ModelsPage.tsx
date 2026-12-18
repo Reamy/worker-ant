@@ -101,6 +101,22 @@ const CAPABILITIES = (
   .sort((a, b) => CATEGORY_ORDER[a[1].category] - CATEGORY_ORDER[b[1].category])
   .map(([value, m]) => ({ value, label: m.label, desc: m.description }));
 
+// zx_20261215_2 S5（同源约束加固）：能力值 → 中文标签的**唯一查表**，与上面 `CAPABILITIES` 同源
+//   （`MODEL_CAPABILITY_META.label`）——S4 闭集扩 `ui`/`design` 后，新增两值的中文标签自动来自真源：
+//   · `ui` → 「界面交互」
+//   · `design` → 「视觉设计」
+//   本页**不手抄第二份词表**。能力 chip 走这一个函数；表里没有的值如实回原值（不静默吞）。
+const CAPABILITY_BY_VALUE: Record<string, { label: string; desc: string }> = Object.fromEntries(
+  CAPABILITIES.map(c => [c.value, { label: c.label, desc: c.desc }]),
+);
+function capabilityLabel(value: string): string {
+  return CAPABILITY_BY_VALUE[value]?.label ?? value;
+}
+function capabilityTitle(value: string): string {
+  const m = CAPABILITY_BY_VALUE[value];
+  return m?.desc ? `${value} · ${m.desc}` : value;
+}
+
 // 真源 `PROVIDER_CAPABILITY_HINTS` 与本表同名同义，直接改引（旧手抄表缺 `openrouter`）。
 const PROVIDER_CAP_HINTS: Record<string, string[]> = PROVIDER_CAPABILITY_HINTS;
 
@@ -906,7 +922,7 @@ export default function ModelsPage() {
                       <p className="text-xs text-ink-mute flex flex-wrap items-center gap-1">
                         <span>{m.provider_name || m.provider_id || '—'} ·</span>
                         {caps.length > 0
-                          ? caps.map(c => <span key={c} className="text-micro px-1 py-0.5 bg-line rounded leading-none">{c}</span>)
+                          ? caps.map(c => <span key={c} title={capabilityTitle(c)} className="text-micro px-1 py-0.5 bg-line rounded leading-none">{capabilityLabel(c)}</span>)
                           : <span>—</span>}
                         <span>·</span>
                         <span title={caps.length === 1 && caps[0] === 'embedding' ? '嵌入模型：上下文/最大输出不参与对话选型，以模型实际能力为准' : undefined}>{formatContext(m.context_window)}</span>

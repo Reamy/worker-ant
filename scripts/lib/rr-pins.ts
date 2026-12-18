@@ -189,8 +189,12 @@ export function checkBuildPins(ok: OkFn, opts: PinCheckOpts = {}): void {
     if (n > 0) {
       // 取**产物里的 build 值本身**（引号无关），而非"含该子串"——注释里的轮次名会造成假阳性（本轮实测踩到）。
       const hits = [...blob.matchAll(/build\s*:\s*['"](zx_[0-9_]+)['"]/g)].map((m) => m[1]!);
-      ok(hits.length === 1 && hits[0] === tag, `产物内 build 值与源码同值（${tag}，源码行 ${buildTagLine(srcText)}）`,
-        hits.length ? `实测 ${hits.length} 处：${hits.join(',')}` : '(产物内未找到 build 值，请先 tsup)');
+      const same = hits.length === 1 && hits[0] === tag;
+      const baseDetail = hits.length ? `实测 ${hits.length} 处：${hits.join(',')}` : '(产物内未找到 build 值)';
+      // zx_20261218_2 B4（M-16）：失败时给出可行动出路（升 build 后先 rebuild dist 再跑全量）；
+      //   label 子串保持不变（rr_zx_20260913/_12/_14 按旧子串断言）。
+      ok(same, `产物内 build 值与源码同值（${tag}，源码行 ${buildTagLine(srcText)}）`,
+        same ? baseDetail : `${baseDetail}（先 cd apps/worker-ant-desktop && pnpm build 重建 dist）`);
     }
   }
 }

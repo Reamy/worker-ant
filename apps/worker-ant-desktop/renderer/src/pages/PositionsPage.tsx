@@ -29,6 +29,13 @@ import {
 } from '../../../src/main/core/positions.js';
 import { confirmDialog, promptDialog } from '../lib/dialog';
 import { routineSkipLabel, routineStatusLabel } from '../lib/routine-view';
+// zx_20261218_12 S4「岗·零」：技能草案资格解释与一键生成回执（纯模块；文案与两侧判据同源，页面不手抄第二份）。
+import {
+  skillDraftabilityViewOf,
+  skillDraftReceiptOf,
+  type SkillDraftabilityReportLike,
+  type SkillDraftEnsureResultLike,
+} from '../lib/position-skill-draft-view';
 // zx_20261121_3 M5：页头 / 按钮 / 三态统一走共用原语（一处形状），逻辑与文案保持原样。
 import { PageHeader, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
 
@@ -171,6 +178,51 @@ export default function PositionsPage() {
   // zx_20261129_4 乙：岗位覆盖（只读；读不到如实说「未采集」，不写 0）。
   const [coverage, setCoverage] = useState<PositionCoverageView | null>(null);
   const [coverageError, setCoverageError] = useState('');
+  // zx_20261218_12 S4「岗·零」：技能草案资格分诊（只读 `positions:skillDraftability`）+ 一键生成回执。
+  //   `skillDraftability === null` 且无错 = 读取中（不编 0）；`readable:false` = 旧库缺表（同样不编 0）。
+  const [skillDraftability, setSkillDraftability] = useState<SkillDraftabilityReportLike | null>(null);
+  const [skillDraftError, setSkillDraftError] = useState('');
+  const [skillDraftBusy, setSkillDraftBusy] = useState(false);
+  const [skillDraftReceipt, setSkillDraftReceipt] = useState('');
+
+  /** zx_20261218_12 S4「岗·零」：读技能草案资格分诊（只读；读失败把 message 原样上屏，不静默吞）。 */
+  async function loadSkillDraftability(): Promise<void> {
+    try {
+      const r = await invoke<SkillDraftabilityReportLike>('positions:skillDraftability');
+      setSkillDraftability(r);
+      setSkillDraftError('');
+    } catch (e) {
+      setSkillDraftability(null);
+      setSkillDraftError((e as Error)?.message || String(e));
+    }
+  }
+
+  /**
+   * zx_20261218_12 S4「岗·零」：一键把「已采纳 ∧ 可复用 ∧ 已晋升为技能」的经验补成技能草案
+   * （幂等；只写 draft，永不自动批准）。成功后刷新**既有**草案列表并把 created 条数上屏；
+   * 失败把 message 原样上屏（不静默吞）。
+   */
+  async function ensureSkillDrafts(): Promise<void> {
+    if (skillDraftBusy) return;
+    setSkillDraftBusy(true);
+    setSkillDraftError('');
+    setSkillDraftReceipt('');
+    try {
+      const r = await invoke<SkillDraftEnsureResultLike>('positions:ensureSkillDrafts');
+      setSkillDraftReceipt(skillDraftReceiptOf(r));
+      await loadSkillDraftability();
+      if (detail) {
+        await loadDetail(detail.position.id);
+        await loadList(detail.position.id);
+      } else {
+        await loadList();
+      }
+    } catch (e) {
+      setSkillDraftError((e as Error)?.message || String(e));
+    } finally {
+      setSkillDraftBusy(false);
+    }
+  }
 
   async function loadCoverage(): Promise<void> {
     try {
@@ -179,6 +231,8 @@ export default function PositionsPage() {
     } catch (e) {
       setCoverageError((e as Error)?.message || String(e));
     }
+    // zx_20261218_12 S4「岗·零」：资格解释与覆盖同刷（晋升/采纳会改变「可生成 N 条」）。
+    void loadSkillDraftability();
   }
 
   /** zx_20261202_5 S5：读岗位能力卡 v2（只读；读失败如实显示，不把"读不到"当"没有"）。 */
@@ -675,6 +729,8 @@ export default function PositionsPage() {
 
   // zx_20261121_3 M5：首屏三态同形（载入骨架 / 读失败可重试 / 空态给出口），读不到不冒充"没有岗位"。
   const loadingFirst = loading && rows.length === 0;
+  // zx_20261218_12 S4「岗·零」：资格解释句 + 「生成技能草案」按钮两侧（文案与判据同源于 `lib/position-skill-draft-view`）。
+  const skillDraftView = skillDraftabilityViewOf(skillDraftability, { busy: skillDraftBusy });
   const enabledCount = rows.filter((p) => p.enabled).length;
   const pendingLessonTotal = rows.reduce((n, p) => n + (p.pendingLessons || 0), 0);
   // 一句主张只用页面已有事实（岗位数 / 启用数 / 待确认经验数），不编数字。
@@ -739,6 +795,29 @@ export default function PositionsPage() {
             </>
           ) : (
             <span className="text-ink-mute">{coverageError ? `未采集：${coverageError}` : '读取中…'}</span>
+          )}
+        </div>
+        {/* zx_20261218_12 S4「岗·零」：技能 0 的解释与一键生成——
+            覆盖行旁补「可生成 N 条（未采纳 a / 未晋升 c / 未标可复用 b）」资格解释句 + 次要按钮「生成技能草案」；
+            eligible = 0 时按钮 disabled、文案为「暂无可生成草案（原因：未采纳 a / 未晋升 c）」；
+            文案与两侧判据同源于 `lib/position-skill-draft-view.ts`（页面不手抄第二份）；只补这一行，不重做覆盖率行/草案列表/逐条沉淀。 */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-mini text-ink-soft">
+          {skillDraftError ? (
+            <span className="text-warn">技能草案分诊：{skillDraftError}</span>
+          ) : !skillDraftView.ready ? (
+            <span className="text-ink-mute">{skillDraftView.explainText}</span>
+          ) : (
+            <>
+              <span>{skillDraftView.explainText}</span>
+              <button
+                type="button"
+                onClick={() => void ensureSkillDrafts()}
+                disabled={skillDraftView.disabled}
+                title={skillDraftView.disabledReason || '把已晋升为「技能」的经验补成技能草案（幂等，只写 draft，待你审批）'}
+                className="px-2 py-0.5 border rounded-control hover:bg-paper disabled:opacity-50 disabled:cursor-not-allowed"
+              >{skillDraftBusy ? '生成中…' : skillDraftView.buttonLabel}</button>
+              {skillDraftReceipt && <span className="text-ok">{skillDraftReceipt}</span>}
+            </>
           )}
         </div>
       </Section>

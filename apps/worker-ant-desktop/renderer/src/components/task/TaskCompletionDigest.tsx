@@ -64,6 +64,9 @@ export interface TaskCompletionDigestProps {
   onOpenFirstDeliverable?: () => void;
   /** 下一步：跳到过程（执行流/日志）——展开折叠后仍可直达详细块 */
   onOpenProcess?: () => void;
+  /** zx_20261214_1 B14（M27）：结论 / 目标达成（完成态唯一一块的组成部分）。 */
+  conclusion: string | null;
+  goal: string | null;
 }
 
 /**
@@ -91,6 +94,9 @@ export interface CompletionDigestInput {
   tokens: number;
   qualityScore?: number | null;
   qualityVia?: string | null;
+  /** zx_20261214_1 B14（M27）：结论 / 目标达成——并入完成态**唯一**一块（StateCoreInfo 的 completed 桶不再渲染）。 */
+  conclusion?: string | null;
+  goal?: string | null;
   /** 费用原值（元）；null/undefined ⇒ 成本行不显示费用 */
   cost?: number | null;
   onOpenDeliverables: () => void;
@@ -128,6 +134,8 @@ export function completionDigestProps(input: CompletionDigestInput): TaskComplet
     onOpenDeliverables: input.onOpenDeliverables,
     onOpenFirstDeliverable: input.onOpenFirstDeliverable,
     onOpenProcess: input.onOpenProcess,
+    conclusion: input.conclusion ?? null,
+    goal: input.goal ?? null,
   };
 }
 
@@ -137,6 +145,7 @@ export default function TaskCompletionDigest(props: TaskCompletionDigestProps): 
     conversationCount, stepCount, elapsedText,
     tokens, qualityScore, qualityVia, costText,
     onOpenDeliverables, onOpenFirstDeliverable, onOpenProcess,
+    conclusion, goal,
   } = props;
 
   const first = deliverables[0];
@@ -170,6 +179,9 @@ export default function TaskCompletionDigest(props: TaskCompletionDigestProps): 
             ? '东西都在「产出物」里（可预览、可打开所在目录）；下面一行是验收结论。'
             : '这次没有落盘成果——如果本来就只要一段答复，看下面的对话即可。'}
         </p>
+        {/* zx_20261214_1 B14（M27）：结论 / 目标达成并入本块——完成态只保留这一块“已完成”。 */}
+        {conclusion && <p className="mt-2 text-sm text-ink-soft"><span className="text-xs text-ink-mute">结论：</span>{conclusion}</p>}
+        {goal && <p className="mt-1 text-sm text-ink-soft"><span className="text-xs text-ink-mute">目标达成：</span>{goal}</p>}
 
         <div className="mt-2 flex items-center gap-2 flex-wrap text-xs">
           {acceptance ? (

@@ -29,6 +29,11 @@ export const ARCHETYPE_NODE_CATEGORY: Record<TaskArchetype, NodeCardCategory | n
   research: 'research',
   document: 'text',
   conversation: null,
+  // zx_20261213_3 S3：界面交互要改前端代码 ⇒ 与 `code` 同类目（`code` 类节点能写盘、能跑命令）。
+  ui: 'code',
+  // zx_20261213_3 S3：视觉设计的主体产物是**规范 / 设计稿说明**（散文 + 图），只需读写文本 ⇒ `text`
+  //   （每台工蚁卡恒含）；不做成 `null`（不外派）——设计活适合分给擅长该域的节点。
+  design: 'text',
 };
 
 /** 形态 → 类目（纯函数；`conversation` ⇒ `null`）。 */

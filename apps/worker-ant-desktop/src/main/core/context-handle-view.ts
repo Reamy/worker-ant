@@ -19,6 +19,21 @@ export const CONTEXT_PAYLOAD_HANDLE_RE = /^p-[0-9a-f]{16}(?:-[0-9]+)?$/;
 export const CONTEXT_PAYLOAD_HANDLE_PREFIX = 'ctx:';
 
 /**
+ * 归一化句柄输入：允许调用方带 `ctx:` 前缀或前后空白。
+ *
+ * zx_20261216_4 S6（修 M-24）：本函数原在 `context-payloads.ts`（值依赖链含 `node:crypto`）。
+ *   但 `injection-bill.ts` 运行时要用它，而 `exec-metrics.ts` → `injection-bill.ts` 会被渲染层
+ *   链（`TaskDetailPage` / `TaskBudgetSeat`）带进 Vite 构建 ⇒ 撞 `node:crypto` 炸 renderer build。
+ *   它只依赖本文件的前缀常量（零依赖），故移到此处；`context-payloads.ts` 原样重导出，既有路径不变。
+ */
+export function normalizeContextPayloadHandle(raw: unknown): string {
+  let s = typeof raw === 'string' ? raw : String((raw as { handle?: unknown } | null)?.handle ?? '');
+  s = s.trim();
+  if (s.toLowerCase().startsWith(CONTEXT_PAYLOAD_HANDLE_PREFIX)) s = s.slice(CONTEXT_PAYLOAD_HANDLE_PREFIX.length).trim();
+  return s;
+}
+
+/**
  * 从 `source_hint` 里取出句柄：`ctx:p-…` ⇒ `p-…`；不是 `ctx:` 分支 / 形状不符 ⇒ `''`（不猜）。
  *
  * 账单卡据此判断「这一条是不是原文副本」——**唯一**的分支口，不在 JSX 里再写一次 `startsWith`。

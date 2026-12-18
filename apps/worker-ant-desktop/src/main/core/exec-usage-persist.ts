@@ -7,6 +7,34 @@
 import { buildUsageBreakdown, priceUsage, usagePairFromRaw, type UsagePair } from './usage-accounting.js';
 import { readCacheReadings } from './fold-cache-math.js';
 
+/**
+ * zx_20261214_3 B3（M19）：真实口径接近/超过预算时的**迁移 WARN 唯一成文处**（纯函数，零 IO）。
+ *
+ * 病根：旧文案把 `input.maxTokens`（任务 `context_json.budget_max_tokens`）说成「项目预算」，
+ *   且只给真实数、不给旧口径数与闸当前口径，读的人看不出「真实比旧口径高多少 / 闸眼下按哪把尺」。
+ *   这里把值与措辞同源：真实/旧口径两数、任务 Token 预算占比、旧口径占比、当前闸口径一次说全。
+ *   ⚠ 只改文案与指标诚实，不切闸：`engine.token_gate_on_real_usage` 缺省仍 false、行为不变。
+ */
+export function formatUsageAccountingWarn(input: {
+  realTokens: number;
+  legacyTokens: number;
+  maxTokens: number;
+  realRatio: number;
+  gateMode: string;
+}): string {
+  const real = Number(input.realTokens) || 0;
+  const legacy = Number(input.legacyTokens) || 0;
+  const max = Number(input.maxTokens) || 0;
+  const realRatio = Number.isFinite(Number(input.realRatio)) ? Number(input.realRatio) : (max > 0 ? real / max : 0);
+  const legacyRatio = max > 0 ? legacy / max : 0;
+  const realPct = Math.round(realRatio * 100);
+  const legacyPct = Math.round(legacyRatio * 100);
+  const over = realRatio >= 1 ? '超过' : '接近';
+  return `[WARN] 记账口径已修正：本次真实用量 ${real} / 旧口径 ${legacy}；`
+    + `已按真实口径${over}任务 Token 预算 ${max}（${realPct}%，旧口径占比 ${legacyPct}%）；`
+    + `闸仍按${input.gateMode === 'real' ? '真实口径' : '旧口径'}（budget_gate_mode=${input.gateMode}），未硬停，请复核预算后开启真实硬闸`;
+}
+
 export interface UsagePersistInput {
   ctxJson: Record<string, unknown>;
   main: { prompt: number; completion: number; tokens: number; cost: number };
@@ -89,7 +117,14 @@ export function persistMainUsage(input: UsagePersistInput): void {
     const realRatio = realTokens / input.maxTokens;
     if (realRatio >= 0.6) {
       ctxJson.finalize_checks = input.mergeChecks(ctxJson.finalize_checks, [
-        `[WARN] 记账口径已修正：本次真实用量 ${realTokens}（旧口径 ${input.legacy.tokens}），已${realRatio >= 1 ? '超过' : '接近'}项目预算 ${input.maxTokens}（${Math.round(realRatio * 100)}%）；未硬停，请复核预算后开启真实硬闸`,
+        formatUsageAccountingWarn({
+          realTokens,
+          legacyTokens: input.legacy.tokens,
+          maxTokens: input.maxTokens,
+          realRatio,
+          // 本分支只在 `!input.tokenGateOnReal` 时进入；闸口径与上方 budget_gate_mode 同源。
+          gateMode: input.tokenGateOnReal ? 'real' : 'legacy',
+        }),
       ], input.runId);
     }
   }

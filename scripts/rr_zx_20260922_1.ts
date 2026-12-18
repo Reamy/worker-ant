@@ -427,17 +427,21 @@ async function main(): Promise<void> {
       `硬限=${specC.hard} / 预警=${specC.warn}`);
 
     // 标本 D（该不命中，反证）：否则"把白名单塞满"就能骗过标本 C
-    const heavy = ['read_file', 'execute_command', 'bash'];
+    // zx_20261217_1 B2（修 M-19）：98% 档放回 execute_command（仅 git add/commit 收尾窄口，见 exec-step 包装）；
+    //   read_file/bash 仍在 98% 档被禁。
+    const heavy = ['read_file', 'bash'];
     const stillWarn = heavy.every((t) => has(BUDGET_WARN_TOOLS, t));
     const notHard = heavy.every((t) => !has(BUDGET_HARD_STOP_TOOLS, t));
-    crit('M6', stillWarn && notHard,
-      'F10-2 **标本 D 该不命中**：`read_file`/`bash`/`execute_command` 在 95% 档**仍保留**、'
-      + '在 98% 档**仍被禁** ⇒ 白名单没有被"塞满"成什么都放行',
-      `95%档在册=${stillWarn} / 98%档被禁=${notHard}`);
-    crit('M6', has(BUDGET_WARN_TOOLS, 'edit_file') && !has(BUDGET_HARD_STOP_TOOLS, 'edit_file'),
-      'F10-3 95%/98% 的分界仍在 `edit_file` 上（95% 允许完成当前原子改动、98% 真禁）——'
-      + '这正是两档名单**刻意不同**的唯一理由，不得合并',
-      '');
+    const execNarrow = has(BUDGET_HARD_STOP_TOOLS, 'execute_command');
+    crit('M6', stillWarn && notHard && execNarrow,
+      'F10-2 **标本 D 该不命中**：`read_file`/`bash` 在 95% 档保留、98% 档仍禁；'
+      + '`execute_command` 在 98% 档仅保留 git add/commit 收尾窄口（修 M-19）',
+      `95%档在册=${stillWarn} / 98%档被禁=${notHard} / execute_command 窄口=${execNarrow}`);
+    crit('M6', has(BUDGET_WARN_TOOLS, 'edit_file') && has(BUDGET_HARD_STOP_TOOLS, 'edit_file'),
+      'F10-3 zx_20261216_1 B2（M-15）：**98% 档仍保留 `edit_file`**（允许完成当前原子改动/落盘后再收尾；'
+      + 'read_file/execute_command/bash 仍禁见 F10-2）——旧口径 98% 真禁 edit_file 会让实施中途的补丁落不了盘'
+      + '（真库 S1 标本：调查完 4 处补丁时被拒「工具 edit_file 已禁用」只能交 partial 底稿）',
+      `95%档含edit_file=${has(BUDGET_WARN_TOOLS, 'edit_file')} / 98%档含edit_file=${has(BUDGET_HARD_STOP_TOOLS, 'edit_file')}`);
 
     // ── 接线：两个分支各自读**导出的真名单**，且不再内联字面量 ──────────────
     // zx_20260929 M9：两处消费点（`OUTPUT_ONLY_TOOLS`）随步回调搬入 `core/exec-step.ts` ⇒ 面换并集。
@@ -452,11 +456,10 @@ async function main(): Promise<void> {
     // 挂账 G：文案里 `edit_file` 重复（真库原文 `… execute_command, bash, edit_file。` 出现两次）
     const stamp = execSideCode.match(/insertBudgetMsg\(`\[预算超限\][^`]*`\)/g) ?? [];
     const dupPush = countOcc(execSideCode, "[...removed, 'edit_file']");
-    crit('M6', dupPush === 0 && countOcc(execSideCode, "!removed.includes('edit_file')") === 1,
-      'F10-5 挂账 G：`[...removed, \'edit_file\']` **零处**（不再把同一名字拼第二遍）；'
-      + '改由 `!removed.includes(\'edit_file\')` 去重后**只补名单**'
-      + '（M9：该段随步回调搬入 `core/exec-step.ts`，面取执行体侧；`removed` 是步内局部量 ⇒ 无 `d.` 前缀）',
-      `旧写法 ${dupPush} 处 / 去重写法 ${countOcc(execSideCode, "!removed.includes('edit_file')")} 处 / 该段文案 ${stamp.length} 条`);
+    crit('M6', dupPush === 0 && countOcc(execSideCode, "removed.includes('edit_file')") === 0,
+      'F10-5 zx_20261216_1 B2（M-15）：edit_file 已进真名单 `BUDGET_HARD_STOP_TOOLS`，exec-step **不再**手工把 '
+      + '`edit_file` 塞进 removed（旧 `!removed.includes(\'edit_file\')` 补名单行已删；否则文案会谎称它被禁）',
+      `旧写法 ${dupPush} 处 / 手工补 removed ${countOcc(execSideCode, "removed.includes('edit_file')")} 处 / 该段文案 ${stamp.length} 条`);
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -1019,7 +1022,7 @@ CREATE INDEX idx_order_payment_trade_no ON t_order_payment (trade_no);
     /** 先插**任务行**再取 before（否则 before/after 的 taskStates 集合不同，会把夹具自身的插入读成"任务状态变更") */
     const seedTask = async (id: string, projectId: string): Promise<Record<string, unknown>> => {
       m5db.prepare("INSERT INTO wa_tasks (id, project_id, title, status, context_json) VALUES (?, ?, ?, 'executing', '{}')").run(id, projectId, id);
-      const before = (await captureWorldSnapshot(m5db as never, projectId))!;
+      const before = (await captureWorldSnapshot(m5db as never, projectId, { deadlineMs: 120_000 }))!;
       m5db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?')
         .run(JSON.stringify({ world_snapshot_before: before, finalize_checks: ['[PASS] 示例'] }), id);
       return before;
@@ -1030,7 +1033,7 @@ CREATE INDEX idx_order_payment_trade_no ON t_order_payment (trade_no);
     const dBig = mkDir('big', SNAPSHOT_FILE_LIMIT + 1);          // 刚过界一个（同一只夹具兼职标本 A）
     mkProj5('wp-edge', dEdge);
     mkProj5('wp-big', dBig);
-    const sEdge = (await captureWorldSnapshot(m5db as never, 'wp-edge'))!;
+    const sEdge = (await captureWorldSnapshot(m5db as never, 'wp-edge', { deadlineMs: 120_000 }))!;
     crit('M5', sEdge.truncated === false && sEdge.fileCount === SNAPSHOT_FILE_LIMIT,
       'M5-C1 **边界下侧**：恰好 ' + SNAPSHOT_FILE_LIMIT + ' 个文件 ⇒ `truncated === false`'
       + '（若实现写成 `>=`，这一条必红——它就是"边界在 2001 才置位"的判别式）',

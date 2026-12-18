@@ -219,14 +219,18 @@ async function main(): Promise<void> {
   console.log('\n【D1】plan_profile 配额只抬高、不压低');
   {
     const { deriveShellExploreQuota } = await import('../apps/worker-ant-desktop/src/main/core/tool-registry.js');
-    eqOk(deriveShellExploreQuota(75, 'code', 'plan_profile').hard, 38,
-      'D1-1 S1 样本（code/75）⇒ 取自有 38，不再被 plan_profile 36 压低');
-    eqOk(deriveShellExploreQuota(75, 'code', 'plan_profile', 12).hard, 50,
-      'D1-2 自有 38 + 附言补额 12 ⇒ 50');
+    // zx_20261218_12 S7（M-03）改钉（更强）：plan_profile 硬线 36 → 48（60 步起 ratio=0.8 首次生效）。
+    //   仍守「只抬高、不压低」：取自有（code/75 ⇒ 38）与规划子档（75 ⇒ 48）的较大值 48。
+    eqOk(deriveShellExploreQuota(75, 'code', 'plan_profile').hard, 48,
+      'D1-1 S1 样本（code/75）⇒ 取两者较大 48（plan_profile 48 > 自有 38；S7/M-03 改钉）');
+    eqOk(deriveShellExploreQuota(75, 'code', 'plan_profile', 12).hard, 60,
+      'D1-2 自有 48 + 附言补额 12 ⇒ 60');
     eqOk(deriveShellExploreQuota(45, 'research', 'plan_profile').hard, 36,
       'D1-3 research 子任务在 45 步仍按 36（未被改窄）');
-    eqOk(deriveShellExploreQuota(75, 'plan_profile').hard, 36,
-      'D1-4 规划任务自身仍按 36（原值不变）');
+    eqOk(deriveShellExploreQuota(75, 'plan_profile').hard, 48,
+      'D1-4 规划任务自身按 48（S7/M-03 改钉：不是 36）');
+    eqOk(deriveShellExploreQuota(40, 'plan_profile').hard, 32,
+      'D1-5 40 步规划任务仍 32（小步数边界不变）');
   }
 
   console.log('\n【D2】用户附言恢复补探索配额');

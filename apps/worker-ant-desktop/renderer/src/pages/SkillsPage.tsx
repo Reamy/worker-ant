@@ -9,6 +9,9 @@ import { Wand2, RefreshCw, Plus, Trash2, Pencil, X, Check, Sparkles } from 'luci
 interface Skill { id: string; name: string; description?: string; category?: string; enabled?: number; status?: string; tags?: string; version?: number; config?: string; }
 interface SkillDraft { id: string; name: string; description: string; steps: string[]; projectId?: string; projectName?: string; }
 
+// zx_20261218_9：技能列表分页大小（远端 ANS 与本地技能各自按页加载更多）。
+const SKILL_PAGE_SIZE = 20;
+
 export default function SkillsPage() {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
@@ -22,11 +25,68 @@ export default function SkillsPage() {
   // DataTable 排序
   const [sortBy, setSortBy] = useState<'name' | 'status' | 'category'>('name');
   const [sortAsc, setSortAsc] = useState(true);
+  // zx_20261218_9：远端/本地的分页元数据与「加载更多」状态
+  const [remoteTotal, setRemoteTotal] = useState(0);
+  const [remoteHasMore, setRemoteHasMore] = useState(false);
+  const [loadingMoreRemote, setLoadingMoreRemote] = useState(false);
+  const [localTotal, setLocalTotal] = useState(0);
+  const [localHasMore, setLocalHasMore] = useState(false);
+  const [loadingMoreLocal, setLoadingMoreLocal] = useState(false);
+  const [localError, setLocalError] = useState('');
 
   useEffect(() => { load(); loadDrafts(); loadLocal(); }, []);
-  async function load() { setLoading(true); setError(''); try { const d = await ansProxy.get<Skill[]>('/api/v1/skills'); setSkills(d as Skill[]); } catch(e) { setError((e as Error).message); } setLoading(false); }
+  async function load() {
+    setLoading(true); setError('');
+    try {
+      const page = await ansProxy.getPaged<Skill>(`/api/v1/skills?limit=${SKILL_PAGE_SIZE}&offset=0`);
+      setSkills(page.rows as Skill[]);
+      setRemoteTotal(page.total);
+      setRemoteHasMore(page.has_more);
+    } catch(e) { setError((e as Error).message); }
+    setLoading(false);
+  }
+  async function loadMoreRemote() {
+    if (loadingMoreRemote || !remoteHasMore) return;
+    setLoadingMoreRemote(true);
+    try {
+      const page = await ansProxy.getPaged<Skill>(`/api/v1/skills?limit=${SKILL_PAGE_SIZE}&offset=${skills.length}`);
+      setSkills((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...(page.rows as Skill[]).filter((x) => !seen.has(x.id))];
+      });
+      setRemoteTotal(page.total);
+      setRemoteHasMore(page.has_more);
+    } catch (e) { setError((e as Error).message); }
+    setLoadingMoreRemote(false);
+  }
   async function loadDrafts() { try { const r = await skillsIpc.listDrafts(); setDrafts(r.drafts); } catch {} }
-  async function loadLocal() { try { const r = await skillsIpc.list(); setLocalSkills(r.skills); } catch { setLocalSkills([]); } }
+  async function loadLocal() {
+    setLocalError('');
+    try {
+      const r = await skillsIpc.list({ limit: SKILL_PAGE_SIZE, offset: 0 });
+      setLocalSkills(r.skills);
+      setLocalTotal(r.total ?? r.skills.length);
+      setLocalHasMore(!!r.has_more);
+    } catch (e) {
+      // zx_20261218_11：本地技能读取失败不再静默成空列表（此前 SQL 列不存在被吞掉，界面只剩远端 15 条）。
+      setLocalError((e as Error).message);
+      setLocalSkills([]); setLocalTotal(0); setLocalHasMore(false);
+    }
+  }
+  async function loadMoreLocal() {
+    if (loadingMoreLocal || !localHasMore) return;
+    setLoadingMoreLocal(true);
+    try {
+      const r = await skillsIpc.list({ limit: SKILL_PAGE_SIZE, offset: localSkills.length });
+      setLocalSkills((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...r.skills.filter((x) => !seen.has(x.id))];
+      });
+      setLocalTotal(r.total ?? localTotal);
+      setLocalHasMore(!!r.has_more);
+    } catch (e) { setLocalError((e as Error).message); /* 失败保留当前页 */ }
+    setLoadingMoreLocal(false);
+  }
   async function handleApprove(id: string) { try { await skillsIpc.approve(id); await loadDrafts(); await loadLocal(); } catch {} }
   async function handleReject(id: string) { try { await skillsIpc.reject(id); await loadDrafts(); } catch {} }
   async function handlePromote(s: LocalSkillRow) {
@@ -60,11 +120,12 @@ export default function SkillsPage() {
             <option value="status">按状态</option>
           </select>
           <button onClick={() => setSortAsc(!sortAsc)} className="px-2 py-1.5 border rounded-control text-sm bg-surface hover:bg-paper" title="切换升降序">{sortAsc ? '↑升序' : '↓降序'}</button>
-          <button aria-label="刷新" onClick={load} className="p-2 hover:bg-paper rounded-control" title="刷新"><RefreshCw className="w-4 h-4" /></button>
+          <button aria-label="刷新" onClick={() => { void load(); void loadDrafts(); void loadLocal(); }} className="p-2 hover:bg-paper rounded-control" title="刷新"><RefreshCw className="w-4 h-4" /></button>
           <button onClick={() => { setEditItem(null); setShowForm(true); }} className="flex items-center gap-1 px-3 py-1.5 bg-accent text-paper rounded-control text-sm hover:bg-accent/90"><Plus className="w-3.5 h-3.5" />添加技能</button>
         </div>
       </div>
       {error && <p className="text-bad text-sm mb-4">错误: {error}</p>}
+      {localError && <p className="text-bad text-sm mb-4">本地技能读取失败: {localError}</p>}
 
       {drafts.length > 0 && (
         <div className="mb-8">
@@ -99,6 +160,7 @@ export default function SkillsPage() {
           <div className="flex items-center gap-2 mb-3">
             <Wand2 className="w-4 h-4 text-accent" />
             <h3 className="text-sm font-semibold text-ink-soft">本地技能（按项目归属）</h3>
+            <span className="text-xs text-ink-mute">已显示 {localSkills.length} / 共 {localTotal} 条</span>
           </div>
           <div className="space-y-2">
             {localSkills.map(s => (
@@ -121,6 +183,17 @@ export default function SkillsPage() {
               </Section>
             ))}
           </div>
+          {localHasMore && (
+            <div className="mt-3 text-center">
+              <button
+                onClick={() => void loadMoreLocal()}
+                disabled={loadingMoreLocal}
+                className="px-3 py-1.5 border border-line-strong rounded-control text-sm text-ink-soft hover:bg-paper disabled:opacity-50"
+              >
+                {loadingMoreLocal ? '加载中…' : `加载更多本地技能（还有 ${Math.max(0, localTotal - localSkills.length)} 条）`}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -151,6 +224,20 @@ export default function SkillsPage() {
               </Section>
             );
           })}
+        </div>
+      )}
+      {skills.length > 0 && (
+        <div className="mt-3 flex items-center justify-between">
+          <span className="text-xs text-ink-mute">已显示 {skills.length} / 共 {remoteTotal} 条</span>
+          {remoteHasMore && (
+            <button
+              onClick={() => void loadMoreRemote()}
+              disabled={loadingMoreRemote}
+              className="px-3 py-1.5 border border-line-strong rounded-control text-sm text-ink-soft hover:bg-paper disabled:opacity-50"
+            >
+              {loadingMoreRemote ? '加载中…' : `加载更多技能（还有 ${Math.max(0, remoteTotal - skills.length)} 条）`}
+            </button>
+          )}
         </div>
       )}
       {showForm && <SkillDialog skill={editItem} onClose={() => { setShowForm(false); setEditItem(null); }} onSuccess={load} />}

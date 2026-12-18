@@ -162,6 +162,54 @@ export function requestShape(body: unknown, turns: readonly ReasoningTurn[]): Re
   };
 }
 
+/**
+ * zx_20261214_3 B2（M18）：出站 `messages` 的工具调用配对守卫。
+ *
+ * 病根（真标本 S2 step 44）：模型给 `edit_file` 传了驼峰参数 ⇒ 工具 execute 抛错 ⇒ AI SDK 没发出
+ *   tool-result ⇒ 历史里只有 assistant `tool_calls` 而无对应 tool 消息 ⇒ 下一轮端点 400
+ *   `An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'`。
+ * 本纯函数只补不改：对每个 assistant 的 `tool_calls`，检查其后**紧邻的** tool 消息是否齐备；
+ *   缺哪个 id 就在现有 tool 消息之后补一条合成的错误占位 tool 消息（保持既有顺序与合法配对不动）。
+ *   返回 `repaired` = 补入的占位条数；无改动时原样返回输入对象（调用方可按 `repaired > 0` 决定是否重编码）。
+ */
+export function repairToolCallHistory(messages: unknown): { messages: unknown; repaired: number } {
+  if (!Array.isArray(messages)) return { messages, repaired: 0 };
+  const out: unknown[] = [];
+  let repaired = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    out.push(msg);
+    const m = msg as Record<string, unknown> | null | undefined;
+    if (!m || typeof m !== 'object' || m.role !== 'assistant') continue;
+    const tcs = Array.isArray(m.tool_calls) ? (m.tool_calls as Array<Record<string, unknown>>) : [];
+    if (tcs.length === 0) continue;
+    const needed: string[] = [];
+    for (const tc of tcs) {
+      const id = tc && typeof tc === 'object'
+        ? (typeof tc.id === 'string' ? tc.id : typeof tc.toolCallId === 'string' ? tc.toolCallId : '')
+        : '';
+      if (id && !needed.includes(id)) needed.push(id);
+    }
+    if (needed.length === 0) continue;
+    const present = new Set<string>();
+    let j = i + 1;
+    for (; j < messages.length; j++) {
+      const nxt = messages[j] as Record<string, unknown> | null | undefined;
+      if (!nxt || typeof nxt !== 'object' || nxt.role !== 'tool') break;
+      out.push(nxt);
+      const id = typeof nxt.tool_call_id === 'string' ? nxt.tool_call_id : typeof nxt.toolCallId === 'string' ? nxt.toolCallId : '';
+      if (id) present.add(id);
+    }
+    for (const id of needed) {
+      if (present.has(id)) continue;
+      out.push({ role: 'tool', tool_call_id: id, content: JSON.stringify({ error: '工具未返回结果（已补记错误占位）' }) });
+      repaired++;
+    }
+    i = j - 1;
+  }
+  return { messages: repaired > 0 ? out : messages, repaired };
+}
+
 export function createReasoningAwareFetch(options: {
   /**
    * 思考过程**上屏**回调。**它只管上屏**——不给也照样累计回合、照样回填。
@@ -190,6 +238,11 @@ export function createReasoningAwareFetch(options: {
         let dirty = false;
         if (body.tool_choice !== undefined) { delete body.tool_choice; dirty = true; }
         if (backfillReasoningContent(body, turns)) dirty = true;
+        // zx_20261214_3 B2（M18）：出站工具调用配对守卫（fail-open，绝不阻断请求）。
+        try {
+          const repaired = repairToolCallHistory(body.messages);
+          if (repaired.repaired > 0) { body.messages = repaired.messages; dirty = true; }
+        } catch { /* 守卫异常 ⇒ 原样透传 */ }
         if (options.probe) probeWrite(options.probe, { at: new Date().toISOString(), phase: 'request', ...requestShape(body, turns) });
         if (dirty) init = { ...init, body: JSON.stringify(body) };
       } catch { /* body 非 JSON ⇒ 原样透传 */ }

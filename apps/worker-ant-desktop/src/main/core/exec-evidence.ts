@@ -334,7 +334,9 @@ export function collectEvidence(db: Database.Database, taskId: string): Evidence
     deliverables,
     docFiles,
     validations,
-    runtimeEvidence: listRuntimeEvidence(db, taskId),
+    // zx_20261214_1 B1（M3）：验收取证取**全量**证据——与 `enforceEvidenceBoundChecks` 的
+    //   `evidenceIndex`、判卷提示词里的 `[run:<id>]` 同一集合；展示口仍显式限 50。
+    runtimeEvidence: listRuntimeEvidence(db, taskId, 0),
     contribution,
     fileAttribution,
     runStartBaseline: readRunStartBaseline(db, taskId),

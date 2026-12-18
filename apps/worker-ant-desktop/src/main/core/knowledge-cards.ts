@@ -95,6 +95,10 @@ const CARD_SHAPE_AFFINITY: Record<string, Partial<Record<KnowledgeCardKind, numb
   research: { term: 4, lesson: 3, acceptance: 3, pitfall: 2, recipe: 1 },
   analysis: { acceptance: 4, term: 3, lesson: 3, pitfall: 3, recipe: 2 },
   conversation: { term: 3, lesson: 2, acceptance: 2, pitfall: 1, recipe: 1 },
+  // zx_20261213_3 S3：形态扩容后的亲和度（不列传平权表，等于新形态永远看不到"改界面的坑"）。
+  //   ui 偏 recipe/pitfall（"这种交互怎么写"与"哪里踩过"最有用），design 偏 lesson/term（规范与术语）。
+  ui: { recipe: 5, pitfall: 4, acceptance: 3, lesson: 2, term: 2 },
+  design: { lesson: 3, term: 3, acceptance: 2, recipe: 2, pitfall: 2 },
 };
 const DEFAULT_AFFINITY: Record<KnowledgeCardKind, number> = { term: 2, acceptance: 2, recipe: 2, lesson: 2, pitfall: 2 };
 

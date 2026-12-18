@@ -42,6 +42,11 @@ export interface ElectronAPI {
   getPathForFile(file: File): string;
   /** zx_20260911_5 M3-3: 在系统文件管理器中显示本地路径（main 侧仅接受本地绝对路径） */
   showItemInFolder(filePath: string): Promise<unknown>;
+  /** zx_20261215_2 S2（定时任务）：定时计划管理面四个通道（`schedule:list/create/toggle/delete`）。 */
+  scheduleList(): Promise<unknown>;
+  scheduleCreate(input: unknown): Promise<unknown>;
+  scheduleToggle(id: string, enabled?: boolean): Promise<unknown>;
+  scheduleDelete(id: string): Promise<unknown>;
   /** 未配置更新通道时返回 {started:false, reason}（如实说明），而非静默/报假错 */
   checkForUpdates(): Promise<{ started: boolean; reason?: string }>;
   onUpdateStatus(callback: (data: { status: string; percent?: number; message?: string; version?: string }) => void): () => void;

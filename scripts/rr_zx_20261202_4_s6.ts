@@ -252,9 +252,13 @@ async function groupG5(): Promise<void> {
   ok(store.isFallbackRunning(), 'G5-5 兜底已起');
   store.startFallback(10);
   ok(store.isFallbackRunning(), 'G5-6 重复 start 仍只有一个（幂等）');
-  await sleep(55);
+  // zx_20261216_1 B_final：55ms 固定墙钟等待在并行全量（CPU 抢占）下会只数到 1 次（假红）。
+  //   改为有界条件轮询（最多 1000ms，等 ≥2 次即通过）：断言本身不放宽（仍要求按周期真调用 ≥2 次），
+  //   只是让判据不依赖机器负载。
+  const deadline = Date.now() + 1000;
+  while (n < 2 && Date.now() < deadline) await sleep(10);
   const seen = n;
-  ok(seen >= 2, 'G5-7 兜底按周期调用 refresher（≥2 次/55ms@10ms）', `${seen} 次`);
+  ok(seen >= 2, 'G5-7 兜底按周期调用 refresher（≥2 次，条件轮询≤1000ms）', `${seen} 次`);
   store.stopFallback();
   ok(!store.isFallbackRunning(), 'G5-8 stopFallback 后定时器已停');
   await sleep(35);

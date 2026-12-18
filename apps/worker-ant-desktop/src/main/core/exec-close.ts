@@ -33,8 +33,8 @@ import { markGoalNotAchieved, goalAchievedOf, buildCompletionAccount, syncGoalAc
 import { readTaskAcceptanceCriteria, acceptanceVerdictOf, goalEvidenceOf, toAcceptanceSummary, recordAcceptanceOutcome, type AcceptanceSummary, type AcceptanceVerdict } from './acceptance-check.js';
 import { mergeFinalizeChecks } from './run-trace.js';
 import { readAcceptanceCheck } from './deliverable-lifecycle.js';
-import { budgetCapReached, stepCapContinuationOf, buildStepContinuationNote } from './step-budget.js';
-import { childrenPendingAttention } from './children-gate.js';
+import { budgetCapReached, stepCapContinuationOf, buildStepContinuationNote, shouldAutoResumeOnStepCap, prematurePauseGuidance, closeReviewAutoResumeHint, buildPrematureCloseNote, runCloseWillComplete } from './step-budget.js';
+import { childrenPendingAttention, unmetCompletedChildren } from './children-gate.js';
 import { createLogger } from './logger.js';
 import { finalizeRunClose } from './exec-finalize.js';
 import { markContributionStale } from './deliverable-attribution.js';
@@ -317,6 +317,9 @@ export async function runCloseSection(o: {
   //   完成自动恢复"）。判据（含"先失败后未完成"）在 `children-gate.ts` 一处真源，与收口闸同尺。
   const childrenPending = childrenPendingAttention(db, taskId);
   const prematureEnd = (budgetCapReached(ctxJson) || (maxSteps > 0 && stepCount >= maxSteps - 2)) && !childrenPending;
+  // zx_20261217_5 B1（M-16）：自动续跑确实会发生时，暂停文案不得再说「请人工点恢复」——
+  //   判据与调度器 autoResumeStepCapPaused 同一真源 `shouldAutoResumeOnStepCap`（加上本段即将落下的停因）。
+  const autoResumeDue = prematureEnd && shouldAutoResumeOnStepCap({ ...ctxJson, pause_reason: PAUSE_REASON_QUALITY_BELOW_BAR }).due;
 
   // zx_20261104_1 M1（G8）: 达成凭据的**唯一派生点**（账上四态）。此前的三参判据只看分数——验收未过但分
   //   ≥60 时会宣告"达成"；无验收标准时分数够也叫"达成"。凭据与 `premature`（被迫收尾）一并落进同一份账，
@@ -354,8 +357,9 @@ export async function runCloseSection(o: {
   if (prematureEnd && !hasRunOutput) {
     const capCont = stepCapContinuationOf(ctxJson);
     const capContMsg = capCont ? ` ${buildStepContinuationNote(capCont)}` : '';
+    const pauseGuidance = prematurePauseGuidance(autoResumeDue, capCont);
     db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-      .run(crypto.randomUUID(), taskId, `[未达交付·被迫收尾] 预算/步数已到顶且本轮无产出（未新增交付物、未改写文件），完成分 ${qualityScore.score} 分，任务未标完成，已暂停待人工：请核验产出后"恢复继续"或"标记完成"。${capContMsg}`);
+      .run(crypto.randomUUID(), taskId, `[未达交付·被迫收尾] 预算/步数已到顶且本轮无产出（未新增交付物、未改写文件），完成分 ${qualityScore.score} 分，任务未标完成；${pauseGuidance}`);
     pauseTask(db, { taskId, reason: PAUSE_REASON_QUALITY_BELOW_BAR, note: `预算/步数到顶且本轮无产出，任务未达交付标准${capContMsg}` });
     logger.warn({ taskId: taskId.slice(0, 8), score: qualityScore.score }, '被迫收尾且本轮无产出，任务暂停而非标完成');
     return { content: finalContent, steps: stepCount };
@@ -363,9 +367,22 @@ export async function runCloseSection(o: {
 
   // 被迫收尾但**已有本轮产出** ⇒ 可 completed，但不得宣告"达成"（账上 `premature:true` + `goal_achieved=false`）。
   //   如实告知必须是"已完成·未经验收"，不得把"分数够"写成"目标达成"。
+  // zx_20261218_12 S7（M-12）：验收 passed ⇒ 文案改为「已完成·验收通过·被迫收尾」（账上明明判过且通过，
+  //   「未经验收」是假话）；未判/无验收/未通过仍保留「已完成·未经验收」。文案真源在 `buildPrematureCloseNote`。
   const prematureNote = prematureEnd && hasRunOutput
-    ? `[已完成·未经验收] 预算/步数已到顶但本轮已有产出，按完成收口（目标达成因被迫收尾不宣告）。`
+    ? buildPrematureCloseNote({ verdict: closeVerdict, passedN: closeTotal - closeFailedN, total: closeTotal })
     : undefined;
+  // zx_20261218_12 S7（M-12）：本次是否真的按**完成收口**（下文会标 completed）——决定收口复核行能否说
+  //   「系统将自动续跑」：按完成收口后调度器不再自动续跑，说了即假话；会走暂停分支时才按同源 autoResumeDue 宣告。
+  // zx_20261218_13 B7（M-27）：单看 hasRunOutput&&score>=60 不够——验收 unjudged 封顶恰 60 仍会被
+  //   finalizeRunClose 暂停；改走同源纯判据 runCloseWillComplete（含 closeVerdict 与子任务闸）。
+  const willCompleteByRunClose = runCloseWillComplete({
+    hasRunOutput,
+    qualityScore: qualityScore.score,
+    closeVerdict,
+    childrenPending,
+    unmetChildren: (() => { try { return unmetCompletedChildren(db, taskId).length > 0; } catch { return false; } })(),
+  });
 
   // A_20261205_5 F：撞顶后再给一条**收口复核**，让「最后一条消息说截断/未完成」与
   //   「状态 completed」之间有可核对的结论账（验收 X/Y + 完成分 + 按哪条路收口）。
@@ -378,12 +395,13 @@ export async function runCloseSection(o: {
       ).get(taskId, `[收口复核]${runTag}%`);
       if (!seen) {
         const capWord = budgetCapReached(ctxJson) ? '预算' : '步数';
-        const pathWord = qualityScore.score < 60 ? '按未达标准暂停' : '按完成收口';
+        // zx_20261218_12 S7（M-12）：pathWord 也按真实路径说真话（无产出 ⇒ 下面会走暂停分支，不是"按完成收口"）。
+        const pathWord = willCompleteByRunClose ? '按完成收口' : '按未达标准暂停';
         const accTxt = closeTotal > 0
           ? `验收 ${closeVerdict}（${closeTotal - closeFailedN}/${closeTotal}）`
           : '验收未记账';
         db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-          .run(crypto.randomUUID(), taskId, `[收口复核]${runTag} 撞${capWord}上限后${pathWord}：${accTxt}；完成分 ${qualityScore.score}。步数上限不是终局，以本账为准。`);
+          .run(crypto.randomUUID(), taskId, `[收口复核]${runTag} 撞${capWord}上限后${pathWord}：${accTxt}；完成分 ${qualityScore.score}。步数上限不是终局，以本账为准。${closeReviewAutoResumeHint({ autoResumeDue, willCompleteByRunClose })}`);
       }
     } catch { /* 留痕失败不阻断收口 */ }
   }
@@ -396,8 +414,9 @@ export async function runCloseSection(o: {
     //   而恢复按同一公式重算 ⇒ 用户恢复一次、原样再撞一次（`03c71f39`）。续额要么真发了、要么真用尽，两说罢明。
     const capCont = stepCapContinuationOf(ctxJson);
     const capContMsg = capCont ? ` ${buildStepContinuationNote(capCont)}` : '';
+    const pauseGuidance = prematurePauseGuidance(autoResumeDue, capCont);
     db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-      .run(crypto.randomUUID(), taskId, `[未达交付·过早结束] 预算/步数已到顶但质量 ${qualityScore.score} 分<60${d1FailedBy}，任务未标完成，已暂停待人工：请核验产出（测试/提交/内容）后"恢复继续"或"标记完成"。${capContMsg}`);
+      .run(crypto.randomUUID(), taskId, `[未达交付·过早结束] 预算/步数已到顶但质量 ${qualityScore.score} 分<60${d1FailedBy}，任务未标完成；${pauseGuidance}`);
     // zx_20260909_1 M1(A1): 过早结束未达交付需人工→通知创建人（zx_20260917 M1：同经 `pauseTask` 一次写全）
     pauseTask(db, { taskId, reason: PAUSE_REASON_QUALITY_BELOW_BAR, note: `预算/步数到顶但质量 ${qualityScore.score} 分未达交付标准${capContMsg}` });
     logger.warn({ taskId: taskId.slice(0, 8), score: qualityScore.score }, '过早结束且质量<60，任务暂停而非标完成');

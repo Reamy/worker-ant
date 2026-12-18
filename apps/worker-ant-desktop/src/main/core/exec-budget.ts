@@ -18,6 +18,22 @@ import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { resolveCostBudget } from './agent-executor.js';
 import { ARCHETYPE_BUDGETS, type TaskArchetype } from './task-archetype.js';
+// zx_20261218_1 S3：估算-预算-步数同尺的唯一纯函数（零依赖零 IO）——旁注只「量」与「说」，不改预算。
+import { estimateBudgetView } from './estimate-budget-view.js';
+import { createLogger } from './logger.js';
+
+/** 预算解析模块的日志器（zx_20261218_1 S3：估算超预算时 `warn` 一条，level 40）。 */
+const logger = createLogger('exec-budget');
+
+/** zx_20261218_1 S3：任务 `context_json` 里与预算解析相关的字段（含开工估算与步数上限）。 */
+interface TaskBudgetCtx {
+  max_tokens_per_task?: number;
+  max_cost_usd_per_task?: number;
+  /** 开工估算（`agent-executor.ts` 的 `task.estimated` 落点写入）；缺 ⇒ 不旁注。 */
+  task_estimate?: { tokens?: unknown; steps?: unknown };
+  /** 步数上限（任务级）；缺 ⇒ 只按 Token 一把尺比。 */
+  max_steps?: unknown;
+}
 
 /**
  * zx_20261104_1 M6：费用闸的**三态**（GUI 与引擎读同一个值，不再靠两个布尔各自猜）。
@@ -60,8 +76,8 @@ export function resolveTaskBudget(o: {
   // 而引擎此前只读**项目**级 budget ⇒ 该输入是**死输入**（真库只读实测：132 个任务 0 条有值，从未生效）。
   // 一个写着「费用预算（¥ 人民币/任务）」的输入框若不改变任何行为，正是本轮要消灭的「名实不符」。
   const taskBudCtx = (() => {
-    try { return JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}') as { max_tokens_per_task?: number; max_cost_usd_per_task?: number }; }
-    catch { return {} as { max_tokens_per_task?: number; max_cost_usd_per_task?: number }; }
+    try { return JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}') as TaskBudgetCtx; }
+    catch { return {} as TaskBudgetCtx; }
   })();
   let maxTokens = Number(taskBudCtx.max_tokens_per_task) || (projectBudget.max_tokens_per_task as number) || modeBudget.tokens;
   // zx_20260910_4 C1: 字段名 max_cost_usd_per_task 是**历史误名**——本仓成本自 zx_20260904_7 起统一按
@@ -113,5 +129,35 @@ export function resolveTaskBudget(o: {
         .run(crypto.randomUUID(), taskId, `[预算提示] 项目自定义预算 ${projBudgetTokens.toLocaleString()} token 低于该类型(${archetype})默认预算 ${defaultTokens.toLocaleString()} 的 50%，可能频繁超限，建议在项目设置中上调。`);
     }
   } catch { /* 预算校验 best-effort */ }
+
+  // zx_20261218_1 S3「估算-预算-步数同尺」：开工估算已超当前生效上限 ⇒ **如实说**（17_4 台账 M-21）。
+  //   - 只「量」与「说」：不改 maxTokens / maxCost / costSrc / costGateActive（改预算须用户拍板）；
+  //   - 同一份 `task_estimate` 交纯函数 `estimateBudgetView` 同尺判定（与任务详情那行同一把尺）；
+  //   - `ok` / `unknown` 不写；`over_budget` 写一条系统会话提示（同任务同文案只写一次）+ logger.warn 一条。
+  try {
+    const te = (taskBudCtx.task_estimate && typeof taskBudCtx.task_estimate === 'object'
+      ? taskBudCtx.task_estimate
+      : {}) as { tokens?: unknown; steps?: unknown };
+    const estView = estimateBudgetView({
+      estimateTokens: te.tokens == null ? null : Number(te.tokens),
+      estimateSteps: te.steps == null ? null : Number(te.steps),
+      budgetMaxTokens: maxTokens,
+      maxSteps: taskBudCtx.max_steps == null ? null : Number(taskBudCtx.max_steps),
+    });
+    if (estView.level === 'over_budget') {
+      const notice = `[预算提示] ${estView.line}；预算不变，调整请走任务/项目预算设置`;
+      const dup = db.prepare(
+        "SELECT 1 AS x FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content = ? LIMIT 1",
+      ).get(taskId, notice) as { x?: number } | undefined;
+      if (!dup) {
+        db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+          .run(crypto.randomUUID(), taskId, notice);
+        logger.warn(
+          { taskId, estimateTokens: te.tokens, estimateSteps: te.steps, budgetMaxTokens: maxTokens, maxSteps: taskBudCtx.max_steps, ratio: estView.ratio },
+          notice,
+        );
+      }
+    }
+  } catch { /* 估算旁注 best-effort：任何异常都不得影响预算解析返回 */ }
   return { maxTokens, maxCost, costSrc, costGateActive };
 }

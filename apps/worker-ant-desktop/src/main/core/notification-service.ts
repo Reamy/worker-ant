@@ -25,6 +25,7 @@ import type { EventBus } from './event-bus.js';
 import {
   setNotifBadge,
   setNotifPopup,
+  subscribeDeviceNotifications,
   subscribeTaskNotifications,
   type NotifPopupRequest,
 } from './notification-core.js';
@@ -39,6 +40,8 @@ export {
   getTaskFocus,
   getNotificationWriteFailures,
   subscribeTaskNotifications,
+  // zx_20261217_4 S3: 设备类通知订阅（`device.control_failed`）——与任务通知同一份核（零 electron）。
+  subscribeDeviceNotifications,
   setNotifPopup,
   setNotifBadge,
   EXECUTING_STATUSES,
@@ -198,4 +201,7 @@ export function setupTaskNativeNotifications(opts: {
   setNotifBadge(applyBadge);
   setNotifPopup((req) => popup(db, req));
   subscribeTaskNotifications({ db, eventBus, ...(opts.onCompleted ? { onCompleted: opts.onCompleted } : {}) });
+  // zx_20261217_4 S3「设备控制失败收口」: 设备类通知（`device.control_failed` → 通知中心 + 原生横幅），
+  //   同设备 5 分钟至多一条（冷却判据在 `device-retry.shouldNotifyControlFailure`）。
+  subscribeDeviceNotifications({ db, eventBus });
 }

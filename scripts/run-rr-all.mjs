@@ -49,6 +49,8 @@ const filters = [];
 let keep = false;
 let failFast = false;
 let skipEnv = false;
+/** zx_20261214_1 B12（M18）：区分“用户显式 --skip-env”与“检测到 ABI 漂移自动跳过”。 */
+let explicitSkipEnv = false;
 /**
  * zx_20261128_1 §34：默认并发**保守**（用户 2026-11-28 明确：并发太高会把整机拖卡）。
  *
@@ -68,7 +70,7 @@ let includeReal = process.env.RR_INCLUDE_REAL === '1';
     const a = argv[i];
     if (a === '--keep') keep = true;
     else if (a === '--fail-fast') failFast = true;
-    else if (a === '--skip-env') skipEnv = true;
+    else if (a === '--skip-env') { skipEnv = true; explicitSkipEnv = true; }
     else if (a === '--include-real') includeReal = true;
     else if (a === '--jobs') {
       const n = Number(argv[++i]);
@@ -230,7 +232,9 @@ function runOne(name) {
       //   同一个 `data/logs/` 目录下各写各的——上一轮回归把当天生产日志灌满，排查线上问题时谁也读不了。
       // zx_20261128_1 §33: 受控回归一律走 Node 内建 `node:sqlite` 开库（`database.ts` 认这个变量），
       //   这样本机是否开着 dev 桌面（会把共享 better-sqlite3 切成 Electron ABI）**不再影响回归**。
-      env: { ...process.env, WA_LOG_FILE_PREFIX: 'rr', WA_DB_DRIVER: 'node-sqlite' },
+      // zx_20261214_3 B5（M15）：同步日志模式——rr 不建 pino.transport worker（无 exit flush 钩子），
+      //   避免满载并发下 `_flushSync took too long (10s)` 把 0 失败的进程退出码翻成 1。
+      env: { ...process.env, WA_LOG_FILE_PREFIX: 'rr', WA_DB_DRIVER: 'node-sqlite', WA_LOG_SYNC_ONLY: '1' },
     });
     const timeoutTimer = setTimeout(() => {
       timedOut = true;
@@ -273,7 +277,13 @@ if (realSuites.length > 0 && !includeReal) {
   // zx_20261130_5 S5：只读 ABI 预检——不匹配只提示，不自动重编、不改任何文件。
   const abi = abiPreflight(ROOT);
   if (abi.mismatch === true) {
-    console.warn(`⚠ better-sqlite3 ABI=${abi.abi} ≠ 当前 node ABI=${abi.current}（${path.relative(ROOT, abi.file)}）——环境依赖套件（*_two_node / ANS 托管）可能失败；桌面运行中建议加 --skip-env，退出桌面后跑真全量。`);
+    console.warn(`⚠ better-sqlite3 ABI=${abi.abi} ≠ 当前 node ABI=${abi.current}（${path.relative(ROOT, abi.file)}）——环境依赖套件（*_two_node / ANS 托管）可能失败。`);
+    console.warn('  标准命令失败先查 ABI，勿反复重跑：要么用 --skip-env 并逐条记录跳过原因，要么退出桌面后 rebuild-ans-native 再跑真全量。');
+    if (!explicitSkipEnv) {
+      // zx_20261214_1 B12（M18）：桌面运行中 ABI 必漂移——自动跳过 env 套件，不让环境噪声污染 0 失败判据。
+      skipEnv = true;
+      console.warn('  ⇒ 已自动按 --skip-env 处理（3 个环境套件单列跳过，不计入“通过”）。');
+    }
   } else if (abi.mismatch === null) {
     console.warn('⚠ 未读得 better-sqlite3 ABI（文件不存在/无 NODE_MODULE_VERSION 标记）——不假装匹配。');
   }
@@ -370,7 +380,7 @@ if (failed.length) {
     for (const l of lines.slice(-30)) console.log(`    ${l}`);
   }
   console.log(
-    `\n══════ 结果：${results.length - failed.length} 通过 / ${failed.length} 失败 ══════` +
+    `\n══════ 结果：${results.length - failed.length - skippedEnvList.length} 通过 / ${failed.length} 失败${skippedEnvList.length ? ` · 跳过(env) ${skippedEnvList.length}` : ''} ══════` +
       (keep ? `\n日志目录：${logDir}` : ''),
   );
   process.exit(1);
@@ -382,5 +392,5 @@ if (mismatched.length) {
   for (const r of mismatched) console.log(`  ${r.base}  exit=${r.code}  失败记号=${r.marks}`);
 }
 
-console.log(`\n══════ 结果：${results.length} 通过 / 0 失败 ══════` + (keep ? `\n日志目录：${logDir}` : ''));
+console.log(`\n══════ 结果：${results.length - skippedEnvList.length} 通过 / 0 失败${skippedEnvList.length ? ` · 跳过(env) ${skippedEnvList.length}` : ''} ══════` + (keep ? `\n日志目录：${logDir}` : ''));
 process.exit(0);

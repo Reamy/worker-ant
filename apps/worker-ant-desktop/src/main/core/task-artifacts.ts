@@ -16,6 +16,7 @@
  * ⚠ 零 electron / 零网络；db 只需 `prepare().get/all/run`（node:sqlite 与 better-sqlite3 同形）。
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {
@@ -23,6 +24,7 @@ import {
   deliverableScopeSql,
   findDeliverableByPath,
   isProbePath,
+  isNonDeliverableNoisePath,
 } from './deliverable-lifecycle.js';
 
 /** 一次补登记的**显示/落库**上限（与 `SHELL_WRITTEN_REGISTER_LIMIT` 同量级；超出如实记 `limit`）。 */
@@ -156,7 +158,7 @@ export function listTaskArtifacts(db: Database.Database, o: ListTaskArtifactsOpt
   return out;
 }
 
-export type ClaimSkipReason = 'missing' | 'probe' | 'registered' | 'no_project' | 'limit' | 'create_failed';
+export type ClaimSkipReason = 'missing' | 'probe' | 'out_of_root' | 'noise' | 'registered' | 'no_project' | 'limit' | 'create_failed';
 
 export interface ClaimPlanEntry {
   path: string;
@@ -178,7 +180,7 @@ export interface ClaimPlan {
  */
 export function planClaimRegistrations(
   db: Database.Database,
-  o: { taskId: string; projectId?: string | null; limit?: number },
+  o: { taskId: string; projectId?: string | null; limit?: number; dataDir?: string },
 ): ClaimPlan {
   const taskId = String(o.taskId ?? '').trim();
   const limit = Math.max(1, Math.floor(Number(o.limit) || ARTIFACT_BACKFILL_LIMIT));
@@ -189,6 +191,21 @@ export function planClaimRegistrations(
     plan.entries.push({ path: '', reason: 'no_project' });
     return plan;
   }
+  // zx_20261217_1 B4（修 M-34）：补登记必须过与 write_file/register_deliverable 同源的**根围栏 + 噪声过滤**——
+  //   真标本 S1–S6：`/tmp/probe_*.ts` 等临时件被收口补登记为 completed 交付物（两件甚至已删成悬空）。
+  //   根 = 项目 working_dir + dataDir（读不到 working_dir 不臆造根：此时按 dataDir/默认原样，不误伤老夹具）。
+  const workingDir = (() => {
+    try {
+      const r = db.prepare('SELECT working_dir FROM wa_projects WHERE id = ?').get(projectId) as { working_dir?: string | null } | undefined;
+      return String(r?.working_dir ?? '').trim();
+    } catch { return ''; }
+  })();
+  const roots = [workingDir, o.dataDir].filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => path.resolve(x));
+  const inRoots = (raw: string): boolean => {
+    if (roots.length === 0) return true; // 无根可判（老夹具/未设工作目录）：保持旧行为，不在未知上编判据
+    const rp = path.resolve(raw);
+    return roots.some((root) => rp === root || rp.startsWith(root + path.sep));
+  };
   let rows: TaskFileRow[] = [];
   try {
     rows = db.prepare('SELECT task_id, path FROM wa_task_files WHERE task_id = ? ORDER BY last_at ASC').all(taskId) as TaskFileRow[];
@@ -200,6 +217,8 @@ export function planClaimRegistrations(
     if (!raw) continue;
     if (!fs.existsSync(raw)) { plan.entries.push({ path: raw, reason: 'missing' }); continue; }
     if (isProbePath(raw)) { plan.entries.push({ path: raw, reason: 'probe' }); continue; }
+    if (!inRoots(raw)) { plan.entries.push({ path: raw, reason: 'out_of_root' }); continue; }
+    if (isNonDeliverableNoisePath(path.resolve(raw), o.dataDir)) { plan.entries.push({ path: raw, reason: 'noise' }); continue; }
     let existing: unknown;
     try { existing = findDeliverableByPath(db, { projectId, filePath: raw }); } catch { existing = undefined; }
     if (existing) { plan.entries.push({ path: raw, reason: 'registered' }); continue; }
@@ -225,10 +244,10 @@ export interface BackfillResult {
  */
 export function registerClaimedArtifacts(
   db: Database.Database,
-  o: { taskId: string; projectId?: string | null; via?: string; limit?: number },
+  o: { taskId: string; projectId?: string | null; via?: string; limit?: number; dataDir?: string },
 ): BackfillResult {
   const via = String(o.via ?? 'artifact_backfill');
-  const plan = planClaimRegistrations(db, { taskId: o.taskId, projectId: o.projectId, limit: o.limit });
+  const plan = planClaimRegistrations(db, { taskId: o.taskId, projectId: o.projectId, limit: o.limit, dataDir: o.dataDir });
   const result: BackfillResult = { created: 0, skipped: [], ids: [], plan };
   if (!plan.projectId) return result;
   for (const raw of plan.candidates) {
@@ -255,4 +274,57 @@ export function registerClaimedArtifacts(
   }
   result.skipped.push(...plan.entries.filter((e) => e.reason !== 'ok'));
   return result;
+}
+
+/**
+ * zx_20261217_5 B5（M-28）：产出对账的**汇总回执**（一处真源，finalize_task / run_close 两出口共用）。
+ *
+ * 背景：改动的文件若在工程内已有既有交付物归属（历史任务登记的同一路径），按既有纪律**不夺归属**
+ *   （`planClaimRegistrations` 记 `registered` 跳过）——旧回执只在 `created>0` 时说「补登记 N 件」，
+ *   造成「提交改了 9 个文件、只登记 3 件」的账面落差。现把**新登记 / 沿用既有归属 / 其它跳过**
+ *   三类如实列出（不新建第二份归属、不改 write 语义）；无任何写作账可对账 ⇒ `null`（不刷空话）。
+ */
+export function claimedArtifactReceipt(bf: BackfillResult): string | null {
+  const created = Math.max(0, Math.floor(Number(bf.created) || 0));
+  const entries = Array.isArray(bf.skipped) ? bf.skipped : [];
+  const reused = entries.filter((e) => e.reason === 'registered').length;
+  if (created === 0 && reused === 0) return null;
+  const other = entries.filter((e) => e.reason !== 'registered').length;
+  const parts = [`新登记 ${created} 件`];
+  if (reused > 0) parts.push(`沿用既有交付物归属 ${reused} 件（不夺归属；写作账 wa_task_files 已记贡献）`);
+  if (other > 0) parts.push(`跳过 ${other} 件（探针/越界/噪声/缺失/超上限等）`);
+  return `[产出对账] 按本任务文件账核对交付物：${parts.join('；')}。`;
+}
+
+/**
+ * zx_20261217_1 B4（修 M-34，用户裁定「只标记」）：历史探针/根外临时交付物**只标记 retired**，不删行不删文件。
+ *
+ * 判据（保守）：非 retired 且 file_path 非空，满足其一即标：
+ *   ① `isProbePath(file_path)`（显式 `_probe`/`_tmp`/`_verify` 前缀件，含已删悬空的 `scripts/_probe_s1_*`）；
+ *   ② 文件在项目 working_dir 之外且位于临时目录（`/tmp/`、`/private/tmp/`、`os.tmpdir()`）。
+ * 不碰工作目录内的真实成果；幂等（已 retired 不再计）。`verified_via='out_of_root_cleanup'` 留痕。
+ */
+export function retireOutOfRootTempDeliverables(db: Database.Database): { retired: number } {
+  let retired = 0;
+  try {
+    const rows = db.prepare(
+      `SELECT d.id AS id, d.file_path AS file_path, p.working_dir AS working_dir
+         FROM wa_deliverables d LEFT JOIN wa_projects p ON p.id = d.project_id
+        WHERE d.status != 'retired' AND d.file_path IS NOT NULL AND TRIM(d.file_path) != ''`,
+    ).all() as Array<{ id: string; file_path: string; working_dir?: string | null }>;
+    const tmpRoot = path.resolve(os.tmpdir());
+    const upd = db.prepare("UPDATE wa_deliverables SET status = 'retired', verified_via = 'out_of_root_cleanup', updated_at = datetime('now') WHERE id = ? AND status != 'retired'");
+    for (const r of rows) {
+      const fp = String(r.file_path ?? '').trim();
+      if (!fp) continue;
+      const rp = path.resolve(fp);
+      const wd = String(r.working_dir ?? '').trim();
+      const inRoot = wd ? (rp === path.resolve(wd) || rp.startsWith(path.resolve(wd) + path.sep)) : false;
+      const inTmp = rp.startsWith('/tmp/') || rp.startsWith('/private/tmp/') || rp.startsWith(tmpRoot + path.sep);
+      if (!isProbePath(fp) && !(!inRoot && inTmp)) continue;
+      const res = upd.run(r.id);
+      if ((res?.changes ?? 0) > 0) retired += 1;
+    }
+  } catch { /* 清理 best-effort：读不到/写失败不阻断启动 */ }
+  return { retired };
 }

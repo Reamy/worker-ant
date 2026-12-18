@@ -21,6 +21,13 @@ import { buildTaskNotice } from '../task-notice.js';
 import { imChannelEnabledSql } from './im-channel-status.js';
 import type { ImDb } from './im-db.js';
 import { recordNotifyIntent, finishNotifyIntent } from './im-notify-log.js';
+// zx_20261218_12 S5「IM 通知少而准」：同任务非终态短窗冷却——窗口默认 120s，`0`=关；
+//   窗口键 `im.task_notice_cooldown_ms` 写进 setting 由本入口读并传给意图账（不改 outbox、不新造表）。
+import {
+  TASK_NOTICE_COOLDOWN_SETTING_KEY,
+  TASK_NOTICE_COOLDOWN_DEFAULT_MS,
+  parseTaskNoticeCooldownMs,
+} from './task-notice-format.js';
 import { sendImText, sendImMedia } from './im-send.js';
 import { enqueueImOutbox } from './im-outbox.js';
 import { planPrimaryPush, describePrimaryPushOutcome, describePrimaryPushFile } from '../im-primary-push.js';
@@ -208,10 +215,20 @@ export async function pushImNotify(
       log.warn({ taskId: shortId(taskId), kind, outcome: 'skipped', detail: `no_target:channel=${channel}` }, 'IM 通知无目标可投');
       return;
     }
-    const intent = recordNotifyIntent(db, { projectId, taskId, kind, outcome: 'intent' });
+    const intent = recordNotifyIntent(db, {
+      projectId,
+      taskId,
+      kind,
+      outcome: 'intent',
+      // zx_20261218_12 S5：读窗口设置（缺省 120000，0=关）并传窗口；任务级冷却与项目级聚并
+      //   由意图账一并判，此处只需按 reason 区分记因。
+      windowMs: parseTaskNoticeCooldownMs(
+        settingOf(db, TASK_NOTICE_COOLDOWN_SETTING_KEY, String(TASK_NOTICE_COOLDOWN_DEFAULT_MS)),
+      ),
+    });
     intentId = intent.id;
     if (intent.suppressed) {
-      finishNotifyIntent(db, intentId, 'suppressed', 'agg_window');
+      finishNotifyIntent(db, intentId, 'suppressed', intent.reason === 'task_cooldown' ? 'task_cooldown' : 'agg_window');
       return;
     }
     const res = await sendTextToTargets(db, taskId, targets, message, kind);
@@ -347,7 +364,8 @@ export async function pushPrimaryDeliverables(db: ImDb, taskId: string): Promise
         outcome: 'skipped',
         detail: 'no_origin_session',
       });
-      log.warn({ taskId: shortId(taskId), kind: 'primary_deliverable', outcome: 'skipped', detail: 'no_origin_session' }, '任务无来源会话，不推送主成果');
+      // zx_20261217_5 B5（M-29）：桌面任务无 IM 来源会话是预期跳过——降为 info，不按 warn 刷屏（意图账仍照记）。
+      log.info({ taskId: shortId(taskId), kind: 'primary_deliverable', outcome: 'skipped', detail: 'no_origin_session' }, '任务无来源会话，不推送主成果');
       return;
     }
     // zx_20260930 M4-1 **登记一处刻意差异**(不改)：本处**不滤探针**，只按 `is_primary = 1` 取主成果。

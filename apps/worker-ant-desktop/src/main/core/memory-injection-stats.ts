@@ -28,6 +28,21 @@ import {
   MEMORY_FEEDBACK_TABLE, FEEDBACK_GATE_DAYS, memoryFeedbackMode, feedbackAdjustment,
   type MemoryFeedbackMode, type MemoryFeedbackRecord,
 } from './memory-feedback.js';
+// zx_20261218_12 S1「任务记忆回执」：截断尺 / 返回形状 / 回执姿态纯判据同出零依赖 `memory-receipt.ts`
+//   （renderer 与 main 共用同一份，不在这里另写一套截断或状态判断）。
+import {
+  memoryExcerptOf, TASK_INJECTED_MEMORY_DEFAULT_LIMIT,
+  type InjectedMemoryItem, type TaskInjectedMemories,
+} from './memory-receipt.js';
+// zx_20261218_12 S2「记忆回执效果上屏」：最近回执时刻的比较用**库里同一份**时刻解析
+//   （`dbTimeMs` 已在 memory-decay.ts 一处真源，本文件不另写一份日期解析）。
+import { dbTimeMs } from './memory-decay.js';
+export {
+  MEMORY_RECEIPT_STATUSES, isTaskMemoryReceiptStatus,
+  INJECTED_MEMORY_EXCERPT_MAX, TASK_INJECTED_MEMORY_DEFAULT_LIMIT,
+  memoryExcerptOf,
+  type InjectedMemoryItem, type TaskInjectedMemories,
+} from './memory-receipt.js';
 
 export interface MemoryInjectionStats {
   /** 注入行数（记忆·次）。 */
@@ -380,6 +395,38 @@ export interface MemoryFeedbackEffect {
   downweighted: number;
   /** 硬闸时长（天）——与 `MEM_HALF_LIFE_DAYS.episodic` 同源，上屏的数字不另算。 */
   gateDays: number;
+  /**
+   * zx_20261218_12 S2：**最近一次回执时刻**（`wa_memory_feedback.created_at` 原样，取时刻最大的一行）。
+   *
+   * 口径（方案 §5.2#2「同源扩字段」）：由**同一** `memoryFeedbackEffect` 汇总本次读到的 `rows`
+   * 得出，不另查一次库（不重算第二份）；旧库缺表 / 空表 / 全不可解析 ⇒ `null`
+   * （**不是** `''`、**不是**假时刻）。既有字段语义一字不改。
+   */
+  lastFeedbackAt: string | null;
+}
+
+/**
+ * zx_20261218_12 S2：从同一批回执行（`{ created_at }`）里取**时刻最大的一行原样串**。
+ *
+ * 纪律：
+ *   · 只认**可解析**的时刻（解析交给 `dbTimeMs`，与裁决同一份解析）——不可解析的行跳过，不编时刻；
+ *   · 同刻并列时取串字典序较大者（结果与入参顺序无关，稳定）；
+ *   · 空数组 / 全不可解析 ⇒ `null`（「没有」不是「0 时刻」）。
+ */
+export function latestFeedbackAtOf(rows: ReadonlyArray<{ created_at?: unknown }>): string | null {
+  let bestRaw: string | null = null;
+  let bestMs = -Infinity;
+  for (const r of rows) {
+    const raw = typeof r?.created_at === 'string' ? r.created_at.trim() : '';
+    if (!raw) continue;
+    const ms = dbTimeMs(raw);
+    if (Number.isNaN(ms)) continue;
+    if (bestRaw === null || ms > bestMs || (ms === bestMs && raw > bestRaw)) {
+      bestRaw = raw;
+      bestMs = ms;
+    }
+  }
+  return bestRaw;
 }
 
 /**
@@ -415,6 +462,8 @@ export function memoryFeedbackEffect(db: ReadDb, nowMs: number = Date.now()): Me
     blocked: 0,
     downweighted: 0,
     gateDays: FEEDBACK_GATE_DAYS,
+    // zx_20261218_12 S2：最近回执时刻取自**本次同一批 rows**（不另查一次库）；空/旧表 ⇒ null。
+    lastFeedbackAt: latestFeedbackAtOf(rows),
   };
   for (const records of byId.values()) {
     const adj = feedbackAdjustment(records, { nowMs, mode });
@@ -424,4 +473,64 @@ export function memoryFeedbackEffect(db: ReadDb, nowMs: number = Date.now()): Me
     else if (adj.factor < 1) effect.downweighted += 1;
   }
   return effect;
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * zx_20261218_12 S1「任务记忆回执：收口那一刻问一句」：**本任务注入过的记忆清单**（只读）
+ *
+ * 病根：`wa_memory_feedback` 实查 0 行 —— 回执入口在「本次注入账单」的明细里，但任务收口后
+ * 没有人把「本任务注入过哪几条记忆」摊成一份可回执的清单；提问没落在正确时刻，反馈维度空转。
+ *
+ * 口径（方案 §4.2#2）：
+ *   · 只读 `wa_context_injections` 里 `task_id = ? AND source = 'memory'` 的行；
+ *   · 按 `est_tokens` **降序**取 Top `limit`（缺省 5）；`content` 取自 `wa_memories` 并截 ≤60 字；
+ *   · `total` = 全量注入条数（供 IM「本次注入记忆 N 条」用，不是只 Top N）；
+ *   · 旧库缺 `wa_context_injections` / `wa_memories` 表或查询抛 ⇒ `readable:false`
+ *     （**不抛、不把读不到当 0 条**）；
+ *   · 全程 SELECT，不改库（账是事实）。
+ * ════════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * 本任务注入过的记忆 Top N（按 `est_tokens` 降序；正文摘 ≤60 字；只读）。
+ *
+ * 返回 `{ readable, total, items }`：`readable:false` 时 `total=0 / items=[]` 只是占位，
+ * 调用方**必须**先看 `readable`（界面显示「读不到」而非「0 条」；IM 不写这句）。
+ */
+export function listTaskInjectedMemories(
+  db: ReadDb,
+  taskId: string,
+  limit: number = TASK_INJECTED_MEMORY_DEFAULT_LIMIT,
+): TaskInjectedMemories {
+  const id = typeof taskId === 'string' ? taskId.trim() : '';
+  const cap = Number.isFinite(limit) && Number(limit) > 0
+    ? Math.floor(Number(limit))
+    : TASK_INJECTED_MEMORY_DEFAULT_LIMIT;
+  if (!id) return { readable: true, total: 0, items: [] };
+  try {
+    const totalRow = db.prepare(
+      "SELECT COUNT(*) AS n FROM wa_context_injections WHERE task_id = ? AND source = 'memory'",
+    ).get(id) as { n?: unknown } | undefined;
+    const total = Number(totalRow?.n) || 0;
+    // LEFT JOIN：`wa_memories` 缺表时 SQLite 会在 prepare 阶段抛 ⇒ catch 回落 `readable:false`
+    // （旧库如实说读不到，不编 0 条）；记忆正文缺失（行被删）则 excerpt 为空串（如实缺，不编）。
+    const rows = db.prepare(
+      `SELECT ci.ref_id AS memory_id,
+              ci.est_tokens AS est_tokens,
+              m.content AS content
+         FROM wa_context_injections ci
+         LEFT JOIN wa_memories m ON m.id = ci.ref_id
+        WHERE ci.task_id = ? AND ci.source = 'memory'
+        ORDER BY COALESCE(ci.est_tokens, 0) DESC, ci.ref_id ASC
+        LIMIT ?`,
+    ).all(id, cap) as Array<{ memory_id?: unknown; est_tokens?: unknown; content?: unknown }>;
+    const items: InjectedMemoryItem[] = rows.map((r) => ({
+      memoryId: String(r.memory_id ?? ''),
+      excerpt: memoryExcerptOf(r.content),
+      estTokens: Number(r.est_tokens) || 0,
+    }));
+    return { readable: true, total, items };
+  } catch {
+    // 旧库缺表 / 查询失败 ⇒ 如实 readable:false（调用方负责不把它说成 0 条）。
+    return { readable: false, total: 0, items: [] };
+  }
 }

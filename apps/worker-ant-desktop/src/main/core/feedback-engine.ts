@@ -6,6 +6,19 @@ import type Database from 'better-sqlite3';
 import { createLogger } from './logger.js';
 // zx_20261016_3 M32: 质量分带 + 升/降档判据抽至 `quality-gate.ts`（零依赖纯函数，一处真源）。
 import { qualityBandOf, strategyVerdictOf } from './quality-gate.js';
+// zx_20261216_4 S5：A/B 可调参数回流的区间**全部派生自既有常量**（不另写数字）。
+//   ⚠ A 线下界取 `EVIDENCE_WINDOW.headChars`（= `ENTRY_FOLD_MIN_CHARS` 1600，exec-context 有编译期
+//     对齐断言）而非直接 import `exec-context`——`exec-context.ts` 已 import 本模块的 `getToolUsageHint`，
+//     反向 import 会成环；两边同值由那条编译期断言钉住（一处真源不改）。
+import { EVIDENCE_WINDOW } from './exec-evidence.js';
+import { TOOL_FOLD_LIMITS } from './tool-result-fold.js';
+import {
+  AUTO_DECOMPOSE_CLAIM_TTL_MS,
+  DECOMPOSE_CHAT_TIMEOUT_MS,
+  DECOMPOSE_RETRY_TIMEOUT_MS,
+} from './task-decompose.js';
+// zx_20261216_4 S5：观察期门（7 天）与采纳闸门同源，不另写一份天数。
+import { judgeTuningActivation, PARAM_TUNING_OBSERVATION_DAYS } from './improvement-ledger.js';
 
 const logger = createLogger('feedback');
 
@@ -302,6 +315,8 @@ export function adjustProjectStrategy(
     ctx.learned_strategy_success_streak = streak;
     if (adjustments.length === 0) {
       if (streak !== prevStreak) db.prepare('UPDATE wa_projects SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), projectId);
+      // zx_20261216_4 S5：反馈闭环顺带过参数回流的观察期门（观察满 7 天的提案转生效；无提案时空转）。
+      settleFeedbackTuning(db, projectId);
       return null;
     }
 
@@ -312,6 +327,9 @@ export function adjustProjectStrategy(
     ctx.strategy_adjustments.push({ at: new Date().toISOString(), adjustments, reason: metrics.status });
     if (ctx.strategy_adjustments.length > 10) ctx.strategy_adjustments = ctx.strategy_adjustments.slice(-10);
     db.prepare('UPDATE wa_projects SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), projectId);
+    // zx_20261216_4 S5：反馈闭环顺带过参数回流的观察期门（观察满 7 天的提案转生效；无提案时空转）。
+    //   ⚠ 必须排在本函数写盘**之后**：再读一次 ctx 才能看见刚落的 strategy_adjustments 与 feedback_tuning。
+    settleFeedbackTuning(db, projectId);
     logger.info({ projectId, adjustments }, 'A2策略自动调整');
     return updated;
   } catch { return null; }
@@ -481,4 +499,319 @@ export function recordStrategyOutcome(
 
     db.prepare('UPDATE wa_projects SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), projectId);
   } catch { /* best-effort */ }
+}
+
+// ==================== zx_20261216_4 S5：A/B 可调参数回流（白名单 + 区间 clamp + 观察期门） ====================
+//
+// 方案 §S5「自我改进参数回流闭环（A+B 联动 / 复用既有反馈账）」——**不新建表、不越界**：
+//   · 落账仍写既有 `wa_projects.context_json`（新增兄弟键 `feedback_tuning`；不改任何既有键的形状）；
+//   · 闭环留痕另写进**既有反馈账** `strategy_adjustments`（同一形状 `{at, adjustments[], reason}`，
+//     现有读侧 admin.ipc / renderer `formatStrategyAdjustments` 原样能用）；
+//   · 观察期门复用 `improvement-ledger.ts` 的 `ADOPTION_MIN_OBSERVATION_DAYS`（7 天，一处真源）。
+
+/**
+ * 可被「反馈回流」调参的 A/B 参数名（**白名单**，只有这两个）。
+ *
+ * - `entry_fold_min_chars`（A 主线 · Token 效率）：入口折叠触发阈值（字符）；
+ * - `decompose_inflight_grace_ms`（B 主线 · 调度）：拆解在途宽限（毫秒）。
+ */
+export type FeedbackTuningParam = 'entry_fold_min_chars' | 'decompose_inflight_grace_ms';
+
+/** 一个可调参数的合法区间（上下界**全部派生自既有常量**，见 `FEEDBACK_TUNING_PARAMS`）。 */
+export interface FeedbackTuningSpec {
+  /** 所属主线：A（Token 效率/上下文）或 B（调度/拆解）。 */
+  track: 'A' | 'B';
+  /** 合法下界（含）。 */
+  min: number;
+  /** 合法上界（含）。 */
+  max: number;
+  unit: 'chars' | 'ms';
+  /** 区间由来（人读一句）。 */
+  note: string;
+}
+
+/**
+ * 白名单 + 合法区间（唯一真源）。越界一律 clamp 到最近边界（不静默丢弃、也不放行越界值）。
+ *
+ * 区间为什么是这几个数（不拍脑袋）：
+ *   · `entry_fold_min_chars`：下界 = `EVIDENCE_WINDOW.headChars`（= `ENTRY_FOLD_MIN_CHARS` 1600，
+ *     exec-context 有编译期对齐断言 `ENTRY_FOLD_WINDOW_ALIGNED`）；上界 = `TOOL_FOLD_LIMITS.minChars`
+ *     （4000——入口阈值若高过工具折叠阈值，就本末倒置了）。
+ *   · `decompose_inflight_grace_ms`：下界 = 拆解超时上限 `DECOMPOSE_CHAT_TIMEOUT_MS +
+ *     DECOMPOSE_RETRY_TIMEOUT_MS`（30s + 40s = 70s——宽限低于它，拆解还在等就被当孤儿释放）；
+ *     上界 = `AUTO_DECOMPOSE_CLAIM_TTL_MS`（15 分钟——宽限若超 claim TTL，claim 早过期）。
+ */
+export const FEEDBACK_TUNING_PARAMS: Record<FeedbackTuningParam, FeedbackTuningSpec> = {
+  entry_fold_min_chars: {
+    track: 'A',
+    min: EVIDENCE_WINDOW.headChars,
+    max: TOOL_FOLD_LIMITS.minChars,
+    unit: 'chars',
+    note: '入口折叠阈值：不得低于既有下限 ENTRY_FOLD_MIN_CHARS（= EVIDENCE_WINDOW.headChars 1600），不得高于 TOOL_FOLD_LIMITS.minChars（4000）',
+  },
+  decompose_inflight_grace_ms: {
+    track: 'B',
+    min: DECOMPOSE_CHAT_TIMEOUT_MS + DECOMPOSE_RETRY_TIMEOUT_MS,
+    max: AUTO_DECOMPOSE_CLAIM_TTL_MS,
+    unit: 'ms',
+    note: '拆解在途宽限：不得低于拆解超时上限（首试 30s + 重试 40s = 70s），不得高于 auto_decompose_claim 的 TTL（15 分钟）',
+  },
+};
+
+/** 是否白名单内的可调参数（唯一判据：`FEEDBACK_TUNING_PARAMS` 的键集）。 */
+export function isFeedbackTuningParam(param: string): param is FeedbackTuningParam {
+  return Object.prototype.hasOwnProperty.call(FEEDBACK_TUNING_PARAMS, param);
+}
+
+/** 一次 clamp 的结果（`requested` 留原值、`value` 是 clamp 后的合法值）。 */
+export interface FeedbackTuningClamp {
+  param: FeedbackTuningParam;
+  /** 调用方给的原值（取整后）。 */
+  requested: number;
+  /** clamp 后的合法值（必在 `[min, max]` 内）。 */
+  value: number;
+  clamped: boolean;
+  /** 撞了哪条边（未越界为 null）。 */
+  bound: 'min' | 'max' | null;
+}
+
+/**
+ * 白名单 + 区间 clamp（纯函数，零 IO）。
+ *
+ * 返回 `null` 的两种情形都是**拒收、不猜**：
+ *   · 不在白名单（`isFeedbackTuningParam` 为假）；
+ *   · 不是数值（`null` / 空串 / 非数 / NaN / Infinity）。
+ */
+export function clampFeedbackTuning(param: string, rawValue: unknown): FeedbackTuningClamp | null {
+  if (!isFeedbackTuningParam(param)) return null;
+  if (typeof rawValue !== 'number' && typeof rawValue !== 'string') return null;
+  if (rawValue === '') return null;
+  const n = Number(rawValue);
+  if (!Number.isFinite(n)) return null;
+  const spec = FEEDBACK_TUNING_PARAMS[param];
+  const requested = Math.round(n);
+  if (requested < spec.min) return { param, requested, value: spec.min, clamped: true, bound: 'min' };
+  if (requested > spec.max) return { param, requested, value: spec.max, clamped: true, bound: 'max' };
+  return { param, requested, value: requested, clamped: false, bound: null };
+}
+
+/** 待观察提案（存于 `context_json.feedback_tuning.params[param].pending`）。 */
+export interface FeedbackTuningProposal {
+  /** 原始输入（取整后）。 */
+  requested: number;
+  /** clamp 后的合法值（观察期满后转生效的就是它）。 */
+  value: number;
+  clamped: boolean;
+  bound: 'min' | 'max' | null;
+  proposedAt: string;
+  source: string;
+}
+
+/** 已过观察期的生效值。 */
+export interface FeedbackTuningEffective {
+  value: number;
+  activatedAt: string;
+  /** 转生效时实算的观察天数。 */
+  days: number;
+}
+
+/** 单个参数的账。 */
+export interface FeedbackTuningParamState {
+  pending?: FeedbackTuningProposal;
+  effective?: FeedbackTuningEffective;
+  /** 本参数被受理的反馈写入次数。 */
+  writes: number;
+}
+
+/** A/B 参数回流账（`wa_projects.context_json.feedback_tuning`）。 */
+export interface FeedbackTuningLedger {
+  params: Partial<Record<FeedbackTuningParam, FeedbackTuningParamState>>;
+  /** 参数写入计数（受理的 feedback → 参数写入总次数；从 0 起，反馈触发一次 +1）。 */
+  writeCount: number;
+  lastFeedbackAt?: string;
+  history: Array<{
+    at: string;
+    param: FeedbackTuningParam;
+    action: 'proposed' | 'activated';
+    requested?: number;
+    value: number;
+    clamped?: boolean;
+    days?: number;
+  }>;
+}
+
+/** `recordFeedbackTuning` 的结果。 */
+export interface FeedbackTuningRecordResult {
+  ok: boolean;
+  reason?: 'not_in_whitelist' | 'not_a_number' | 'project_not_found' | 'write_failed';
+  param?: FeedbackTuningParam;
+  clamp?: FeedbackTuningClamp;
+  /** 本次受理后的参数写入计数（失败路径不保证有值）。 */
+  writeCount?: number;
+}
+
+/** `settleFeedbackTuning` 的结果。 */
+export interface FeedbackTuningSettleResult {
+  activated: Array<{ param: FeedbackTuningParam; value: number; days: number }>;
+  pending: Array<{ param: FeedbackTuningParam; value: number; days: number }>;
+}
+
+/** 读项目 `context_json`（读不到返回 null；坏 JSON 当空对象，不抛）。 */
+function readProjectContextForTuning(db: Database.Database, projectId: string): Record<string, unknown> | null {
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_projects WHERE id = ?').get(projectId) as { context_json?: string } | undefined;
+    if (!row) return null;
+    const parsed: unknown = JSON.parse(row.context_json || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return null;
+  }
+}
+
+/** 取（或初始化）`ctx.feedback_tuning` 的形状安全的副本（缺键补 `{params:{},writeCount:0,history:[]}`）。 */
+function ensureFeedbackTuningLedger(ctx: Record<string, unknown>): FeedbackTuningLedger {
+  const raw = ctx.feedback_tuning as Partial<FeedbackTuningLedger> | undefined;
+  const params = raw && typeof raw.params === 'object' && raw.params ? raw.params : {};
+  const history = raw && Array.isArray(raw.history) ? raw.history.slice(-20) : [];
+  const writeCount = raw && typeof raw.writeCount === 'number' && Number.isFinite(raw.writeCount) ? raw.writeCount : 0;
+  return { params, writeCount, lastFeedbackAt: raw?.lastFeedbackAt, history };
+}
+
+/** 往既有反馈账 `strategy_adjustments` 追加一条留痕（同一形状 `{at, adjustments[], reason}`，只保留最近 10 条）。 */
+function pushStrategyAdjustmentNote(
+  ctx: Record<string, unknown>,
+  at: string,
+  adjustments: string[],
+  reason: string,
+): void {
+  const prev = Array.isArray(ctx.strategy_adjustments) ? (ctx.strategy_adjustments as unknown[]) : [];
+  const next = [...prev, { at, adjustments, reason }];
+  ctx.strategy_adjustments = next.length > 10 ? next.slice(-10) : next;
+}
+
+/** 读参数回流账（未设 ⇒ null；读失败也 null）。 */
+export function readFeedbackTuningLedger(db: Database.Database, projectId: string): FeedbackTuningLedger | null {
+  const ctx = readProjectContextForTuning(db, projectId);
+  if (!ctx || ctx.feedback_tuning == null) return null;
+  return ensureFeedbackTuningLedger(ctx);
+}
+
+/**
+ * 记录一次 feedback → 参数回流（**唯一写入口**）。
+ *
+ * 流程：白名单 ∧ 区间 clamp ⇒ 写「待观察提案」（`pending`）⇒ 参数写入计数 +1 ⇒ 往既有反馈账
+ * `strategy_adjustments` 追加一条留痕。**此处不改生效值**——生效由 `settleFeedbackTuning` 过观察期门。
+ *
+ * `nowMs` 可注入（rr 假时钟）；不给用 `Date.now()`。
+ */
+export function recordFeedbackTuning(
+  db: Database.Database,
+  projectId: string,
+  input: { param: string; value: unknown; nowMs?: number; source?: string },
+): FeedbackTuningRecordResult {
+  try {
+    const ctx = readProjectContextForTuning(db, projectId);
+    if (!ctx) return { ok: false, reason: 'project_not_found' };
+    const ledger = ensureFeedbackTuningLedger(ctx);
+    if (!isFeedbackTuningParam(input.param)) {
+      return { ok: false, reason: 'not_in_whitelist', writeCount: ledger.writeCount };
+    }
+    const param = input.param;
+    const clamp = clampFeedbackTuning(param, input.value);
+    if (!clamp) return { ok: false, reason: 'not_a_number', writeCount: ledger.writeCount };
+
+    const nowMs = typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
+    const at = new Date(nowMs).toISOString();
+    const state: FeedbackTuningParamState = ledger.params[param] ?? { writes: 0 };
+    state.writes = (state.writes || 0) + 1;
+    state.pending = {
+      requested: clamp.requested,
+      value: clamp.value,
+      clamped: clamp.clamped,
+      bound: clamp.bound,
+      proposedAt: at,
+      source: input.source || 'feedback',
+    };
+    ledger.params[param] = state;
+    ledger.writeCount += 1;
+    ledger.lastFeedbackAt = at;
+    ledger.history.push({
+      at, param, action: 'proposed',
+      requested: clamp.requested, value: clamp.value, clamped: clamp.clamped,
+    });
+    if (ledger.history.length > 20) ledger.history = ledger.history.slice(-20);
+    ctx.feedback_tuning = ledger;
+    pushStrategyAdjustmentNote(
+      ctx,
+      at,
+      [`参数回流: ${param} ${clamp.requested}→${clamp.value}${clamp.clamped ? `（越界 clamp 至 ${clamp.bound}）` : ''}（待观察 ${PARAM_TUNING_OBSERVATION_DAYS} 天）`],
+      'param_tuning',
+    );
+    db.prepare('UPDATE wa_projects SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), projectId);
+    return { ok: true, param, clamp, writeCount: ledger.writeCount };
+  } catch {
+    return { ok: false, reason: 'write_failed' };
+  }
+}
+
+/**
+ * 过观察期门：把已满 `PARAM_TUNING_OBSERVATION_DAYS`（7 天）的待观察提案转为**生效值**。
+ *
+ * 未满 7 天的提案原样留在 `pending`（**生效值不变**），并在返回值里如实列出；
+ * 转生效时往既有反馈账 `strategy_adjustments` 追加一条留痕。幂等：无 pending ⇒ 空转。
+ *
+ * `nowMs` 可注入（rr 假时钟）；不给用 `Date.now()`。
+ */
+export function settleFeedbackTuning(
+  db: Database.Database,
+  projectId: string,
+  nowMs: number = Date.now(),
+): FeedbackTuningSettleResult {
+  const out: FeedbackTuningSettleResult = { activated: [], pending: [] };
+  try {
+    const ctx = readProjectContextForTuning(db, projectId);
+    if (!ctx || ctx.feedback_tuning == null) return out;
+    const ledger = ensureFeedbackTuningLedger(ctx);
+    const at = new Date(nowMs).toISOString();
+    let changed = false;
+    for (const param of Object.keys(ledger.params) as FeedbackTuningParam[]) {
+      const state = ledger.params[param];
+      const pending = state?.pending;
+      if (!state || !pending) continue;
+      const verdict = judgeTuningActivation({ proposedAtMs: Date.parse(pending.proposedAt), nowMs });
+      if (!verdict.allowed) {
+        out.pending.push({ param, value: pending.value, days: verdict.days });
+        continue;
+      }
+      state.effective = { value: pending.value, activatedAt: at, days: verdict.days };
+      delete state.pending;
+      ledger.history.push({ at, param, action: 'activated', value: pending.value, days: verdict.days });
+      if (ledger.history.length > 20) ledger.history = ledger.history.slice(-20);
+      pushStrategyAdjustmentNote(
+        ctx,
+        at,
+        [`参数回流生效: ${param} → ${pending.value}（观察 ${verdict.days} 天）`],
+        'param_tuning',
+      );
+      out.activated.push({ param, value: pending.value, days: verdict.days });
+      changed = true;
+    }
+    if (changed) {
+      ctx.feedback_tuning = ledger;
+      db.prepare('UPDATE wa_projects SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), projectId);
+      logger.info({ projectId, activated: out.activated }, '[参数回流] 观察期满，已转生效');
+    }
+  } catch { /* best-effort */ }
+  return out;
+}
+
+/** 读某参数的**生效值**（未生效 ⇒ null；消费方据此回落各自既有默认常量）。 */
+export function getEffectiveFeedbackTuning(
+  db: Database.Database,
+  projectId: string,
+  param: FeedbackTuningParam,
+): number | null {
+  const ledger = readFeedbackTuningLedger(db, projectId);
+  const v = ledger?.params?.[param]?.effective?.value;
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }

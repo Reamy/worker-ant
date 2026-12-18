@@ -161,8 +161,8 @@ function main(): void {
     eq(validateBundle({}).ok, false, 'B-1b 缺 format ⇒ 拒');
     const badFmt = validateBundle({ format: 'x', formatVersion: 1 });
     eq(!badFmt.ok && badFmt.code, 'BAD_FORMAT', 'B-1c 错 format ⇒ BAD_FORMAT');
-    // zx_20261203_3：格式版本升 2（带角色位）⇒ 反证改用 3；v1 旧包仍可解析。
-    const badVer = validateBundle({ format: BUNDLE_FORMAT, formatVersion: 3 });
+    // zx_20261203_3：格式版本升 2（带角色位）⇒ 反证改用 3；zx_20261218_10 升 3（带 skills）⇒ 反证改用 4；v1 旧包仍可解析。
+    const badVer = validateBundle({ format: BUNDLE_FORMAT, formatVersion: 4 });
     eq(!badVer.ok && badVer.code, 'BAD_VERSION', 'B-1d 不认识的格式版本 ⇒ BAD_VERSION');
     const empty = validateBundle({
       format: BUNDLE_FORMAT,

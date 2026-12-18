@@ -131,6 +131,12 @@ export interface NodeRegistrationRequest {
    * 就把本地算好的生效值带上（缺省 `true` ⇒ 老客户端不带此字段时 ANS 仍落 `1`，向后兼容）。
    */
   participate?: boolean;
+  /**
+   * zx_20261217_4 S1「可达」：注册时一并上送的本机私网可达地址快照（`{host, port}`）；
+   * 桌面端开关 `node.reachability_share` **缺省关** ⇒ 不带该键（默认不共享）。
+   * `null` = 开关开但此刻取不到私网地址/入站门未在听（如实说不知道，不编地址）。
+   */
+  reachable?: { host: string; port: number } | null;
 }
 
 /** 节点注册响应——**`secret` 仅此一次返回**，桌面须立即落库。 */
@@ -174,6 +180,13 @@ export interface AnsNode {
   assigned_count?: number;
   /** 最久一件的已等待秒数（无积压为 `null`；同上，可选）。 */
   oldest_assigned_sec?: number | null;
+  /**
+   * zx_20261217_4 S1「可达」：节点自报的**私网可达地址快照**（`host:port`）；未共享/未上送 ⇒ `null`。
+   *
+   * ⚠ **可选**：旧 ANS 没有该字段 ⇒ 读端按「不知道」处理（不编地址、不补空串）。
+   * ⚠ 仅经 `GET /api/v1/nodes` 的节点行返回（同账号集群可见）；**不进能力卡、门牌与日志明文**。
+   */
+  reach_addr?: string | null;
 }
 
 /** 改档请求（`PATCH /api/v1/nodes/:nodeId`）——缺省字段不动。 */

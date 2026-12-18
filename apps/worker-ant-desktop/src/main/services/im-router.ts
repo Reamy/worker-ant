@@ -86,8 +86,22 @@ import { defaultPositionForProject } from '../core/positions.js';
 // zx_20261110_1 B2: 中置信建单/启动先请用户确认——确认词表/摘要/文案的纯判定在 core，路由只持有状态。
 import {
   buildPendingIntent, confirmationKey, intentConfirmationPrompt,
-  parseConfirmationReply, type PendingIntentConfirmation, type PendingIntentKind,
+  parseConfirmationReply, scheduleConfirmationCard, summarizeIntentText,
+  type PendingIntentConfirmation, type PendingIntentKind,
 } from '../core/im-intent-confirmation.js';
+// zx_20261217_2 S2: IM 一句话建定时任务——解析/回执文案的唯一真源在 `core/im-schedule-intent.ts`（纯函数）；
+//   存储/启停/删除/幂等键复用 S1（`schedule-store.ts`），高危判据复用 S1（`schedule-risk.ts`），不另造第二套。
+import {
+  parseScheduleIntent, scheduleCardMeta, scheduleHighRiskText, scheduleDuplicateText,
+  scheduleEnabledText, scheduleCancelledText, scheduleExpiredText, scheduleEmptyPromptText,
+  scheduleInvalidClockText, schedulePastTimeText,
+} from '../core/im-schedule-intent.js';
+import {
+  createSchedule, deleteSchedule, getSchedule, resolveScheduleProject,
+  scheduleDedupeKey, toggleSchedule, type ScheduleDb,
+} from '../core/schedule-store.js';
+import { assessScheduleRisk } from '../core/schedule-risk.js';
+import { ensureRelayProject } from '../core/node-request-runner.js';
 import { parsePairReply, resolvePairTarget, approveTerminal, rejectTerminal } from '../core/external-terminals.js';
 // zx_20261111_3「证」：IM 回执自证（「我理解成…」）与 10 分钟撤销——判定纯函数在 core，路由只持有状态。
 import { intentEcho, decideUndo, undoRefusalText, UNDO_COMMAND_RE, type UndoEntry } from '../core/im-echo.js';
@@ -100,7 +114,13 @@ import {
   buildApprovalInbox, formatApprovalInbox, formatDeviceList, formatQuestionList,
   formatDeviceCandidates, formatQuestionCandidates, deviceActionRefusal,
   pendingDevices, pendingQuestions, shortCode, deviceDisplayName,
+  formatRelayList, formatRelayCandidates,
 } from '../core/im/approval-inbox.js';
+// zx_20261218_14 S5：跨机派单接收端管理员确认——落库/读口/短码解析复用 core 唯一真源。
+import {
+  listPendingRelayApprovals, resolveRelayByCode, decideRelayAccept, decideRelayComplete, answerRelayClarify,
+} from '../core/node-relay-approval.js';
+import { scheduleNavBadgesRefresh } from '../core/nav-badges.js';
 // zx_20261129_4 甲：高风险设备计划的 IM 二次确认（命令/文案一处；与设备授权台分命名空间）。
 import {
   parseIntentApprovalCommand, formatIntentApprovalList,
@@ -109,7 +129,20 @@ import {
   approveIntentPlan, listAwaitingApprovals, reclaimExpiredApprovals,
   rejectIntentPlan, resolveAwaitingApprovalByCode, INTENT_PLAN_TTL_SEC,
 } from '../core/intent-plans.js';
-import { setDeviceAuthorized } from '../core/device-registry.js';
+import { setDeviceAuthorized, listDevices, type DeviceDb } from '../core/device-registry.js';
+// zx_20261217_4 S4：IM 家居意图入口——识别薄胶水（`core/im-home-intent`）只出「房间+感受」，
+//   解析/落计划/执行复用 `device_intent` 工具同一条链（resolveHomeIntent → createIntentPlan → executeDeviceIntentPlan）。
+import { matchHomeIntent, type MatchedHomeIntent } from '../core/im-home-intent.js';
+import { comfortFailureMessage, resolveHomeIntent } from '../core/home-intent.js';
+import { HOME_COMFORT_INTENT, INTENT_CAPABILITY } from '../core/intent-protocol.js';
+import { classifyIntentRisk, describeIntentRisk } from '../core/intent-risk.js';
+import {
+  createIntentPlan, getIntentPlan, generateApprovalCode, parsePlanJson, dbNowUtc,
+  INTENT_APPROVAL_TTL_SEC, type IntentPlanDb, type IntentSkip, type IntentStepResult,
+} from '../core/intent-plans.js';
+import { buildIntentApprovalNotice } from '../core/im/intent-approval.js';
+import { executeDeviceIntentPlan, type DeviceControlTransport } from '../core/tools/device.js';
+import { runComfortModelPlan, type IntentModelClient } from '../core/intent-model-plan.js';
 import { recordAudit } from '../core/audit-log.js';
 import { answerQuestion } from '../core/node-dispatcher.js';
 import { teamFeatureRefusal } from '../core/team-gate.js';
@@ -172,6 +205,11 @@ interface ImContext {
    * 只在 IM 语音件（voice/audio/'3'）分支调用；图片/文件/其它媒体行为逐字不变。
    */
   transcribeAudio?: (filePath: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }>;
+  /**
+   * zx_20261217_4 S4：设备意图的执行传动（**仅夹具注入假执行器用**；生产不传 ⇒ 走真传动）。
+   * 与 `toolDeps.controlDevice` 同一形——「零执行」与「真执行了几步」由同一个假执行器计数证明。
+   */
+  deviceTransport?: DeviceControlTransport;
 }
 
 // ====== 去重 / 风暴检测 ======
@@ -286,8 +324,11 @@ setInterval(() => {
   const now = Date.now();
   for (const [k, sel] of pendingProjectSelections) { if (sel.expiresAt < now) pendingProjectSelections.delete(k); }
   // zx_20261110_1 B2: 过期未确认的意图按**放弃**处理并留痕（问题在，但没人答）。
+  // zx_20261217_2 S2: 定时草稿（kind='schedule'）**不在这里直接丢**——清理草稿行需要 ctx.db，
+  //   由 `sweepExpiredScheduleDrafts`（每条入站消息前）与 `handleIntentConfirmation`（本会话下一句话）负责；
+  //   若在这里只删内存不删库，`wa_schedules` 会留行孤儿草稿。
   for (const [k, p] of pendingIntentConfirmations) {
-    if (p.expiresAt < now) {
+    if (p.expiresAt < now && p.kind !== 'schedule') {
       pendingIntentConfirmations.delete(k);
       imLogger.info({ key: k, kind: p.kind, summary: p.summary }, '[IMRouter] 待确认意图超时未答复——按放弃处理');
     }
@@ -617,7 +658,7 @@ function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string)
       // zx_20260915 P0-5(b): 审批确认＝对「待审批提问」的**答复** → 落 answer 账（source='im'）。
       //   IM 通路刻意不调 settlePause（其判重/waiting 标记语义是为 GUI 定的，见 pause-settlement.ts:113），
       //   故答复账在此另挂一次——这是"两条用户提交真源各挂一次"的第二个落点，不是把 7 个调用点各抄一遍。
-      resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm' } });
+      resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm', ...(isOptionMatch ? { value: msgText } : {}) } });
       // 入队恢复执行（P0-5(c): 人发起 ⇒ 显式 'user'，否则会被缺省 'system' 当成系统自恢复）
       enqueueJob(db, 'resume-ai-task', { taskId: task.id, projectId: approval.projectId, message: confirmMsg, initiator: 'user' });
       void ctx.sendReply(fromUser, `✅ 已确认，任务「${task.title}」继续执行。`);
@@ -660,7 +701,7 @@ function checkDbApprovalFallback(ctx: ImContext, fromUser: string, msgText: stri
   ctx.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))").run(crypto.randomUUID(), r.taskId, marker);
   // zx_20260910_3 M2d-a: IM 选项批准＝人工介入 → 恢复并返还目标偏离额度
   // zx_20260915 P0-5(b)(c): 同上——选项批准＝答复（'im'）；本次恢复人发起（'user'）
-  resumeWithQuota(ctx.db, r.taskId, { answer: { source: 'im', decision: r.reply.kind === 'option' ? 'option' : 'confirm' } });
+  resumeWithQuota(ctx.db, r.taskId, { answer: { source: 'im', decision: r.reply.kind === 'option' ? 'option' : 'confirm', ...(r.reply.kind === 'option' ? { value: msgText } : {}) } });
   enqueueJob(ctx.db, 'resume-ai-task', { taskId: r.taskId, projectId: r.projectId, message: marker, initiator: 'user' });
   void ctx.sendReply(fromUser, `收到回复，正在恢复任务...`);
   return true;
@@ -824,6 +865,14 @@ async function handleIntentConfirmation(ctx: ImContext, fromUser: string, msgTex
   if (pending.expiresAt <= Date.now()) {
     pendingIntentConfirmations.delete(key);
     imLogger.info({ channel: ctx.channelType, kind: pending.kind }, '[IMRouter] 待确认意图已过期——按放弃处理');
+    // zx_20261217_2 S2：定时计划草稿超时 ⇒ 删草稿 + 留一条「已过期」说明（不静默）。
+    if (pending.kind === 'schedule') {
+      deleteScheduleQuietly(ctx.db, pending.scheduleId);
+      if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '定时计划草稿超时（30 分钟未确认）——已清理并说明');
+      await ctx.sendReply(fromUser, scheduleExpiredText());
+      // 「确认/取消」已被这一问收下（返回 true）；别的新消息照常向下处理（不吞用户的新指令）。
+      return parseConfirmationReply(msgText) !== null;
+    }
     return false;
   }
 
@@ -831,10 +880,22 @@ async function handleIntentConfirmation(ctx: ImContext, fromUser: string, msgTex
   if (!verdict) {
     pendingIntentConfirmations.delete(key);
     imLogger.info({ channel: ctx.channelType, kind: pending.kind }, '[IMRouter] 未回复确认词——待确认意图作废，按新消息处理');
+    // zx_20261217_2 S2：定时草稿没等到确认/取消就换了话题 ⇒ 草稿作废并删行（不留孤儿 enabled=0 行）。
+    //   ⚠ 若新消息**本身又是在说定时计划**（用户把那句话重说了一遍），不删——留给 `handleScheduleIntent`
+    //   走 dedupe_key 命中「已有相同计划（编号 …）」，而不是删一条再造一条（那会让"编号"漂移）。
+    if (pending.kind === 'schedule' && !parseScheduleIntent(msgText, Date.now()).ok) {
+      deleteScheduleQuietly(ctx.db, pending.scheduleId);
+    }
     return false;
   }
 
   pendingIntentConfirmations.delete(key);
+
+  // zx_20261217_2 S2：定时计划确认态（启用 / 取消删草稿 / 高危也不启用）。
+  if (pending.kind === 'schedule') {
+    return handleScheduleConfirmation(ctx, fromUser, pending, verdict, inboundId);
+  }
+
   const action = pending.kind === 'create' ? '建单' : '启动';
   if (verdict === 'cancel') {
     if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', `回复「取消」——放弃待确认的${action}`);
@@ -845,6 +906,220 @@ async function handleIntentConfirmation(ctx: ImContext, fromUser: string, msgTex
   if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', `回复「确认」——执行待确认的${action}`);
   if (pending.kind === 'create') await handleCreateTask(ctx, fromUser, pending.text, inboundId);
   else await handleStartTask(ctx, fromUser, pending.text, inboundId);
+  return true;
+}
+
+// ─────────────────────────────────────────────────────────────
+// zx_20261217_2 S2：IM 一句话建定时任务（解析 → 确认 → 启用）
+// ─────────────────────────────────────────────────────────────
+
+/** 删掉草稿行（失败不阻断回执；草稿本就是 enabled=0，不会被执行）。 */
+function deleteScheduleQuietly(db: ImContext['db'], scheduleId?: string): void {
+  if (!scheduleId) return;
+  try {
+    deleteSchedule(db as unknown as ScheduleDb, scheduleId);
+  } catch (err) {
+    imLogger.warn({ scheduleId, error: (err as Error).message }, '[IMRouter] 删除定时计划草稿失败');
+  }
+}
+
+/**
+ * 清掉**其它会话**上过期未确认的定时草稿（当前会话的 key 不动——留给 `handleIntentConfirmation`
+ *   在用户下一句话时按「已过期」口径处理并回话）。每条入站消息前调用一次（廉价，只在有待确认项时工作）。
+ */
+function sweepExpiredScheduleDrafts(db: ImContext['db'], currentKey: string, now = Date.now()): void {
+  for (const [k, p] of pendingIntentConfirmations) {
+    if (k === currentKey) continue;
+    if (p.kind !== 'schedule' || !p.scheduleId) continue;
+    if (p.expiresAt > now) continue;
+    pendingIntentConfirmations.delete(k);
+    deleteScheduleQuietly(db, p.scheduleId);
+    imLogger.info({ key: k, scheduleId: p.scheduleId }, '[IMRouter] 超时定时草稿已清理');
+  }
+}
+
+/**
+ * 定时计划确认态的「确认 / 取消」处理。
+ *
+ *   · 取消 ⇒ `deleteSchedule(id)`（草稿删行）；
+ *   · 确认 ⇒ 先查 S1 `assessScheduleRisk`（**单一真源**）：高危 ⇒ **不启用**，回「已转授权台」口径
+ *     （计划留在 enabled=0 草稿，授权台第四本账可见）；普通 ⇒ `toggleSchedule(id, true)`（next_run_at 重算为未来）。
+ */
+async function handleScheduleConfirmation(
+  ctx: ImContext, fromUser: string, pending: PendingIntentConfirmation,
+  verdict: 'confirm' | 'cancel', inboundId?: string,
+): Promise<boolean> {
+  const sdb = ctx.db as unknown as ScheduleDb;
+  const sid = pending.scheduleId ?? '';
+  const label = pending.scheduleLabel ?? '';
+  const fallbackSummary = summarizeIntentText(pending.summary);
+
+  if (verdict === 'cancel') {
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '回复「取消」——删除待确认的定时计划草稿');
+    if (sid) deleteScheduleQuietly(ctx.db, sid);
+    await ctx.sendReply(fromUser, scheduleCancelledText());
+    return true;
+  }
+
+  const row = sid ? getSchedule(sdb, sid) : null;
+  if (!row) {
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '回复「确认」——定时计划草稿已不存在（过期/已取消）');
+    await ctx.sendReply(fromUser, '该定时计划草稿已不存在（可能已过期或已取消），请重新说一次。');
+    return true;
+  }
+
+  // 高危：即使回复「确认」也不启用（判据只认 S1 `assessScheduleRisk`，不另写第二份词表）。
+  const risk = assessScheduleRisk(row.prompt || pending.summary);
+  if (risk.highRisk) {
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '回复「确认」——高危定时计划不启用，转授权台');
+    await ctx.sendReply(fromUser, scheduleHighRiskText({
+      label: label || row.kind,
+      summary: summarizeIntentText(row.prompt || pending.summary),
+      riskLabels: risk.hits.map((h) => h.label),
+      scheduleId: row.id,
+    }));
+    return true;
+  }
+
+  try {
+    const enabled = toggleSchedule(sdb, sid, true, { now: new Date() });
+    if (!enabled) {
+      await ctx.sendReply(fromUser, '该定时计划草稿已不存在（可能已过期或已取消），请重新说一次。');
+      return true;
+    }
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '回复「确认」——启用定时计划');
+    await ctx.sendReply(fromUser, scheduleEnabledText({
+      scheduleId: enabled.id,
+      label: label || fallbackSummary,
+      summary: summarizeIntentText(enabled.prompt),
+      timezone: enabled.timezone,
+      nextRunAt: enabled.next_run_at,
+    }));
+  } catch (err) {
+    // 一次性时刻已过 / 其它输入非法：如实回因，不假装启用成功。
+    const why = (err as Error)?.message || '启用失败';
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', `回复「确认」——启用被拒：${why.slice(0, 60)}`);
+    await ctx.sendReply(fromUser, `⚠️ 定时计划未能启用：${why}`);
+  }
+  return true;
+}
+
+/**
+ * zx_20261217_2 S2：IM 一句话建定时任务的入口。
+ *
+ * 返回 `true` = 这句话已认领（已回话并落状态）；返回 `false` = **无定时词**（不是定时意图），
+ *   交回既有 `decideImIntent` 路由，不抢建单（「今天天气不错」「帮我写个报告」照旧走原路）。
+ *
+ * 状态机（判定在纯模块，本函数只执行判定结果）：
+ *   解析成功 ⇒ `createSchedule(enabled:false)` 落草稿 ⇒ 回确认卡（时间/时区/摘要/next_run_at）；
+ *   解析出复现词但缺钟点 ⇒ 回澄清卡（两候选，不默认 9:00）；
+ *   高危 ⇒ 落草稿 + 回「已转授权台」（确认也不启用）；
+ *   同 dedupe_key 已有 ⇒ 回「已有相同计划（编号 …）」，不重复建。
+ */
+async function handleScheduleIntent(
+  ctx: ImContext, fromUser: string, text: string, inboundId?: string,
+): Promise<boolean> {
+  const now = Date.now();
+  const parsed = parseScheduleIntent(text, now);
+
+  if (!parsed.ok) {
+    if (parsed.reason === 'no_schedule_word') return false; // 无定时词 ⇒ 交回既有路由
+    const replyTxt =
+      parsed.reason === 'missing_clock'
+        ? `${parsed.clarify?.question ?? '请补一个钟点。'}${parsed.clarify ? `\n可选：${formatOptions(parsed.clarify.options)}` : ''}` // zx_20261217_2 S7：选项渲染走唯一形态 formatOptions（rr_zx_20260911_2 钉：不得各自 join 拼接）
+        : parsed.reason === 'invalid_clock'
+          ? scheduleInvalidClockText()
+          : parsed.reason === 'past_time'
+            ? schedulePastTimeText()
+            : scheduleEmptyPromptText();
+    if (inboundId) {
+      markInboundRoute(ctx.db, inboundId, 'ambiguous', `有定时意图但解析不全（${parsed.reason}）——如实回话，不猜钟点`);
+    }
+    await ctx.sendReply(fromUser, replyTxt);
+    return true;
+  }
+
+  const sdb = ctx.db as unknown as ScheduleDb;
+  const projectId = resolveScheduleProject(sdb, '', () => ensureRelayProject(ctx.db));
+  if (!projectId) {
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'ambiguous', '有定时意图但无可用项目——未建草稿');
+    await ctx.sendReply(fromUser, '没有可用项目：请先在桌面端创建项目，到点计划才有处落任务。');
+    return true;
+  }
+
+  const risk = assessScheduleRisk(parsed.prompt);
+  const summary = summarizeIntentText(parsed.prompt);
+  const label = parsed.label;
+  const key = confirmationKey(ctx.channelType, fromUser);
+  const dedupeKey = scheduleDedupeKey({
+    prompt: parsed.prompt,
+    kind: parsed.kind,
+    cron: parsed.cron ?? '',
+    intervalSeconds: parsed.intervalSeconds ?? null,
+    timezone: parsed.timezone,
+    projectId,
+  });
+
+  // 幂等：同一条消息重复发送 / 同一计划再建 ⇒ 不产生第二条计划（dedupe_key 命中）。
+  const existing = ctx.db
+    .prepare('SELECT id, enabled FROM wa_schedules WHERE dedupe_key = ?')
+    .get(dedupeKey) as { id?: string; enabled?: number } | undefined;
+  if (existing?.id) {
+    const enabled = Number(existing.enabled ?? 0) === 1;
+    if (enabled) {
+      if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '同 dedupe_key 已有启用计划——回「已有相同计划」，不重复建');
+      await ctx.sendReply(fromUser, scheduleDuplicateText({ scheduleId: existing.id, enabled: true, label, summary }));
+      return true;
+    }
+    // 既有的是草稿：不重复建，但重新挂起确认态（用户重复说一遍多半是想确认它）。
+    pendingIntentConfirmations.set(key, buildPendingIntent('schedule', text, now, {
+      scheduleId: existing.id, scheduleLabel: label, summary: `${label} · ${summary}`,
+    }));
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '同 dedupe_key 已有草稿——回「已有相同计划」，不重复建');
+    await ctx.sendReply(fromUser, scheduleDuplicateText({ scheduleId: existing.id, enabled: false, label, summary }));
+    return true;
+  }
+
+  let view;
+  try {
+    view = createSchedule(sdb, {
+      prompt: parsed.prompt,
+      title: parsed.prompt.slice(0, 60),
+      kind: parsed.kind,
+      cron: parsed.cron,
+      intervalSeconds: parsed.intervalSeconds,
+      runAt: parsed.runAt,
+      timezone: parsed.timezone,
+      enabled: false,
+      dedupeKey,
+      projectId,
+    }, { now: new Date(now), ensureProject: () => ensureRelayProject(ctx.db) });
+  } catch (err) {
+    const why = (err as Error)?.message || '建草稿失败';
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', `定时计划建草稿失败：${why.slice(0, 60)}`);
+    await ctx.sendReply(fromUser, `⚠️ 定时计划没能建成：${why}`);
+    return true;
+  }
+
+  // 无论高危与否都挂确认态（高危时「确认」也不启用，见 `handleScheduleConfirmation`）。
+  pendingIntentConfirmations.set(key, buildPendingIntent('schedule', text, now, {
+    scheduleId: view.id, scheduleLabel: label, summary: `${label} · ${summary}`,
+  }));
+
+  if (risk.highRisk) {
+    if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', '高危定时计划——落 enabled=0 草稿并转授权台（确认也不启用）');
+    await ctx.sendReply(fromUser, scheduleHighRiskText({
+      label, summary, riskLabels: risk.hits.map((h) => h.label), scheduleId: view.id,
+    }));
+    return true;
+  }
+
+  if (inboundId) markInboundRoute(ctx.db, inboundId, 'confirmation', `解析出定时意图（${label}）——落 enabled=0 草稿，回确认卡`);
+  await ctx.sendReply(fromUser, scheduleConfirmationCard({
+    label,
+    summary,
+    metaLine: scheduleCardMeta({ timezone: parsed.timezone, nextRunAt: view.next_run_at, scheduleId: view.id }),
+  }));
   return true;
 }
 
@@ -1111,7 +1386,7 @@ function handleTerminalPairReply(ctx: ImContext, fromUser: string, msgText: stri
  *  ③ 码必须对得上（`approveIntentPlan` 内含 `bad_code` 判据）；过期如实说作废，不补执行；
  *  ④ 知而不行只是未知：批准/拒绝都**真落库**并留审计。
  */
-function handleIntentApprovalReply(ctx: ImContext, fromUser: string, msgText: string, chatType: string): boolean {
+async function handleIntentApprovalReply(ctx: ImContext, fromUser: string, msgText: string, chatType: string): Promise<boolean> {
   const parsed = parseIntentApprovalCommand(msgText);
   if (!parsed) return false;
   if (chatType !== 'direct') {
@@ -1147,7 +1422,15 @@ function handleIntentApprovalReply(ctx: ImContext, fromUser: string, msgText: st
     detail: { via: 'im', channel: ctx.channelType, approval_code: plan.approval_code, risk: intentRiskOfRow(plan) },
   });
   if (parsed.kind === 'allow_intent') {
-    void ctx.sendReply(fromUser, `✅ 已同意执行计划 ${plan.approval_code}。终端可在 ${INTENT_PLAN_TTL_SEC} 秒内执行它。`);
+    // zx_20261217_4 S4：IM 自己生成的高危计划（`terminal_id` 以 `im:` 开头）——批准后由本回执直接执行
+    //   （不补执行就没人执行它；门外终端/面板的计划仍按原口径由各自执行方领取，语义不变）。
+    if (plan.terminal_id.startsWith('im:')) {
+      const skipped = parsePlanJson(r.plan).skipped;
+      const receipt = await executeImIntentPlan(ctx, fromUser, r.plan.id, skipped);
+      void ctx.sendReply(fromUser, `✅ 已同意执行计划 ${plan.approval_code}。\n${receipt}`);
+    } else {
+      void ctx.sendReply(fromUser, `✅ 已同意执行计划 ${plan.approval_code}。终端可在 ${INTENT_PLAN_TTL_SEC} 秒内执行它。`);
+    }
   } else {
     void ctx.sendReply(fromUser, `🚫 已拒绝计划 ${plan.approval_code}，不会执行。`);
   }
@@ -1205,6 +1488,64 @@ async function handleApprovalInbox(
   }
   if (cmd.kind === 'list_questions') {
     void ctx.sendReply(fromUser, formatQuestionList(pendingQuestions(ctx.db)));
+    return true;
+  }
+
+  // zx_20261218_14 S5：跨机派单接收端管理员确认（接单/拒单/回单/交单/退回/待接单）。
+  if (cmd.kind === 'list_relays') {
+    void ctx.sendReply(fromUser, formatRelayList(listPendingRelayApprovals(ctx.db)));
+    return true;
+  }
+  if (cmd.kind === 'accept_relay' || cmd.kind === 'reject_relay' || cmd.kind === 'answer_relay'
+    || cmd.kind === 'complete_relay' || cmd.kind === 'return_relay') {
+    const stage = cmd.kind === 'answer_relay' ? 'clarify'
+      : (cmd.kind === 'complete_relay' || cmd.kind === 'return_relay') ? 'complete' : 'accept';
+    const res = resolveRelayByCode(ctx.db, cmd.code, stage);
+    if (res.kind === 'ambiguous') {
+      void ctx.sendReply(fromUser, formatRelayCandidates(res.rows));
+      return true;
+    }
+    if (res.kind === 'not_found') {
+      const what = stage === 'accept' ? '' : stage === 'clarify' ? '（执行中提问）' : '（待确认完成）';
+      void ctx.sendReply(fromUser, `没有找到与码「${cmd.code}」匹配的待确认派单${what}。回复「待接单」查看清单。`);
+      return true;
+    }
+    const rid = res.row.requestId;
+    const sc = shortCode(rid);
+    let result: { ok: boolean; reason?: string };
+    let action = '';
+    let okMsg = '';
+    if (cmd.kind === 'accept_relay') {
+      result = decideRelayAccept(ctx.db, rid, 'approved', cmd.supplement);
+      action = 'node.relay_accept';
+      okMsg = `✅ 已接受接单（码 ${sc}）${cmd.supplement ? '并附补充说明' : ''}，工蚁将开始执行。`;
+    } else if (cmd.kind === 'reject_relay') {
+      result = decideRelayAccept(ctx.db, rid, 'rejected', cmd.reason);
+      action = 'node.relay_reject';
+      okMsg = `🚫 已拒绝接单（码 ${sc}）${cmd.reason ? `：${cmd.reason}` : ''}；将向派活方回传取消。`;
+    } else if (cmd.kind === 'answer_relay') {
+      result = answerRelayClarify(ctx.db, rid, cmd.answer);
+      action = 'node.relay_answer';
+      okMsg = `✅ 已回复执行中提问（码 ${sc}）。`;
+    } else if (cmd.kind === 'complete_relay') {
+      result = decideRelayComplete(ctx.db, rid, 'approved');
+      action = 'node.relay_complete';
+      okMsg = `✅ 已确认完成（码 ${sc}），结果将回传给派活方。`;
+    } else {
+      result = decideRelayComplete(ctx.db, rid, 'rejected', cmd.reason);
+      action = 'node.relay_return';
+      okMsg = `↩️ 已退回完成确认（码 ${sc}）${cmd.reason ? `：${cmd.reason}` : ''}。`;
+    }
+    if (!result.ok) {
+      void ctx.sendReply(fromUser, `这单已不在待确认里（${result.reason || 'not_pending'}）。回复「待接单」查看清单。`);
+      return true;
+    }
+    recordAudit(ctx.db, {
+      actorKind: 'local', actorRef: fromUser, action, targetType: 'node_request', targetId: rid,
+      detail: { via: 'im', channel: ctx.channelType, fromUser, stage },
+    });
+    try { scheduleNavBadgesRefresh(ctx.db); } catch { /* 刷新失败不影响结果 */ }
+    void ctx.sendReply(fromUser, okMsg);
     return true;
   }
 
@@ -1271,6 +1612,140 @@ function hasProjectMention(text: string): boolean {
   return /@[^\s@，。,\.！!？?：:；;、]/.test(text);
 }
 
+// ─────────────────────────────────────────────────────────────
+// zx_20261217_4 S4：IM 家居意图入口（一句话「客厅有点热」走同一条意图链）
+//   `matchHomeIntent`（薄胶水，只认房间+感受）→ `resolveHomeIntent`（与 `device_intent` 工具同一入口）
+//   → `intent-risk`（与《门》同一把尺）→ `createIntentPlan` → 低危 `executeDeviceIntentPlan` / 高危进授权台。
+// ─────────────────────────────────────────────────────────────
+
+/** IM 家居意图计划的归属（`wa_intent_plans.terminal_id`；与面板/门外终端命名空间不混）。 */
+function imIntentTerminalId(ctx: ImContext, fromUser: string): string {
+  return `im:${ctx.channelType}:${fromUser}`;
+}
+
+/** 把 `skipped`（为什么没做它）原样接在回执后面——不改写 `home-intent` 给的判据原因。 */
+function withImIntentSkippedLines(head: string, skipped: IntentSkip[]): string {
+  if (skipped.length === 0) return head;
+  return [head, ...skipped.map((s) => `· 未做 ${s.call_name}：${s.reason}`)].join('\n');
+}
+
+/** IM 家居意图的模型兜底取模型口（与 `device_intent` 工具同一把尺：ANS → 最优辅助模型）。 */
+function imIntentGetAnsClient(db: Database.Database): () => Promise<IntentModelClient> {
+  return async () => ({
+    getOptimalModel: async (params: Record<string, unknown>) => {
+      const r = await ansSignedRequest(resolveAnsCreds(db), '/api/v1/models/optimal', {
+        method: 'POST',
+        body: params,
+        timeoutMs: 5000,
+      });
+      if (!r.ok) throw new Error(ansFailureNote(r));
+      return r.response!.json();
+    },
+  });
+}
+
+/** 认领并执行一条 IM 生成的计划（假执行器可由 `ctx.deviceTransport` 注入；缺省走真传动）。 */
+async function executeImIntentPlan(
+  ctx: ImContext, fromUser: string, planId: string, skipped: IntentSkip[],
+): Promise<string> {
+  const ddb = ctx.db as unknown as DeviceDb;
+  const exec = await executeDeviceIntentPlan(ddb, planId, {
+    // 审计归属：IM 用户发起 ⇒ 既有 `external` 档（`actor_kind` 词表一处真源，不另造新档）。
+    actor: { kind: 'external', ref: imIntentTerminalId(ctx, fromUser) },
+    ...(ctx.deviceTransport ? { transport: ctx.deviceTransport } : {}),
+  });
+  if (!exec.ok) {
+    return withImIntentSkippedLines(`⚠️ 计划未能执行：${exec.reason}`, skipped);
+  }
+  const lines: string[] = [];
+  const done = exec.steps.filter((s: IntentStepResult) => s.ok);
+  const bad = exec.steps.filter((s: IntentStepResult) => !s.ok);
+  if (done.length > 0) lines.push(`✅ 已执行：${done.map((s) => `${s.call_name} ${s.action}`).join('；')}`);
+  if (bad.length > 0) lines.push(`⚠️ 未成功：${bad.map((s) => `${s.call_name} ${s.action}（${s.error ?? '失败'}）`).join('；')}`);
+  if (lines.length === 0) lines.push(exec.status === 'executed' ? '✅ 已执行。' : '⚠️ 执行完成，但步骤未成功。');
+  return withImIntentSkippedLines(lines.join('\n'), skipped);
+}
+
+/**
+ * IM 家居意图的结构化处理。
+ *
+ * 口径：
+ *   · 解析与 `device_intent` 工具**同一入口**（`resolveHomeIntent`，词表/规则表都不另写）；
+ *   · 高危（多设备联动 / 跨房间 / 高危品类 / 查无此设备）⇒ 落 `awaiting_approval` + 6 位码，**零执行**，
+ *     回授权台文案（「同意执行 <码>」走既有 `handleIntentApprovalReply`）；
+ *   · 未授权/高危设备由 K-6 在解析期滤进 `skipped`（全是这类 ⇒ 计划排不出，**零执行**并如实回因）；
+ *   · Team 闸与 `device_intent` 工具同一把尺（社区档不放开设备控制）。
+ */
+async function handleImHomeIntent(
+  ctx: ImContext, fromUser: string, text: string, matched: MatchedHomeIntent,
+): Promise<void> {
+  const gateRefusal = teamFeatureRefusal(ctx.db, 'device_control');
+  if (gateRefusal) {
+    await ctx.sendReply(fromUser, refusalWithContext(ctx.db, gateRefusal, { requiredTier: 'team' }));
+    return;
+  }
+  const ddb = ctx.db as unknown as DeviceDb;
+  const devices = listDevices(ddb);
+  // 与 `device_intent` 工具同一开关：缺省即开；关掉只走规则（`modelPlan` 不注入）。
+  const modelFallback = readBoolSetting(ctx.db, 'device.intent_model_fallback');
+  const plan = await resolveHomeIntent(
+    { intent: HOME_COMFORT_INTENT, params: { room: matched.room, feeling: matched.feeling } },
+    {
+      listDevices: () => listDevices(ddb),
+      ...(modelFallback
+        ? { modelPlan: (input) => runComfortModelPlan(input, { getAnsClient: imIntentGetAnsClient(ctx.db) }) }
+        : {}),
+    },
+  );
+  const skipped = plan.skipped ?? [];
+  if (!plan.ok) {
+    const head = plan.message ?? comfortFailureMessage(plan.reason, skipped);
+    await ctx.sendReply(fromUser, withImIntentSkippedLines(head, skipped));
+    return;
+  }
+  // 风险分级只问 `intent-risk` 一处（多设备 >1 / 跨房间 / 门锁安防类 / 步数超阈值 / 台账查不到）。
+  const risk = classifyIntentRisk(plan.steps, devices);
+  if (risk.level === 'high') {
+    const now = new Date();
+    const approvalCode = generateApprovalCode();
+    const planDb = ctx.db as unknown as IntentPlanDb;
+    const created = createIntentPlan(planDb, {
+      terminalId: imIntentTerminalId(ctx, fromUser), capability: INTENT_CAPABILITY,
+      // 参数与 `device_intent` 工具校验后的同形（`{ room, feeling }`，不多放键）。
+      params: { room: matched.room, feeling: matched.feeling },
+      steps: plan.steps, skipped: plan.skipped,
+      source: plan.source ?? 'rule', now,
+      status: 'awaiting_approval', approvalCode,
+      approvalExpiresAt: dbNowUtc(new Date(now.getTime() + INTENT_APPROVAL_TTL_SEC * 1000)),
+      risk,
+    });
+    const row = getIntentPlan(planDb, created.id);
+    // 「原话」只进**展示用副本**（计划 params 不动）；文案走 `buildIntentApprovalNotice` 唯一真源。
+    const noticeRow = row
+      ? {
+          ...row,
+          params_json: JSON.stringify({
+            ...(JSON.parse(row.params_json || '{}') as Record<string, unknown>),
+            text: text.slice(0, 40),
+          }),
+        }
+      : null;
+    await ctx.sendReply(
+      fromUser,
+      noticeRow
+        ? buildIntentApprovalNotice(noticeRow, risk, INTENT_APPROVAL_TTL_SEC)
+        : `【待确认的设备计划】码 ${approvalCode}；风险：${describeIntentRisk(risk)}；回复「同意执行 ${approvalCode}」。`,
+    );
+    return;
+  }
+  const created = createIntentPlan(ctx.db as unknown as IntentPlanDb, {
+    terminalId: imIntentTerminalId(ctx, fromUser), capability: INTENT_CAPABILITY,
+    params: { room: matched.room, feeling: matched.feeling },
+    steps: plan.steps, skipped: plan.skipped, source: plan.source ?? 'rule',
+  });
+  await ctx.sendReply(fromUser, await executeImIntentPlan(ctx, fromUser, created.id, skipped));
+}
+
 // ====== 主入口 ======
 
 /** zx_20261201_3 C7：语音件的 kind 判定（voice / audio / 微信数字 3）。 */
@@ -1285,6 +1760,8 @@ export async function routeImMessage(
 ): Promise<void> {
   const msgText = text.trim();
   if (!msgText) return;
+  // zx_20261217_2 S2：先清掉**其它会话**上过期未确认的定时草稿（当前会话的 key 留给确认分支回「已过期」）。
+  try { sweepExpiredScheduleDrafts(ctx.db, confirmationKey(ctx.channelType, fromUser)); } catch { /* 清理失败不阻断入站 */ }
   // zx_20261108_1 B3: 匹配前剥离机器人 mention（平台占位符 / 开头那个 @称呼）；
   //   项目 `@项目名` 原样保留给建单路。入库与回执仍用原文，只有判定与指令解析看 `routeText`。
   const routeText = stripBotMention(msgText, meta?.mentionsBot);
@@ -1508,7 +1985,7 @@ export async function routeImMessage(
       return;
     }
     // zx_20261129_4 甲：高风险设备计划的二次确认（「同意执行 <码>」/「拒绝执行 <码>」/「待确认计划」）。
-    if (handleIntentApprovalReply(ctx, fromUser, routeText, chatType)) {
+    if (await handleIntentApprovalReply(ctx, fromUser, routeText, chatType)) {
       markInboundRoute(ctx.db, inboundId, 'intent_approval', '命中「同意/拒绝执行」——按设备计划二次确认处理');
       return;
     }
@@ -1557,12 +2034,25 @@ export async function routeImMessage(
     }
   }
 
+  // ====== zx_20261217_2 S2: IM 一句话建定时任务（解析 → 确认 → 启用）======
+  //   无定时词 ⇒ 返回 false 交回下方既有决定（不抢建单）；有定时词 ⇒ 认领（落草稿/澄清/高危转授权台）。
+  if (!inGroupNoMention && (await handleScheduleIntent(ctx, fromUser, routeText, inboundId))) {
+    return;
+  }
+
   // ====== zx_20261108_1 B3: 意图判定（规则优先，LLM 只补规则未命中）======
+  // zx_20261217_4 S4：家居意图提示——用**同一份设备台账**认出「房间 + 感受」两要素（缺一即 null，不抢话）。
+  //   纯提示交给 `decideImIntent`：序次（查询之后、建单之前）与群聊门禁仍由它一处判。
+  let homeIntentHint: MatchedHomeIntent | null = null;
+  try {
+    homeIntentHint = matchHomeIntent(routeText, listDevices(ctx.db as unknown as DeviceDb));
+  } catch { /* 台账读失败 ⇒ 无提示（走原路），不阻断入站 */ }
   const decide = (llmIntent: ImIntentDecision['intent'] | null = null): ImIntentDecision => decideImIntent({
     text: routeText,
     chatType,
     ...(meta?.mentionsBot !== undefined ? { mentionsBot: meta.mentionsBot } : {}),
     hasProjectMention: hasProjectMention(routeText),
+    ...(homeIntentHint ? { homeIntent: homeIntentHint } : {}),
     ...(llmIntent ? { llmIntent } : {}),
   });
 
@@ -1586,6 +2076,11 @@ export async function routeImMessage(
 
   markInboundDecision(ctx.db, inboundId, decision);
 
+  // zx_20261217_4 S4：家居意图（「客厅有点热」）——与 `device_intent` 工具同一条意图链。
+  if (decision.route === 'home_intent' && homeIntentHint) {
+    await handleImHomeIntent(ctx, fromUser, routeText, homeIntentHint);
+    return;
+  }
   if (decision.route === 'help') { await handleHelp(ctx, fromUser); return; }
   if (decision.route === 'query') { await handleSystemQuery(ctx, fromUser); return; }
   if (decision.route === 'start') { await handleStartTask(ctx, fromUser, routeText, inboundId); return; }

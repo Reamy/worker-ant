@@ -56,7 +56,7 @@ const selfRound = path.basename(__filename, '.ts').replace(/^rr_/, '');
 const readSrc = (rel: string): string => fs.readFileSync(path.join(root, rel), 'utf-8');
 
 const SCHEMA = `
-CREATE TABLE wa_projects (id TEXT PRIMARY KEY, name TEXT DEFAULT '', status TEXT DEFAULT 'active',
+CREATE TABLE wa_projects (id TEXT PRIMARY KEY, name TEXT DEFAULT '', status TEXT DEFAULT 'active', working_dir TEXT DEFAULT '',
   context_json TEXT DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE wa_tasks (id TEXT PRIMARY KEY, project_id TEXT, parent_task_id TEXT DEFAULT '', title TEXT NOT NULL DEFAULT '',
   description TEXT DEFAULT '', status TEXT DEFAULT 'pending', priority INTEGER DEFAULT 0, acceptance_criteria TEXT DEFAULT '',
@@ -90,7 +90,8 @@ type AnyDb = import('better-sqlite3').Database;
 function fixture(): AnyDb {
   const d = new DatabaseSync(':memory:') as unknown as AnyDb;
   d.exec(SCHEMA);
-  d.prepare("INSERT INTO wa_projects (id, name) VALUES ('P-1', '测试项目')").run();
+  // zx_20261217_1 B4（修 M-34）：补登记加了根围栏——夹具项目工作目录指向测试临时根（与真实项目同形）。
+  d.prepare("INSERT INTO wa_projects (id, name, working_dir) VALUES ('P-1', '测试项目', ?)").run(tmp);
   d.prepare("INSERT INTO wa_tasks (id, project_id, title, status) VALUES ('T-A', 'P-1', 'A', 'completed')").run();
   d.prepare("INSERT INTO wa_tasks (id, project_id, title, status) VALUES ('T-B', 'P-1', 'B', 'completed')").run();
   return d;

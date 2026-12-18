@@ -51,6 +51,10 @@ export const EXPOSED_BOOL_KEYS: readonly string[] = [
   'sched.critical_path',
   'engine.model_capability_gate',
   'engine.capability_strict_fallback',
+  // zx_20261217_2 S4：标准卡接入执行链（**缺省关**；关=影子模式只落账，开=rubric 总分替换基础分）。
+  'engine.quality_rubric',
+  // zx_20261217_4 S1「可达」：节点私网可达地址随心跳共享（**缺省关**；关 ⇒ 心跳不带地址，开 ⇒ 带）。
+  'node.reachability_share',
   'engine.plan_auto_decompose',
   'engine.shell_multi_segment',
   'engine.kill_background_on_exit',

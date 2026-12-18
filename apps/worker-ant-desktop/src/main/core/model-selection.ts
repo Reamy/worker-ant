@@ -11,9 +11,34 @@
  *   ③ **未知不臆造**：币种/价格取不到就是 `null`（不是 `CNY`、不是 0）。
  */
 
-/** 用户指定模型（恢复路 / 项目级 / 全局默认）的落地记录；未指定 ⇒ `null`。 */
+/**
+ * zx_20261214_1 B8（M1）：降级通知的**唯一成文处**（纯函数，零 IO）。
+ *
+ * 病根（2026-12-14 真标本）：换成了**同名模型**（不同供应商/端点）时，旧文案说
+ * 「主模型不可用，已切换至 <同一个名字>」——用户读不出发生了什么。判「同名」的基准必须是
+ * **用户指定/固定（pinned.requested）的模型**，不是 ANS 首跳返回的那个名字（它可能已被换过）。
+ */
+export function degradeNoticeText(input: {
+  swapped: boolean;
+  sameModel: boolean;
+  modelName: string;
+  where?: string;
+  noSwapReason?: string;
+  probedUrl?: string;
+}): string {
+  const model = String(input.modelName ?? '').trim() || '未知';
+  const where = String(input.where ?? '').trim();
+  if (input.swapped) {
+    return input.sameModel
+      ? `[降级通知] 主模型端点不可用，已切换到同一模型的其他供应商/端点（${model}${where ? ` · ${where}` : ''}）`
+      : `[降级通知] 主模型不可用，已切换至 ${model}${where ? `（${where}）` : ''}`;
+  }
+  return `[降级通知] ${String(input.noSwapReason ?? '').trim()}（探活打的是 ${String(input.probedUrl ?? '')}/models，未通过不等同于端点已死），仍按 ${model} 继续`;
+}
+
+/** 用户指定模型（恢复路 / 任务级 / 项目级 / 全局默认）的落地记录；未指定 ⇒ `null`。 */
 export interface ModelSelectionPinned {
-  source: 'resume' | 'project' | 'default';
+  source: 'resume' | 'task' | 'project' | 'default';
   /** 用户/历史指定的模型名。 */
   requested: string;
   /** 本次是否真的用上了（池外 ⇒ `false`，已回落自动选型）。 */
@@ -23,9 +48,23 @@ export interface ModelSelectionPinned {
 /** 指定来源人话词表（渲染层与说明文案共用一份；缺项按原键显示，不臆造）。 */
 export const PIN_SOURCE_LABEL: Record<ModelSelectionPinned['source'], string> = {
   resume: '恢复路沿用',
+  task: '任务指定',
   project: '项目指定',
   default: '全局默认',
 };
+
+/**
+ * zx_20261217_2 S5：**无指定**（自动选型）那一态的来源标签——与 `PIN_SOURCE_LABEL` 四态合起来
+ * 就是任务详情页的五态「任务指定 / 恢复路沿用 / 项目指定 / 全局默认 / 自动」。
+ * 同一个成文处：页面不另拼一份词表（与 `PIN_SOURCE_LABEL` 同源）。
+ */
+export const PIN_SOURCE_AUTO_LABEL = '自动';
+
+/** 五态来源标签的唯一取词处：有指定 ⇒ `PIN_SOURCE_LABEL[source]`；无指定 ⇒ `PIN_SOURCE_AUTO_LABEL`。 */
+export function pinnedSourceLabel(source: ModelSelectionPinned['source'] | null | undefined): string {
+  if (!source) return PIN_SOURCE_AUTO_LABEL;
+  return PIN_SOURCE_LABEL[source] ?? source;
+}
 
 export interface ModelSelection {
   strategySource: string;
@@ -70,7 +109,7 @@ function sanitizePinned(raw: unknown): ModelSelectionPinned | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   const source = o.source;
-  if (source !== 'resume' && source !== 'project' && source !== 'default') return null;
+  if (source !== 'resume' && source !== 'task' && source !== 'project' && source !== 'default') return null;
   if (typeof o.requested !== 'string' || !o.requested) return null;
   if (typeof o.applied !== 'boolean') return null;
   return { source, requested: o.requested, applied: o.applied };
@@ -164,9 +203,91 @@ export function modelChipTitle(sel: ModelSelection | null | undefined): string {
   ];
   if (sel.reason) lines.push(`为什么选它：${sel.reason}`);
   if (sel.pinned) {
-    lines.push(sel.pinned.applied
-      ? `${PIN_SOURCE_LABEL[sel.pinned.source] ?? sel.pinned.source}指定模型 ${sel.pinned.requested} 已采用`
-      : `${PIN_SOURCE_LABEL[sel.pinned.source] ?? sel.pinned.source}指定模型 ${sel.pinned.requested} 未采用，本次实际使用 ${sel.model}`);
+    // zx_20261213_3 S4：降档理由**复用 `modelDowngradeView` 成文一处**——不再在此另拼一份
+    //   「未采用/实际使用」措辞（含端点括号），改口径只需改 `modelDowngradeView`。
+    //   applied=已采用是正向事实（非降档理由），原样陈述；requested===actual 时 modelDowngradeView
+    //   返回 null ⇒ 不追加，与「不拿正常指定冒充降档」同一口径。
+    const downgrade = modelDowngradeView(sel);
+    if (downgrade) {
+      lines.push(downgrade.title);
+    } else if (sel.pinned.applied) {
+      lines.push(`${PIN_SOURCE_LABEL[sel.pinned.source] ?? sel.pinned.source}指定模型 ${sel.pinned.requested} 已采用`);
+    }
   }
   return lines.join('\n');
+}
+
+/**
+ * zx_20261214_2 S3（执行期换路可感知）：`task.step_model` 事件里**能说明「模型层真的换了路」**的那几格。
+ *
+ * 为什么需要它（G2）：`task.step_model` 每步都会发，但**绝大多数步只是按档路由**
+ * （`hard_default` / `mechanical`：重活走主档、轻活走闪档），任务选型并没有变。若每步都补读一次选型，
+ * 就是纯 IPC 浪费（`useModelSelectionRefresh` 的 `MAX_TRIES=3` 棘轮正是为挡这个）。只有**这一路真的
+ * 换了模型**的步才值得补读：调用失败后**重试升档**（`upgraded` / `reason='retry_upgrade'`）、
+ * 闪档不可得**回落主档**（`fellBack`）。
+ */
+export interface StepModelSwapSignal {
+  /** 步级路由原因（`hard_default` / `mechanical` / `retry_upgrade`）——普通路由**不算**换路。 */
+  reason?: unknown;
+  /** 想要闪档却不可得、实际走了主档 ⇒ 档位换路。 */
+  fellBack?: unknown;
+  /** 因失败重试而升档 ⇒ 档位换路。 */
+  upgraded?: unknown;
+}
+
+/** 该步事件是否**带换路信号**（口径见 `StepModelSwapSignal`：只认真换档，不认普通按档路由）。 */
+export function isStepModelSwapSignal(evt: StepModelSwapSignal | null | undefined): boolean {
+  if (!evt) return false;
+  if (evt.fellBack === true) return true;
+  if (evt.upgraded === true) return true;
+  return String(evt.reason ?? '') === 'retry_upgrade';
+}
+
+/**
+ * zx_20261213_3 S4（执行期可刷新）：`task.step_model` 事件是否需要**补读**选型——一处口径，
+ * 零依赖纯函数 ⇒ rr 直跑真实现、渲染层 `model-selection-refresh.ts` 与本函数同源。
+ *
+ * - S4 的窄场景**原样保留**：当前还没有选型（`current == null`）⇒ 必补读；
+ * - zx_20261214_2 S3 放宽：已有选型但**这一步发生了换路**（`StepModelSwapSignal`）⇒ 也补读——
+ *   否则执行期换了路（端点避让后重跑换路 / `tier2`·`tier3`·`sdk_fallback` 降级换路），chip 会一直
+ *   停在「选型定稿那一刻」的模型，与任务真正在用的模型脱节（G2）；
+ * - 其余（已有选型 ∧ 普通按档路由）⇒ **不补读**（防「每步事件都重读」的 IPC 浪费，守 `MAX_TRIES` 棘轮）。
+ */
+export function shouldRefetchOnStepModel(
+  current: ModelSelection | null,
+  evt?: StepModelSwapSignal | null,
+): boolean {
+  if (current == null) return true;
+  return isStepModelSwapSignal(evt);
+}
+
+/**
+ * zx_20261214_2 S3（腿一·换路留痕的**唯一写点**）：把**最终在用**的选型写回 `context_json.model_selection`。
+ *
+ * 口径（刻意一个字都不变）：
+ *   · 只 `json_set` **一个键**（`$.model_selection`），**绝不整份覆写** `context_json`——目标/附件/方案等
+ *     兄弟键不能被抹（与 `writeInjectionSlotsRecord` 同一把 json_set 纪律）；
+ *   · 形状就是 `ModelSelection` 本身，**不追加**「换路时刻 / 换路来源」这类字段——那会变成第二套选型账；
+ *   · 为什么「换路」也由这一处落：调用点在**全部换路（`tier2`/`tier3`/`sdk_fallback`/上下文升级）走完之后**，
+ *     故写下去的就是任务真正在用的那个模型（落库 `model` ≡ 执行期 `modelResult.model_name`）；
+ *   · 写失败返回 `false`、不抛——与上方会话行同一立场（记不上不阻断执行）。
+ */
+export interface ModelSelectionWriteDb {
+  /** 只要求「能 prepare 出一条能 run 的语句」——不绑定具体驱动（better-sqlite3 / node:sqlite 都满足）。 */
+  prepare(sql: string): { run(...args: unknown[]): unknown };
+}
+
+export function persistModelSelection(
+  db: ModelSelectionWriteDb,
+  taskId: string,
+  selection: ModelSelection,
+): boolean {
+  try {
+    db.prepare(
+      "UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.model_selection', json(?)) WHERE id = ?",
+    ).run(JSON.stringify(selection), taskId);
+    return true;
+  } catch {
+    return false;
+  }
 }

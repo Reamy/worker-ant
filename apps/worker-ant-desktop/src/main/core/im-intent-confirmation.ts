@@ -10,8 +10,11 @@
  * ⚠ 纯函数、零 IO、零时钟（`now` 由调用方传入）：受控回归直引跑真实现。
  */
 
-/** 待确认的动作只有两种——查询/闲聊没有需要确认的副作用，不在此列。 */
-export type PendingIntentKind = 'create' | 'start';
+/**
+ * 待确认的动作三类——查询/闲聊没有需要确认的副作用，不在此列。
+ * zx_20261217_2 S2：增 `'schedule'`（IM 一句话建定时任务：解析 → 确认卡 → 「确认」才启用）。
+ */
+export type PendingIntentKind = 'create' | 'start' | 'schedule';
 
 export interface PendingIntentConfirmation {
   kind: PendingIntentKind;
@@ -20,6 +23,13 @@ export interface PendingIntentConfirmation {
   /** 给用户看的摘要（截短、压成一行）。 */
   summary: string;
   expiresAt: number;
+  /**
+   * zx_20261217_2 S2：定时草稿的 id（仅 `kind='schedule'` 时非空）。
+   * 「确认」= `toggleSchedule(id, true)`；「取消」/超时 = `deleteSchedule(id)`。
+   */
+  scheduleId?: string;
+  /** zx_20261217_2 S2：定时计划的人话时间（「每天 09:00」），启用回执用。 */
+  scheduleLabel?: string;
 }
 
 /**
@@ -46,19 +56,43 @@ export function buildPendingIntent(
   kind: PendingIntentKind,
   text: string,
   now: number = Date.now(),
+  extra?: {
+    /** zx_20261217_2 S2：定时草稿 id（kind='schedule' 用）。 */
+    scheduleId?: string;
+    /** zx_20261217_2 S2：定时计划人话时间（「每天 09:00」）。 */
+    scheduleLabel?: string;
+    /** zx_20261217_2 S2：给用户看的摘要（定时计划用时间+动作摘要，不用原话截断）。 */
+    summary?: string;
+  },
 ): PendingIntentConfirmation {
   return {
     kind,
     text,
-    summary: summarizeIntentText(text),
+    summary: extra?.summary ?? summarizeIntentText(text),
     expiresAt: now + INTENT_CONFIRMATION_TTL_MS,
+    ...(extra?.scheduleId ? { scheduleId: extra.scheduleId } : {}),
+    ...(extra?.scheduleLabel ? { scheduleLabel: extra.scheduleLabel } : {}),
   };
 }
 
 /** 用户看到的那一句话——动作名与两个出口同在此处，不散落在路由分支里。 */
 export function intentConfirmationPrompt(kind: PendingIntentKind, summary: string): string {
+  if (kind === 'schedule') {
+    // zx_20261217_2 S2: 方案 §5.2 第 2 点规定的确认卡文案（出口为「启用 / 放弃」）。
+    return `我理解你想建定时任务：「${summary}」。回复「确认」启用，回复「取消」放弃。`;
+  }
   const action = kind === 'create' ? '建单' : '启动';
   return `我理解你想${action}：「${summary}」。回复「确认」执行，回复「取消」放弃。`;
+}
+
+/**
+ * zx_20261217_2 S2：定时计划确认卡 = 上面那句确认问句 + 一行元信息（时区 / 下次触发 / 计划编号）。
+ *   摘要给「时间 · 动作」两段（维特根斯坦·意义即使用：用户靠这两段认出这是不是他要的那件事）。
+ *   `metaLine` 由路由用 `scheduleCardMeta` 算好传入（时间格式化的一处真源在 `im-schedule-intent.ts`）。
+ */
+export function scheduleConfirmationCard(args: { label: string; summary: string; metaLine: string }): string {
+  const head = intentConfirmationPrompt('schedule', `${args.label} · ${args.summary}`);
+  return args.metaLine ? `${head}\n${args.metaLine}` : head;
 }
 
 export type ConfirmationVerdict = 'confirm' | 'cancel';

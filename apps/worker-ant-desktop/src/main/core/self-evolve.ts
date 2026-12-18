@@ -428,6 +428,19 @@ export function hasPendingProposalFor(db: Database.Database, target: string): bo
   }
 }
 
+/**
+ * zx_20261218_13 B7（M-26）：同一 `target` 是否**已有任意状态**的提案（pending / applied / rejected /
+ * quarantined / rolled_back 均算）。供「同自然周只提醒一次」去重——用户拒绝/回滚后同周不再重发。
+ */
+export function hasAnyProposalFor(db: Database.Database, target: string): boolean {
+  try {
+    const r = db.prepare('SELECT COUNT(*) as c FROM wa_self_evolve_proposals WHERE target = ?').get(target) as { c: number } | undefined;
+    return !!r && r.c > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** 人工闸的三个动作（词表唯一真源，IPC 与面板同引一份，不各写一份字符串）。 */
 export const PROPOSAL_DECISIONS = ['approve', 'reject', 'rollback', 'release'] as const;
 export type ProposalDecision = (typeof PROPOSAL_DECISIONS)[number];

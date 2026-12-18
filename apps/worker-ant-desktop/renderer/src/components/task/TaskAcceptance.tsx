@@ -25,6 +25,9 @@ export function TaskAcceptance(props: TaskAcceptanceProps): ReactNode {
   const { onRejudge, busy } = props.rejudge;
   const { criteriaDraft, setCriteriaDraft, suggestedCriteria, handleSaveCriteria } = props.draft;
   const { task, actionLocked } = props.flags;
+  // zx_20261218_13 B5（M-19）：未判成分支里的明确未达项（未豁免）——有则逐条渲染并给「豁免此条」。
+  const unjudgedFailed = (acceptanceCheck.failed ?? []) as Array<{ criterion?: string; reason?: string; waived?: boolean; evidence_refs?: string[]; command?: string; exit_code?: number; output_tail?: string }>;
+  const unjudgedUnwaived = unjudgedFailed.filter((f) => f.waived !== true);
   return (
                   <div id="acceptance-check" className="bg-surface rounded-control border p-4">
                     <h4 className="font-medium mb-2 text-sm flex items-center gap-1"><Target className="w-4 h-4 text-accent"/>验收标准核对 {acceptanceFromSnapshot && <span className="text-ink-mute font-normal">· 归档时快照</span>} {acceptanceCheck.verified === false
@@ -94,10 +97,31 @@ export function TaskAcceptance(props: TaskAcceptanceProps): ReactNode {
                         //   原话即名实不符（真库标本 `a290ae2b` 走的正是这一支）。
                         <div className="border-l-2 border-warn/30 bg-warn-soft/50 pl-3 py-2 text-xs text-warn">
                           <p className="font-medium">本次未取得核对结论（{ACCEPTANCE_REASON_LABEL[(acceptanceCheck.reason ?? '') as keyof typeof ACCEPTANCE_REASON_LABEL] ?? acceptanceCheck.reason ?? '原因未知'}）</p>
-                          <p className="mt-0.5 text-warn"><b>未核验不等于通过</b>——本任务有验收判据却没判成，故<b>未标完成</b>，已暂停待人工。请核验产出后点「重新判卷」（恢复本身不会重判），或逐条豁免后「标记完成」。</p>
+                          <p className="mt-0.5 text-warn"><b>未核验不等于通过</b>——本任务有验收判据却没判成，故<b>未标完成</b>，已暂停待人工。请核验产出后点「重新判卷」（恢复本身不会重判）{unjudgedUnwaived.length > 0 ? `，或对下列 ${unjudgedUnwaived.length} 条未达项逐条「豁免此条」（只记用户接受、不改判卷结论）后按「标记完成」` : ''}。</p>
                           {/* zx_20261109_1 B5：判据回显缺失的可统计事实——计数与明细对不上，不许按"全过"记账。 */}
                           {acceptanceCheck.reason === 'criteria_echo_missing' && (acceptanceCheck.criteria_echo_missing ?? 0) > 0 && (
                             <p className="mt-0.5 text-warn">有 {acceptanceCheck.criteria_echo_missing} 条判据无法与模型回话一一对应（判据回显缺失）。</p>
+                          )}
+                          {/* zx_20261218_13 B5（M-19）：未判成分支也要把明确未达项摊开（旧实现只给重新判卷，文案却提逐条豁免）。 */}
+                          {unjudgedFailed.length > 0 && (
+                            <div className="mt-2 space-y-1.5">
+                              {unjudgedFailed.map((f, i) => {
+                                const waiveOn = f.waived === true;
+                                const wv = waiverByCriterion.get(String(f.criterion ?? '').trim());
+                                return (
+                                  <div key={`uf${i}`} className={waiveOn ? 'border-l-2 border-warn/30 bg-warn-soft/50 pl-3 py-1' : 'border-l-2 border-bad/30 bg-bad-soft/50 pl-3 py-1'}>
+                                    <div className="flex items-start gap-2">
+                                      <p className={`text-xs ${waiveOn ? 'text-warn' : 'text-bad'}`}><span className="font-medium">{waiveOn ? '⚑ 已豁免' : '✗'} {f.criterion || '（未命名判据）'}</span></p>
+                                      {!waiveOn && (
+                                        <button type="button" onClick={() => { setWaiveTarget({ criteria: [String(f.criterion ?? '')] }); setWaiveReason(''); }} disabled={actionLocked} className="ml-auto shrink-0 text-micro px-1.5 py-0.5 rounded border border-warn/30 bg-surface text-warn hover:bg-warn-soft disabled:opacity-50 disabled:cursor-not-allowed">豁免此条</button>
+                                      )}
+                                    </div>
+                                    {f.reason && <p className="text-xs text-ink-mute mt-0.5">原因：{f.reason}</p>}
+                                    {waiveOn && <p className="text-xs text-warn mt-0.5">豁免理由：{wv?.reason || '（理由未随归档快照保留）'}</p>}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           )}
                           {/* zx_20261208_6 S1-4：把"恢复继续/标记完成"之外的第三条路摆出来——用当前判据重判。 */}
                           <div className="mt-2 flex items-center gap-2">

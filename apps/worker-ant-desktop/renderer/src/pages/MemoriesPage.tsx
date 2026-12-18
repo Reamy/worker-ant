@@ -23,6 +23,9 @@ import type { InjectionRoiView } from '../../../src/main/core/memory-injection-s
 import type { MemoryAdminRow, MemoryCapacity, MemoryDetail, MemoryListResult, MemoryMutation } from '../../../src/main/core/memory-admin.js';
 // zx_20261130_2 S3（M3）「迁」：三中心迁移候选的形状与方向中文名取 main 侧真源（仅类型/常量引用）。
 import { MIGRATION_DIRECTION_LABEL, type MigrationResult } from '../../../src/main/core/knowledge-migration.js';
+// zx_20261218_12 S2「记忆回执效果上屏」：回执效果卡的视图纯函数 / 形状 / 空态文案同出零依赖
+//   `memory-feedback-view.ts`（不把主进程依赖拖进渲染包；0 回执走「尚无回执」空态，不拿数字 0 冒充）。
+import { feedbackEffectCardOf, type MemoryFeedbackEffectLike } from '../../../src/main/core/memory-feedback-view.js';
 
 interface InjectionStats { injected: number; distinctMemories: number; usedTimes: number; completed: number; failed: number; pending: number; charsInjected: number; hitRate: number; failedShare: number; wasteChars: number; }
 interface ProjectItem { id: string; name: string; }
@@ -87,6 +90,9 @@ export default function MemoriesPage() {
   const [capacity, setCapacity] = useState<MemoryCapacity | null>(null);
   // zx_20261206_1 S15：回执 shadow 的只读计数（0 不显示；null = 读不到，不冒充 0）。
   const [feedbackPending, setFeedbackPending] = useState<number | null>(null);
+  // zx_20261218_12 S2：回执效果（只读 IPC `memory:feedbackEffect` 直取 `memoryFeedbackEffect` 结果；
+  //   null = 还没读到/读不到，不冒充「0 回执」）。
+  const [feedbackEffect, setFeedbackEffect] = useState<MemoryFeedbackEffectLike | null>(null);
   /** zx_20261115_1 M7：辅助块读失败的**逐块**原因（空对象 = 都读到了）。 */
   const [auxFailures, setAuxFailures] = useState<Record<string, string>>({});
   const markFail = (label: string, e: unknown): void => {
@@ -114,6 +120,17 @@ export default function MemoriesPage() {
       .catch(() => { if (alive) setFeedbackPending(null); });
     return () => { alive = false; };
   }, [projFilter]);
+
+  // zx_20261218_12 S2：回执效果读口——只调只读 IPC（main 侧 `memoryFeedbackEffect` 原样返回，不重算第二份）；
+  //   读不到如实记在 fail 列表（不当作「0 回执」）。
+  async function loadFeedbackEffect() {
+    try {
+      const e = await invoke<MemoryFeedbackEffectLike>('memory:feedbackEffect');
+      setFeedbackEffect(e);
+      clearFail('回执效果');
+    } catch (e) { markFail('回执效果', e); }
+  }
+  useEffect(() => { void loadFeedbackEffect(); }, []);
 
   // A1/A2 (2026-09-04_2): useLiveQuery 统一保鲜 —— 记忆列表随 memory_injected（命中当前项目筛选）自动刷新；
   // 无常·保鲜：超 90s 无事件即提示"可能已过期"
@@ -353,7 +370,7 @@ export default function MemoriesPage() {
             aria-label="刷新记忆列表"
             title="刷新"
             icon={<RefreshCw className="w-4 h-4" />}
-            onClick={() => { void q.reload(); void loadHealth(); void loadDrafts(); if (capacity) void loadCapacity(); }}
+            onClick={() => { void q.reload(); void loadHealth(); void loadDrafts(); void loadFeedbackEffect(); if (capacity) void loadCapacity(); }}
           />
         </>
       }
@@ -418,6 +435,26 @@ export default function MemoriesPage() {
           )}
         </Section>
       )}
+
+      {/* zx_20261218_12 S2「回执效果」卡：`memoryFeedbackEffect` 的只读上屏（被回执 / 被降权 / 被闸 / 最近回执）。
+          0 回执 ⇒ `card.empty === true` 走「尚无回执」空态（**不**渲染数字 0 冒充「已统计为 0」）；
+          数字与时刻逐项取 main 侧返回值，这里不重算第二份。 */}
+      {feedbackEffect && (() => {
+        const card = feedbackEffectCardOf(feedbackEffect);
+        return (
+          <Section padded={false} className="tnum px-3 py-2 mb-4 flex items-center gap-3 sm:gap-4 flex-wrap text-xs">
+            <span className="font-medium text-ink-soft">回执效果</span>
+            {card.empty ? (
+              <span className="text-ink-mute" data-feedback-effect-empty="true">{card.emptyLabel}</span>
+            ) : (
+              card.items.map((it) => (
+                <span key={it.key} className="text-ink-mute">{it.label} <b className="text-ink">{it.value}</b></span>
+              ))
+            )}
+            <span className="text-micro text-ink-mute">只读：不自动改权重（模式 {card.mode}）</span>
+          </Section>
+        );
+      })()}
 
       {/* zx_20261130_2 S3（M3）「迁」：三中心迁移全景——**只读候选**；采纳一律走既有写入口（本块不写库、不自动迁移）。
           `available:false` 行原样显示原因（缺表 / 缺用户），不折成「没有可迁移内容」。 */}
@@ -613,7 +650,7 @@ export default function MemoriesPage() {
       {Object.keys(auxFailures).length > 0 && (
         <div className="mb-3 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-sub text-warn">
           部分数据没读到：{Object.entries(auxFailures).map(([k, v]) => `${k}（${v}）`).join('；')}。
-          <button onClick={() => { void loadProjects(); void loadHealth(); void loadDrafts(); void loadInjectionStats(); void loadInjectionRoi(); }} className="ml-2 underline">重试</button>
+          <button onClick={() => { void loadProjects(); void loadHealth(); void loadDrafts(); void loadInjectionStats(); void loadInjectionRoi(); void loadFeedbackEffect(); }} className="ml-2 underline">重试</button>
         </div>
       )}
       {q.error ? (

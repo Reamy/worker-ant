@@ -35,7 +35,7 @@
  *   否则 `self-evolve.ts` 的反例必填闸会挡批准、`closureOf()` 必记「开环」。
  */
 import type Database from 'better-sqlite3';
-import { DEFAULT_SELF_EVOLVE_VERIFY_CMDS, hasPendingProposalFor, readSelfEvolveRules, recordProposal } from './self-evolve.js';
+import { DEFAULT_SELF_EVOLVE_VERIFY_CMDS, hasPendingProposalFor, hasAnyProposalFor, readSelfEvolveRules, recordProposal } from './self-evolve.js';
 // zx_20261209_1 S5「反馈回流管道」：⑩ 号生产者的输入源是**反省记忆**（feedback-reflection），
 //   技能提案的统计口径同源于 `skillFeedbackStats`——一条管道两次喂食（赫布：同病灶同治，不建两套管道）。
 //   ⚠ 只 import 本模块的数据面（常量/统计函数），**不 import 摄取写侧**：反馈先入记忆再入提案，
@@ -43,6 +43,8 @@ import { DEFAULT_SELF_EVOLVE_VERIFY_CMDS, hasPendingProposalFor, readSelfEvolveR
 import { FEEDBACK_MEMORY_TYPE, feedbackMemoryIdsForText, skillFeedbackStats } from './feedback-ingest.js';
 // RSI-1：质量分带阈值取**一处真源**（`quality-gate.ts` 零依赖，执行期与自省同尺）。
 import { QUALITY_BANDS as QUALITY_MID_SRC } from './quality-gate.js';
+// zx_20261217_2 S4：低分提案自动附 `rubric_gap`（从近期低分任务的 `context_json.quality_rubric` 读回）。
+import { readRubricGapForLowTasks, formatRubricGapLine } from './quality-rubric-chain.js';
 // zx_20261128_3 P1-a：简化审计发现（最新报告；快照语义，不套 20 次阈值）。
 import { readLatestSimplificationReport } from './simplification-audit.js';
 const QUALITY_MID = QUALITY_MID_SRC.mid;
@@ -324,14 +326,18 @@ export function generateQualityLowProposals(db: Database.Database, opts: SignalS
   const text = QUALITY_RULE_TEXT(band);
   if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'quality_low', key: 'quality', reason: 'pending_exists', count }); return result; }
   if (new Set(readSelfEvolveRules(db)).has(text)) { result.skipped.push({ kind: 'quality_low', key: 'quality', reason: 'rule_exists', count }); return result; }
+  // zx_20261217_2 S4：低分带缺口——从近期低分任务的 `quality_rubric` 账读回缺口（band='low' 才有；
+  //   影子模式落下的账即可用；读不到就不带，**不编一个缺口**）。
+  const rubricGap = readRubricGapForLowTasks(db, since, band);
+  const gapLine = formatRubricGapLine(rubricGap);
   const rec = recordProposal(db, {
     kind: 'rule', target,
-    payload: { text, band, windowDays, evidenceCount: count, signal: 'quality_low', ...ruleLedgerOf(`收口质量分低于 ${band}`, target, count) },
+    payload: { text, band, windowDays, evidenceCount: count, signal: 'quality_low', ...ruleLedgerOf(`收口质量分低于 ${band}`, target, count), ...(rubricGap ? { rubric_gap: rubricGap } : {}) },
     source: 'quality_audit',
     counterEvidence: ruleCounterEvidenceOf(`quality_score < ${band} 的收口`, count),
     requireCounter: true,
     verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
-    note: `近 ${windowDays} 天有 ${count} 次收口质量分低于 ${band}——建议写成收口自检规则；批准后才生效。`,
+    note: `近 ${windowDays} 天有 ${count} 次收口质量分低于 ${band}——建议写成收口自检规则；批准后才生效。${gapLine ? ` ${gapLine}` : ''}`,
   });
   if (!rec.ok) { result.skipped.push({ kind: 'quality_low', key: 'quality', reason: 'write_failed', count }); return result; }
   result.created.push({ kind: 'quality_low', key: 'quality', proposalId: rec.id });
@@ -1069,6 +1075,172 @@ export function produceFeedbackRejectionProposals(db: Database.Database, opts: S
   return result;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// zx_20261218_12 S2「零回执自省」：⑪ 号确定性生产者 ——「久无回执」（只产待办，不改权重）
+//
+// 病根：`wa_memory_feedback` 实查 0 行 —— 注入天天在发生，回执维度却从未被喂过一口；
+//   没有一条确定性信号把「注入了很多、却一条回执都没有」这件事摆到人的待办面上。
+//
+// 口径（方案 §5.2#3）：
+//   · 阈值放 `wa_settings`（键名只在本文件定义一次 = 一处真源；缺省 7 天注入 ≥ 100 且回执 = 0）；
+//   · 近窗口内 `wa_context_injections` 的 `source='memory'` 行数 ≥ 阈值 且 同窗 `wa_memory_feedback` = 0
+//     ⇒ 产**一条**既有知识待办（`wa_self_evolve_proposals` 的 pending，走 `knowledge.changed` →
+//     `approval.needed` 类；不新增事件类别）；
+//   · 去重键 = `ISO 自然周`（`2026_w51` 这一形）—— 同周再扫不重复产，次周仍零回执可再提醒一次；
+//   · 有回执 ⇒ 不产；注入未到阈值 ⇒ 不产；旧库缺表 ⇒ `readOk:false`、**不抛、不产待办**；
+//   · **不自动改任何权重**：只产 pending，人工批准与否都不碰记忆强度/注入/降权判据。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 阈值键名（`wa_settings.key`）——**一处真源**：页面 / rr 只引这里，不手抄字面量。 */
+export const ZERO_FEEDBACK_MIN_INJECTIONS_KEY = 'self_evolve.zero_feedback_min_injections';
+/** 观察窗（天）键名——同上，一处真源。 */
+export const ZERO_FEEDBACK_WINDOW_DAYS_KEY = 'self_evolve.zero_feedback_window_days';
+
+/** 缺省阈值：近 7 天注入 ≥ 100 次（方案 §5.2#3）。 */
+export const ZERO_FEEDBACK_DEFAULT_MIN_INJECTIONS = 100;
+/** 缺省观察窗（天）。 */
+export const ZERO_FEEDBACK_DEFAULT_WINDOW_DAYS = 7;
+
+/** 零回执待办的规则文本（**固定**，不含计数——文本一变，既有的 `rule_exists` 去重就失效）。 */
+export const ZERO_FEEDBACK_RULE_TEXT =
+  '记忆注入量已过阈值却长期零回执——任务收口时按两键（帮上了 / 误导了）给本次注入的记忆一句回执，别让回执维度空转。';
+
+export type ZeroFeedbackSkipReason =
+  | 'below_threshold' | 'has_feedback' | 'pending_exists' | 'already_proposed' | 'rule_exists' | 'write_failed' | 'read_failed';
+
+export interface ZeroFeedbackScanResult {
+  windowDays: number;
+  minInjections: number;
+  /** 近 `windowDays` 天 `source='memory'` 的注入次数。 */
+  injections: number;
+  /** 同一窗口内的回执行数（> 0 ⇒ 不产）。 */
+  feedbacks: number;
+  /** ISO 自然周键（`2026-W51`）——去重键的口径来源。 */
+  weekKey: string;
+  /** 两张账是否都读到了（旧库缺表 ⇒ false；此时不抛也不产）。 */
+  readOk: boolean;
+  created: Array<{ key: string; proposalId: string }>;
+  skipped: Array<{ key: string; reason: ZeroFeedbackSkipReason; count: number }>;
+}
+
+/** 读一个正整数设置（缺键 / 非数 / ≤0 ⇒ 用缺省；缺表等异常同样回落缺省，不抛）。 */
+function readPositiveSetting(db: Database.Database, key: string, fallback: number): number {
+  try {
+    const row = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(key) as { value?: unknown } | undefined;
+    const raw = String(row?.value ?? '').trim();
+    if (!raw) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * ISO-8601 自然周键（UTC）：`YYYY-Www`（如 `2026-W51`）。
+ * 纯函数（注入时钟即可定周）——同周去重的**唯一**键源，界面与 rr 都只认它。
+ */
+export function isoWeekKeyOf(ms: number): string {
+  const d = new Date(Number.isFinite(ms) ? ms : Date.now());
+  const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = utc.getUTCDay() || 7; // 周一 = 1 … 周日 = 7
+  utc.setUTCDate(utc.getUTCDate() + 4 - day); // 挪到本周周四（ISO 周归属的周四）
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+/**
+ * 生产者⑪：**久无回执 → 一条既有知识待办**（确定性、零 LLM）。
+ *
+ * 只产 `pending`（`kind: 'rule'`，target 在 `self_rules.` 命名空间，过 `assertProposalTargetAllowed`），
+ * 带合格反例（`grep:` 前缀）与台账三字段；`payload` 记下窗口 / 注入数 / 周键以便逐项回查。
+ * 去重：同自然周 target 已有 pending ⇒ `pending_exists`；规则文本已生效 ⇒ `rule_exists`。
+ */
+export function detectZeroFeedback(db: Database.Database, opts: SignalScanOpts = {}): ZeroFeedbackScanResult {
+  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+  const windowDays = Math.max(
+    1,
+    Math.floor(Number(opts.windowDays) || readPositiveSetting(db, ZERO_FEEDBACK_WINDOW_DAYS_KEY, ZERO_FEEDBACK_DEFAULT_WINDOW_DAYS)),
+  );
+  const minInjections = Math.max(
+    1,
+    Math.floor(Number(opts.minCount) || readPositiveSetting(db, ZERO_FEEDBACK_MIN_INJECTIONS_KEY, ZERO_FEEDBACK_DEFAULT_MIN_INJECTIONS)),
+  );
+  const weekKey = isoWeekKeyOf(now);
+  const since = utcSqlText(now - windowDays * 24 * 60 * 60 * 1000);
+  const result: ZeroFeedbackScanResult = {
+    windowDays, minInjections, injections: 0, feedbacks: 0, weekKey, readOk: false, created: [], skipped: [],
+  };
+
+  // ① 两张账都读：注入账（`source='memory'`）与回执账。任一张读不到 ⇒ 如实 read_failed（不抛、不产）。
+  try {
+    const inj = db.prepare(
+      "SELECT COUNT(*) AS n FROM wa_context_injections WHERE source = 'memory' AND datetime(created_at) >= datetime(?)",
+    ).get(since) as { n?: unknown } | undefined;
+    result.injections = Number(inj?.n) || 0;
+    const fb = db.prepare(
+      'SELECT COUNT(*) AS n FROM wa_memory_feedback WHERE datetime(created_at) >= datetime(?)',
+    ).get(since) as { n?: unknown } | undefined;
+    result.feedbacks = Number(fb?.n) || 0;
+    result.readOk = true;
+  } catch {
+    result.skipped.push({ key: weekKey, reason: 'read_failed', count: 0 });
+    return result;
+  }
+
+  if (result.feedbacks > 0) {
+    result.skipped.push({ key: weekKey, reason: 'has_feedback', count: result.feedbacks });
+    return result;
+  }
+  if (result.injections < minInjections) {
+    result.skipped.push({ key: weekKey, reason: 'below_threshold', count: result.injections });
+    return result;
+  }
+
+  const target = `self_rules.zero_feedback_${weekKey.replace(/-/g, '_').toLowerCase()}`;
+  if (hasPendingProposalFor(db, target)) {
+    result.skipped.push({ key: weekKey, reason: 'pending_exists', count: result.injections });
+    return result;
+  }
+  // zx_20261218_13 B7（M-26）：同周提案若被拒绝/隔离/回滚（非 pending），同周不再重发（「同自然周只提醒一次」）。
+  if (hasAnyProposalFor(db, target)) {
+    result.skipped.push({ key: weekKey, reason: 'already_proposed', count: result.injections });
+    return result;
+  }
+  if (readSelfEvolveRules(db).includes(ZERO_FEEDBACK_RULE_TEXT)) {
+    result.skipped.push({ key: weekKey, reason: 'rule_exists', count: result.injections });
+    return result;
+  }
+
+  const signalLabel = `近 ${windowDays} 天注入记忆 ${result.injections} 次却零回执`;
+  const rec = recordProposal(db, {
+    kind: 'rule',
+    target,
+    payload: {
+      text: ZERO_FEEDBACK_RULE_TEXT,
+      signal: 'zero_feedback',
+      weekKey,
+      windowDays,
+      injections: result.injections,
+      feedbacks: result.feedbacks,
+      evidenceCount: result.injections,
+      ...ruleLedgerOf(signalLabel, target, result.injections),
+    },
+    source: 'memory_feedback_audit',
+    counterEvidence: ruleCounterEvidenceOf('记忆注入后仍零回执（wa_memory_feedback 同窗 0 行）', result.injections),
+    requireCounter: true,
+    verifyCmds: DEFAULT_SELF_EVOLVE_VERIFY_CMDS,
+    note: `${signalLabel}（≥ 阈值 ${minInjections}）——回执维度在空转，产一条待办提醒（pending，人工决定）；不自动改任何权重。同自然周（${weekKey}）只提醒一次。`,
+  });
+  if (!rec.ok) {
+    result.skipped.push({ key: weekKey, reason: 'write_failed', count: result.injections });
+    return result;
+  }
+  result.created.push({ key: weekKey, proposalId: rec.id });
+  return result;
+}
+
 /** 一轮全源扫描的汇总（供作业层一行日志看全「发现 → 提案」半环）。 */
 export interface RuleProduceSummary {
   /** 本轮新建的 pending 提案（各源合并；`kind` 保留各源自己的词） */
@@ -1132,5 +1304,17 @@ export function produceRuleProposalsFromAllSources(
       readFailed: r.skipped.some((s) => s.reason === 'read_failed'),
     });
   }
+
+  // ⑪ zx_20261218_12 S2：久无回执（近 N 天注入 ≥ 阈值且回执 0 ⇒ 产一条知识待办；同自然周只提醒一次）。
+  //   形状与上面七源不同（`created[].key` 是 ISO 周键、`observed` 是注入次数），单独归一。
+  const zero = detectZeroFeedback(db, opts);
+  created.push(...zero.created.map((c) => ({ kind: 'zero_feedback', key: c.key, proposalId: c.proposalId })));
+  perSource.push({
+    source: 'zero_feedback',
+    created: zero.created.length,
+    skipped: zero.skipped.length,
+    observed: zero.injections,
+    readFailed: zero.readOk ? false : true,
+  });
   return { created, perSource };
 }

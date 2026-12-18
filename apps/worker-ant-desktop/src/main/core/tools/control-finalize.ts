@@ -25,13 +25,14 @@ import { snapshotForVersion } from '../deliverable-types.js';
 import { PAUSE_REASON_QUALITY_BELOW_BAR, PAUSE_REASON_AI_PROVIDER_FAILED } from '../pause-reason.js';
 // zx_20261202_5 S3（A5）：验收不可用（AI 服务不可达/无模型）⇒ 不记完成、暂停等恢复重判。
 import { acceptanceUnavailable } from '../acceptance-guard.js';
+import { ACCEPTANCE_TIMEOUT_DEFAULT_MS } from '../settings-keys.js';
 import { usagePairOf } from '../usage-accounting.js';
 import { isIncompleteCompletion } from '../completion-truth.js';
 import { boolSetting, readBoolSetting, readBoolSettingDefaultOff } from '../settings-bool.js';
 // zx_20260930 M8: 归并读点须排除墓碑（`MEM_LIVE_SQL` 一处真源）。
 import { MEM_LIVE_SQL } from '../memory-lifecycle.js';
-import { buildCompletionAccount, goalAchievedOf, completionQualityInconsistency } from '../task-outcome.js';
-import { readTaskAcceptanceCriteria, criteriaSourceOf, UNVERIFIED_REASON_LABEL, unverifiedReasonText, isAcceptanceVerified, needsUnjudgedConfirmation, acceptanceVerdictOf, goalEvidenceOf } from '../acceptance-check.js';
+import { buildCompletionAccount, goalAchievedOf, completionQualityInconsistency, finalizePrematureOf } from '../task-outcome.js';
+import { readTaskAcceptanceCriteria, criteriaSourceOf, UNVERIFIED_REASON_LABEL, unverifiedReasonText, isAcceptanceVerified, needsUnjudgedConfirmation, acceptanceVerdictOf, goalEvidenceOf, confirmedUnjudgedDecisionOf, ACCEPTANCE_USER_DECISION_KEY } from '../acceptance-check.js';
 import { mergeFinalizeChecks } from '../run-trace.js';
 // zx_20261113_2 M15：收口时只提示 Git 未提交，不自动提交。
 import { gitWorkingTreeAdvice } from '../git-advisory.js';
@@ -41,20 +42,21 @@ import { roiBudgetCheckLine } from '../context-roi.js';
 // zx_20261126_3「承」：收尾承诺「等你 X 后我继续」时必须检查系统里有没有承接。
 import { followUpCommitmentCheckLine } from '../follow-up-commitment.js';
 // zx_20261124_3 批1「闸」：finalize 只告警——本任务写过的文本文件里若有疑似明文凭据，提示提交前改用环境变量。
-import { scanForSecrets } from '../secret-scan.js';
+import { scanForSecretsInTaskWrites } from '../secret-scan.js';
 import { MAX_DEFERRED_ITEMS, MAX_MANUAL_ITEMS, MAX_VERIFICATION_ISSUES, createVerificationFixTask, extractDeferredItems, extractVerificationIssues, isPlanProposalText, isReportDocPath, matchesWaivedCriterion, waivedCriteriaOf, verificationFixGate } from '../verification-issues.js';
 // zx_20261116_1 M2「界」：方案轮的“只形成方案/不动代码”边界沿祖先链继承（只认非终态祖先的明确边界句）。
 import { planOnlyScope } from '../plan-scope.js';
+import { forcedFinalizeGateCap } from '../finalize-gate.js';
 // zx_20261116_1 M6「序」：派生修复任务与同父在途兄弟串行（窄版，只串在途）。
 import { inFlightSiblingIds } from '../task-siblings.js';
 import { eventBus } from '../event-bus.js';
 import { failedChildren, childNames } from '../children-gate.js';
 import { getTensions } from '../tension-engine.js';
 import { pauseTask } from '../pause-task.js';
-import { childCompletionCheckLabel, classifyChildCompletion, milestoneBoardOwner, milestoneBoardOwnerForTask, resolveAncestorSchemeRef, milestoneSubjectVerdictForTask, milestoneEmptyNotice, collectMilestones, isPlanOrImplTask, declaredMilestones, unclaimedMilestones, childBreadthRefusal, writeMilestoneDone, backfillBoardRemainderToSelf, milestoneTokenRegex, milestonePrefixOf, resolveTaskIntent, planDocCoverageMissing, resolvePlanDocRows } from '../task-accounting.js';
+import { childCompletionCheckLabel, classifyChildCompletion, milestoneBoardOwner, milestoneBoardOwnerForTask, resolveAncestorSchemeRef, milestoneSubjectVerdictForTask, milestoneEmptyNotice, collectMilestones, isPlanOrImplTask, declaredMilestones, unclaimedMilestones, childBreadthRefusal, writeMilestoneDone, backfillBoardRemainderToSelf, milestoneTokenRegex, milestonePrefixOf, resolveTaskIntent, planDocCoverageMissing, resolvePlanDocRows, filterImplMilestones } from '../task-accounting.js';
 // zx_20261204_9 S4+S6：方案文档 lint（里程碑声明 / 父题面落点 / 空性提示）——只 [WARN]，不阻断、不改分。
-import { lintPlanDoc, isPlanDocTaskText } from '../plan-doc-lint.js';
-import { backfillPlanMilestones, shouldAutoBoardPlanMilestones } from '../plan-milestone-backfill.js';
+import { lintPlanDoc, isPlanDocTaskText, isPlanDocFilename } from '../plan-doc-lint.js';
+import { autoBoardPlanMilestones } from '../plan-milestone-backfill.js';
 import { runShellCommand } from '../shell-exec.js';
 // zx_20261202_5 S1（A2）：提交意图唯一判据——否定句（「不得 git commit」）不再被当成“要提交”。
 import { resolveCommitIntent } from '../commit-policy.js';
@@ -70,6 +72,9 @@ import { gitGateVerdict, ownedPaths, ownedDirtyCheckLine } from '../task-file-le
 import { detectExcludedRepoWrites } from '../plan-boundaries.js';
 import { resolveCommitGateHasShell } from '../task-archetype.js';
 import { countModelUsage } from '../exec-metrics.js';
+// zx_20261214_1 B4（M17）：里程碑改动的受影响 rr 门禁（纯判据一处真源）。
+import { requiredRegressionSuites, missingRegressionSuites } from '../milestone-regression.js';
+import { listRuntimeEvidence } from '../runtime-evidence.js';
 
 /**
  * 引擎代拟验收未达成项的可读告警行（zx_20261022_1 批四）。
@@ -174,7 +179,7 @@ export async function snapshotDocDeliverablesAtFinalize(db: Database.Database, t
 }
 
 export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; quality?: string; probe_disposition?: string; probe_keep_reason?: string; scheme_ref_mode?: string; confirm_unjudged?: boolean; confirm_reason?: string }): Promise<string> {
-  const { ctx, db, taskId, projectId, workingDir, checkAcceptanceCriteria, syncQualityColumn, archetypeForFile, formatInsufficiencyReasons, fileSig, addSideUsage, checkMCPRegistrationIntegrity, expectedOutputMiss, docValidationTargets, completionCapFloors, truncatedReads } = deps;
+  const { ctx, db, taskId, projectId, workingDir, checkAcceptanceCriteria, syncQualityColumn, archetypeForFile, formatInsufficiencyReasons, fileSig, addSideUsage, checkMCPRegistrationIntegrity, expectedOutputMiss, docValidationTargets, completionCapFloors, truncatedReads, readCoverage } = deps;
   // 任务完成自检：子任务完成状态 + 产出物注册状态 + AI内容
   const checks: string[] = [];
   // zx_20261203_7 S2：本任务自有文件账只取一次——提交闸与越界核对共用同一份（同一件事一处取数）。
@@ -287,9 +292,13 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     const pRow = db.prepare('SELECT title, description FROM wa_tasks WHERE id = ?').get(taskId) as { title: string; description: string } | undefined;
     // zx_20261130_4 S1：号段前缀从本任务显式关联的方案板取（S 板就认 S 号标题）；无板/无 scheme_ref 回落默认 M。
     let allowed: string[] | undefined;
+    // zx_20261218_2 B2（M-19）：显式关联方案板的**里程碑实施/收口任务**（scheme_ref.plan_task_id 在位）
+    //   描述抄自方案 §依赖/§8 文本，不是"承诺拆子任务的编排父" ⇒ 不报「含 Sx 但尚无对应子任务」假缺口。
+    let isMilestoneImplTask = false;
     try {
       const c = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined)?.context_json || '{}') as Record<string, unknown>;
       const planTaskId = milestoneBoardOwner(c);
+      isMilestoneImplTask = !!planTaskId;
       if (planTaskId) {
         const rows = db.prepare('SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ?').all(planTaskId) as Array<{ milestone: string }>;
         const ps = [...milestonePrefixOf(rows.map((r) => r.milestone))];
@@ -300,7 +309,7 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
       declaredMilestones(pRow?.title, pRow?.description, allowed),
       myChildren.map((c) => c.title),
     );
-    if (missing.length > 0) {
+    if (missing.length > 0 && !isMilestoneImplTask) {
       const msg = `编排父收尾前里程碑缺口核查：任务声明含 ${missing.join('、')} 但尚无对应子任务。请先用 create_task 创建这些里程碑子任务（若确为引用而非待实施，请从描述移除）后再 finalize。`;
       if (myChildren.length > 0) {
         return JSON.stringify({ error: msg, missingMilestones: missing });
@@ -465,6 +474,9 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
       // zx_20261206_3 S1：有顶层终稿就只 lint 顶层终稿；中间稿（zx_YYYYMMDD_N/ 子目录）不参与。
       for (const row of resolvePlanDocRows(db, taskId, { topLevelOnly: true })) {
         if (!row.file_path) continue;
+        // zx_20261217_1 B5（修 M-30）：只 lint 方案正稿（zx_YYYYMMDD[_N].md）；回填/账本等证据文不套
+        //   里程碑声明闸（真标本：S_final 回填文被误判 milestone_declaration_missing）。
+        if (!isPlanDocFilename(row.file_path)) continue;
         try {
           const st = await fsp.stat(row.file_path);
           if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
@@ -500,17 +512,12 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
         //   zx_20261206_3 S1：加 gate——只有根方案任务、且非 reference 模式才自动登板；
         //   子任务（中间稿）不登板，避免父板把后代的不同号段并集成假号。
         //   失败不阻断收口；结果作为 [INFO] 进账，用户能看到登了几枚/关联了几条/清理了哪些假号。
-        const autoBoard = shouldAutoBoardPlanMilestones({ isRootPlan, schemeRefMode: args.scheme_ref_mode });
-        if (!autoBoard.ok) {
-          checks.push(`[INFO] ${autoBoard.reason}`);
-        } else {
-          try {
-            const bf = backfillPlanMilestones(db as unknown as Parameters<typeof backfillPlanMilestones>[0], taskId);
-            if (bf) {
-              checks.push(`[INFO] 方案里程碑已登板 ${bf.registered.length} 枚${bf.registered.length > 0 ? `：${bf.registered.join('、')}` : ''}${bf.linked > 0 ? `（自动关联落地 ${bf.linked} 个）` : ''}${bf.pruned.length > 0 ? `；清理未声明 pending ${bf.pruned.length} 个：${bf.pruned.join('、')}` : ''}`);
-            }
-          } catch { /* 自动登板失败不阻断收口 */ }
-        }
+        // zx_20261218_12 S7（M-04）：与 `run_close` 收口路**同一实现**（`autoBoardPlanMilestones` 一处承载
+        //   gate + 回填 + 文案；两路只调它，不各自拼判据）。失败不阻断收口，原因如实进账。
+        const autoBoard = autoBoardPlanMilestones(
+          db as unknown as Parameters<typeof autoBoardPlanMilestones>[0], taskId, { schemeRefMode: args.scheme_ref_mode ?? null },
+        );
+        checks.push(autoBoard.infoLine);
       }
     }
   } catch { /* 方案 lint 只做提示；读不到/解析失败不阻断收口 */ }
@@ -751,6 +758,12 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
   //   (c) scheme_ref_mode='reference' ⇒ 只引用不登记（与 :1017 缺口核查的既有正解同向）。
   try {
     const bctx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined)?.context_json || '{}');
+    // zx_20261218_2 B2（M-19）：里程碑实施/收口任务（显式 scheme_ref.plan_task_id）——板由方案父任务拥有，
+    //   「板上里程碑尚无同名子任务」「方案缺少声明行」对它们都是假告警（S4/S5 实证）。
+    const implLinkedPlanId = typeof (bctx.scheme_ref as { plan_task_id?: unknown } | undefined)?.plan_task_id === 'string'
+      ? String((bctx.scheme_ref as { plan_task_id?: unknown }).plan_task_id).trim()
+      : '';
+    const isMilestoneImplCtx = implLinkedPlanId !== '';
     // zx_20261201_2 B2：规划子档撞探索硬线时，收口必须如实说"基线可能不完整"（只警告，不阻断）。
     if (bctx.plan_profile === true && typeof bctx.max_steps === 'number') {
       const explored = Number((bctx.shell_explore as { counts?: { shell_explore?: number } } | undefined)?.counts?.shell_explore ?? 0);
@@ -813,7 +826,21 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
         // 板主跨任务时取其自身 project_id（防跨项目关联时给里程碑挂错项目）
         const bp = ownerTaskId === taskId ? undefined : db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(ownerTaskId) as { project_id?: string } | undefined;
         const ownerProjectId = bp?.project_id || projectId;
-        const mss = [...found].sort();
+        // zx_20261216_1 B1（M-23/M-27）：**实施任务不新登里程碑**——板主跨任务（显式 scheme_ref/祖先方案）时
+        //   只认方案板上既有号：实施报告正文里的「M7 回退面测试」「S6」等引用号不再被 collectMilestones 扫成
+        //   本方案的 pending 里程碑（旧真标本：S4 报告→M7、S5 报告→S6 各长出一行假 pending）。规划任务自身
+        //   （ownerTaskId===taskId）登记新号不受影响。
+        const boardKnown = ownerTaskId !== taskId
+          ? new Set(
+              (db.prepare('SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ?').all(ownerTaskId) as Array<{ milestone: string }>)
+                .map((r) => String(r.milestone)),
+            )
+          : new Set<string>();
+        const implFiltered = filterImplMilestones(found, boardKnown, ownerTaskId === taskId);
+        const mss = implFiltered.kept;
+        if (implFiltered.dropped.length > 0) {
+          checks.push(`[INFO] 实施报告提及 ${implFiltered.dropped.join('、')} 不在方案板上（非本板里程碑）——不新登`);
+        }
         // (b) 板内查重：`(plan_task_id, milestone)` 已存在 ⇒ 跳过该枚（跨板同名不在此列）
         const alreadyOn = new Map<string, string>();
         if (subjectCheck) {
@@ -844,7 +871,7 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
         db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(bctx), taskId);
         if (created.length > 0) checks.push(`[INFO] 已登记方案里程碑 ${created.join('/')}（挂${ownerTaskId === taskId ? '本任务' : '关联方案'}板，待实施，见方案里程碑卡）`);
         for (const [ms, who] of alreadyOn) checks.push(`[INFO] 里程碑 ${ms} 已存在（任务 ${who.slice(0, 8)}），未重复登记`);
-        if (uncovered.length > 0) {
+        if (uncovered.length > 0 && !isMilestoneImplCtx) {
           checks.push(`[WARN] 下列里程碑**已在板上但尚无同名子任务**：${uncovered.join('/')}（"登记" ≠ "已执行"；若本任务须逐里程碑建子任务，请用 create_task 补齐，否则请忽略本条）`);
         }
         }
@@ -853,7 +880,7 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
       //   抽到 0 不等于"登记成功"，也不等于"没有可跟踪的东西"——如实说一句，不登记、不阻断。
       //   放在 if/else 链**之外**：`found.size === 0` 时两个分支都不进，提示才发得出来。
       const emptyNotice = milestoneEmptyNotice({ found: found.size, gateOk, hasDocDeliverable: bdocs.some((d) => !!d.file_path), docsText });
-      if (emptyNotice) checks.push(emptyNotice);
+      if (emptyNotice && !isMilestoneImplCtx) checks.push(emptyNotice);
     }
   } catch { /* 里程碑登记 best-effort */ }
 
@@ -877,7 +904,13 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     checks.push(`[WARN] 产出物门禁：任务要求 ${missOutputs.join('、')} 但未检测到实际文件（预算强制收尾放行，标记需人工复核）`);
     ctxJson.deliverable_unfulfilled = { paths: missOutputs, forced: true };
   }
-  if (!forcedByBudget) {
+  // zx_20261216_2 B1（M-11）：预算强制收尾**不再整段跳过**内容充分性校验与子任务门——
+  //   旧实现 `if (!forcedByBudget) {...} else { 仅一条 WARN }` 把 80 分任务照记 completed，
+  //   出现"完成了、内容却从未校验"的假通过（真库 7d0e126a：cost 107% / 65% → completed）。
+  //   现：门照常跑；强制收尾且门未过 → 记 gateFailures，后续 `forcedFinalizeGateCap` 封顶 45 → 暂停待人工；
+  //   非强制路径门未过照旧拒收 finalize（逐字不变）。
+  const gateFailures: string[] = [];
+  {
     // zx_20260904_3 批4 (2026-09-04): finalize 内容充分性门禁——目标集(声明产出∪注册文档交付物)校验不充分 → 拒 finalize
     //（finalize 成功路径直通 completed，故须在工具内拦截；status unknown 不拦仅记录）
     // zx_20261130_2 M1（同名缺陷·一处修）：此前**漏传 `ctx.dataDir`**——`docValidationTargets` 的噪声过滤
@@ -925,7 +958,13 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
         // zx_20260906_1 1b: 内容门结论先落库——供后置验收消费；拒收路径(insufficient)下次 finalize 也能复用，不重付校验 LLM
         db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), taskId);
         if (insufficient.length > 0) {
-          return JSON.stringify({ error: `finalize 内容充分性门禁未通过：产出文件 ${insufficient.join('、')} 已生成但内容校验不充分。${formatInsufficiencyReasons(insuffReasons)}请按上述原因补全后再 finalize；若确需收口请在任务管理执行"标记完成"。`, insufficientOutputs: insufficient, insufficientReasons: insuffReasons });
+          if (!forcedByBudget) {
+            return JSON.stringify({ error: `finalize 内容充分性门禁未通过：产出文件 ${insufficient.join('、')} 已生成但内容校验不充分。${formatInsufficiencyReasons(insuffReasons)}请按上述原因补全后再 finalize；若确需收口请在任务管理执行"标记完成"。`, insufficientOutputs: insufficient, insufficientReasons: insuffReasons });
+          }
+          // 强制收尾：不拒收（不制造"预算紧 ⇒ 不许完成"死锁），但记入门失败 → 封顶 45 / paused_partial，
+          //   不冒充 completed（M-11）。
+          gateFailures.push(`内容充分性未通过：${insufficient.join('、')}`);
+          checks.push(`[WARN] 预算强制收尾：产出文件 ${insufficient.join('、')} 内容校验不充分（${formatInsufficiencyReasons(insuffReasons)}）——不记完成，封顶 45 并暂停待人工复核`);
         }
         // zx_20261109_1 B3：`unknown` 的可见文案与 run_close 收口段**同源**（`summarizeUnverified`）——
         //   此前两处各写一句，措辞与成因分类已经各说各话。成因按 reasonCode 分四类，熔断如实点名。
@@ -941,52 +980,120 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     try {
       const failedPend = failedChildren(db, taskId);
       if (failedPend.length > 0) {
-        return JSON.stringify({ error: `finalize 被拦：有 ${failedPend.length} 个子任务失败未处置（${childNames(failedPend)}）。须先重试至完成；确属失败的用 update_task_status 置为 archived（带 reason）＝放弃，父任务即可继续收口；确需人工收口请在任务管理"标记完成"。` });
+        if (!forcedByBudget) {
+          return JSON.stringify({ error: `finalize 被拦：有 ${failedPend.length} 个子任务失败未处置（${childNames(failedPend)}）。须先重试至完成；确属失败的用 update_task_status 置为 archived（带 reason）＝放弃，父任务即可继续收口；确需人工收口请在任务管理"标记完成"。` });
+        }
+        gateFailures.push(`子任务失败未处置：${childNames(failedPend)}`);
+        checks.push(`[WARN] 预算强制收尾：仍有 ${failedPend.length} 个子任务失败未处置（${childNames(failedPend)}）——不记完成，封顶 45 并暂停待人工`);
       }
       const pend = db.prepare("SELECT id, title FROM wa_tasks WHERE parent_task_id = ? AND status NOT IN ('completed','failed','archived')").all(taskId) as Array<{ id: string; title: string }>;
       if (pend.length > 0) {
-        return JSON.stringify({ error: `finalize 被拦：仍有 ${pend.length} 个子任务未完成（${pend.map((p) => p.title.slice(0, 16)).join('、')}）。编排父任务须等子全部完成后才可 finalize；确需收口请在任务管理"标记完成"。` });
+        const names = pend.map((p) => p.title.slice(0, 16)).join('、');
+        if (!forcedByBudget) {
+          return JSON.stringify({ error: `finalize 被拦：仍有 ${pend.length} 个子任务未完成（${names}）。编排父任务须等子全部完成后才可 finalize；确需收口请在任务管理"标记完成"。` });
+        }
+        gateFailures.push(`子任务未完成：${names}`);
+        checks.push(`[WARN] 预算强制收尾：仍有 ${pend.length} 个子任务未完成（${names}）——不记完成，封顶 45 并暂停待人工`);
       }
     } catch { /* 子检查 best-effort */ }
-  } else {
-    // zx_20260923 M7-b（G14）: 上面整段被 `forcedByBudget` 短路。`missOutputs` 那一路**本就有留痕**
-    //  （`[WARN]` + `deliverable_unfulfilled.forced`，两条用户可见，不是缺口）；缺的是这一段——
-    //  内容充分性闸与质量门**整段跳过且不留任何痕**，于是"完成了、内容却从未校验"在账面上看不出来
-    //  （`:691` 的 `paused_partial` 要求 `partial || finScore<60`，高分时不触发）。
-    //  ⚠ 只如实报"没做什么"，**不改判据**：`prematureEnd × score` 的耦合是**合理的**——被迫结束
-    //  但产出已足是合法情形，一并拦下等于"预算紧 ⇒ 不许完成"，与 `a290ae2b` 那条死锁同形。
-    checks.push('[WARN] 预算强制收尾放行：产出内容充分性校验未执行（内容门与质量门一并跳过）——本次完成未经内容门禁核实，需人工复核');
+  }
+  if (forcedByBudget && gateFailures.length === 0) {
+    // zx_20261216_2 B1（M-11）：取反旧 zx_20260923 M7-b 的"没做就报没做"——现在真做了，如实说明。
+    checks.push('[INFO] 预算强制收尾放行：内容充分性校验与子任务门已照常执行（未跳过）');
   }
   // 检查5' 验收标准核对（慎终如始——LLM 逐条判断，未达标拦截）。zx_20260906_1 1b: 由"内容门之前"后置到内容充分性门/质量门/子任务门之后——
   // 验收消费刚写入并落库的 output_validations（内容充分才做验收；内容/质量/子任务任一不过则不再白耗一次验收 LLM）
   const acceptanceCriteria = readTaskAcceptanceCriteria(db, taskId);
+  // zx_20261214_1 B4（M17）：里程碑实施任务若改了渲染层/形态词表，**必须先跑受影响的既有 rr**
+  //   （或一次全量 rr）——S2/S3/S4 只跑新脚本、旧棘轮/形态断言积到 S5 全量才爆的回归不再重演。
+  //   只在里程碑任务（带 scheme_ref/milestone）上生效；非里程碑/未知改动不拦（宁可漏拦，不造假红）。
+  try {
+    const scheme = ctxJson.scheme_ref as { plan_task_id?: unknown } | undefined;
+    const isMilestoneTask = typeof scheme?.plan_task_id === 'string' || typeof ctxJson.milestone === 'string';
+    if (isMilestoneTask) {
+      const files = (db.prepare('SELECT path FROM wa_task_files WHERE task_id = ?').all(taskId) as Array<{ path?: string | null }>)
+        .map((r) => String(r.path ?? ''));
+      const required = requiredRegressionSuites(files);
+      if (required.length > 0) {
+        const commands = listRuntimeEvidence(db, taskId, 0).map((r) => String(r.command ?? ''));
+        const missing = missingRegressionSuites(required.map((r) => r.suite), commands);
+        if (missing.length > 0) {
+          const detail = required.filter((r) => missing.includes(r.suite)).map((r) => `${r.suite}（${r.reason}）`).join('、');
+          return JSON.stringify({
+            error: `里程碑回归门禁：本改动涉及 ${detail}，须先跑这些既有 rr（或一次全量 rr）再 finalize。`,
+            milestone_regression_missing: missing,
+          });
+        }
+      }
+    }
+  } catch { /* 门禁判据读失败不阻断收口（与既有 fail-open 纪律一致） */ }
   // zx_20261212_2 B3（F16）：本轮是否**没判成**。旧实现只在「账上无已核验结论」时才要求确认，
   //   于是「账上旧结论=未通过 + 本轮 criteria_echo_missing」被当成可复用旧账 ⇒ 改好证据再 finalize
   //   仍按旧失败压 45 分。本轮把这一态显式拦下。
   let currentAccUnjudged = false;
+  // zx_20261218_2 B2（M-18）：本轮设下的**用户豁免** override 须保留入库（真 finalize 才清旧覆盖）。
+  let keptUserOverride = false;
+  // zx_20261218_13 B2（M-23）：用户此前已在 ask_user 明确裁定「确认未判完成」——
+  //   续跑 finalize 不得重判后翻成 acceptance_failed 压分（S6 实证 45 分暂停）；
+  //   直接沿账上未判载荷按 acceptance_unjudged 收口（等价 confirm_unjudged=true + confirm_reason）。
+  const priorUnjudgedAccept = confirmedUnjudgedDecisionOf(ctxJson);
+  const effectiveConfirmUnjudged = args.confirm_unjudged === true || !!priorUnjudgedAccept;
+  const effectiveConfirmReason = String(args.confirm_reason ?? '').trim()
+    || (priorUnjudgedAccept ? priorUnjudgedAccept.reason : '');
   if (acceptanceCriteria.trim()) {
-    const { outcome: accOutcome, block: acceptanceBlock, payload: accPayload } = await checkAcceptanceCriteria(ctx, db, taskId, acceptanceCriteria);
+    const accResult = priorUnjudgedAccept
+      ? (() => {
+          const cur = readAcceptanceCheck(db, taskId) as { reason?: unknown; verified?: unknown } | undefined;
+          const reason = cur && cur.verified !== true && typeof cur.reason === 'string' ? cur.reason : 'criteria_echo_missing';
+          const payload = cur ?? {
+            checked_at: '', verified: false, reason: 'criteria_echo_missing',
+            criteria_total: 0, passed_total: 0, passed: [], failed: [],
+          };
+          return { outcome: { ran: false, reason }, block: null, payload };
+        })() as unknown as Awaited<ReturnType<typeof checkAcceptanceCriteria>>
+      : await checkAcceptanceCriteria(ctx, db, taskId, acceptanceCriteria);
+    const { outcome: accOutcome, block: acceptanceBlock, payload: accPayload } = accResult;
     currentAccUnjudged = !accOutcome.ran;
     // zx_20261202_5 S3（A5）：验收因子级故障**没跑成**（不是“没通过”）⇒ 不记完成。
     //   旧行为只 `[WARN]` 就放行 ⇒ completed/q60/goal=false，界面仍可写成“已完成”。
     //   现暂停（ai_provider_failed）；ANS 恢复后点「恢复」，重跑收口时再判验收。
     if (acceptanceUnavailable(accOutcome)) {
-      pauseTask(db, {
-        taskId,
-        reason: PAUSE_REASON_AI_PROVIDER_FAILED,
-        note: '验收核对异常（AI 服务不可达/无可用模型）——未记完成。请检查 ANS，恢复后重跑收口/验收。',
-      });
+      // zx_20261216_1 B2（M-09）：暂停文案按真实原因分型——timeout（验收 LLM 调用超时）不是 ANS 离线，
+      //   旧文案一律写「AI 服务不可达/无可用模型…请确认 ANS 在线」把用户指向错方向（真库标本 S1：
+      //   acceptance_check.error.kind=timeout 而 ANS 在线、同窗其它 aux-llm 正常）。
+      const accErrKind = String((accPayload as { error?: { kind?: unknown } })?.error?.kind ?? '');
+      const isAccTimeout = accErrKind === 'timeout';
+      const accNote = isAccTimeout
+        ? `验收核对超时（验收 LLM 调用超时，已按超时重试；当前上限 ${ACCEPTANCE_TIMEOUT_DEFAULT_MS / 1000}s 为缺省）——未记完成。`
+          + '可在设置页「执行时限」区调大验收核对超时，或稍后点「恢复」重跑收口/验收（非 ANS 离线）。'
+        : '验收核对异常（AI 服务不可达/无可用模型）——未记完成。请检查 ANS，恢复后重跑收口/验收。';
+      pauseTask(db, { taskId, reason: PAUSE_REASON_AI_PROVIDER_FAILED, note: accNote });
       return JSON.stringify({
-        error: '验收核对异常（AI 服务不可达/无可用模型）——任务已暂停，未记完成。'
-          + '请确认 ANS 在线后点「恢复」，重跑收口时重新核对验收。',
+        error: isAccTimeout
+          ? `验收核对超时（LLM 调用超时，已重试）——任务已暂停，未记完成。请调大验收核对超时或稍后点「恢复」重跑收口/验收（非 ANS 离线）。`
+          : '验收核对异常（AI 服务不可达/无可用模型）——任务已暂停，未记完成。请确认 ANS 在线后点「恢复」，重跑收口时重新核对验收。',
         acceptance_unavailable: true,
+        ...(isAccTimeout ? { acceptance_error_kind: accErrKind } : {}),
       });
     }
-    if (acceptanceBlock) return acceptanceBlock;
+    // zx_20261217_1 B5（修 M-33）：用户已明确裁定接受「已判未达」偏差时，`confirm_unjudged=true + confirm_reason`
+    //   同样放行（与 unjudged 同一把尺，仍不许 agent 无理由自放）；留覆盖完成账。
+    let acceptedFailedDivergence = false;
+    if (acceptanceBlock && effectiveConfirmUnjudged && accOutcome.ran && acceptanceVerdictOf(accPayload) === 'failed') {
+      const reasonText = effectiveConfirmReason;
+      if (!reasonText) {
+        return JSON.stringify({ error: 'confirm_unjudged=true 接受已判未达的偏差时必须提供 confirm_reason（用户裁定理由）。', acceptance_unjudged: true });
+      }
+      acceptedFailedDivergence = true;
+      keptUserOverride = true;
+      ctxJson.completion_override = { kind: 'acceptance_failed_user_accepted', reason: reasonText, at: new Date().toISOString(), by: 'user' };
+      checks.push(`[覆盖完成] 验收未达成，但用户已确认接受口径偏差：${reasonText}`);
+    }
+    if (acceptanceBlock && !acceptedFailedDivergence) return acceptanceBlock;
     // zx_20261212_2 B3（F16）：本轮没判成、账上旧结论是**未通过**时，不得静默复用旧账收口。
     //   老路径只在「账上无已核验结论」时才要求确认（needsUnjudgedConfirmation），旧失败账恰恰是
     //   `verified:true` ⇒ 被当成“已有结论”复用。这里先拦，让用户重新判卷或显式确认接受未判完成。
-    if (!accOutcome.ran && acceptanceVerdictOf(accPayload) === 'failed' && args.confirm_unjudged !== true) {
+    if (!accOutcome.ran && acceptanceVerdictOf(accPayload) === 'failed' && !effectiveConfirmUnjudged) {
       const reasonLabel = unverifiedReasonText({ reason: accOutcome.reason, criteria_path_missing: accPayload.criteria_path_missing }) || UNVERIFIED_REASON_LABEL[accOutcome.reason] || '原因未记录';
       return JSON.stringify({
         error: `验收未判成（${reasonLabel}）：本轮没取得核对结论，账上旧结论是「未通过」——不能复用旧账收口。请先在任务详情点「重新判卷」，或逐条豁免未达项；确认接受未判完成请带 confirm_unjudged=true 与 confirm_reason 重试。`,
@@ -997,7 +1104,7 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     // zx_20261208_6 S1-2（完成门禁）：任务有判据但本轮**未取得核对结论**（unjudged）且账上没有
     //   已核验结论时，不得静默 finalize 为 completed（上一轮 S1 即 completed + verified=false）。
     //   先让 agent ask_user；用户明确接受"未判完成"后，再带 confirm_unjudged=true + confirm_reason 重试。
-    if (!accOutcome.ran && needsUnjudgedConfirmation({ ran: accOutcome.ran, verified: isAcceptanceVerified(accPayload), confirmUnjudged: args.confirm_unjudged })) {
+    if (!accOutcome.ran && needsUnjudgedConfirmation({ ran: accOutcome.ran, verified: isAcceptanceVerified(accPayload), confirmUnjudged: effectiveConfirmUnjudged })) {
       const reasonLabel = unverifiedReasonText({ reason: accOutcome.reason, criteria_path_missing: accPayload.criteria_path_missing }) || UNVERIFIED_REASON_LABEL[accOutcome.reason] || '原因未记录';
       return JSON.stringify({
         error: `验收未判成（${reasonLabel}）：任务有验收判据，但本轮未取得核对结论。请先 ask_user 让用户选择「重新判卷」或「确认未判完成」；用户确认接受未判完成后再带 confirm_unjudged=true 与 confirm_reason 重试 finalize_task。`,
@@ -1007,10 +1114,11 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
       });
     }
     if (!accOutcome.ran && !isAcceptanceVerified(accPayload)) {
-      const reasonText = String(args.confirm_reason ?? '').trim();
+      const reasonText = effectiveConfirmReason;
       if (!reasonText) {
         return JSON.stringify({ error: 'confirm_unjudged=true 时必须提供 confirm_reason（用户接受未判完成的理由）。', acceptance_unjudged: true });
       }
+      keptUserOverride = true;
       ctxJson.completion_override = { kind: 'acceptance_unjudged', reason: reasonText, at: new Date().toISOString(), by: 'user' };
       checks.push(`[覆盖完成] 验收未判成，用户已确认接受未判完成：${reasonText}`);
     }
@@ -1159,13 +1267,17 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
       return c.own + c.shared > 0 || taskOwnTreeDeliverableCount(db, taskId) > 0;
     })(),
   });
-  const scoreWithCap = Math.min(declaredScore, caps.cap);
+  const baseScoreWithCap = Math.min(declaredScore, caps.cap);
+  // zx_20261216_2 B1（M-11）：预算强制收尾且内容/子任务门未过 ⇒ 封顶 45 → 下方 `finScore<60` 走 paused_partial。
+  const forcedGate = forcedFinalizeGateCap(forcedByBudget, gateFailures, baseScoreWithCap);
+  const scoreWithCap = forcedGate.score;
   // zx_20261104_1 M1：凭据来源取**刚落账**的验收账（上方 `checkAcceptanceCriteria`），被迫收尾按步数/预算触顶事实。
   // zx_20261212_2 B3（F16）：本轮未判成且用户已确认接受时，不拿旧失败账冒充本轮结论。
-  const finEvidence = currentAccUnjudged && args.confirm_unjudged === true
+  const finEvidence = currentAccUnjudged && effectiveConfirmUnjudged
     ? 'unjudged' as const
     : goalEvidenceOf(readAcceptanceCheck(db, taskId));
-  const finPremature = budgetCapReached(ctxJson);
+  // zx_20261217_5 B1（M-19）：预算触顶但验收全过（含豁免）⇒ 正常收口非 premature（唯一派生 `finalizePrematureOf`）。
+  const finPremature = finalizePrematureOf(budgetCapReached(ctxJson), finEvidence);
   const finGoalAchieved = goalAchievedOf(
     !!(ctxJson.task_goal as { goal?: string } | undefined)?.goal,
     ctxJson.goal_deviation_restarts,
@@ -1178,7 +1290,8 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     goalAchieved: finGoalAchieved,
     via: 'finalize_task',
     feedback: `收口方自评 ${args.quality ?? '未附'}（本路按自评分记账，未跑引擎六维评估）`
-      + (scoreWithCap < declaredScore ? `；基线分 ${declaredScore} 经四道封顶记账为 ${scoreWithCap}${caps.registerNote}${caps.typeNote}` : ''),
+      + (scoreWithCap < declaredScore ? `；基线分 ${declaredScore} 经四道封顶记账为 ${scoreWithCap}${caps.registerNote}${caps.typeNote}` : '')
+      + forcedGate.note,
     evidence: finEvidence,
     premature: finPremature,
     // zx_20261204_10 S4：收口原因四值之一（finalize / step_cap / budget_cap / run_close）。
@@ -1247,8 +1360,25 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     const truncated = [...(truncatedReads ?? [])];
     if (truncated.length > 0) {
       const tro = db.prepare('SELECT title, description FROM wa_tasks WHERE id = ?').get(taskId) as { title?: string; description?: string } | undefined;
-      const shown = truncated.slice(0, 3).map((p) => p.split(/[\\/]/).pop() || p).join('、');
-      const more = truncated.length > 3 ? `等 ${truncated.length} 个` : '';
+      // zx_20261214_3 B4（M12）：不再只丢 3 个文件名——逐个给出已读区间/总行数/续读 offset（可行动）。
+      //   无覆盖表的旧条目退回只显示文件名。
+      const detailOf = (p: string): string => {
+        const base = p.split(/[\\/]/).pop() || p;
+        const cov = readCoverage?.get(p);
+        if (!cov) return base;
+        const ranges = [...cov.ranges].sort((a, b) => a[0] - b[0]);
+        const rangeText = ranges.length > 0 ? ranges.map(([s, e]) => `${s}-${e}`).join('、') : '无';
+        let next = 1;
+        for (const [s, e] of ranges) {
+          if (e < next) continue;
+          if (s > next) break;
+          next = Math.max(next, e + 1);
+        }
+        const nextOffset = next <= cov.totalLines ? next - 1 : cov.totalLines;
+        return `${base}（已读 ${rangeText} / 共 ${cov.totalLines} 行；续读 offset=${nextOffset}）`;
+      };
+      const shown = truncated.slice(0, 3).map(detailOf).join('、');
+      const more = truncated.length > 3 ? `；另有 ${truncated.length - 3} 个未列` : '';
       const tail = resolveTaskIntent(tro?.title, tro?.description).isVerification
         ? '本任务为核验类——据此判定"未发现/无问题"前须读完或明确声明核验范围。'
         : '若要据此下结论，请补读（read_file 续读 offset）。';
@@ -1264,10 +1394,9 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
       const p = String(row.path ?? '');
       if (!p) continue;
       try {
-        const st = await fsp.stat(p);
-        if (!st.isFile() || st.size > 200_000) continue;
-        const text = await fsp.readFile(p, 'utf-8');
-        for (const h of scanForSecrets(text)) secretHits.push({ ...h, file: p });
+        // zx_20261218_4 B3（M-19①）：按「新增片段」口径扫（已跟踪文件走 git diff，不误报既有高熵行；
+        //   非熵真凭据仍全文扫；未跟踪/非 git 回落全文扫）。实现见 secret-scan.ts 同名导出。
+        for (const h of scanForSecretsInTaskWrites(p)) secretHits.push({ ...h, file: p });
       } catch { /* 单个文件读不到不阻断 */ }
     }
     if (secretHits.length > 0) {
@@ -1322,17 +1451,6 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
   } catch { /* 读不到承接账时不判定，不冒充"没有承接" */ }
   // zx_20261109_1 B5（G13）：旧条目**保留**（续跑不抹历史），本轮条目带 `[run <8位>]`，相邻同文去重。
   ctxJson.finalize_checks = mergeFinalizeChecks(ctxJson.finalize_checks, checks, ctx.runId);
-  // B1 回写 (2026-09-03_1): 实施任务带 scheme_ref → 完成时回写对应方案里程碑 done + 落地任务 id
-  // zx_20260907: 补自动联动——scheme_ref 无生产者时回退按标题 M 前缀(父方案优先/同项目唯一)解析，新建"方案实施任务"finalize 即自动 done
-  // zx_20260909 续跑(规划→独立实施): scheme_ref 仅带 plan_task_id(实施锚父关联方案, 子任务继承)时, 里程碑按标题 M{n} 派生——
-  //   显式关联优先, 不受同项目多方案"唯一 M"歧义影响(跨父/平级实施任务亦可靠); 自动置位后补发 project.milestone_changed(交付单即时刷新)
-  // zx_20260910_2 M1: 逻辑迁入 core/task-accounting.ts writeMilestoneDone——与 update_task_status 共用同一份
-  //   真实现（此前本处与 update_task_status 各写一份，后者干脆不做 ⇒ 子任务完成而里程碑恒 pending）。
-  writeMilestoneDone(db, taskId, ctxJson, (e) => { eventBus.emit('project.milestone_changed', e).catch(() => {}); });
-  // zx_20260911_3 M5(管子·度量衡): 上限截断后「剩余 M」补归口——板上无卡且父自述范围内的 M{n} 归父自身。
-  //   create_task 广度上限 5（D3 不放宽）而板可能有 7 行 ⇒ M5/M6 无卡、父子双双无处归口（E6）。
-  //   仅在**编排父**（有子任务）且能定板时生效；父未声明过的 M 一律保持 pending（不冒名）。
-  backfillBoardRemainderToSelf(db, taskId, ctxJson, (e) => { eventBus.emit('project.milestone_changed', e).catch(() => {}); });
   // M12 (2026-09-08 实机复核): acceptance_check 由 checkAcceptanceCriteria 走 persistAcceptanceCheck
   // (core/acceptance-check.ts) 独立读改写落库，
   // 而本地 ctxJson(起始读取于验收前)不含它——直接覆盖会把验收证据清掉 → UI 无验收徽标/验收面板空(实机证实, A1a 配方却已落含"3/3")。
@@ -1342,9 +1460,13 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     const curCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined)?.context_json || '{}') as { acceptance_check?: unknown };
     if (curCtx.acceptance_check) (ctxJson as Record<string, unknown>).acceptance_check = curCtx.acceptance_check;
   } catch { /* 合并 best-effort */ }
-  // zx_20261116_2 M3「覆」：一次**真 finalize**（验收通过）覆盖旧的人工覆盖——清 `completion_override`，
+  // zx_20261116_2 M3「覆」：一次**真 finalize**（验收通过/无判据）覆盖旧的人工覆盖——清 `completion_override`，
   //   否则父任务 D1 会把后来真正收口的任务仍当成“覆盖完成·验收未重判”。历史仍留在会话行 `[覆盖完成]`。
-  delete (ctxJson as Record<string, unknown>).completion_override;
+  // zx_20261218_2 B2（M-18）：本轮刚设的**用户豁免 override**（`keptUserOverride`）不得被清——
+  //   否则 confirm_unjudged 收口后上下文无 override、goal_achieved=false，父任务/证据账看不到这次豁免。
+  if (!keptUserOverride) delete (ctxJson as Record<string, unknown>).completion_override;
+  // zx_20261218_13 B2（M-23）：已消费的用户裁定键随收口清理（历史仍留在 completion_override）。
+  if (priorUnjudgedAccept) delete (ctxJson as Record<string, unknown>)[ACCEPTANCE_USER_DECISION_KEY];
   // zx_20261203_5 S5「净」：终态清掉残留的等待键（只清 awaiting_input/pending_approval，不动 pause_note）。
   clearTerminalPauseKeys(ctxJson as Record<string, unknown>);
   db.prepare('UPDATE wa_tasks SET context_json = ?, updated_at = datetime(\'now\') WHERE id = ?').run(JSON.stringify(ctxJson), taskId);
@@ -1390,5 +1512,18 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
   }
   // zx_20261206_1 S20：收口成功前补终稿快照（只记录，不改归属/不改状态）。
   try { await snapshotDocDeliverablesAtFinalize(db, taskId, checks); } catch { checks.push('[WARN] 终稿快照补写失败（不影响收口）'); }
+  // B1 回写 (2026-09-03_1): 实施任务带 scheme_ref → 完成时回写对应方案里程碑 done + 落地任务 id
+  // zx_20260907: 补自动联动——scheme_ref 无生产者时回退按标题 M 前缀(父方案优先/同项目唯一)解析，新建"方案实施任务"finalize 即自动 done
+  // zx_20260909 续跑(规划→独立实施): scheme_ref 仅带 plan_task_id(实施锚父关联方案, 子任务继承)时, 里程碑按标题 M{n} 派生——
+  //   显式关联优先, 不受同项目多方案"唯一 M"歧义影响(跨父/平级实施任务亦可靠); 自动置位后补发 project.milestone_changed(交付单即时刷新)
+  // zx_20260910_2 M1: 逻辑迁入 core/task-accounting.ts writeMilestoneDone——与 update_task_status 共用同一份
+  //   真实现（此前本处与 update_task_status 各写一份，后者干脆不做 ⇒ 子任务完成而里程碑恒 pending）。
+  // zx_20261216_1 B1（M-16）：**挪到 `finScore < 60`（paused_partial）早退之后**——低分/partial 暂停不是完成，
+  //   不得把方案板 milestone 置 done（旧真标本：S1 partial 40 分暂停的同时板上 S1 已标 done）。
+  writeMilestoneDone(db, taskId, ctxJson, (e) => { eventBus.emit('project.milestone_changed', e).catch(() => {}); });
+  // zx_20260911_3 M5(管子·度量衡): 上限截断后「剩余 M」补归口——板上无卡且父自述范围内的 M{n} 归父自身。
+  //   create_task 广度上限 5（D3 不放宽）而板可能有 7 行 ⇒ M5/M6 无卡、父子双双无处归口（E6）。
+  //   仅在**编排父**（有子任务）且能定板时生效；父未声明过的 M 一律保持 pending（不冒名）。
+  backfillBoardRemainderToSelf(db, taskId, ctxJson, (e) => { eventBus.emit('project.milestone_changed', e).catch(() => {}); });
   return JSON.stringify({ status: 'finalized', summary: args.summary, quality: args.quality || 'good', checks });
 }

@@ -14,7 +14,7 @@ import { computeDiff } from '../file-diff.js';
 import { eventBus } from '../event-bus.js';
 import { recordTaskFile } from '../task-file-ledger.js';
 import { jsonSchema } from 'ai';
-import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, selectProbeDeliverables, disposeProbeDeliverables, readAcceptanceCheck, docNotProbe, findDeliverableByPath, createDeliverable, isServiceType, isDocPath, isModuleFilePath } from '../deliverable-lifecycle.js';
+import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, selectProbeDeliverables, disposeProbeDeliverables, readAcceptanceCheck, docNotProbe, findDeliverableByPath, createDeliverable, isServiceType, isDocPath, isModuleFilePath, isNonDeliverableNoisePath } from '../deliverable-lifecycle.js';
 // zx_20261116_1 M6：产出物登记的路径围栏——根 = 项目工作目录 + 数据目录（附件根），越界拒绝。
 import { isInsideAnyRoot, isInsideRoot } from '../path-fence.js';
 // zx_20261118_2 M3：同一个围栏管**自动登记**（write_file/edit_file）——`/tmp` 临时件不再成为成果。
@@ -29,7 +29,7 @@ import { applyExactReplace } from './edit-replace.js';
 import { resolveOwnerUserId } from '../user-identity.js';
 import { createUserPreference, listUserPreferences, retireUserPreference } from '../user-preferences-store.js';
 // zx_20261204_9 S8「界」：任务级写作用域的唯一解析/裁决（缺省 unrestricted ⇒ 既有任务零变化）。
-import { parseTaskScope, checkWriteScope } from '../task-scope.js';
+import { parseTaskScope, checkWriteScope, taskScopeDenialHint } from '../task-scope.js';
 import { recordRuntimeEvidence } from '../runtime-evidence.js';
 
 /**
@@ -140,13 +140,43 @@ export function deliverablePathVerdict(
   filePath: string,
 ): DeliverablePathVerdict {
   const roots = deliverableRoots(workingDir, dataDir);
-  if (roots.length === 0 || !roots.some((root) => isInsideRoot(realOrResolved(filePath), root))) {
+  const real = realOrResolved(filePath);
+  if (roots.length === 0 || !roots.some((root) => isInsideRoot(real, root))) {
     return {
       ok: false,
       error: `产出物路径越出项目工作目录与数据目录（已拒绝登记）：${filePath}；请写到项目内，或先挂为附件`,
     };
   }
+  // zx_20261214_3 B2（M26）：数据目录内的引擎噪声/临时件（如 data/tmp/**、构建缓存）不是产出物。
+  if (isNonDeliverableNoisePath(real, dataDir)) {
+    return {
+      ok: false,
+      error: `该路径属于引擎数据/临时噪声（如 data/tmp、构建缓存），不可登记为产出物：${filePath}`,
+    };
+  }
   return { ok: true };
+}
+
+/**
+ * zx_20261214_3 B2（M18）：`edit_file` 入参归一与校验（纯函数，rr 可直跑）。
+ * 接受官方 `old_string`/`new_string` 及常见驼峰别名 `oldString`/`newString`；
+ * 缺参/非串/空串 ⇒ 返回错误文案（调用方转 JSON error 字符串），**绝不抛**。
+ */
+export type EditFileArgVerdict =
+  | { ok: true; filePath: string; old_string: string; new_string: string }
+  | { ok: false; error: string };
+
+export function normalizeEditFileArgs(args: unknown): EditFileArgVerdict {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+  if (typeof a.filePath !== 'string' || a.filePath.trim() === '') {
+    return { ok: false, error: 'edit_file 需要字符串 filePath' };
+  }
+  const oldRaw = typeof a.old_string === 'string' && a.old_string.length > 0 ? a.old_string : a.oldString;
+  const newRaw = typeof a.new_string === 'string' && a.new_string.length > 0 ? a.new_string : a.newString;
+  if (typeof oldRaw !== 'string' || oldRaw.length === 0 || typeof newRaw !== 'string' || newRaw.length === 0) {
+    return { ok: false, error: 'edit_file 需要字符串 old_string 与 new_string（均不能为空；亦接受 oldString/newString 别名）' };
+  }
+  return { ok: true, filePath: a.filePath, old_string: oldRaw, new_string: newRaw };
 }
 
 /**
@@ -187,8 +217,14 @@ export function isForeignDocPath(
  * zx_20261208_2 S3「口」：任务级 scope 拒绝的**可执行出路**。
  * 真标本：任务卡在「仅读」，模型让用户回复 A「放开写权限」——但对话回复不写
  * `wa_tasks.permission_scope`，用户回两次仍被同一把闸拒绝。这里只说真出路。
+ *
+ * zx_20261218_3 S2（M-01）：文案改由 `task-scope.ts` 的 `taskScopeDenialHint` 出（**一处真源**）——
+ *   `write_file`/`edit_file` 走到这里必是受限 scope（`checkWriteScope` 只在 read-only/plans-only 时拒），
+ *   故取受限口径（原句 + 「改用单行 `python3 -c` / `node -e` 或 `read_file`/`search_content`」出路句），
+ *   与 `tool-guards` 的 shell 拒绝建议**同说一句话**：两边不再互相把模型引向 `/tmp` 死路。
+ *   可写/缺省口径见 `taskScopeDenialHint()`（只剩原句，与改造前逐字一致）。
  */
-const TASK_SCOPE_HINT = '任务级权限边界（仅读/仅方案）由建单时的「权限边界」决定；对话回复不会改变它。请在任务详情页或任务管理页的编辑弹窗把「权限边界」改成「仅方案」/「可写」后重试（任务未结束时）；只出方案请选「仅方案」。';
+const TASK_SCOPE_HINT = taskScopeDenialHint('plans-only');
 
 export function writeTools(deps: ToolDeps) {
   const { ctx, db, taskId, projectId, workingDir, approvePathWrite, ensureDocDeliverable, ARTIFACT_WRITE_TOOLS, logger } = deps;
@@ -309,7 +345,7 @@ export function writeTools(deps: ToolDeps) {
         //   ⇒「成果」名不副实。`recordTaskFile` 已在上方照记：提交闸/验收证据要的是"本任务动过这个文件"，
         //   与"它算不算成果"是两件事，故根外也**不**跳过入册。
         //   根 = 项目工作目录 + 数据目录，与 `register_deliverable` 的围栏同一个 `deliverableRoots`。
-        if (isInsideAnyRoot(realOrResolved(fp), deliverableRoots(workingDir, ctx.dataDir))) {
+        if (isInsideAnyRoot(realOrResolved(fp), deliverableRoots(workingDir, ctx.dataDir)) && !isNonDeliverableNoisePath(realOrResolved(fp), ctx.dataDir)) {
           try {
             // zx_20260917 M4·§6.1-4: 登记形状收一处（`ensureDocDeliverable`）——`edit_file` 与子进程落盘读**同一份**。
             // 本处行为逐字不变，只是搬进了那个函数（含"不夺归属"与 forceEmit 的差别）：
@@ -379,7 +415,12 @@ export function writeTools(deps: ToolDeps) {
         },
         required: ['filePath', 'old_string', 'new_string'],
       }),
-      execute: async (args: { filePath: string; old_string: string; new_string: string }) => {
+      execute: async (args: { filePath: string; old_string?: string; new_string?: string; oldString?: string; newString?: string }) => {
+        // zx_20261214_3 B2（M18）：缺参/驼峰别名先归一校验——抛错会让 SDK 丢掉 tool-result ⇒ 下一轮 400。
+        const norm = normalizeEditFileArgs(args);
+        if (!norm.ok) return JSON.stringify({ error: norm.error });
+        const editOld = norm.old_string;
+        const editNew = norm.new_string;
         if (args.filePath.includes('..')) return JSON.stringify({ error: '禁止路径遍历(..)' });
         // zx_20261204_9 S8「界」：与 write_file 同序——先判任务作用域，再弹路径审批。
         const fp = path.isAbsolute(args.filePath) ? args.filePath : path.join(workingDir, args.filePath);
@@ -434,7 +475,7 @@ export function writeTools(deps: ToolDeps) {
         }
         // zx_20261125_4 批一「替」：替换走纯函数 `applyExactReplace`（切片拼接，不经 `String.replace` 的
         //   `$` 替换语言）。回话文案逐字保留——既有调用方/回归按这两句钉着。
-        const replaced = applyExactReplace(content, args.old_string, args.new_string);
+        const replaced = applyExactReplace(content, editOld, editNew);
         if (!replaced.ok) {
           return replaced.error === 'not_found'
             ? JSON.stringify({ error: 'old_string未在文件中找到', hint: '请用 read_file 确认文件内容后重试' })
@@ -454,7 +495,7 @@ export function writeTools(deps: ToolDeps) {
         //   把本轮内容写进一条不属于本轮的成果版本表；登记与快照是同一条因果链，故整块一起跳过。
         //   `recordTaskFile` 在下方照记（提交闸/验收证据需要"本任务动过这个文件"，与"算不算成果"无关）。
         let editedDeliverableId: string | undefined;
-        if (isInsideAnyRoot(realOrResolved(fp), deliverableRoots(workingDir, ctx.dataDir))) {
+        if (isInsideAnyRoot(realOrResolved(fp), deliverableRoots(workingDir, ctx.dataDir)) && !isNonDeliverableNoisePath(realOrResolved(fp), ctx.dataDir)) {
           try {
             editedDeliverableId = ensureDocDeliverable(db, { projectId, taskId, absPath: fp, displayPath: args.filePath, via: 'edit_file' }).id;
           } catch { /* 登记失败不影响编辑主流程 */ }

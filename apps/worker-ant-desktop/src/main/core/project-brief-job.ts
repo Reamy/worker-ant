@@ -125,6 +125,40 @@ function readUsage(
   };
 }
 
+/** zx_20261218_5：单次须知生成最多尝试的模型端点数量（主选 + 至多 2 个排除失败 URL 的候选）。 */
+export const BRIEF_MAX_MODEL_ATTEMPTS = 3;
+
+export interface BriefErrorInfo {
+  kind: 'timeout' | 'quota' | 'auth' | 'rate_limit' | 'server' | 'network' | 'other';
+  /** 是否值得换一个模型端点再试（超时/未知错不换）。 */
+  failover: boolean;
+  /** 配额错误原文里的重置时刻（如 `2026-12-21 00:00:00 +0800 CST`）。 */
+  resetAt?: string;
+  detail: string;
+}
+
+/**
+ * zx_20261218_5（M-27）：项目须知生成失败分类。
+ * 真事故（2026-12-18 12:48）：`deepseek-v4-pro`（Volcengine Ark 端点）返回
+ *   `You have exceeded the weekly usage quota. It will reset at 2026-12-21 00:00:00 +0800 CST`
+ *   ——旧实现直接透传英文且不换端点。
+ */
+export function classifyBriefError(err: unknown): BriefErrorInfo {
+  const e = err as { name?: unknown; message?: unknown } | null;
+  const name = String(e?.name ?? '');
+  const detail = String(e?.message ?? err ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (/timeout|timed out|aborted/i.test(`${name} ${detail}`)) return { kind: 'timeout', failover: false, detail };
+  if (/usage quota|quota[^.]*exceed|exceeded[^.]*quota|insufficient[_\s-]?quota|weekly usage|配额已用尽|配额用尽/i.test(detail)) {
+    const m = /reset at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\s*[+-]\d{4})?(?:\s*[A-Za-z]{2,6})?)/i.exec(detail);
+    return { kind: 'quota', failover: true, ...(m?.[1] ? { resetAt: m[1].trim() } : {}), detail };
+  }
+  if (/\b401\b|\b403\b|unauthori|invalid api key|authentication|permission denied/i.test(detail)) return { kind: 'auth', failover: true, detail };
+  if (/\b429\b|rate limit|too many requests|overloaded/i.test(detail)) return { kind: 'rate_limit', failover: true, detail };
+  if (/\b5\d\d\b|service unavailable|internal server error|bad gateway/i.test(detail)) return { kind: 'server', failover: true, detail };
+  if (/fetch failed|network|econn\w*|etimedout|eai_again|enotfound|socket|hang up/i.test(detail)) return { kind: 'network', failover: true, detail };
+  return { kind: 'other', failover: false, detail };
+}
+
 /**
  * 跑一次项目须知生成。**永不抛出**：所有失败都落 `saveBriefFailed` 并返回 `{ok:false, reason}`。
  */
@@ -136,6 +170,9 @@ export async function runProjectBriefInit(deps: RunProjectBriefInitDeps): Promis
   // 本次尝试实际选中的模型/端点：失败时如实入账（选型前失败则留空，不拿上次的值冒充）。
   let attemptedModel = '';
   let attemptedUrl = '';
+  // zx_20261218_5：本轮实际尝试过的模型与端点（失败换候选/落账用）。
+  const triedModels: string[] = [];
+  const triedUrls: string[] = [];
   // zx_20261111_1 B2: ANS 只在请求了 preferRemote 时带本键；缺键＝旧 ANS 或未请求，按"未知"处理。
   let usedLocalFallback: boolean | undefined;
 
@@ -168,9 +205,10 @@ export async function runProjectBriefInit(deps: RunProjectBriefInitDeps): Promis
 
     // 辅助路缺省排除 reasoning（防思考吃光输出预算），但池中只剩思考模型时不应直接失败：
     //   先按缺省口径选一次，选不到再放宽一次（zx_20261111_2 追加；缺省口径本身未变）。
-    const pickModel = async (allowReasoning: boolean) => {
+    const pickModel = async (allowReasoning: boolean, excludeUrls: string[] = []) => {
       try {
-        return await ansClient.getOptimalModel(auxModelRequest({ strategy: 'balanced', allowReasoning }));
+        const base = auxModelRequest({ strategy: 'balanced', allowReasoning });
+        return await ansClient.getOptimalModel(excludeUrls.length > 0 ? { ...base, excludeUrls } : base);
       } catch {
         return undefined;
       }
@@ -190,13 +228,6 @@ export async function runProjectBriefInit(deps: RunProjectBriefInitDeps): Promis
       saveBriefFailed(db, projectId, reason, trigger);
       return { ok: false, reason };
     }
-    attemptedModel = m.model_name;
-    attemptedUrl = m.url;
-    usedLocalFallback = (m as { usedLocalFallback?: unknown }).usedLocalFallback === true;
-    if (usedLocalFallback) {
-      logger.warn({ projectId: projectId.slice(0, 8), model: m.model_name }, 'project-brief: 无远端候选，本轮回退本地模型');
-    }
-
     const prompt = buildProjectBriefPrompt(inputs, String(proj.name ?? ''), description);
     if (prompt.length > BRIEF_INPUT_MAX_CHARS * 2) {
       // 防御：提示词主体受采样预算约束，超出的只可能是包装文本；仍以采样上限为准
@@ -204,14 +235,46 @@ export async function runProjectBriefInit(deps: RunProjectBriefInitDeps): Promis
     }
 
     const generate = deps.generate ?? defaultGenerate;
-    const result = await generate({
-      baseURL: m.url,
-      apiKey: m.api_key,
-      model: m.model_name,
-      prompt,
-      signal: AbortSignal.timeout(BRIEF_GENERATE_TIMEOUT_MS),
-      maxTokens: m.max_output_tokens || BRIEF_MAX_OUTPUT_TOKENS,
-    });
+    let current = m;
+    let result: BriefGenerateResult | undefined;
+    let lastErr: unknown;
+    while (current?.url && current?.api_key && current?.model_name && triedModels.length < BRIEF_MAX_MODEL_ATTEMPTS) {
+      if (triedUrls.includes(current.url)) break;
+      attemptedModel = current.model_name;
+      attemptedUrl = current.url;
+      usedLocalFallback = (current as { usedLocalFallback?: unknown }).usedLocalFallback === true;
+      if (usedLocalFallback) {
+        logger.warn({ projectId: projectId.slice(0, 8), model: current.model_name }, 'project-brief: 无远端候选，本轮回退本地模型');
+      }
+      triedModels.push(current.model_name);
+      triedUrls.push(current.url);
+      try {
+        result = await generate({
+          baseURL: current.url,
+          apiKey: current.api_key,
+          model: current.model_name,
+          prompt,
+          signal: AbortSignal.timeout(BRIEF_GENERATE_TIMEOUT_MS),
+          maxTokens: current.max_output_tokens || BRIEF_MAX_OUTPUT_TOKENS,
+        });
+        lastErr = undefined;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const info = classifyBriefError(err);
+        if (!info.failover) throw err;
+        logger.warn(
+          { projectId: projectId.slice(0, 8), model: current.model_name, kind: info.kind, errMsg: info.detail.slice(0, 200) },
+          'project-brief: 模型调用失败，尝试其他模型端点',
+        );
+        let next = await pickModel(false, triedUrls);
+        if (!next?.url || !next?.api_key || !next?.model_name) next = await pickModel(true, triedUrls);
+        if (!next?.url || !next?.api_key || !next?.model_name) break;
+        current = next;
+      }
+    }
+    if (!result) throw lastErr ?? new Error('模型未返回结果');
+    const usedModel = current?.model_name || attemptedModel;
 
     const brief = parseProjectBrief(result.text || '');
     if (!brief) {
@@ -227,12 +290,12 @@ export async function runProjectBriefInit(deps: RunProjectBriefInitDeps): Promis
     }
 
     // zx_20261204_1 S5「账」: 有真 usage 才报（`readUsage` 的估算不进 ANS 账——不把「不知道」伪装成「知道」）。
-    reportAuxLlmResult(ansClient, m.model_name, result, projectId);
+    reportAuxLlmResult(ansClient, usedModel, result, projectId);
     const { tokensIn, tokensOut } = readUsage(result.usage, prompt.length, String(result.text || '').length);
     saveBriefReady(db, projectId, {
       brief,
       sourceHash: composeBriefSourceHash(inputs.fingerprint, description),
-      model: m.model_name,
+      model: usedModel,
       tokensIn,
       tokensOut,
       trigger,
@@ -247,16 +310,29 @@ export async function runProjectBriefInit(deps: RunProjectBriefInitDeps): Promis
     return { ok: true, tokensIn, tokensOut };
   } catch (err) {
     const msg = (err as Error)?.message || String(err);
+    const info = classifyBriefError(err);
+    const attemptedLabel = triedModels.length > 0 ? triedModels.join('、') : attemptedModel;
     // 超时要把"是谁没在时限内返回、旧须知还在不在"说清，别让界面只显示英文 abort 文本。
     let reason = `生成失败：${msg}`;
-    if (isTimeoutError(err)) {
+    if (info.kind === 'timeout' || isTimeoutError(err)) {
       const kept = (() => {
         try { return loadProjectBrief(db, projectId)?.brief ? '；已保留上一份成功须知' : ''; } catch { return ''; }
       })();
       reason = `生成超时（${Math.round(BRIEF_GENERATE_TIMEOUT_MS / 1000)} 秒）：本轮模型「${attemptedModel || '未选型'}」未在时限内返回${kept}。${localEndpointHint(attemptedUrl)}`.trim();
+    } else if (info.kind === 'quota') {
+      const kept = (() => {
+        try { return loadProjectBrief(db, projectId)?.brief ? '；已保留上一份成功须知' : ''; } catch { return ''; }
+      })();
+      const reset = info.resetAt ? `，预计 ${info.resetAt} 重置` : '';
+      const tried = triedModels.length > 1 ? `；已尝试模型：${triedModels.join('、')}` : '';
+      reason = `生成失败：模型「${attemptedModel || '未选型'}」配额已用尽${reset}${tried}${kept}。可在 ANS 更换可用模型或稍后重试`;
+    } else if (info.kind === 'auth') {
+      reason = `生成失败：模型「${attemptedModel || '未选型'}」鉴权失败（API Key/权限不可用）。请在 ANS 检查该模型端点凭据`;
+    } else if (info.kind === 'rate_limit') {
+      reason = `生成失败：模型「${attemptedModel || '未选型'}」触发限流（请求过多）。请稍后重试或在 ANS 更换模型`;
     }
-    try { saveBriefFailed(db, projectId, reason, trigger, attemptedModel); } catch { /* 落账失败不吞掉原始错误 */ }
-    logger.warn({ projectId: projectId.slice(0, 8), errMsg: msg, attemptedModel }, 'project-brief: 生成失败');
+    try { saveBriefFailed(db, projectId, reason, trigger, attemptedLabel); } catch { /* 落账失败不吞掉原始错误 */ }
+    logger.warn({ projectId: projectId.slice(0, 8), errMsg: msg, attemptedModel: attemptedLabel, errorKind: info.kind }, 'project-brief: 生成失败');
     return { ok: false, reason };
   } finally {
     running.delete(projectId);

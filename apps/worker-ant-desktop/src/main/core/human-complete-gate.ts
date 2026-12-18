@@ -17,6 +17,24 @@ export interface HumanCompleteGateResult {
   message?: string;
 }
 
+/**
+ * zx_20261214_1 B6（A1b）：人工「标记完成」前**要不要再跑一次验收判卷**。
+ *
+ * 病根（2026-12-14 真标本）：第一判返回未达 → 弹「仍要标记完成吗」→ 用户确认 →
+ * 第二次 IPC 带 `confirmUnmet:true`，但旧实现只看 `verified !== true`，又在 gate 之前
+ * 重跑整段验收（多等 29s + 双倍 token）。人已确认未达时，**复用刚落的账**，不再二次判卷。
+ */
+export function shouldRunAcceptanceBeforeHumanComplete(input: {
+  criteria: string;
+  verified: boolean;
+  confirmUnmet?: boolean;
+}): boolean {
+  if (!String(input.criteria ?? '').trim()) return false;
+  if (input.verified) return false;
+  if (input.confirmUnmet === true) return false;
+  return true;
+}
+
 export function humanCompleteGate(
   ctx: Record<string, unknown> | null | undefined,
   opts?: { confirmUnmet?: boolean },

@@ -7,6 +7,8 @@ import { cleanupTaskExecutionJobs, hasPendingExecutionJob, isTerminalTask, super
 // zx_20261117_1 M5「接」：已完成父任务下的后补子任务计数（只读，零重判）。
 import { countChildrenCreatedAfterCompletion } from '../core/task-followup.js';
 import { eventBus } from '../core/event-bus.js';
+// zx_20261215_4 S2（M-06）：项目级 cron 写入统一 wa_schedules（幂等同步；旧 node-cron 注册已撤）。
+import { syncProjectCronSchedules } from '../core/schedule-sync.js';
 // zx_20261018_2 批六「见新」：交付物运行态的**瞬态**变更通知（GUI 不再等 10s 轮询才见绿点/红点）。
 import { emitDeliverableRuntimeChanged } from '../core/refresh-events.js';
 import { isDuplicatePauseResponse, settlePause, grantGoalDeviationQuota } from '../core/pause-settlement.js';
@@ -55,6 +57,7 @@ import { buildTaskOutcome, buildCompletionAccount, syncGoalAchievedFromAccount, 
 //   对"已有账"（这条路上最常见）**整段跳过**。`buildCompletionAccount`/`goalAchievedOf` 亦随之移出本文件
 //   ——它们的调用点已收进 `finalizeTaskByHuman`（同一个构造器，不是第二份写法）。
 import { finalizeTaskByHuman } from '../core/finalize-by-human.js';
+import { backfillManualCompletionAccounting } from '../core/exec-metrics.js';
 // zx_20261210_1 S1「通知可达」：人工「标记完成」也推 IM（与 agent 完成同 kind `task_completed`）。
 //   旧实现仅 agent 后置作业推送；人工完成没有 IM 行（近 7 天 32/109 完成无成功推送的主因之一）。
 import { pushImNotify } from '../core/im/im-notify.js';
@@ -106,7 +109,9 @@ import { DEFAULT_NODE_ROLE, isNodeOnline, isNodeRole } from '@worker-ant/shared-
 //   渲染层不解析 `context_json`、不手抄字段契约。
 import { sanitizeModelSelection } from '../core/model-selection.js';
 // 项目级模型覆盖与全局默认——读/写同一份键（`model-preference.ts`），三处落点优先级也在那里裁定。
-import { readDefaultModel, readProjectModelOverride, resolvePinnedModel, writeProjectModelOverride } from '../core/model-preference.js';
+import { readDefaultModel, readProjectModelOverride, readTaskModelOverride, resolvePinnedModel, writeProjectModelOverride, writeTaskModelOverride } from '../core/model-preference.js';
+// zx_20261217_2 S6：建单前的任务类别预览——与执行侧同一分类器（不在渲染层手抄关键词表）。
+import { classifyArchetypeDetailed } from '../core/task-archetype.js';
 // zx_20261022_2 批二: 「近 N 天」类统计须对两种时刻写法用同一把尺（ISO 行此前恒被排除）。
 import { utcSql } from '../core/sql-time.js';
 // zx_20261029_1「知」：项目创建后按目录是否非空自动排队生成「项目须知」；作业与落库在 core 一处。
@@ -136,14 +141,14 @@ import { afterTaskTerminalStatus } from '../core/task-terminal-release.js';
 // zx_20261012_2 批二: 「归档（放弃）」的**唯一写手**——GUI 的 `task:archive` 与 `task:updateStatus('archived')` 同一实现。
 import { archiveTask, archivedSnapshotOf, archivedReasonOf } from '../core/task-archive.js';
 // zx_20261127_2 B4「豁」：人工「标记完成」前先问未豁免验收（纯判据），确认后才写状态。
-import { humanCompleteGate } from '../core/human-complete-gate.js';
+import { humanCompleteGate, shouldRunAcceptanceBeforeHumanComplete } from '../core/human-complete-gate.js';
 // zx_20261120_2 M1「明」：撞顶暂停「会不会自己续跑」的投影——判据复用 `core/step-budget.ts`，本层不手抄。
 import { autoResumeViewOf } from '../core/auto-resume-view.js';
 // zx_20261105_1 M6: 任务详情「运行证据」只读面——与本任务判卷引用的是**同一本账**（一条读口，不另立形状）。
 // zx_20261204_9 S2：详情口另做**只读展示折叠**（同命令重复行不并排）；判卷仍用原件，见 collapse 注释。
 import { listRuntimeEvidence, collapseRuntimeEvidenceForDisplay } from '../core/runtime-evidence.js';
 // zx_20261105_1 M7: 判据候选生成器与 `proposed_acceptance` 读口（候选只提示，须人工「采用」才入列）。
-import { suggestCriteriaFromText, readProposedAcceptance, buildCreateReplay, CRITERIA_SUGGESTION_LIMIT, readTaskAcceptanceCriteria } from '../core/acceptance-check.js';
+import { suggestCriteriaFromText, readProposedAcceptance, buildCreateReplay, CRITERIA_SUGGESTION_LIMIT, readTaskAcceptanceCriteria, isConfirmUnjudgedReply, ACCEPTANCE_USER_DECISION_KEY } from '../core/acceptance-check.js';
 // A_20261205_5 B：人工「标记完成」在无已验账时补跑验收（同一判卷器，不新造完成路）。
 import { checkAcceptanceCriteria } from '../core/exec-acceptance.js';
 // zx_20261105_1 M9: 「以原题面新建」草稿——只读已归档原行，原任务一字不改（终态不可覆写）。
@@ -457,6 +462,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         if (backlog && backlog.length > 0) ctx.backlog = backlog;
         db.prepare('UPDATE wa_projects SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), pid);
       } catch {}
+      try { syncProjectCronSchedules(db as unknown as Parameters<typeof syncProjectCronSchedules>[0], pid); } catch { /* 同步失败不阻断建项目 */ }
       // zx_20261029_1「知」：目录非空则排队读仓生成须知。**不等待模型**——作业化后创建即时返回；
       //   目录为空/不存在则如实回 skipped 原因（存量项目不自动补跑，由详情页按钮触发）。
       // zx_20261111_2「述」：项目描述非空也排队——描述是用户亲手写的优先事实源，不必依赖工作目录。
@@ -552,10 +558,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         }
       }
 
-      // cron_schedule/cron_timezone 修改后重新注册 cron 作业
-      if ((body.cron_schedule !== undefined || body.cron_timezone !== undefined) && _cronRegistrar) {
-        try { _cronRegistrar(id); } catch {}
-      }
+      // cron_schedule/cron_timezone/context_json 修改后：统一同步到 wa_schedules（原 node-cron 重新注册已撤）
 
       // context_json 合并：budget + rhythm + cron_create_task + cron_run_command + backlog
       if (body.budget || body.rhythm || body.cron_create_task !== undefined || body.cron_run_command !== undefined || body.backlog !== undefined || body.acceptance_facts !== undefined) {
@@ -594,6 +597,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         db.prepare("UPDATE wa_projects SET context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(ctx), id);
       }
 
+      try { syncProjectCronSchedules(db as unknown as Parameters<typeof syncProjectCronSchedules>[0], id); } catch { /* 同步失败不阻断项目保存 */ }
       const data = projects.getById(id);
       return { data };
     } catch (err) {
@@ -612,6 +616,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       //   2026-09-04_2/2026-09-07 的历史修法（清通知、清 FK 子表 `wa_deliverable_versions`/`wa_knowledge_triples`、
       //   开事务、随删落记忆墓碑）**逐字保留**在 `deleteProjectCascade` 内。
       deleteProjectCascade(db, id);
+      try { syncProjectCronSchedules(db as unknown as Parameters<typeof syncProjectCronSchedules>[0], id); } catch { /* 清统一计划行失败不阻断删项目 */ }
 
       // 先删库（事务）再清盘：清盘**幂等**、**失败不阻断**（库已净，盘上残留只是观感，不该让删除失败）。
       let dataDirRemoved = false;
@@ -640,10 +645,8 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
     try {
       const result = projects.transitionStatus(id, status);
       eventBus.emit('project.status_changed', { projectId: id, newStatus: status, new_status: status }).catch(() => {});
-      // 项目状态变化 → 重新注册 cron（registerProjectCron 内部处理 active/非 active）
-      if (_cronRegistrar) {
-        try { _cronRegistrar(id); } catch {}
-      }
+      // 项目状态变化 → 同步统一调度（active/非 active 决定 enabled）
+      try { syncProjectCronSchedules(db as unknown as Parameters<typeof syncProjectCronSchedules>[0], id); } catch { /* 同步失败不阻断状态变更 */ }
       return { data: result };
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };
@@ -831,6 +834,62 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
     }
   });
 
+  // ===== 任务级模型覆盖（zx_20261217_2 S5 · 第三级覆盖）=====
+  //   镜像上方项目级读写（`src/main/ipc/` 下无 `task.ipc.ts`，`task:*` 处理器一律在本文件）。
+  //   键名复用 `context_json.model_override`（与项目级同名、语义一致），只 `json_set`/`json_remove` 一个键。
+  //   优先级：恢复路 > 任务级 > 项目级 > 全局默认（裁定在 `resolvePinnedModel` 一处，此处只回显）。
+  //   不设档位闸：池外模型由执行器如实记 `applied=false` 并回落自动选型（不在此假装生效）。
+  ipcMain.handle('task:model_override_get', async (_event, { taskId }: { taskId: string }) => {
+    try {
+      const id = String(taskId ?? '');
+      if (!id) return { error: { code: 'BAD_REQUEST', message: '缺少任务 id' } };
+      const row = db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(id) as { project_id?: string } | undefined;
+      if (!row) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
+      const projectId = row.project_id ?? null;
+      const taskOverride = readTaskModelOverride(db, id);
+      const projectOverride = readProjectModelOverride(db, projectId);
+      const defaultModel = readDefaultModel(db);
+      const pinned = resolvePinnedModel(db, projectId, null, id);
+      return {
+        data: {
+          task_override: taskOverride,
+          project_override: projectOverride,
+          default_model: defaultModel,
+          /** 生效项：`source` 同执行器（`task`/`project`/`default`）；都未指定 ⇒ `null`（自动选型）。 */
+          effective: pinned,
+        },
+      };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
+  ipcMain.handle('task:model_override_set', async (_event, { taskId, model }: { taskId: string; model?: string | null }) => {
+    try {
+      const id = String(taskId ?? '');
+      if (!id) return { error: { code: 'BAD_REQUEST', message: '缺少任务 id' } };
+      const exists = db.prepare('SELECT 1 FROM wa_tasks WHERE id = ?').get(id);
+      if (!exists) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
+      const next = typeof model === 'string' && model.trim() ? model.trim() : null;
+      const wrote = writeTaskModelOverride(db, id, next);
+      if (!wrote) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
+      return { data: { ok: true, task_override: next } };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
+  // zx_20261217_2 S6：建单前的「任务类别」预览——与执行侧同一分类器（`classifyArchetypeDetailed`）；
+  //   渲染层据此调 `recommendModels` 给 top-3 推荐（不在渲染层手抄关键词表）。
+  ipcMain.handle('task:archetype_preview', async (_event, { title, description }: { title?: string; description?: string }) => {
+    try {
+      const decide = classifyArchetypeDetailed(`${String(title ?? '')}\n${String(description ?? '')}`);
+      return { data: decide };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
   // ===== 任务 CRUD =====
   ipcMain.handle('task:list', async (_event, { projectId, limit, offset }: { projectId: string; limit?: number; offset?: number }) => {
     try {
@@ -859,6 +918,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         t.aggregate_version, t.quality_score,
         t.permission_scope,
         t.position_id, p.name AS position_name,
+        json_extract(t.context_json, '$.schedule_id') AS schedule_id,
         json_extract(t.context_json, '$.acceptance_check.criteria_total') AS acc_total,
         json_extract(t.context_json, '$.acceptance_check.passed_total') AS acc_passed,
         json_object(
@@ -1234,7 +1294,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       const row = db.prepare('SELECT id, project_id, status FROM wa_tasks WHERE id = ?').get(id) as
         { id: string; project_id?: string | null; status?: string | null } | undefined;
       if (!row) return { error: { code: 'NOT_FOUND', message: '任务不存在' } };
-      const r = registerClaimedArtifacts(db, { taskId: id, projectId: String(row.project_id ?? ''), via: 'manual_backfill' });
+      const r = registerClaimedArtifacts(db, { taskId: id, projectId: String(row.project_id ?? ''), via: 'manual_backfill', dataDir });
       // 已完成任务补登记后立即归位：新行创建时是 draft，不提升就会永久草稿（与 zx_20261110_2 B8 同一条纪律）。
       if (String(row.status ?? '') === 'completed' && r.created > 0) {
         try { promoteTaskFileDeliverables(db, id, 'manual_backfill'); } catch { /* 归位 best-effort */ }
@@ -1436,10 +1496,14 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
     }
   });
 
-  ipcMain.handle('task:create', async (_event, { projectId, title, description, priority, acceptance_criteria, parent_task_id, plan_task_id, client_request_id, attachment_paths, positionId, position_explicit, deadline_at, permission_scope, deliverable_format }: {
+  ipcMain.handle('task:create', async (_event, { projectId, title, description, priority, acceptance_criteria, parent_task_id, plan_task_id, client_request_id, attachment_paths, positionId, position_explicit, deadline_at, permission_scope, deliverable_format, depends_on, model_override }: {
     projectId: string; title: string; description?: string; priority?: number; acceptance_criteria?: string; parent_task_id?: string; plan_task_id?: string; client_request_id?: string; attachment_paths?: string[]; positionId?: string;
     /** zx_20261202_5 S6：契约六件之三（可选；缺一不派由 dispatch.enforce_contract 决定）。 */
     deadline_at?: string; permission_scope?: string; deliverable_format?: string;
+    /** zx_20261217_2 热修（M-17）：建单即写前置依赖——与 INSERT 原子落库，防"建后 1s 再 update"窗口被调度抢先拉起。 */
+    depends_on?: string;
+    /** zx_20261217_2 S6：建单即写的任务级模型覆盖（`context_json.model_override` 单键，S5 写手写一处）。 */
+    model_override?: string;
     /** zx_20261115_3 M4：true = 用户**显式**做过岗位选择（含"不指派"）⇒ 不做默认；undefined = 未选过。 */
     position_explicit?: boolean
   }) => {
@@ -1495,8 +1559,10 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         ? { id: derivedPosition.positionId, name: derivedPosition.positionName || '' }
         : null;
       const id = crypto.randomUUID();
-      db.prepare(`INSERT INTO wa_tasks (id, project_id, title, description, priority, status, acceptance_criteria, position_id, deadline_at, permission_scope, deliverable_format, context_json)
-        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`).run(id, projectId, title, description || '', priority || 0, acceptance_criteria || '', wantedPositionId,
+      // zx_20261217_2 热修（M-17）：depends_on 与 INSERT 同句落库（建单→写依赖原子化，调度器无竞态窗口）。
+      const dependsOnNorm = parseDepIds(depends_on).join(',');
+      db.prepare(`INSERT INTO wa_tasks (id, project_id, title, description, priority, status, depends_on, acceptance_criteria, position_id, deadline_at, permission_scope, deliverable_format, context_json)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`).run(id, projectId, title, description || '', priority || 0, dependsOnNorm, acceptance_criteria || '', wantedPositionId,
         (deadline_at || '').trim() || null, (permission_scope || '').trim() || null, (deliverable_format || '').trim() || null, JSON.stringify({
           ...(reqId ? { client_request_id: reqId } : {}),
           ...positionContextFields(derivedPosition),
@@ -1518,6 +1584,9 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         try { schemePlanId = resolveAncestorSchemeRef(db, parent_task_id)?.plan_task_id ?? null; } catch { /* 继承失败不阻断 */ }
       }
       if (schemePlanId) db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.scheme_ref', json(?)) WHERE id = ?").run(JSON.stringify({ plan_task_id: String(schemePlanId) }), id);
+      // zx_20261217_2 S6：建单即写任务级模型覆盖（S5 写手 `writeTaskModelOverride`，只 json_set 一个键）——
+      //   与 INSERT 同一段同步代码：防「建后 set」的窗口被 ≈10s 自动派发抢先拉起。
+      if (typeof model_override === 'string' && model_override.trim()) writeTaskModelOverride(db, id, model_override.trim());
       // zx_20261124_2「岗·单」（维特根斯坦·意义即用法）：无岗位时给**建议**——只读派生，
       //   绝不写 `position_id`；采纳仍由用户在界面点选（走显式指派）。开关缺省开。
       //   放在 `let schemePlanId` 之后：该段不在 `rr_zx_20260914_1` 的 new Function 切片内。
@@ -1805,8 +1874,15 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         try {
           const criteria = readTaskAcceptanceCriteria(db, id);
           const ac = readAcceptanceCheck(db, id) as { verified?: unknown } | undefined;
-          if (criteria.trim() && ac?.verified !== true) {
+          // zx_20261214_1 B6（A1/A1b）：只在「有判据 ∧ 账上未验过 ∧ 人尚未确认未达」时补判；
+          //   确认后的重试复用刚落的账，不再二次判卷（旧实现白等 29s + 双倍 token）。
+          if (shouldRunAcceptanceBeforeHumanComplete({ criteria, verified: ac?.verified === true, confirmUnmet })) {
             if (ansGetter) {
+              // A1：补判可能长达 180s——先落一行「正在核验」给用户即时反馈（不是死按钮）。
+              try {
+                db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+                  .run(crypto.randomUUID(), id, '[验收] 人工收口：正在核验验收判据（最多约 180 秒，期间请勿重复点击）…');
+              } catch { /* 上屏失败不阻断 */ }
               const ctx = {
                 db,
                 dataDir,
@@ -1815,12 +1891,20 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
                 sideTokens: 0,
               } as unknown as AgentContext;
               await checkAcceptanceCriteria(ctx, db, id, criteria);
+              try {
+                db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+                  .run(crypto.randomUUID(), id, '[验收] 核验完成，结论已落账（详见任务详情「验收」块）。');
+              } catch { /* 上屏失败不阻断 */ }
             } else {
               logger.warn({ taskId: id.slice(0, 8) }, '人工收口未跑验收：ANS 客户端未注入（无法判卷）');
             }
           }
         } catch (err) {
           logger.warn({ taskId: id.slice(0, 8), err: (err as Error).message }, '人工收口补验收失败（不阻断收口）');
+          try {
+            db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+              .run(crypto.randomUUID(), id, `[验收] 核验异常（${(err as Error).message.slice(0, 120)}），按账上既有结论继续。`);
+          } catch { /* 上屏失败不阻断 */ }
         }
         try {
           const ctxRow = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(id) as { context_json?: string | null } | undefined;
@@ -1896,6 +1980,8 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
             via: 'task:updateStatus',
             audit: { score: auditQ.score, feedback: auditQ.feedback },
           });
+          // zx_20261217_1 B4（修 M-36）：人工收口补齐 cost_estimate / 记两口径 tokens 差异（缺什么补什么，不编数）。
+          try { backfillManualCompletionAccounting(db, id); } catch { /* 账目补齐 best-effort，不阻断人工收口 */ }
           // zx_20260905 批5 收尾对齐：双写 quality_score 列（与 agent update_task_status 一致，避免项目质量聚合漏计）。
           //   分取自**收口后**的账（本函数不搬 `syncQualityColumn`——那会把整条引擎依赖链拖进 core 模块）。
           if (typeof fin.score === 'number') db.prepare('UPDATE wa_tasks SET quality_score = ? WHERE id = ?').run(fin.score, id);
@@ -2274,6 +2360,13 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       const waiverHit = task.status === 'paused'
         ? resolveReplyWaiver({ db, taskId: id, ctx, replies: [reply] })
         : null;
+      // zx_20261218_13 B2（M-23）：用户选择「确认未判完成」⇒ 应答当刻把用户裁定落进 context_json
+      //   （随 settlePause 同一次写库）。续跑 finalize 凭此不再重新判卷/翻成 acceptance_failed 压分。
+      if (task.status === 'paused' && reply && isConfirmUnjudgedReply(reply)) {
+        (ctx as Record<string, unknown>)[ACCEPTANCE_USER_DECISION_KEY] = {
+          decision: 'confirm_unjudged', reason: reply.trim(), at: new Date().toISOString(), by: 'user',
+        };
+      }
       // A2 变体(zx_20260909 Q2 修): 不再"已有待执行作业就静默 skip"。用户显式恢复时，先作废该任务
       // 残留的 pending|running 执行作业(历史遗留/并发残留的幽灵——正是曾让"回复并恢复"点了没反应、
       // 任务永远停在 paused 的死锁根源：旧逻辑命中即返回，不置 pending 也不入队)，再置 pending + 入队新作业。
@@ -2391,6 +2484,12 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
 
       // 4. 清除待审批标记 + 写回复 + 恢复任务（ctxJson 一次写：清 pending_approval + 落 pause_response 判重账）
       ctx.pending_approval = undefined;
+      // zx_20261218_13 B2（M-23）：结构化选项应答若为「确认未判完成」，应答当刻持久化用户裁定。
+      if (decision !== 'deny' && reply && isConfirmUnjudgedReply(reply)) {
+        (ctx as Record<string, unknown>)[ACCEPTANCE_USER_DECISION_KEY] = {
+          decision: 'confirm_unjudged', reason: reply.trim(), at: new Date().toISOString(), by: 'user',
+        };
+      }
       // zx_20260910_3 M2d-a: 人工应答恢复 → 返还目标偏离额度（同上，搭 settlePause 的同一次写）
       grantGoalDeviationQuota(ctx);
       settlePause(db, id, ctx, decision, value, true, 'gui');
@@ -3072,6 +3171,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       try { fs.mkdirSync(workingDir, { recursive: true }); } catch {}
       db.prepare(`INSERT INTO wa_projects (id, name, description, status, cron_schedule, cron_timezone, working_dir, owner_id, sandbox_mode, autonomous_mode, context_json)
         VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`).run(newId, newName || `${src.name}_副本`, src.description, src.cron_schedule, src.cron_timezone, workingDir, src.owner_id, src.sandbox_mode, src.autonomous_mode, src.context_json);
+      try { syncProjectCronSchedules(db as unknown as Parameters<typeof syncProjectCronSchedules>[0], newId); } catch { /* 同步失败不阻断克隆 */ }
       const data = db.prepare('SELECT * FROM wa_projects WHERE id = ?').get(newId);
       return { data };
     } catch (err) {
@@ -3757,6 +3857,10 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
         { archetype: 'analysis', label: '数据分析', suggestion: '数据处理、统计分析、建模' },
         { archetype: 'configuration', label: '配置部署', suggestion: '环境搭建、服务部署、配置管理' },
         { archetype: 'conversation', label: '对话咨询', suggestion: '技术咨询、方案讨论、答疑' },
+        // zx_20261213_3 S3：形态扩容须穷举读取谓词。本表是「本项目还没跑过哪些形态」的建议清单
+        //   （`missingArchetypes`），少一档 ⇒ 新形态永远不会被当作"可以试试"的一档推荐给用户。
+        { archetype: 'ui', label: '界面交互', suggestion: '前端页面与组件、表单与状态反馈、动效与可用性' },
+        { archetype: 'design', label: '视觉设计', suggestion: '配色/版式/视觉层级、设计规范与视觉一致性' },
       ];
       const executedArchetypes = new Set(Object.keys(byArchetype));
       const missingArchetypes = allArchetypes.filter(a => !executedArchetypes.has(a.archetype)).map(a => ({ archetype: a.archetype, label: a.label, suggestion: a.suggestion }));

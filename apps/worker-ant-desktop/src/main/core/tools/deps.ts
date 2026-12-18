@@ -48,6 +48,16 @@ export interface ToolDeps {
    */
   truncatedReads?: Set<string>;
 
+  /**
+   * zx_20261214_3 B4（M12）：本任务内每文件**已读行区间**（键同为 `path.resolve`；1-based 闭区间）。
+   *
+   * 与 `truncatedReads` 的区别：后者只说"没读全"，这里记"读到哪几段、总共多少行"——
+   * 显式 `offset/limit` 的定向切片是读到一段，不是"只读了部分内容"的灾情；多段拼起来覆盖全文即出册。
+   * 越界读（`startLine === 0`）不更新覆盖、不清标记。收口据此给出「已读 X–Y / 共 N 行；续读 offset=…」。
+   * 可选：旧夹具不建这份 Map ⇒ 读侧退回 `page.truncated` 语义。
+   */
+  readCoverage?: Map<string, { totalLines: number; ranges: Array<[number, number]> }>;
+
   // ---- 原 buildTools 体内的前置闭包（仍定义在 agent-executor.ts，此处只传引用）----
   // zx_20260930 M3-c: `isModuleFilePath` **已从此处移除**——它的真源挪到零依赖的
   // `core/deliverable-types.ts`，工具体与 IPC 两处**直接引用同一个函数**，

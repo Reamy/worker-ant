@@ -240,9 +240,12 @@ function DeviceRow({ dev, onChanged, locked, selected, onToggleSelect }: {
     try {
       const out: DeviceControlOutcome = await devicesApi.control(dev.id, action, args);
       // 被拒时把服务端的"为什么 + 如何授权"**原样**上屏（不自造第二份文案）。
+      // zx_20261217_4 S3：失败收口后把唯一话术真源给的 `next`（下一步）一并上屏；重试过就如实说。
       setMsg(out.ok
-        ? { ok: true, text: `已下发 ${action}${args ? ` ${JSON.stringify(args)}` : ''}：${out.result}` }
-        : ('denied' in out ? { ok: false, text: `${out.error} ${out.how_to_authorize}` } : { ok: false, text: out.result }));
+        ? { ok: true, text: `已下发 ${action}${args ? ` ${JSON.stringify(args)}` : ''}${out.retried ? '（首次失败，已重试 1 次）' : ''}：${out.result}` }
+        : ('denied' in out
+          ? { ok: false, text: `${out.error} ${out.how_to_authorize}` }
+          : { ok: false, text: out.next ? `${out.result}｜下一步：${out.next}` : out.result }));
       onChanged();
     } catch (e) {
       setMsg({ ok: false, text: (e as Error)?.message || '控制失败' });

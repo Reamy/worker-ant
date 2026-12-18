@@ -18,8 +18,29 @@ import {
   repairCrossBoardMilestoneLinks,
   resolveMilestoneImplementer,
   resolvePlanDocRows,
+  unclaimedMilestones,
   type AccountingDb,
 } from './task-accounting.js';
+
+/**
+ * zx_20261217_5 B5（M-30）：方案任务 context 的旧字段 `milestones_without_child_tasks` 刷新（纯函数）。
+ *
+ * 该字段在规划收口时按"板上有行、尚无同名子任务"写入；方案重扫（v2 删 S6/S7）与实施子任务建出后
+ * 并未更新，仍残留旧号。回填后按**当前板** + 当前子任务标题重算并写回（无该字段⇒原样返回不改）。
+ */
+export function updatedMilestoneContext(
+  ctx: Record<string, unknown>,
+  boardMilestones: readonly string[],
+  childTitles: readonly (string | null | undefined)[],
+): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(ctx, 'milestones_without_child_tasks')) return ctx;
+  const current = ctx.milestones_without_child_tasks;
+  const next = unclaimedMilestones(boardMilestones, childTitles);
+  const same = Array.isArray(current) && current.length === next.length
+    && current.every((v, i) => String(v) === next[i]);
+  if (same) return ctx;
+  return { ...ctx, milestones_without_child_tasks: next };
+}
 
 export interface PlanMilestoneBackfillResult {
   registered: string[];
@@ -49,6 +70,57 @@ export function shouldAutoBoardPlanMilestones(
     return { ok: false, reason: '非根方案任务：里程碑只由根方案任务登板（中间稿不登板）' };
   }
   return { ok: true };
+}
+
+/** 自动登板的结果（`infoLine` 即进 `finalize_checks` 的那一行，两条收口路逐字同形）。 */
+export interface AutoBoardPlanMilestonesResult {
+  ok: boolean;
+  reason?: string;
+  registered?: string[];
+  linked?: number;
+  pruned?: string[];
+  /** 进 `finalize_checks` 的一行账（`[INFO] …`）：按完成登板 / 门未过原因 / 失败原因。 */
+  infoLine: string;
+}
+
+/**
+ * zx_20261218_12 S7（M-04）：方案里程碑**自动登板**的唯一实现 —— `finalize_task` 与 `run_close`
+ * 两条收口路都只调它（此前只有 finalize_task 路有，撞步数/预算上限的 run_close 路从不登板）。
+ *
+ * 语义（不新造判据，全部复用既有真源）：
+ *   · gate 用 `shouldAutoBoardPlanMilestones`（根方案任务 ∧ 非 reference）；`isRootPlan` 在此**读库**判定
+ *     （`parent_task_id` 为空），调用方不必各自先算一份；
+ *   · 回填用 `backfillPlanMilestones`（与 GUI「重新扫描方案」同一实现；`INSERT OR IGNORE` 幂等；
+ *     零文档/零发现不清理，只删 pending 未声明）；
+ *   · **失败不抛、不阻断收口**：异常 / 门未过一律收成 `{ ok:false, reason, infoLine }`，如实给原因；
+ *   · `infoLine` 逐字沿用 finalize_task 既有账行（`[INFO] 方案里程碑已登板 …`），两路同一行文案。
+ */
+export function autoBoardPlanMilestones(
+  db: AccountingDb,
+  taskId: string,
+  opts: { schemeRefMode?: string | null } = {},
+): AutoBoardPlanMilestonesResult {
+  try {
+    const row = db.prepare('SELECT id, parent_task_id FROM wa_tasks WHERE id = ?').get(taskId) as
+      { id: string; parent_task_id?: string | null } | undefined;
+    if (!row) return { ok: false, reason: '方案任务不存在：未登板', infoLine: '[INFO] 方案任务不存在：未登板' };
+    const isRootPlan = !String(row.parent_task_id ?? '').trim();
+    const gate = shouldAutoBoardPlanMilestones({ isRootPlan, schemeRefMode: opts.schemeRefMode });
+    if (!gate.ok) return { ok: false, reason: gate.reason, infoLine: `[INFO] ${gate.reason}` };
+    const bf = backfillPlanMilestones(db, taskId);
+    if (!bf) return { ok: false, reason: '方案任务不存在：未登板', infoLine: '[INFO] 方案任务不存在：未登板' };
+    return {
+      ok: true,
+      registered: bf.registered,
+      linked: bf.linked,
+      pruned: bf.pruned,
+      infoLine: `[INFO] 方案里程碑已登板 ${bf.registered.length} 枚${bf.registered.length > 0 ? `：${bf.registered.join('、')}` : ''}${bf.linked > 0 ? `（自动关联落地 ${bf.linked} 个）` : ''}${bf.pruned.length > 0 ? `；清理未声明 pending ${bf.pruned.length} 个：${bf.pruned.join('、')}` : ''}`,
+    };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const reason = `自动登板失败（不阻断收口）：${msg}`;
+    return { ok: false, reason, infoLine: `[INFO] ${reason}` };
+  }
 }
 
 /** 方案任务不存在 ⇒ null（调用方如实回 NOT_FOUND，不伪造空成功）。 */
@@ -92,6 +164,20 @@ export function backfillPlanMilestones(db: AccountingDb, planTaskId: string): Pl
   const pruned = (docCount > 0 && found.size > 0)
     ? pruneUndeclaredPendingMilestones(db, planTaskId, found)
     : [];
+
+  // zx_20261217_5 B5（M-30）：回填后按当前板 + 子任务标题刷新方案任务旧 context 字段。
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(planTaskId) as { context_json?: string | null } | undefined;
+    if (row?.context_json) {
+      const ctx = JSON.parse(row.context_json) as Record<string, unknown>;
+      const board = (db.prepare('SELECT milestone FROM wa_plan_milestones WHERE plan_task_id = ?').all(planTaskId) as Array<{ milestone?: unknown }>)
+        .map((r) => String(r.milestone ?? '')).filter(Boolean);
+      const titles = (db.prepare('SELECT title FROM wa_tasks WHERE parent_task_id = ?').all(planTaskId) as Array<{ title?: unknown }>)
+        .map((r) => (typeof r.title === 'string' ? r.title : null));
+      const next = updatedMilestoneContext(ctx, board, titles);
+      if (next !== ctx) db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(next), planTaskId);
+    }
+  } catch { /* 刷新旧字段 best-effort，不阻断回填 */ }
 
   return { registered: msList, linked, docCount, pruned, repaired };
 }

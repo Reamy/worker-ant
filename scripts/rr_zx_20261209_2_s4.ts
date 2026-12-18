@@ -111,9 +111,10 @@ async function main(): Promise<void> {
     const s = createWatchdogState(T0);
     noteModelCallStart(s, T0);
     noteAbortSent(s, T0);
-    eq(watchdogVerdict(s, T0 + 29_000).action, 'none', 'S4-4a abort 后 29s ⇒ none（收尾窗口，不连发）');
-    const v = watchdogVerdict(s, T0 + 30_000);
-    eq(v.action, 'orphan', 'S4-4b ★abort 后 30s 仍未被观测 ⇒ 判孤儿（首包态不得拖长它）');
+    // zx_20261214_1 B7（M12）：收尾窗由 30s 放宽到 60s——断言从 DEFAULT_WATCHDOG.orphanMs 派生，不抄常数。
+    eq(watchdogVerdict(s, T0 + DEFAULT_WATCHDOG.orphanMs - 1_000).action, 'none', 'S4-4a abort 后未满收尾窗 ⇒ none（不连发）');
+    const v = watchdogVerdict(s, T0 + DEFAULT_WATCHDOG.orphanMs);
+    eq(v.action, 'orphan', `S4-4b ★abort 后 ${Math.round(DEFAULT_WATCHDOG.orphanMs / 1000)}s 仍未被观测 ⇒ 判孤儿`);
     eq(v.reason, 'abort_not_observed', 'S4-4c 因由与空闲超时分开');
   }
 

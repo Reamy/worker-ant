@@ -82,7 +82,8 @@ export function runC(h: RrHarness): void {
   {
     const src = fs.readFileSync(path.join(h.root, h.A, 'src/main/core/agent-executor.ts'), 'utf-8');
     const ql = fs.readFileSync(path.join(h.root, h.A, 'src/main/core/quota-ledger.ts'), 'utf-8');
-    h.ok(/hydrateExploreLedger\(db, taskId, quotaLedger\)/.test(src), 'C6 执行体恢复时 hydrate');
+    // zx_20261214_1 B9（M14）：探索配额按 run 重新起算——执行体不再跨恢复 hydrate。
+    h.ok(!/hydrateExploreLedger\(db, taskId, quotaLedger\)/.test(src), 'C6 执行体按 run 重新起算（不再跨恢复 hydrate）');
     h.ok(/createExploreLedgerPersistingStepHandler\(/.test(src)
       && /\$\.shell_explore/.test(ql) && /json_set\(/.test(ql), 'C6 逐步落库用 json_set 写 shell_explore');
     h.ok(/writeExploreLedger\(ctxJson, quotaLedger\.snapshot\(\)\)/.test(src), 'C6 收口/撞顶按同形状写回');

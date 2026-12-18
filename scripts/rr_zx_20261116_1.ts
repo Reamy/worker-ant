@@ -562,8 +562,14 @@ async function groupF(): Promise<void> {
 
   {
     const src = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/tools/write.ts'), 'utf8')).join('\n');
-    ok(src.includes('export function deliverablePathVerdict') && src.includes('isInsideRoot(realOrResolved(filePath), root)'),
-      'F2 静态：根围栏收在唯一 helper（isInsideRoot），两个 agent 写口共用');
+    // zx_20261214_3 B_final（M26 后更强形状）：真实路径先归一（realOrResolved），再对**多根**逐一 isInsideRoot；
+    //   同时数据目录噪声（data/tmp 等）在 helper 内统一拒绝。比旧的"单次 isInsideRoot(realOrResolved(...), root)"钉得更强。
+    ok(src.includes('export function deliverablePathVerdict')
+      && src.includes('const real = realOrResolved(filePath)')
+      && src.includes('isInsideRoot(real, root)')
+      && src.includes('roots.some(')
+      && src.includes('isNonDeliverableNoisePath(real, dataDir)'),
+      'F2 静态：根围栏收在唯一 helper（真实路径归一 + 多根 some + 噪声拒绝），两个 agent 写口共用');
     ok((src.match(/deliverablePathVerdict\(workingDir, ctx\.dataDir, fp\)/g) ?? []).length >= 2,
       'F2 静态：register_deliverable 与 create_deliverable 都过同一 helper（不再各写一份）');
     ok(src.includes('ctx.dataDir'), 'F2 静态：根包含数据目录（附件根）');

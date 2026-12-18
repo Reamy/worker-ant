@@ -12,6 +12,7 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { isTerminalStatus } from './status-terms.js';
+import { nextRunAfter, parseCron } from './schedule-engine.js';
 
 /** 表 DDL 单一真源：`database.ts` 与 rr 夹具同引这一份。 */
 export const POSITION_ROUTINES_DDL = `
@@ -163,7 +164,7 @@ export function previousRunOpen(db: Database.Database, routineId: string): boole
   try {
     const row = db.prepare(
       `SELECT r.task_id, t.status AS task_status
-         FROM wa_position_routine_runs r
+         FROM wa_schedule_runs r
          LEFT JOIN wa_tasks t ON t.id = r.task_id
         WHERE r.routine_id = ? AND r.task_id != ''
         ORDER BY r.created_at DESC, r.rowid DESC
@@ -181,7 +182,7 @@ export function previousRunOpen(db: Database.Database, routineId: string): boole
 /** 该期是否已有运行账（已跳过也算，避免同一期反复写跳过行）。 */
 export function periodDuplicate(db: Database.Database, routineId: string, periodKey: string): boolean {
   try {
-    return !!db.prepare('SELECT 1 FROM wa_position_routine_runs WHERE routine_id = ? AND period_key = ?')
+    return !!db.prepare('SELECT 1 FROM wa_schedule_runs WHERE routine_id = ? AND period_key = ?')
       .get(routineId, periodKey);
   } catch {
     return false;
@@ -208,8 +209,29 @@ export interface CreateRoutineTaskResult {
   reason: string;
 }
 
+/** 统一 `wa_schedules` 行 → `PositionRoutine` 形状（触发器按行直触发时用；零 IO）。 */
+export function routineFromScheduleRow(row: Record<string, unknown>): PositionRoutine {
+  return {
+    id: String(row.routine_id ?? row.id ?? ''),
+    position_id: String(row.position_id ?? ''),
+    project_id: String(row.project_id ?? ''),
+    name: String(row.name ?? ''),
+    cron: String(row.cron ?? ''),
+    timezone: String(row.timezone ?? '') || 'Asia/Shanghai',
+    title: String(row.title ?? ''),
+    description: String(row.description ?? ''),
+    acceptance_criteria: String(row.acceptance ?? ''),
+    priority: Math.trunc(Number(row.priority) || 0),
+    enabled: Number(row.enabled ?? 1) ? 1 : 0,
+    created_by: String(row.created_by ?? ''),
+    last_run_at: row.last_run_at == null ? null : String(row.last_run_at),
+    created_at: String(row.created_at ?? ''),
+    updated_at: String(row.updated_at ?? ''),
+  };
+}
+
 /**
- * 建一条例行任务 + 一行运行账（**同一事务**）。
+ * 建一条例行任务 + 一行统一运行账（`wa_schedule_runs`）+ 回写统一计划的 `last_run_at`（**同一事务**）。
  * 不查准入（由调用方先过 `routineFireDecision`）；唯一键冲突如实回 `period_duplicate`。
  */
 export function createRoutineTask(
@@ -231,11 +253,13 @@ export function createRoutineTask(
         routine.acceptance_criteria || '', Number(routine.priority) || 0, ctx, nowIso, nowIso,
       );
       db.prepare(
-        `INSERT INTO wa_position_routine_runs (id, routine_id, task_id, period_key, status, created_at)
-         VALUES (?, ?, ?, ?, 'created', ?)`,
-      ).run(runId, routine.id, taskId, periodKey, nowIso);
-      db.prepare('UPDATE wa_position_routines SET last_run_at = ?, updated_at = ? WHERE id = ?')
-        .run(nowIso, nowIso, routine.id);
+        `INSERT INTO wa_schedule_runs (id, schedule_id, routine_id, task_id, period_key, status, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, 'created', '', ?)`,
+      ).run(runId, routine.id, routine.id, taskId, periodKey, nowIso);
+      db.prepare(
+        `UPDATE wa_schedules SET last_run_at = ?, updated_at = ?
+          WHERE owner_kind = 'routine' AND routine_id = ?`,
+      ).run(nowIso, nowIso, routine.id);
     });
     tx();
     return { ok: true, taskId, runId, reason: '' };
@@ -256,32 +280,96 @@ export function recordRoutineSkip(
 ): boolean {
   try {
     const r = db.prepare(
-      `INSERT OR IGNORE INTO wa_position_routine_runs (id, routine_id, task_id, period_key, status, reason, created_at)
-       VALUES (?, ?, '', ?, 'skipped', ?, ?)`,
-    ).run(randomId(), routineId, periodKey, reason, nowIso);
-    return r.changes > 0;
+      `INSERT OR IGNORE INTO wa_schedule_runs (id, schedule_id, routine_id, task_id, period_key, status, reason, created_at)
+       VALUES (?, ?, ?, '', ?, 'skipped', ?, ?)`,
+    ).run(randomId(), routineId, routineId, periodKey, reason, nowIso);
+    return Number(r.changes ?? 0) > 0;
   } catch {
     return false;
   }
 }
 
-/** 任务到终态时回填运行账；只改 `created`（已结行不再改写）。 */
+/** 任务到终态时回填运行账；只改 `created`（已结行不再改写）。统一表覆盖所有计划类型。 */
 export function updateRoutineRunForTask(db: Database.Database, taskId: string, status: string): number {
   if (!taskId) return 0;
   const next = status === 'completed' || status === 'failed' || status === 'archived' ? status : '';
   if (!next) return 0;
   try {
-    return db.prepare(
-      "UPDATE wa_position_routine_runs SET status = ? WHERE task_id = ? AND status = 'created'",
-    ).run(next, taskId).changes;
+    return Number(db.prepare(
+      "UPDATE wa_schedule_runs SET status = ? WHERE task_id = ? AND status = 'created'",
+    ).run(next, taskId).changes ?? 0);
   } catch {
     return 0;
   }
 }
 
-export function getRoutine(db: Database.Database, id: string): PositionRoutine | null {
+interface UnifiedRoutineRow {
+  id?: string;
+  routine_id?: string | null;
+  position_id?: string | null;
+  project_id?: string | null;
+  name?: string | null;
+  cron?: string | null;
+  timezone?: string | null;
+  title?: string | null;
+  description?: string | null;
+  acceptance?: string | null;
+  priority?: number | null;
+  enabled?: number | null;
+  created_by?: string | null;
+  last_run_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+function routineRows(db: Database.Database, routineId: string): UnifiedRoutineRow[] {
   try {
-    return (db.prepare('SELECT * FROM wa_position_routines WHERE id = ?').get(id) as PositionRoutine | undefined) ?? null;
+    return db.prepare(
+      `SELECT * FROM wa_schedules
+        WHERE owner_kind = 'routine' AND routine_id = ?
+        ORDER BY dedupe_key ASC, rowid ASC`,
+    ).all(routineId) as UnifiedRoutineRow[];
+  } catch {
+    return [];
+  }
+}
+
+function rowsToRoutine(id: string, rows: UnifiedRoutineRow[]): PositionRoutine | null {
+  if (rows.length === 0) return null;
+  const r0 = rows[0]!;
+  const crons = rows.map((r) => String(r.cron ?? '').trim()).filter(Boolean);
+  let lastRun: string | null = null;
+  let created = String(r0.created_at ?? '');
+  let updated = String(r0.updated_at ?? '');
+  for (const r of rows) {
+    if (r.last_run_at && (!lastRun || String(r.last_run_at) > lastRun)) lastRun = String(r.last_run_at);
+    if (r.created_at && String(r.created_at) < created) created = String(r.created_at);
+    if (r.updated_at && String(r.updated_at) > updated) updated = String(r.updated_at);
+  }
+  return {
+    id,
+    position_id: String(r0.position_id ?? ''),
+    project_id: String(r0.project_id ?? ''),
+    name: String(r0.name ?? ''),
+    cron: crons.join('\n'),
+    timezone: String(r0.timezone ?? '') || 'Asia/Shanghai',
+    title: String(r0.title ?? ''),
+    description: String(r0.description ?? ''),
+    acceptance_criteria: String(r0.acceptance ?? ''),
+    priority: Number(r0.priority ?? 0),
+    enabled: Number(r0.enabled ?? 1) ? 1 : 0,
+    created_by: String(r0.created_by ?? ''),
+    last_run_at: lastRun,
+    created_at: created,
+    updated_at: updated,
+  };
+}
+
+export function getRoutine(db: Database.Database, id: string): PositionRoutine | null {
+  const rid = String(id ?? '').trim();
+  if (!rid) return null;
+  try {
+    return rowsToRoutine(rid, routineRows(db, rid));
   } catch {
     return null;
   }
@@ -298,24 +386,41 @@ export function listRoutines(
   db: Database.Database,
   filter: { positionId?: string; projectId?: string; enabledOnly?: boolean } = {},
 ): RoutineListRow[] {
-  const where: string[] = [];
-  const args: unknown[] = [];
-  if (filter.positionId) { where.push('r.position_id = ?'); args.push(filter.positionId); }
-  if (filter.projectId) { where.push('r.project_id = ?'); args.push(filter.projectId); }
-  if (filter.enabledOnly) where.push('r.enabled = 1');
   try {
-    return db.prepare(
-      `SELECT r.*, COALESCE(p.name, '') AS position_name, COALESCE(pr.name, '') AS project_name,
-              (SELECT lr.status FROM wa_position_routine_runs lr
-                WHERE lr.routine_id = r.id ORDER BY lr.created_at DESC, lr.rowid DESC LIMIT 1) AS last_run_status,
-              (SELECT lr.reason FROM wa_position_routine_runs lr
-                WHERE lr.routine_id = r.id ORDER BY lr.created_at DESC, lr.rowid DESC LIMIT 1) AS last_run_reason
-         FROM wa_position_routines r
-         LEFT JOIN wa_positions p ON p.id = r.position_id
-         LEFT JOIN wa_projects pr ON pr.id = r.project_id
-         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-         ORDER BY r.enabled DESC, r.name ASC`,
-    ).all(...args) as RoutineListRow[];
+    const rows = db.prepare(
+      `SELECT * FROM wa_schedules WHERE owner_kind = 'routine' ORDER BY dedupe_key ASC, rowid ASC`,
+    ).all() as UnifiedRoutineRow[];
+    const grouped = new Map<string, UnifiedRoutineRow[]>();
+    for (const r of rows) {
+      const rid = String(r.routine_id ?? r.id ?? '');
+      if (!rid) continue;
+      if (filter.positionId && String(r.position_id ?? '') !== filter.positionId) continue;
+      if (filter.projectId && String(r.project_id ?? '') !== filter.projectId) continue;
+      if (filter.enabledOnly && Number(r.enabled ?? 0) !== 1) continue;
+      const arr = grouped.get(rid) ?? [];
+      arr.push(r);
+      grouped.set(rid, arr);
+    }
+    const out: RoutineListRow[] = [];
+    for (const [rid, group] of grouped) {
+      const routine = rowsToRoutine(rid, group);
+      if (!routine) continue;
+      const pos = db.prepare('SELECT name FROM wa_positions WHERE id = ?').get(routine.position_id) as { name?: string } | undefined;
+      const proj = db.prepare('SELECT name FROM wa_projects WHERE id = ?').get(routine.project_id) as { name?: string } | undefined;
+      const lr = db.prepare(
+        `SELECT status, reason FROM wa_schedule_runs WHERE routine_id = ?
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      ).get(rid) as { status?: string | null; reason?: string | null } | undefined;
+      out.push({
+        ...routine,
+        position_name: String(pos?.name ?? ''),
+        project_name: String(proj?.name ?? ''),
+        last_run_status: lr?.status == null ? null : String(lr.status),
+        last_run_reason: lr?.reason == null ? null : String(lr.reason),
+      });
+    }
+    out.sort((a, b) => (Number(b.enabled) - Number(a.enabled)) || a.name.localeCompare(b.name));
+    return out;
   } catch {
     return [];
   }
@@ -327,7 +432,89 @@ export interface RoutineWriteResult {
   reason: string;
 }
 
-/** 创建例行：先过归属判据；同名（同岗位同项目）如实拒，不覆盖。 */
+function routineNameTaken(db: Database.Database, positionId: string, projectId: string, name: string, exceptRoutineId = ''): boolean {
+  try {
+    const row = db.prepare(
+      `SELECT routine_id FROM wa_schedules
+        WHERE owner_kind = 'routine' AND position_id = ? AND project_id = ? AND name = ? AND routine_id <> ?
+        LIMIT 1`,
+    ).get(positionId, projectId, name, exceptRoutineId) as { routine_id?: string } | undefined;
+    return !!row?.routine_id;
+  } catch {
+    return false;
+  }
+}
+
+function normalizedCronExprs(cron: string): string[] | null {
+  const parts = String(cron ?? '')
+    .split(/[\n;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  const out: string[] = [];
+  for (const p of parts) {
+    const parsed = parseCron(p);
+    if (!parsed.ok) return null;
+    if (!out.includes(parsed.field.source)) out.push(parsed.field.source);
+  }
+  return out;
+}
+
+function insertRoutineRows(
+  db: Database.Database,
+  routineId: string,
+  input: PositionRoutineInput,
+  exprs: string[],
+  timezone: string,
+  enabled: number,
+  createdIso: string,
+  updatedIso: string,
+  lastRunAt: string | null,
+  now: Date,
+): void {
+  exprs.forEach((expr, idx) => {
+    const id = idx === 0 ? routineId : randomId();
+    let nextRunAt: string | null = null;
+    if (enabled === 1) {
+      try {
+        nextRunAt = nextRunAfter(expr, now, timezone || undefined).toISOString();
+      } catch {
+        nextRunAt = null;
+      }
+    }
+    db.prepare(
+      `INSERT INTO wa_schedules
+         (id, project_id, cron, interval_seconds, kind, prompt, acceptance, enabled, last_run_at, next_run_at,
+          owner_kind, owner_id, routine_id, action_kind, name, title, description, command, position_id,
+          priority, timezone, created_by, dedupe_key, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 'cron', ?, ?, ?, ?, ?,
+               'routine', ?, ?, 'routine', ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      input.project_id,
+      expr,
+      input.title.trim(),
+      input.acceptance_criteria || '',
+      enabled,
+      lastRunAt,
+      nextRunAt,
+      input.position_id,
+      routineId,
+      input.name.trim(),
+      input.title.trim(),
+      input.description || '',
+      input.position_id,
+      Number(input.priority) || 0,
+      timezone,
+      input.created_by || '',
+      `routine:${routineId}:${idx}`,
+      createdIso,
+      updatedIso,
+    );
+  });
+}
+
+/** 创建例行：先过归属判据；同名（同岗位同项目）如实拒，不覆盖。落统一 `wa_schedules`（按表达式拆行）。 */
 export function createRoutine(
   db: Database.Database,
   input: PositionRoutineInput,
@@ -335,19 +522,29 @@ export function createRoutine(
 ): RoutineWriteResult {
   const bad = validateInput(input);
   if (bad) return { ok: false, id: '', reason: bad };
+  const exprs = normalizedCronExprs(input.cron);
+  if (!exprs) return { ok: false, id: '', reason: 'invalid_cron' };
   const bind = routineBindingVerdict(db, input.position_id, input.project_id);
   if (!bind.ok) return { ok: false, id: '', reason: bind.reason ?? 'binding_disabled' };
+  const name = input.name.trim();
+  if (routineNameTaken(db, input.position_id, input.project_id, name)) {
+    return { ok: false, id: '', reason: 'duplicate_name' };
+  }
   const id = randomId();
+  const timezone = (input.timezone || 'Asia/Shanghai').trim();
+  const enabled = input.enabled === false ? 0 : 1;
   try {
-    db.prepare(
-      `INSERT INTO wa_position_routines
-         (id, position_id, project_id, name, cron, timezone, title, description, acceptance_criteria, priority, enabled, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id, input.position_id, input.project_id, input.name.trim(), input.cron.trim(),
-      (input.timezone || 'Asia/Shanghai').trim(), input.title.trim(), input.description || '',
-      input.acceptance_criteria || '', Number(input.priority) || 0, input.enabled === false ? 0 : 1,
-      input.created_by || '', nowIso, nowIso,
+    insertRoutineRows(
+      db,
+      id,
+      { ...input, timezone },
+      exprs,
+      timezone,
+      enabled,
+      nowIso,
+      nowIso,
+      null,
+      new Date(nowIso),
     );
     return { ok: true, id, reason: '' };
   } catch (e) {
@@ -356,7 +553,7 @@ export function createRoutine(
   }
 }
 
-/** 更新例行：归属变了要重新过判据；同名冲突如实拒。 */
+/** 更新例行：归属变了要重新过判据；同名冲突如实拒；按新表达式重建统一表行（保留 created_at/last_run_at）。 */
 export function updateRoutine(
   db: Database.Database,
   id: string,
@@ -380,18 +577,28 @@ export function updateRoutine(
   };
   const bad = validateInput(next);
   if (bad) return { ok: false, id, reason: bad };
+  const exprs = normalizedCronExprs(next.cron);
+  if (!exprs) return { ok: false, id, reason: 'invalid_cron' };
   const bind = routineBindingVerdict(db, next.position_id, next.project_id);
   if (!bind.ok) return { ok: false, id, reason: bind.reason ?? 'binding_disabled' };
+  if (routineNameTaken(db, next.position_id, next.project_id, next.name.trim(), id)) {
+    return { ok: false, id, reason: 'duplicate_name' };
+  }
+  const timezone = (next.timezone || 'Asia/Shanghai').trim();
+  const enabled = next.enabled === false ? 0 : 1;
   try {
-    db.prepare(
-      `UPDATE wa_position_routines
-          SET position_id = ?, project_id = ?, name = ?, cron = ?, timezone = ?, title = ?, description = ?,
-              acceptance_criteria = ?, priority = ?, enabled = ?, updated_at = ?
-        WHERE id = ?`,
-    ).run(
-      next.position_id, next.project_id, next.name.trim(), next.cron.trim(), (next.timezone || 'Asia/Shanghai').trim(),
-      next.title.trim(), next.description || '', next.acceptance_criteria || '', next.priority,
-      next.enabled === false ? 0 : 1, nowIso, id,
+    db.prepare("DELETE FROM wa_schedules WHERE owner_kind = 'routine' AND routine_id = ?").run(id);
+    insertRoutineRows(
+      db,
+      id,
+      { ...next, timezone },
+      exprs,
+      timezone,
+      enabled,
+      cur.created_at || nowIso,
+      nowIso,
+      cur.last_run_at,
+      new Date(nowIso),
     );
     return { ok: true, id, reason: '' };
   } catch (e) {
@@ -400,10 +607,11 @@ export function updateRoutine(
   }
 }
 
-/** 删除例行定义：**不删历史任务**（历史仍可按 `context_json.routine_id` 归组）。 */
+/** 删除例行定义：**不删历史任务与运行账**（历史仍可按 `context_json.routine_id` 归组）。 */
 export function deleteRoutine(db: Database.Database, id: string): boolean {
   try {
-    return db.prepare('DELETE FROM wa_position_routines WHERE id = ?').run(id).changes > 0;
+    const r = db.prepare("DELETE FROM wa_schedules WHERE owner_kind = 'routine' AND routine_id = ?").run(id);
+    return Number(r.changes ?? 0) > 0;
   } catch {
     return false;
   }

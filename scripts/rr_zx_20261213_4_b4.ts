@@ -33,10 +33,17 @@ function sectionA(): void {
 
 function sectionB(): void {
   console.log('\n【B】temperature 回退');
-  ok(/\/temperature\/i\.test\(msg\)/.test(src), 'B1 识别"模型拒 temperature"');
+  // zx_20261218_4 B2 改钉（更强，非放宽）：识别逻辑随有界重试抽进 `callSufficiencyWithBoundedRetry`（同一文件），
+  //   仍钉「识别 temperature 拒参」这一判据本身，并同时钉分类函数在册。
+  ok(/\/temperature\/i\.test\(info\.detail\)/.test(src) && src.includes('classifySufficiencyError'), 'B1 识别"模型拒 temperature"');
   ok(src.includes('已去参重试'), 'B2 命中即去参重试一次');
-  ok(/AbortSignal\.timeout\(remaining\)/.test(src), 'B3 重试仍受本批剩余时间约束（不另开无界等待）');
-  ok(/remaining > 3_000/.test(src), 'B4 剩余不足 3s 不重试（不把有界等待拖长）');
+  // zx_20261218_4 B2 改钉（更强）：重试等待由有界重试助手按 waitMs - elapsed 派生后传入 AbortSignal；
+  //   剩余不足 3s 的门槛收成 `SUFFICIENCY_RETRY_MIN_REMAIN_MS=3_000` 且用 `remainAfter > minRemain` 判。
+  ok(/AbortSignal\.timeout\(waitMs\)/.test(src)
+    && /Math\.max\(1, input\.waitMs - \(Date\.now\(\) - input\.startedAt\)\)/.test(src),
+    'B3 重试仍受本批剩余时间约束（不另开无界等待）');
+  ok(src.includes('SUFFICIENCY_RETRY_MIN_REMAIN_MS = 3_000') && /remainAfter > minRemain/.test(src),
+    'B4 剩余不足 3s 不重试（不把有界等待拖长）');
 }
 
 function sectionC(): void {

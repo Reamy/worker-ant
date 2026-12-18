@@ -8,8 +8,13 @@
  *
  * 本模块只回答三件事（判据一处真源，执行体只留编排）：
  *   ① `code` ∧ 文档产出意图 ∧ **无显式命令** ⇒ `document`（用户手动/节点/capability 的意志不推翻）；
- *   ② 「能力需求与形态不一致」是否值得报（文档产出任务里的散文「运行/编译」不是 shell 需求）；
+ *   ② 「能力需求与形态不一致」是否值得报（文档产出任务里的散文「运行/编译」**与题面模板/交付要求里的
+ *      命令示例**（如 `pnpm rr:all`、`git log`）都不是该任务要执行的 shell 需求）；
  *   ③ 文档产出任务开跑前那句 `[形态说明]` 的文案。
+ *
+ * zx_20261216_4 S1（修 M-01）：② 的判据收口为「**非文档产出** ∧ 能力需 shell ∧ 该形态无完整 shell」——
+ *   文档产出（`aligned.docOutput`）一律豁免；判据仍只在本文件派生一处，执行体（`agent-executor.ts`）
+ *   只消费 `stage.reportShellMismatch`，不另写第二份判定。
  */
 import {
   ARCHETYPE_TOOL_CATEGORIES,
@@ -72,7 +77,7 @@ export interface ArchetypeStage {
   planProfile: boolean;
   docOutput: boolean;
   explicitShell: boolean;
-  /** 真需要 shell（显式命令或非文档任务）而该形态无完整 shell ⇒ 值得留痕。 */
+  /** **非文档产出**（`!docOutput`）且题面能力需 shell、该形态又无完整 shell ⇒ 值得留痕（文档产出任务豁免）。 */
   reportShellMismatch: boolean;
   /** 文档产出且只有散文运行/编译 ⇒ 开跑前注入的说明文案；否则 null。 */
   docShapeNotice: string | null;
@@ -91,8 +96,12 @@ export function resolveArchetypeStage(i: ArchetypeStageInput): ArchetypeStage {
   const text = `${i.title ?? ''} ${i.description ?? ''}`;
   const planProfile = isPlanProfileTask(text, archetype);
   const hasFullShell = ARCHETYPE_TOOL_CATEGORIES[archetype].includes('shell');
+  // zx_20261216_4 S1（修 M-01）：文档产出任务（aligned.docOutput）的题面里出现命令字样
+  //   （`pnpm rr:all` / `git log` 这类模板/交付要求示例）**不构成 shell 需求** ⇒ 一律不告警；
+  //   仍保留「非文档产出 + 能力需 shell + 该形态无完整 shell」的告警（可在任务详情「执行形态（覆盖）」里改）。
+  //   ⚠ 判据只在这里派生一处（docOutput/explicitShell 与 alignArchetypeToDocumentDeliverable 同源），不另写第二份。
   const reportShellMismatch = capabilityNeedsOf(text).shell
-    && (aligned.explicitShell || !aligned.docOutput)
+    && !aligned.docOutput
     && !hasFullShell;
   const docShapeNotice = aligned.docOutput && !aligned.explicitShell && !hasFullShell ? DOC_SHAPE_NOTICE : null;
   return { archetype, decision: aligned.decision, planProfile, docOutput: aligned.docOutput, explicitShell: aligned.explicitShell, reportShellMismatch, docShapeNotice };

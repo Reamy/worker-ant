@@ -47,7 +47,8 @@ export function runS11(h: RrHarness): void {
   h.ok(/defaultOpen=\{stageOpenFor\(collapseMode, 'stage-accept', stageEvidenceOpen\)\}/.test(page), '证据段默认态取 stageEvidenceOpen');
   // zx_20261208_4 S1：任务状态呈现收敛为 `statusView.flags`（唯一真源）——`isRunningNow = isExecuting || isRunning`。
   h.ok(/const stageProcessOpen = statusView\.flags\.isRunningNow;/.test(page), '执行中 ⇒ 过程段展开');
-  h.ok(/const stageEvidenceOpen = statusView\.flags\.isCompleted \|\| statusView\.flags\.isArchived;/.test(page), '已收口/归档 ⇒ 证据段展开');
+  h.ok(/const stageEvidenceOpen = statusView\.flags\.isCompleted \|\| statusView\.flags\.isArchived \|\| \(statusView\.flags\.isPaused && !!acceptanceCheck/.test(page),
+    '已收口/归档 ⇒ 证据段展开（B5 改钉：暂停且有验收账亦展开）');
   h.ok(/<TaskStageSection id="stage-close"[\s\S]*?defaultOpen=\{stageOpenFor\(collapseMode, 'stage-close', false\)\}/.test(page), '收尾段一律折叠');
 
   // ── 5. 四段锚点与导航一致（段 id 不重复） ─────────────────────────────────

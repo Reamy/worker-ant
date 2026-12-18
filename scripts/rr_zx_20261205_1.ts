@@ -104,8 +104,9 @@ async function withServer<T>(state: ServedState, fn: (base: string) => Promise<T
     });
     if (state.interruptOnce && !state.interrupted) {
       state.interrupted = true;
-      res.write(payload.subarray(start, Math.min(payload.length, start + 1024 * 1024)));
-      setTimeout(() => res.destroy(), 20);
+      // 确定性断流：固定 256 KiB，等 write 回调确认已刷出后再断开，避免负载下字节数抖动。
+      const cut = payload.subarray(start, Math.min(payload.length, start + 256 * 1024));
+      res.write(cut, () => setImmediate(() => res.destroy()));
       return;
     }
     if (state.stallOnce && !state.stalled) {
@@ -282,17 +283,29 @@ async function main(): Promise<void> {
         });
         ok(fs.readFileSync(dest).equals(payload), 'T2-1 断流续传后文件逐字节一致');
         ok(r.attempts >= 2, 'T2-2 发生了重试', String(r.attempts));
-        ok(r.resumedFrom > 0, 'T2-3 从已有偏移续传', String(r.resumedFrom));
         ok(
-          state.requests.some((q) => q.range === `bytes=${1024 * 1024}-`),
-          'T2-4 第二次请求带 Range 起点',
+          r.resumedFrom > 0 && r.resumedFrom < payload.length,
+          'T2-3 从已有偏移续传',
+          String(r.resumedFrom),
+        );
+        ok(
+          state.requests.length >= 2 &&
+            state.requests[1].range === `bytes=${r.resumedFrom}-`,
+          'T2-4 第二次请求带 Range 起点（与实际续传偏移一致）',
+          JSON.stringify(state.requests.map((q) => q.range)),
         );
         ok(coreCalls.every((u) => u === url), 'T2-5 核心每次从原始 URL 发起（签名地址不落盘）');
         ok(
           progress.every((p, i) => i === 0 || p >= progress[i - 1] - 1e-9),
           'T2-6 进度单调不减',
         );
-        ok(progress.some((p) => p >= 25 && p < 30), 'T2-7 续传首帧反映已有约 25%');
+        const resumedPct = (r.resumedFrom / payload.length) * 100;
+        ok(
+          resumedPct > 0 &&
+            progress.some((p) => p > 0 && Math.abs(p - resumedPct) <= 2),
+          'T2-7 进度反映续传起点占比',
+          `resumedPct=${resumedPct.toFixed(2)} progress=${progress.map((p) => p.toFixed(2)).join(',')}`,
+        );
       });
       fs.rmSync(dir, { recursive: true, force: true });
     }

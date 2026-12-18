@@ -1,6 +1,6 @@
 {
-  "version": "2.2.0",
-  "updated_at": "2026-12-10",
+  "version": "2.3.0",
+  "updated_at": "2026-12-15",
   "providers": [
     {
       "id": "openai",
@@ -16,7 +16,8 @@
           "进入 API Keys 页面，点击「Create new secret key」，选好所属 Project",
           "在 Billing 页面绑定信用卡并充值（无永久免费额度，按量计费）",
           "将生成的 sk-... 密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.openai.com/v1；如使用代理/网关，换成对应地址"
+          "接口端点：Base URL 填 https://api.openai.com/v1（Chat Completions / Responses / Batch 均可用；如用代理/网关则换对应地址）",
+          "最新旗舰模型 ID：gpt-6.3-astra（2026-12-11 发布）；其余如 gpt-6.2-sol / gpt-6.2-astra / gpt-6.1-terra 等见模型目录"
         ],
         "docs_url": "https://platform.openai.com/docs"
       }
@@ -31,13 +32,14 @@
       "api_key_guide": {
         "title": "获取 Anthropic API Key",
         "steps": [
-          "访问 https://console.anthropic.com 注册并登录",
+          "访问 https://console.anthropic.com（文档平台 https://platform.claude.com）注册并登录",
           "进入 API Keys 页面，点击「Create Key」",
           "在 Billing 页面充值（新用户可能有少量试用额度，以控制台为准）",
           "将生成的 sk-ant-... 密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.anthropic.com/v1（协议选 anthropic）"
+          "接口端点：Base URL 填 https://api.anthropic.com/v1（协议选 anthropic / Messages API）",
+          "当前旗舰模型 ID：claude-fable-5-2（2026-11-09 发布）；Opus 5.5 / Sonnet 5.5 / Haiku 5.5 为 5.5 家族"
         ],
-        "docs_url": "https://docs.anthropic.com"
+        "docs_url": "https://platform.claude.com/docs"
       }
     },
     {
@@ -54,7 +56,8 @@
           "点击「Get API Key」创建密钥（可绑定 Google Cloud 项目）",
           "Flash / Flash-Lite 有免费层级；Pro 系列自 2026-04-01 起需付费层级",
           "将生成的 AIza... 密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://generativelanguage.googleapis.com/v1beta（协议选 gemini）"
+          "Base URL 填 https://generativelanguage.googleapis.com/v1beta（或 Vertex AI 端点；协议选 gemini）",
+          "当前 Gemini 4 系列：Argon（2026-12-01 弃用，12-15 起自动路由 Carbon）/ Carbon / Hydrogen / Neon；均在 1M 上下文内置单价"
         ],
         "docs_url": "https://ai.google.dev/gemini-api/docs"
       }
@@ -73,7 +76,8 @@
           "进入 API Keys 页面创建密钥",
           "在 Billing 页面充值（按量计费，无公开免费额度）",
           "将生成的 xai-... 密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.x.ai/v1"
+          "Base URL 填 https://api.x.ai/v1",
+          "当前旗舰模型 ID：grok-4.7（2026-09-21 发布，500K 上下文；grok-4.8 截至 2026-12 尚未发布）"
         ],
         "docs_url": "https://docs.x.ai"
       }
@@ -92,7 +96,8 @@
           "进入 API Keys 页面，点击「Create new key」",
           "在 Billing 页面开通付费层级（有免费评估层级，速率较低）",
           "将生成的密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.mistral.ai/v1；欧盟数据驻留场景请选对应区域端点"
+          "Base URL 填 https://api.mistral.ai/v1；欧盟数据驻留场景请选对应区域端点",
+          "当前旗舰模型 ID：mistral-large-4（2026-10-29 发布，开放权重 1.1T/52B MoE，1M 上下文）"
         ],
         "docs_url": "https://docs.mistral.ai"
       }
@@ -111,7 +116,8 @@
           "进入 API Keys 页面，点击「创建 API Key」",
           "在充值页面充值（按量计费，最低几元即可）",
           "将生成的 sk-... 密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.deepseek.com（OpenAI 兼容路径会自动补 /v1）"
+          "OpenAI 兼容端点：Base URL 填 https://api.deepseek.com（路径自动补 /v1）；Anthropic 兼容端点：https://api.deepseek.com/anthropic",
+          "当前模型 ID：deepseek-flash（由 DeepSeek-V4.1-Flash-1214 提供服务，2026-12-14 更新）与 deepseek-v4-pro（V4-Pro-0813）；旧名 deepseek-v4-flash 仍可调用并按 Flash 计价"
         ],
         "docs_url": "https://api-docs.deepseek.com"
       }
@@ -128,10 +134,10 @@
         "steps": [
           "访问 https://bailian.console.aliyun.com 登录阿里云账号",
           "完成实名认证，在模型广场开通需要的模型",
-          "进入 API Key 管理页面创建密钥",
+          "进入 API Key 管理页面创建密钥（百炼通用 sk- 密钥）",
           "将生成的 sk-... 密钥填入端点配置的 API Key 字段",
-          "国内 Base URL 填 https://dashscope.aliyuncs.com/compatible-mode/v1；国际站填 https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-          "注意地域差异：北京、新加坡、香港等区域价格与免费额度不同，以控制台实时报价为准"
+          "国内 Base URL 填 https://dashscope.aliyuncs.com/compatible-mode/v1；国际站填 https://dashscope-intl.aliyuncs.com/compatible-mode/v1；也支持 Anthropic/Responses 兼容协议",
+          "最新旗舰模型 ID：qwen4-max（2026-11-16 发布，1M 上下文、原生图/视频）；上一代 qwen3.8-max 仍可用。百炼新实名用户每款主流模型有 100 万 token 免费额度（90 天）"
         ],
         "docs_url": "https://help.aliyun.com/zh/model-studio"
       }
@@ -146,11 +152,12 @@
       "api_key_guide": {
         "title": "获取智谱AI API Key",
         "steps": [
-          "访问 https://open.bigmodel.cn 注册并登录",
+          "访问 https://open.bigmodel.cn 注册并登录（海外站为 https://z.ai）",
           "进入 API Keys 页面创建密钥",
-          "新用户可能有试用额度；正式使用需在控制台充值",
+          "新用户可能有试用额度；正式使用需在控制台充值（支持 Coding Plan 订阅与按量计费）",
           "将生成的密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://open.bigmodel.cn/api/paas/v4；海外站 Z.ai 使用独立域名与价格"
+          "接口端点：国内 Base URL 填 https://open.bigmodel.cn/api/paas/v4；海外站 Z.ai 使用 https://api.z.ai/api/paas/v4（独立域名与美元计价）",
+          "最新旗舰模型 ID：glm-5.4（2026-11-23 发布 / 2026-12-02 开放按量 API）；阿里云百炼、Amazon Bedrock、Mistral Cloud 亦有上架"
         ],
         "docs_url": "https://docs.bigmodel.cn"
       }
@@ -167,9 +174,10 @@
         "steps": [
           "访问 https://platform.moonshot.cn 注册开发者账号",
           "完成实名认证，进入 API Key 管理页面创建密钥",
-          "在账户充值页面充值（按量计费，无订阅制）",
+          "在账户充值页面充值（按量计费，无订阅制；亦有会员套餐与开放权重自部署）",
           "将生成的密钥填入端点配置的 API Key 字段",
-          "国内 Base URL 填 https://api.moonshot.cn/v1；国际版填 https://api.moonshot.ai/v1"
+          "接口端点：国内 Base URL 填 https://api.moonshot.cn/v1；国际版填 https://api.moonshot.ai/v1",
+          "当前旗舰模型 ID：kimi-k3.1-pro（2026-10-24 发布，1,048,576 上下文，开放权重）；高速版 kimi-k3.1-pro-highspeed（价格 2×）"
         ],
         "docs_url": "https://platform.moonshot.cn/docs"
       }
@@ -189,7 +197,8 @@
           "进入 API Key 管理页面创建密钥",
           "将生成的密钥填入端点配置的 API Key 字段",
           "Base URL 填 https://ark.cn-beijing.volces.com/api/v3",
-          "调用时模型名可直接使用 doubao-seed-2.1-pro 等 ID；若控制台要求推理接入点，则把接入点 ID 当模型名填入"
+          "调用时模型名可直接使用 doubao-seed-2.1-pro / doubao-seed-evolving / doubao-seed-2.1-turbo 等 ID；若控制台要求推理接入点，则把接入点 ID 当模型名填入",
+          "说明：Seed 2.2 Preview（2026-12-14）目前仅在豆包工作/客户端上线，火山方舟尚未公布 API 模型 ID 与定价，暂未列入目录"
         ],
         "docs_url": "https://www.volcengine.com/docs/82379"
       }
@@ -208,7 +217,9 @@
           "进入 API Keys 页面创建密钥",
           "在账户充值页面充值（新用户可能有试用额度）",
           "将生成的密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.minimaxi.com/v1（国内）；国际站使用 https://api.minimax.io/v1"
+          "OpenAI 兼容端点：国内 Base URL 填 https://api.minimaxi.com/v1（官方文档亦列 https://api.minimax.cn/v1）；国际站填 https://api.minimax.io/v1",
+          "兼容端点：Anthropic Messages 接口地址 https://api.minimax.cn/anthropic/v1/messages（思考深度用 output_config.effort）",
+          "最新旗舰模型名：MiniMax-M4（2026-12-03 发布，1M 上下文/524K 输出，原生多模态）；旧型号 minimax-m3.1-flash 等保留"
         ],
         "docs_url": "https://platform.minimaxi.com/docs"
       }
@@ -227,7 +238,8 @@
           "进入控制台 API Keys 页面创建密钥",
           "在账户充值页面充值（按量计费）",
           "将生成的密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.stepfun.com/v1；国际站为 https://api.stepfun.ai/v1"
+          "Base URL 填 https://api.stepfun.com/v1；国际站为 https://api.stepfun.ai/v1",
+          "当前旗舰模型 ID：step-5（2026-12-01 正式版，1M 上下文、600B MoE）；旧预览版 step-5-preview 仍可调用（建议迁移）"
         ],
         "docs_url": "https://platform.stepfun.com/docs"
       }
@@ -246,8 +258,8 @@
           "完成实名认证，在控制台开通混元大模型 / TokenHub 服务",
           "进入 TokenHub 控制台的 API Key 管理页面创建密钥",
           "将生成的密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.hunyuan.cloud.tencent.com/v1，使用 OpenAI 兼容接口",
-          "Hy4 正式版自 2026-11-04 起可用；2026-12-31 前 TokenHub 按刊例价 5 折计费"
+          "Base URL 填 https://api.hunyuan.cloud.tencent.com/v1，使用 OpenAI 兼容接口；同 Key 切换 model 参数即可调 hy4 / hy4-flash",
+          "当前模型 ID：hy4（2026-11-04 正式版）与 hy4-flash（2026-11-16，办公/前端 demo/Computer Use 性价比款）；2026-12-31 前 TokenHub 按刊例价 5 折计费"
         ],
         "docs_url": "https://cloud.tencent.com/document/product/1729"
       }
@@ -264,10 +276,10 @@
         "steps": [
           "访问 https://longcat.chat/platform 注册并登录",
           "进入 API Key 管理页面创建密钥（环境变量常用 LONGCAT_API_KEY）",
-          "在账户页面充值或申请额度",
+          "在账户页面充值或申请额度（预付费余额，按实际 token 扣费）",
           "将生成的密钥填入端点配置的 API Key 字段",
-          "Base URL 填 https://api.longcat.chat/openai/v1（OpenAI 兼容）",
-          "LongCat-2.5 当前为限时价，实际价格以平台控制台为准"
+          "OpenAI 兼容端点：Base URL 填 https://api.longcat.chat/openai/v1；Anthropic 兼容端点：https://api.longcat.chat/anthropic/v1/messages",
+          "当前模型 ID：LongCat-2.5（2026-11-02 GA，1M 上下文、原生图/视频）；限时价以平台控制台为准（原价参考 ¥5/¥20 每百万）"
         ],
         "docs_url": "https://longcat.chat/platform/docs/"
       }
@@ -287,7 +299,7 @@
           "在 Credits 页面充值：信用卡标准手续费 5.5%（最低 $0.80/笔），加密货币约 5%",
           "将生成的 sk-or-... 密钥填入端点配置的 API Key 字段",
           "Base URL 填 https://openrouter.ai/api/v1",
-          "模型名使用「供应商/模型」格式，如 openai/gpt-6.1-sol；也可用 openrouter/auto 自动路由",
+          "模型名使用「供应商/模型」格式，如 openai/gpt-6.2-sol、anthropic/claude-fable-5-2、google/gemini-4-neon；也可用 openrouter/auto 自动路由",
           "可选：请求头带 HTTP-Referer 与 X-Title 以便在 OpenRouter 后台归因"
         ],
         "docs_url": "https://openrouter.ai/docs"
@@ -306,7 +318,9 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
@@ -325,7 +339,8 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui"
       ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
@@ -344,7 +359,8 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui"
       ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
@@ -532,7 +548,9 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
@@ -553,7 +571,8 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui"
       ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
@@ -574,7 +593,9 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
@@ -593,7 +614,8 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
@@ -682,7 +704,9 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
@@ -704,13 +728,15 @@
         "reasoning",
         "streaming",
         "code",
-        "audio"
+        "audio",
+        "ui",
+        "design"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.004,
       "output_price_per_1k": 0.02,
-      "description": "Gemini 4 Argon. Google 当前旗舰（2026-10-13 GA），原生多模态（文本/图像/视频/音频），1M 上下文，适合深度推理、长文档与多模态任务。价格：2026-12-01 起已恢复标准价 $4/$20 每百万（无免费 API 层级）。"
+      "description": "Gemini 4 Argon（2026-09-30 宣布、10-13/14 GA；API id `gemini-4-argon`）。Google 旗舰档，原生多模态（文本/图像/视频/音频），1M 上下文。价格：2026-12-01 起已恢复标准价 $4/$20 每百万（无免费 API 层级）。**状态：2026-12-01 已弃用，2026-12-15 起自动路由到 Gemini 4 Carbon**，新任务请直接选 Carbon/Neon。"
     },
     {
       "id": "gemini-3.8-flash",
@@ -830,7 +856,9 @@
         "reasoning",
         "streaming",
         "code",
-        "audio"
+        "audio",
+        "ui",
+        "design"
       ],
       "context_window": 1048576,
       "max_output_tokens": 65536,
@@ -838,7 +866,7 @@
       "output_price_per_1k": 0.02,
       "released_at": "2026-11-10",
       "highlight": true,
-      "description": "Gemini 4 Carbon（2026-11-10，API id `gemini-4-carbon`）。前沿推理档，原生多模态（文本/图像/视频/音频），1M 上下文、64K 输出。价格：引荐价已于 2026-12-01 结束，现为标准价 $4/$20 每百万；适合深度推理、长文档与多模态。价格为聚合站快照，未获官方页逐项复核。"
+      "description": "Gemini 4 Carbon（2026-11-10，API id `gemini-4-carbon`）。前沿推理档，原生多模态（文本/图像/视频/音频），1M 上下文、64K 输出，支持界面/视觉编码（ui/design）。价格：引荐价已于 2026-12-01 结束，现为标准价 $4/$20 每百万（缓存 $0.20、Batch $2/$10）；2027-01-12 起 Gemini 4 缓存写入将按 1.25× 输入计价。适合深度推理、长文档与多模态。"
     },
     {
       "id": "gemini-4-hydrogen",
@@ -874,7 +902,9 @@
         "reasoning",
         "streaming",
         "code",
-        "audio"
+        "audio",
+        "ui",
+        "design"
       ],
       "context_window": 1048576,
       "max_output_tokens": 65536,
@@ -882,7 +912,7 @@
       "output_price_per_1k": 0.015,
       "released_at": "2026-11-12",
       "highlight": true,
-      "description": "Gemini 4 Neon（2026-11-12，API id `gemini-4-neon`）。介于 Hydrogen 与 Carbon 之间的档位，$3/$15，1M 上下文、64K 输出。适合需要比 Hydrogen 更强推理、又不想付 Carbon 价的场景。价格为聚合站快照，未获官方页逐项复核。"
+      "description": "Gemini 4 Neon（2026-11-18 GA/付费 API 上线，API id `gemini-4-neon`）。Gemini 4 系列推理/编码旗舰之一，$3/$15 每百万（缓存命中 $0.15，Batch $1.50/$7.50），1M 上下文统一价、约 110 tok/s，思考档位 low/medium/high/xhigh。原生多模态（文本/图像/视频/音频），支持界面/视觉编码（ui/design）；BenchLM 综合约 92.5、编码排名前列，多项专业任务每任务成本最低。适合深度推理、规划、编码与多模态 Agent。价格为官方与聚合站综合快照，实际以 ai.google.dev 为准。"
     },
     {
       "id": "grok-4.7",
@@ -895,7 +925,9 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 500000,
       "max_output_tokens": 128000,
@@ -989,7 +1021,8 @@
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.0007,
       "output_price_per_1k": 0.0021,
-      "description": "Mistral Large 4. 开源权重 MoE 旗舰（Preview），1M 上下文，价格约 $0.70/$2.10 每百万。欧洲数据合规与多语言场景首选；正式 GA 后价格可能调整。"
+      "description": "Mistral Large 4（2026-10-29 发布 Preview / 约 11-05 上架；API id `mistral-large-4-0`，别名 `mistral-large`/`mistral-large-latest` v26.10）。开放权重 MoE 旗舰（1.1T 总参 / 52B 激活，Mistral Ecosystem Open-Weight License），1M 上下文、文本+图像输入。标准价约 $0.70/$2.10 每百万（缓存读 $0.07，约 90% off）；1M 上下文公开预览档报价较高（约 $1.36/$4.18）。欧洲数据驻留与多语言场景首选；Medium 3.5 已于 2026-10-31 弃用并将于 2027-04-30 退役。",
+      "released_at": "2026-10-29"
     },
     {
       "id": "mistral-medium-3.5",
@@ -1105,7 +1138,7 @@
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.002,
       "output_price_per_1k": 0.008,
-      "description": "DeepSeek V4 Flash（旧 API 名，官方已建议迁移到 `deepseek-flash`）。请求现由 DeepSeek-V4.1-Flash-1017 承接，按 Flash 价计费；1M 上下文、384K 输出。标准（峰时）¥2/¥8 每百万，闲时半价 ¥1/¥4；缓存命中 ¥0.04/¥0.02。保留此行是为兼容既有端点与 `model.default_model` 指定，勿直接改名。"
+      "description": "DeepSeek V4 Flash（旧 API 名，官方已建议迁移到 `deepseek-flash`）。请求现由 DeepSeek-V4.1-Flash-1214（2026-12-14 更新）承接，按 Flash 价计费；1M 上下文、384K 输出。标准（峰时）¥2/¥8 每百万，闲时半价 ¥1/¥4；缓存命中 ¥0.04/¥0.02。保留此行是为兼容既有端点与 `model.default_model` 指定，勿直接改名。"
     },
     {
       "id": "deepseek-chat",
@@ -1170,9 +1203,9 @@
       "max_output_tokens": 384000,
       "input_price_per_1k": 0.002,
       "output_price_per_1k": 0.008,
-      "released_at": "2026-09-10",
+      "released_at": "2026-12-14",
       "highlight": true,
-      "description": "DeepSeek V4.1 Flash（官方当前 API 名 `deepseek-flash`，底层 DeepSeek-V4.1-Flash-1017）。1M 上下文、384K 输出；标准（峰时）¥2/¥8 每百万，闲时半价 ¥1/¥4；缓存命中 ¥0.04/¥0.02。MIT 开源权重，性价比与私有化部署首选；旧名 `deepseek-v4-flash` 仍可调用。"
+      "description": "DeepSeek V4.1 Flash（官方当前 API 名 `deepseek-flash`；底层 2026-12-14 更新为 DeepSeek-V4.1-Flash-1214，英伟达与华为昇腾 950DT 联合训练，权重在 Hugging Face/魔搭开放）。1M 上下文、384K 输出，支持图像理解、Function Calling、结构化输出。标准（峰时）¥2/百万输入、¥8/百万输出，闲时半价 ¥1/¥4（峰时=北京时间周一至五 9:00–12:00、14:00–18:00）；缓存命中 ¥0.04/¥0.02；官方国际价 $0.15/$0.60（未缓存 峰时 $0.30/$1.20）。Agent 与长程任务强化（Terminal-Bench 4.1 61.1↑）。旧名 `deepseek-v4-flash` 仍可调用并按 Flash 计价；MIT 开源权重，性价比与私有化部署首选。"
     },
     {
       "id": "qwen3.8-max",
@@ -1185,13 +1218,15 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.012,
       "output_price_per_1k": 0.036,
-      "description": "Qwen3.8 Max. 阿里 2.4T MoE 旗舰，1M 上下文，中文与复杂编码/长文档能力国产领先。国内价 ¥12/百万输入、¥36/百万输出（缓存命中 ¥1.5）；国际站 $2/$6 每百万。适合中文主力与国内合规场景。"
+      "description": "Qwen3.8 Max（上一代，2026-09 发布；最新旗舰为 `qwen4-max`，Qwen4-Max 价格更低 ¥10/¥30）。阿里 2.4T MoE 旗舰，1M 上下文，中文与复杂编码/长文档能力国产领先。国内价 ¥12/百万输入、¥36/百万输出（缓存命中 ¥1.5）；国际站 $2/$6 每百万。保留兼容既有端点配置。"
     },
     {
       "id": "qwen3.8-flash",
@@ -1303,7 +1338,7 @@
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.008,
       "output_price_per_1k": 0.028,
-      "description": "GLM-5.3. 智谱当前旗舰（2026-08），面向复杂软件工程与 Agent 任务，1M 上下文、128K 输出，思考始终开启。国内价 ¥8/百万输入、¥28/百万输出（缓存命中 ¥2）。当前仅文本，适合国产开源/合规主力。"
+      "description": "GLM-5.3（上一代，2026-08 发布；最新旗舰为 `glm-5.4`，同价 ¥8/¥28 且新增原生图/视频与视觉 Coding，ui/design）。面向复杂软件工程与 Agent 任务，1M 上下文、128K 输出，思考始终开启。国内价 ¥8/百万输入、¥28/百万输出（缓存命中 ¥2）。当前仅文本，适合国产开源/合规主力；保留兼容既有端点配置。"
     },
     {
       "id": "glm-5.3-flash",
@@ -1387,13 +1422,15 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1048576,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.013,
       "output_price_per_1k": 0.068,
-      "description": "Kimi K3.1 Pro. 月之暗面当前旗舰（2026-10-24），3 万亿级参数、开放权重、1,048,576 上下文。主打代码、3D 创作、金融研究与长程 Agent。国内价 ¥13/百万输入、¥68/百万输出（缓存命中 ¥1.3）；批量 API 为标准价 6 折。"
+      "description": "Kimi K3.1 Pro（2026-10-24 发布，API id `kimi-k3.1-pro`）。月之暗面 3T 级旗舰、开放权重（MXFP4，Hugging Face `moonshotai/Kimi-K3.1-Pro`），1,048,576 上下文、最多 1M 输出；输入文本+图片，支持视觉理解、Function Calling、结构化输出、联网搜索与缓存；思考默认开启，`reasoning_effort` low/high/max 默认 max。官方 Kimi API USD 价 $2/$10（缓存命中 $0.20；高速版 `kimi-k3.1-pro-highspeed` $4/$20），国内百炼/月之暗面渠道约 ¥13/百万输入、¥68/百万输出（缓存 ¥1.3），批量 API 约 6 折。Terminal-Bench 4.0 65.7%、OfficeQA Pro v2 64.4、幻觉率 8.3%；适合代码、金融研究与长程 Agent（中文长文友好）。注意推理较慢、耗 token（实测单任务约 $1.98）。K2 系列（k2.6/k2.7）已于 2026-10-31 停止向新用户开放，计划 2026-12 底退役。"
     },
     {
       "id": "kimi-k3.1-pro-highspeed",
@@ -1406,7 +1443,9 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1048576,
       "max_output_tokens": 256000,
@@ -1478,13 +1517,15 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1024000,
       "max_output_tokens": 256000,
       "input_price_per_1k": 0.006,
       "output_price_per_1k": 0.03,
-      "description": "豆包 Seed 2.1 Pro. 字节当前主力（2026-06-23），主打 Coding、Agent 与 VLM，1M 上下文、256K 输出上限。国内价 ¥6/百万输入、¥30/百万输出（缓存命中 ¥1.2）。需在火山方舟开通后使用。"
+      "description": "豆包 Seed 2.1 Pro（2026-06-23 发布，API id `doubao-seed-2.1-pro`，快照如 -260915）。字节当前主力，1,024K 上下文、256K 输出上限；深度思考（thinking.type/reasoning_effort）、Function Calling、联网搜索、知识库、MCP、显式/隐式缓存，支持文本/图像/视频输入。国内价 ¥6/百万输入、¥30/百万输出（缓存命中 ¥1.2；低优在线推理约 5 折 ¥3/¥15）。需在火山方舟开通后使用。说明：Seed 2.2 Preview（2026-12-14）目前仅在豆包工作/客户端上线，火山方舟尚未公布 API/定价，暂不列入目录。"
     },
     {
       "id": "doubao-seed-2.1-turbo",
@@ -1571,7 +1612,7 @@
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.001,
       "output_price_per_1k": 0.004,
-      "description": "MiniMax M3.1 Flash. 2026-10-19 发布的原生多模态 Agent 模型，支持文本/图片/视频输入，1M 上下文、可调思考深度。国内价 ¥1/百万输入、¥4/百万输出（缓存 ¥0.1），性价比突出。"
+      "description": "MiniMax M3.1 Flash（上一代轻量，2026-10-19 发布；最新旗舰为 `MiniMax-M4`）。原生多模态 Agent 模型，支持文本/图片/视频输入，1M 上下文、可调思考深度。国内价 ¥1/百万输入、¥4/百万输出（缓存 ¥0.1），性价比突出；保留兼容既有端点配置。"
     },
     {
       "id": "minimax-m3",
@@ -1623,7 +1664,7 @@
       "max_output_tokens": 64000,
       "input_price_per_1k": 0.007,
       "output_price_per_1k": 0.02,
-      "description": "Step 5 Preview. 阶跃旗舰（2026-09-20），600B 稀疏 MoE、1M 上下文，面向真实 Agentic 任务（编程、软件工程、金融）。支持文本/图像/视频输入。国内价 ¥7/百万输入、¥20/百万输出（缓存命中 ¥0.7）；2026-10-15 起开放权重。"
+      "description": "Step 5 Preview（2026-09-20 预览版，已被 2026-12-01 正式版 `step-5` 取代，保留兼容）。600B 稀疏 MoE、1M 上下文，面向真实 Agentic 任务（编程、软件工程、金融）；支持文本/图像/视频输入。国内价 ¥7/百万输入、¥20/百万输出（缓存命中 ¥0.7）；2026-10-15 起开放权重。新任务请优先 `step-5`。"
     },
     {
       "id": "step-3.7-flash",
@@ -1702,13 +1743,15 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
       "input_price_per_1k": 0.006,
       "output_price_per_1k": 0.018,
-      "description": "腾讯混元 Hy4. 2026-11-04 正式版，770B MoE（49B 激活），1M+ 上下文。首次引入视觉理解与电脑操作（Computer Use），强化长文理解与长程 Agent。国内价 ¥6/百万输入、¥18/百万输出（缓存命中 ¥0.3）；2026-12-31 前 TokenHub 按 5 折计费。"
+      "description": "腾讯混元 Hy4（2026-11-04 正式版，API id `hy4`，腾讯云 TokenHub）。770B 总参 / 49B 激活 MoE，1M+ 上下文；首次引入视觉理解与电脑操作（Computer Use，ui/design），强化长文理解与长程 Agent。国内价 ¥6/百万输入、¥18/百万输出（缓存命中 ¥0.3）；2026-12-31 前 TokenHub 按 5 折计费。日常办公/前端 demo/Computer Use 性价比可改用子型号 `hy4-flash`（2026-11-16，¥0.5/¥2）。"
     },
     {
       "id": "longcat-2.5",
@@ -1724,10 +1767,11 @@
         "code"
       ],
       "context_window": 1000000,
-      "max_output_tokens": 256000,
+      "max_output_tokens": 131072,
       "input_price_per_1k": 0.002,
       "output_price_per_1k": 0.008,
-      "description": "LongCat-2.5. 美团 1.6T 总参数 / 约 48B 激活的原生多模态模型，1M 上下文、256K 输出。当前限时价 ¥2/百万输入、¥8/百万输出（缓存命中 ¥0.04），价格与 DeepSeek Flash 高峰价接近。"
+      "description": "LongCat-2.5（2026-11-02 GA，API id `LongCat-2.5`，美团 1.6T 总参 / 约 48B 激活稀疏 MoE）。1,048,576 上下文、131,072 输出；原生多模态（文本/图像/视频输入，图像与视频额外计为 input tokens），支持 Function Calling、结构化输出与 Claude Code/Codex/OpenCode 等 harness。提供 OpenAI 兼容端点 https://api.longcat.chat/openai/v1 与 Anthropic 兼容端点 https://api.longcat.chat/anthropic/v1/messages。当前限时价 ¥2/百万输入、¥8/百万输出（缓存命中 ¥0.04；$0.30/$1.20），无长上下文阶梯价；约 2026-11 起有 MIT 开源权重（约 1.8TB）报道，亦有 API-only 口径，以官方仓库/平台为准。",
+      "released_at": "2026-11-02"
     },
     {
       "id": "openrouter/auto",
@@ -1742,7 +1786,7 @@
       "max_output_tokens": 32000,
       "input_price_per_1k": 0,
       "output_price_per_1k": 0,
-      "description": "OpenRouter Auto. 由 OpenRouter 按任务自动选择可用模型，单价随被路由模型计费（故此处记 0）。适合不便逐一维护多家 Key 的个人/小团队，或作为跨供应商的兜底通道。"
+      "description": "OpenRouter Auto（id `openrouter/auto`）。由 OpenRouter 按任务自动选择可用模型，单价随被路由模型计费（故此处记 0）。适合不便逐一维护多家 Key 的个人/小团队，或作为跨供应商的兜底通道。具体可用型号以 OpenRouter 模型页为准（如 openai/gpt-6.2-sol、anthropic/claude-fable-5-2、google/gemini-4-neon）。"
     },
     {
       "id": "openai/gpt-6.1-sol",
@@ -1755,7 +1799,8 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui"
       ],
       "context_window": 1050000,
       "max_output_tokens": 128000,
@@ -1774,7 +1819,9 @@
         "vision",
         "reasoning",
         "streaming",
-        "code"
+        "code",
+        "ui",
+        "design"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
@@ -1794,7 +1841,9 @@
         "reasoning",
         "streaming",
         "code",
-        "audio"
+        "audio",
+        "ui",
+        "design"
       ],
       "context_window": 1000000,
       "max_output_tokens": 128000,
@@ -1819,6 +1868,165 @@
       "input_price_per_1k": 0.00014,
       "output_price_per_1k": 0.00028,
       "description": "通过 OpenRouter 调用 DeepSeek V4 Flash，按美元折算约 $0.14/$0.28 每百万。适合海外部署或无法直接充值人民币的场景。"
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "provider_id": "openai",
+      "name": "gpt-6.3-astra",
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "audio",
+        "reasoning",
+        "streaming",
+        "code",
+        "ui",
+        "design"
+      ],
+      "context_window": 1050000,
+      "max_output_tokens": 128000,
+      "input_price_per_1k": 0.008,
+      "output_price_per_1k": 0.04,
+      "released_at": "2026-12-11",
+      "highlight": true,
+      "description": "GPT-6.3 Astra（2026-12-11 发布，API id `gpt-6.3-astra`；Chat Completions/Responses/Batch 均可调）。OpenAI 最新旗舰，与 6.2 Astra 同价 $8/$40 每百万，1.05M 上下文（922K 最大输入）、128K 输出；超过 272K 输入整单按长上下文价（输入 2× / 输出 1.5×），Fast 模式 2×、Batch 5 折。新增原生音频（Chat Completions/Responses 的 `input_audio`，约 20 token/秒、2× 音频倍率）与视频（`video_read` 工具）感知，支持 low→max 推理档位与 24 小时 Persistent 持续模式（beta）。适合高价值长程 Agent、编码与多模态界面任务（ui/design）。缓存读 $0.40/百万（未计入）。"
+    },
+    {
+      "id": "qwen4-max",
+      "provider_id": "qwen",
+      "name": "qwen4-max",
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "ui",
+        "design"
+      ],
+      "context_window": 1000000,
+      "max_output_tokens": 131072,
+      "input_price_per_1k": 0.01,
+      "output_price_per_1k": 0.03,
+      "released_at": "2026-11-16",
+      "highlight": true,
+      "description": "Qwen4-Max（2026-11-16 发布，API id `qwen4-max`；阿里云百炼/DashScope 与千问 AI 平台同步）。2.4T MoE 旗舰、每 token 激活约 71B，GDN+QSA 混合注意力；1M 上下文、最大输出 131K（思考模式 262K）。原生文本/图像/视频理解，支持并行工具调用、结构化输出、联网搜索与显式/隐式缓存（思考强度 low/high/xhigh，默认 high）。国内价 ¥10/百万输入、¥30/百万输出（缓存命中 ¥0.5，Batch 5 折）；国际站约 $1.50/$4.50。Terminal-Bench 4.0 48.5、单任务成本较上代降约 58%。界面交互/视觉编码（ui/design）与长程 Agent 主力国产选择。"
+    },
+    {
+      "id": "glm-5.4",
+      "provider_id": "zhipu",
+      "name": "glm-5.4",
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "ui",
+        "design"
+      ],
+      "context_window": 1000000,
+      "max_output_tokens": 128000,
+      "input_price_per_1k": 0.008,
+      "output_price_per_1k": 0.028,
+      "released_at": "2026-11-23",
+      "highlight": true,
+      "description": "GLM-5.4（2026-11-23 发布、2026-12-02 开放按量 API；API id `glm-5.4`，长上下文版 `glm-5.4[1m]`；BigModel/Z.ai、阿里云百炼、Amazon Bedrock、Mistral Cloud 可调）。智谱首个 Loop Transformer 旗舰（28 层共享权重循环两轮，约 750B 参数号称 2–3T 级智能），1M 上下文、128K 输出；原生图像/视频/文件输入，支持「看截图或设计稿→写前端代码→回传渲染截图自检」的视觉 Coding（ui/design）与长程 Agent 工作流。价格与 5.3 持平：国内 ¥8/百万输入、¥28/百万输出（缓存命中 ¥2）；国际 $1.40/$4.40（缓存 $0.26）。思考默认 max，实测易出现长思考耗时/耗 token，适合非延迟敏感的视觉复刻与复杂工程任务。截至 2026-12-04 权重未开源（官方称待安全加固后释放）。"
+    },
+    {
+      "id": "minimax-m4",
+      "provider_id": "minimax",
+      "name": "MiniMax-M4",
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "ui",
+        "design"
+      ],
+      "context_window": 1000000,
+      "max_output_tokens": 524288,
+      "input_price_per_1k": 0.005,
+      "output_price_per_1k": 0.02,
+      "released_at": "2026-12-03",
+      "highlight": true,
+      "description": "MiniMax-M4（2026-12-03 发布，官方模型名 `MiniMax-M4`；第三方网关常写作 `minimax/minimax-m4`）。2.74T 总参 / 66B 激活原生多模态旗舰，1M 上下文、最大输出 524K（部分渠道 262K）；支持文本/图像/视频输入、Function Calling、结构化输出与上下文缓存，自研 MSA2 稀疏注意力与 MFlashKV。思考始终开启，`reasoning_effort` 可选 low/medium/high/xhigh/max（默认 max；传 none/disabled 会 400），`stop` 与 `parallel_tool_calls` 实际不生效。国内价 ¥5/百万输入、¥20/百万输出（缓存命中 ¥0.3）；海外 $0.80/$3.10（缓存 $0.05）。Artificial Analysis 智能指数约 47、国产并列第一；3D/CAD/设计建模与软件 Agent 表现突出（ui/design），支持昇腾 950DT 等国产算力。"
+    },
+    {
+      "id": "step-5",
+      "provider_id": "stepfun",
+      "name": "step-5",
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "input_price_per_1k": 0.007,
+      "output_price_per_1k": 0.02,
+      "released_at": "2026-12-01",
+      "highlight": true,
+      "description": "Step 5（2026-12-01 正式发布，API id `step-5`；阶跃开放平台、阿里云百炼、OpenRouter（stepfun/step-5）、腾讯云 TokenHub 等可调）。600B 总参 / 27B 激活稀疏 MoE（92 层），1M（1,048,576）上下文、64K 输出；原生文本/图像/视频输入，支持 Function Calling、结构化输出（JSON schema）、前缀续写、上下文缓存与 low→max 思考强度。AA 智能指数由 Preview 的 29 升至 40（官方称万亿参数以下第一）；单任务输出 token 减少约 53%、API 成本降 36%（约 $2.53/任务）。国内价 ¥7/百万输入、¥20/百万输出（缓存命中 ¥0.7）；官方国际价 $1.00/$2.70（缓存 $0.10）。适合 Agentic 编程、软件工程与金融长程任务；旧预览版 `step-5-preview` 保留兼容。"
+    },
+    {
+      "id": "hy4-flash",
+      "provider_id": "tencent",
+      "name": "hy4-flash",
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "ui"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "input_price_per_1k": 0.0005,
+      "output_price_per_1k": 0.002,
+      "released_at": "2026-11-16",
+      "highlight": true,
+      "description": "腾讯混元 Hy4 Flash（2026-11-16 发布，API id `hy4-flash`；腾讯云 TokenHub 与 OpenRouter `tencent/hy4-flash` 可调）。224B 总参（含 64B Engram）/ 12B 激活，原生文本+图像输入、结构化输出与默认思考模式（不提供分档推理强度），1M（1,048,576）上下文、约 64K 输出。办公、深度搜索、文档/PPT、前端 demo 与 Computer Use 场景性价比高（ui）；单任务成本约为 Hy4 的 1/20、Hy4 preview 的 1/13。国内价 ¥0.5/百万输入、¥2/百万输出（缓存命中 ¥0.02）；海外 $0.07/$0.281（缓存 $0.003）；官方称已开放权重（部分第三方口径有出入，以官方仓库为准）。"
+    },
+    {
+      "id": "doubao-seed-evolving",
+      "provider_id": "bytedance",
+      "name": "doubao-seed-evolving",
+      "capabilities": [
+        "chat",
+        "function-calling",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "streaming",
+        "code",
+        "ui",
+        "design"
+      ],
+      "context_window": 1024000,
+      "max_output_tokens": 256000,
+      "input_price_per_1k": 0.006,
+      "output_price_per_1k": 0.03,
+      "released_at": "2026-06-23",
+      "highlight": false,
+      "description": "Doubao-Seed-Evolving（模型 ID `doubao-seed-evolving`，2026-06-23 上线后同 ID 周级迭代，最近一次 2026-11-05 更新）。字节豆包 Seed 系列的持续进化主力：1,024K 上下文、256K 最大输出，支持文本/图像/视频输入、默认 high reasoning effort、Function Calling、联网搜索、知识库与 MCP；火山方舟常规价与 Seed 2.1 Pro 同价：¥6/百万输入、¥30/百万输出（缓存命中 ¥1.2）。注意：Seed 2.2 Preview（2026-12-14）目前仅在豆包工作/客户端上线，火山方舟尚未公布 API 模型 ID 与定价，暂不列入目录。"
     }
   ],
   "use_cases": [
@@ -1826,55 +2034,61 @@
       "scenario": "工蚁默认分档（2026-12）",
       "primary": "gpt-6.2-sol",
       "fallback": "claude-sonnet-5-5",
-      "note": "主脑/工具编排：GPT-6.2 Sol（$2/$10，1.05M 上下文）或 Sonnet 5.5；机械步/子代理：deepseek-flash（¥2/¥8，闲时半价）；多模态：gemini-4-carbon；代码：claude-opus-5-5；长上下文：kimi-k3.1-pro；嵌入：text-embedding-3-small / text-embedding-v4；国产合规：qwen3.8-max / glm-5.3。选型仍以任务实绩为准，不按纸面强弱硬绑。"
+      "note": "主脑/工具编排：GPT-6.2 Sol（$2/$10，1.05M 上下文）或 Sonnet 5.5；最新旗舰按需升 GPT-6.3 Astra（$8/$40）/ Claude Fable 5.2；机械步/子代理：deepseek-flash（DeepSeek-V4.1-Flash-1214，¥2/¥8 峰时、闲时半价）；多模态：gemini-4-carbon/neon；代码：claude-opus-5-5 / GPT-6.3 Astra；长上下文：kimi-k3.1-pro；界面/视觉设计：glm-5.4 / qwen4-max（ui/design）；嵌入：text-embedding-3-small / text-embedding-v4；国产合规：qwen4-max / glm-5.4。选型仍以任务实绩为准，不按纸面强弱硬绑。"
     },
     {
       "scenario": "Agent 编排 / 工具调用（主力）",
       "primary": "gpt-6.2-sol",
       "fallback": "claude-sonnet-5-5",
-      "note": "工蚁主执行链需要稳定 function-calling 与结构化输出；6.2 Sol 与 Sonnet 5.5 均 1M 上下文，前者更便宜。"
+      "note": "工蚁主执行链需要稳定 function-calling 与结构化输出；6.2 Sol 与 Sonnet 5.5 均 1M 上下文，前者更便宜；高难任务可升 GPT-6.3 Astra。"
     },
     {
       "scenario": "复杂编码 / 软件工程",
       "primary": "claude-opus-5-5",
-      "fallback": "gpt-5.3-codex",
-      "note": "多文件改造与代码审查优先 Opus 5.5；终端/Codex 工作流可用 GPT-5.3 Codex。"
+      "fallback": "gpt-6.3-astra",
+      "note": "多文件改造与代码审查优先 Opus 5.5；终端/长程编码可用 GPT-6.3 Astra（$4.40/任务 Terminal-Bench 4.1 自报 67.3%）或 Qwen4-Max / GLM-5.4。"
+    },
+    {
+      "scenario": "界面交互 / 视觉设计（ui/design）",
+      "primary": "glm-5.4",
+      "fallback": "qwen4-max",
+      "note": "页面交互、设计稿/截图复刻与视觉规范：GLM-5.4（原生图/视频+视觉 Coding，¥8/¥28）与 Qwen4-Max（2.4T 原生视觉旗舰，¥10/¥30）已带 ui/design 标签；需在 ANS 为带标模型配置启用端点后 capability-best 才能命中 full。"
     },
     {
       "scenario": "低成本子代理 / 批量任务",
       "primary": "deepseek-flash",
       "fallback": "qwen3.8-flash",
-      "note": "拆解后的执行子任务量大，用 ¥1–2/百万级模型承载，避免主脑成本失控；DeepSeek Flash 闲时半价。"
+      "note": "拆解后的执行子任务量大，用 ¥1–2/百万级模型承载，避免主脑成本失控；DeepSeek Flash（V4.1-Flash-1214）闲时半价，Qwen3.8 Flash 可作备选。"
     },
     {
       "scenario": "深度推理 / 规划",
-      "primary": "gemini-4-carbon",
+      "primary": "gemini-4-neon",
       "fallback": "claude-opus-5-5",
-      "note": "复杂规划、科学推理与长链分析；Carbon 原生多模态且 1M 上下文；2026-12-01 起为标准价 $4/$20。"
+      "note": "复杂规划、科学推理与长链分析；Gemini 4 Neon（$3/$15，推理榜前列，1M 上下文）或 Opus 5.5；最高难可升 Claude Fable 5.2 / GPT-6.3 Astra。"
     },
     {
       "scenario": "中文内容创作",
-      "primary": "qwen3.8-max",
-      "fallback": "glm-5.3",
-      "note": "中文语感与长文组织国产领先；GLM-5.3 开源权重、可自部署。"
+      "primary": "qwen4-max",
+      "fallback": "glm-5.4",
+      "note": "中文语感与长文组织国产领先；Qwen4-Max（¥10/¥30）或 GLM-5.4（视觉/设计也强，¥8/¥28）；上一代 qwen3.8-max / glm-5.3 保留兼容。"
     },
     {
       "scenario": "图像理解 / 多模态",
       "primary": "gemini-4-carbon",
       "fallback": "hy4",
-      "note": "IM 图片理解、图表/视频摘要；Carbon 原生多模态；腾讯 Hy4 首次支持视觉与电脑操作。"
+      "note": "IM 图片理解、图表/视频摘要；Carbon 原生多模态；备选腾讯 Hy4 / Hy4 Flash / Qwen4-Max（均原生图/视频输入）。"
     },
     {
       "scenario": "超长文档 / 长上下文",
       "primary": "gemini-4-carbon",
       "fallback": "kimi-k3.1-pro",
-      "note": "两者均 1M 上下文；Kimi K3.1 Pro 对中文长文与金融材料更友好。"
+      "note": "两者均 1M 上下文；Kimi K3.1 Pro 对中文长文与金融材料更友好，且为开放权重。"
     },
     {
       "scenario": "音频 / 语音输入",
       "primary": "gemini-3.8-flash",
       "fallback": "gemini-3.1-pro",
-      "note": "工蚁 IM 语音消息需要能直接接收音频输入的 chat 模型；Gemini 系列原生支持。"
+      "note": "工蚁 IM 语音消息需要能直接接收音频输入的 chat 模型；Gemini 系列原生支持；GPT-6.3 Astra 也已新增原生音频输入（input_audio，约 20 token/秒、2× 倍率）。"
     },
     {
       "scenario": "向量嵌入 / 记忆检索",
@@ -1886,40 +2100,40 @@
       "scenario": "自部署 / 开源权重",
       "primary": "deepseek-flash",
       "fallback": "glm-5.3",
-      "note": "DeepSeek V4.1 Flash 为 MIT 许可、开放权重，私有化部署最直接；GLM-5.3 亦可自部署。"
+      "note": "DeepSeek V4.1 Flash（V4.1-Flash-1214）为 MIT 许可、开放权重，私有化部署最直接；Hy4 Flash 亦已开源，GLM-5.3 可自部署（GLM-5.4 权重待安全加固后释放）。"
     },
     {
       "scenario": "国内合规 / 数据不出境",
-      "primary": "qwen3.8-max",
+      "primary": "qwen4-max",
       "fallback": "doubao-seed-2.1-pro",
-      "note": "国内云直接调用、实名合规；按业务所在云选择阿里百炼或火山方舟。"
+      "note": "国内云直接调用、实名合规；最新可选 Qwen4-Max / GLM-5.4 / Doubao-Seed-Evolving / MiniMax-M4，按业务所在云选择阿里百炼、火山方舟、智谱或 MiniMax。"
     },
     {
       "scenario": "海外 / 多语言",
       "primary": "mistral-large-4",
       "fallback": "gemini-4-carbon",
-      "note": "Mistral 欧洲数据驻留与多语言能力强；Gemini 覆盖语种更广。"
+      "note": "Mistral Large 4（开放权重 1.1T/52B MoE，1M 上下文，$0.70/$2.10）欧洲数据驻留与多语言能力强；Gemini 覆盖语种更广。"
     },
     {
       "scenario": "极低成本 / 高吞吐",
       "primary": "deepseek-flash",
       "fallback": "gemini-4-hydrogen",
-      "note": "分类、摘要、格式化等海量轻任务；DeepSeek Flash 闲时 ¥1/¥4，Hydrogen 支持多模态。"
+      "note": "分类、摘要、格式化等海量轻任务；DeepSeek Flash 闲时 ¥1/¥4，Hy4 Flash ¥0.5/¥2，Gemini 4 Hydrogen $1.50/$7.50 支持多模态。"
     },
     {
       "scenario": "单 Key 聚合接入",
       "primary": "openrouter/auto",
-      "fallback": "gpt-6.2-sol",
-      "note": "不想维护多家 Key 时用 OpenRouter 统一账单；推理单价不加价，充值收 5.5% 手续费。"
+      "fallback": "gpt-6.3-astra",
+      "note": "不想维护多家 Key 时用 OpenRouter 统一账单；推理单价不加价，充值收 5.5% 手续费；可路由 gpt-6.3-astra、claude-fable-5-2、gemini-4-neon 等。"
     },
     {
       "scenario": "最难题 / 高风险",
       "primary": "claude-fable-5-2",
-      "fallback": "gpt-6.2-astra",
-      "note": "只在失败代价高、需要最强推理与长程稳定性时使用；成本约为 Opus 5.5 的 2 倍，不宜作为默认主脑。"
+      "fallback": "gpt-6.3-astra",
+      "note": "只在失败代价高、需要最强推理与长程稳定性时使用；Claude Fable 5.2 综合榜领先，成本约为 Opus 5.5 的 2 倍，不宜作为默认主脑；GPT-6.3 Astra 每任务成本更低可作对照。"
     }
   ],
-  "pricing_note": "价格为 2026-12-10 核对快照，单位：国际供应商 USD/1000 tokens、国内供应商 CNY/1000 tokens（原始按百万 token 报价除以 1000）。口径：存「当前实际计费的标准价」——长期折扣/引荐价按当前实付存；分时价存标准/峰时，闲时半价在模型说明里写明；限时涨价在说明里写明。未计入缓存命中价、Batch/夜间折扣与限时促销。标注「聚合站快照，未获官方页逐项复核」的条目，其价格来自第三方横评，仅作选型参考。价格写 0 表示按路由模型计费或需联系供应商确认。实际计费一律以各平台控制台为准。",
+  "pricing_note": "价格为 2026-12-15 核对快照，单位：国际供应商 USD/1000 tokens、国内供应商 CNY/1000 tokens（原始按百万 token 报价除以 1000）。口径：存「当前实际计费的标准价」——长期折扣/引荐价按当前实付存；分时价存标准/峰时，闲时半价在模型说明里写明；限时涨价/限时折扣在说明里写明。未计入缓存命中价、Batch/夜间折扣与限时促销（说明里写明的除外）。标注「聚合站快照，未获官方页逐项复核」的条目，其价格来自第三方横评，仅作选型参考。价格写 0 表示按路由模型计费或需联系供应商确认。实际计费一律以各平台控制台为准。",
   "provider_currency": {
     "openai": "USD",
     "anthropic": "USD",
@@ -1937,5 +2151,5 @@
     "longcat": "CNY",
     "openrouter": "USD"
   },
-  "_note": "name 字段即 API 调用时的模型标识符（如 deepseek-flash、gpt-6.2-sol）。description 含人类可读的定位、特长与价格说明；released_at 为发布日期（可选），highlight=true 表示本轮重点新模型，供桌面「模型配置建议」识别。保留旧型号是为兼容既有端点配置与 model.default_model 指定；新任务请优先使用 use_cases 中的当前推荐。"
+  "_note": "name 字段即 API 调用时的模型标识符（如 deepseek-flash、gpt-6.2-sol、MiniMax-M4）。description 含人类可读的定位、特长与价格说明；released_at 为发布日期（可选），highlight=true 表示本轮重点新模型，供桌面「模型配置建议」识别。providers[].api_key_guide 给出该供应商的模型端点/API Key 获取方式与 Base URL（steps + docs_url）；base_url/website/protocol/scope 为端点接入与范围信息。capabilities 从 packages/shared-types 的 MODEL_CAPABILITY_META 闭集取值，含 2026-12 新增的 ui（界面交互）/design（视觉设计）能力标签；ui/design 只标确有界面/视觉设计证据的模型，拿不准的不打标（不打标 > 错打标）。保留旧型号是为兼容既有端点配置与 model.default_model 指定；新任务请优先使用 use_cases 中的当前推荐。"
 }

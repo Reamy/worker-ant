@@ -485,6 +485,10 @@ const KNOWLEDGE_SHAPE_ORDER: Record<string, readonly ProjectKnowledgeSection[]> 
   research: ['domain', 'entities', 'artifacts', 'services'],
   analysis: ['entities', 'artifacts', 'services'],
   conversation: ['domain', 'artifacts', 'entities'],
+  // zx_20261213_3 S3：形态扩容后的偏好序（不列＝落默认序，新形态会把最该看的节排到后面）。
+  //   ui 与 code 同族（先知道项目怎么跑起来、有哪些产物）；design 偏 domain/artifacts（品牌与既有界面资产）。
+  ui: ['usage', 'domain', 'artifacts', 'services', 'entities'],
+  design: ['domain', 'artifacts', 'entities', 'services'],
 };
 
 /**

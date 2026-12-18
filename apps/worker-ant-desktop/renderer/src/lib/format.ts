@@ -12,6 +12,8 @@
  * 「同一个数，在任何一页显示成同一个样子」。
  */
 import { parseDbTime } from '../../../../../packages/shared-types/src/db-time.js';
+// zx_20261213_3 S5「口径唯一」：步数派生与首屏/账本同一份（`exec-metrics` 一处算）。
+import { deriveExecMetricsView } from '../../../src/main/core/exec-metrics.js';
 
 /**
  * 库内时间列 → 本地时区展示（标准样式，分钟精度）。
@@ -19,13 +21,40 @@ import { parseDbTime } from '../../../../../packages/shared-types/src/db-time.js
  * 只用于**来自库**的时间列；本来就是 ISO（带 `Z`/偏移）的照原样按本地展示。
  * 空值与非法值返回 `''`（"没有这个时间"不伪造成某个时刻）。
  */
+/** zx_20261213_3 S5：预算水位/已用比的**配色分档只此一处**（0.95 红 / 0.7 琥珀 / 其余蓝）。
+ *  阈值同时是「水位徽标」与「%预算徽标」的同一判据——分两处写迟早一红一黄，读数打架。 */
+export function budgetToneOf(ratio: number | null | undefined): string {
+  if (ratio == null || !Number.isFinite(ratio)) return 'bg-accent-soft text-accent';
+  if (ratio >= 0.95) return 'bg-bad-soft text-bad';
+  if (ratio >= 0.7) return 'bg-warn-soft text-warn';
+  return 'bg-accent-soft text-accent';
+}
+
+/**
+ * zx_20261214_2 S5：**偏差% 的着色分档只此一处**（复用既有 `text-bad` / `text-warn` / `text-ok`
+ * 三档 token，零新增色、零新增色名）。
+ *
+ * 分档依据：沿用全仓既有判据「偏差 ≥50% 就该警觉」（执行中偏差在 `TaskProgress` 就是 `>=50 ⇒ text-bad`），
+ * 再补一档 25% 的琥珀提示，其余走正向色。取**绝对值**——「省下一半」与「超出一半」都值得看一眼；
+ * 方向由文案（`+` / 负数）说，不由颜色说，颜色只表示「离预估多远」。
+ */
+export function estBiasToneOf(pct: number | null | undefined): string {
+  if (pct == null || !Number.isFinite(pct)) return 'text-ink-mute';
+  const abs = Math.abs(pct);
+  if (abs >= 50) return 'text-bad';
+  if (abs >= 25) return 'text-warn';
+  return 'text-ok';
+}
+
 /** zx_20261205_2：步骤账的回退读取——旧任务没有 `steps_ledger` 时用 `execution_metrics.stepsUsed`。 */
 export interface StepsLedgerView { used?: number; estimate?: number; grants?: number }
 export function stepsLedgerOf(ctx: unknown): StepsLedgerView | null {
-  const c = ctx as { steps_ledger?: StepsLedgerView; execution_metrics?: { stepsUsed?: number } } | null | undefined;
+  const c = ctx as { steps_ledger?: StepsLedgerView } | null | undefined;
   if (c?.steps_ledger) return c.steps_ledger;
-  const n = Number(c?.execution_metrics?.stepsUsed);
-  return Number.isFinite(n) && n > 0 ? { used: n } : null;
+  // zx_20261213_3 S5「口径唯一」：步数回退**只经 `exec-metrics` 的同一份派生**（`stepsUsed` 的
+  //   取值与回退顺序在 `deriveExecMetricsView` 里写一次）；本函数只负责「有账才显示、0 当没记」的展示口径。
+  const n = deriveExecMetricsView(ctx).stepsUsed;
+  return n > 0 ? { used: n } : null;
 }
 
 export function formatDbTime(s?: string | null, opts?: { dateOnly?: boolean; timeOnly?: boolean }): string {

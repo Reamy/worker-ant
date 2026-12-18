@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "enabled": true,
+  "updated_at": "2026-12-18T12:53:21.211Z",
+  "campaigns": [
+    {
+      "id": "ad_eca9a662",
+      "title": "秒悟 Meoo",
+      "body": "人人可用的AI应用创作平台",
+      "cta_label": "查看活动",
+      "target_url": "https://www.aliyun.com/benefit/scene/meoo?userCode=b76hik6q",
+      "weight": 3,
+      "surfaces": "idle_card,long_task_card",
+      "note": "cps-aliyun"
+    },
+    {
+      "id": "ad_531ef347",
+      "title": "阿里云OPC产品套餐",
+      "body": "加速创业者商业想法落地",
+      "cta_label": "查看活动",
+      "target_url": "https://opc.aliyun.com/products?utm_content=g_1000413977&userCode=b76hik6q",
+      "weight": 3,
+      "surfaces": "idle_card,long_task_card",
+      "note": "cps-aliyun"
+    },
+    {
+      "id": "ad_526084fd",
+      "title": "一键打造你的专属AI应用",
+      "body": "手把手玩转热门AI大模型",
+      "cta_label": "查看活动",
+      "target_url": "https://dashi.aliyun.com/activity/aigc?userCode=b76hik6q",
+      "weight": 3,
+      "surfaces": "idle_card,long_task_card",
+      "note": "cps-aliyun"
+    },
+    {
+      "id": "ad_f4688085",
+      "title": "腾讯云",
+      "body": "云服务器、云数据库、COS、CDN、短信等云产品特惠热卖中",
+      "cta_label": "查看活动",
+      "target_url": "https://cloud.tencent.com/act/cps/redirect?redirect=2446&cps_key=ac7aa7b7450318c47af634ed14103f37&from=console",
+      "weight": 3,
+      "surfaces": "idle_card,long_task_card",
+      "note": "cps-tencent"
+    },
+    {
+      "id": "ad_c105cfe0",
+      "title": "腾讯云",
+      "body": "AI 写代码，CloudBase 帮你搞定数据库和服务部署",
+      "cta_label": "查看活动",
+      "target_url": "https://cloud.tencent.com/act/cps/redirect?redirect=6966&cps_key=ac7aa7b7450318c47af634ed14103f37&from=console",
+      "weight": 3,
+      "surfaces": "idle_card,long_task_card",
+      "note": "cps-tencent"
+    }
+  ]
+}

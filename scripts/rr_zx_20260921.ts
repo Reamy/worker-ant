@@ -649,12 +649,15 @@ async function main(): Promise<void> {
       'P-6 `agent-executor.ts` **引的是** `tools/media.mediaTools(deps)`，且**展开进了工具表**（引了 ≠ 接上了）',
       '');
     // ③ **入档**在场：类目表里 `media` 至少进了一档 —— 上轮 M2 的收窄会让**档外**工具在档内**调不到**。
-    //    但也**不许六档全含**：全含等于没收窄（那正是本轮 §M5 要挡的"到处都在"）。
+    //    但也**不许全档全含**：全含等于没收窄（那正是本轮 §M5 要挡的"到处都在"）。
+    // zx_20261213_3 S3：形态六扩八（`ui`/`design`，两者都含 `media`：改界面/做视觉都要看图）。
+    //   判据由字面量 `6` 改为"档总数"——**语义不变且更强**（分母跟着真源走，不再手抄档数）。
+    const totalArchetypes = Object.keys(ARCHETYPE_TOOL_CATEGORIES).length;
     const withMedia = (Object.keys(ARCHETYPE_TOOL_CATEGORIES) as TaskArchetype[])
       .filter((a) => ARCHETYPE_TOOL_CATEGORIES[a].includes('media'));
-    crit('M5', withMedia.length > 0 && withMedia.length < 6,
-      'P-6 接线**两半都在**：新工具既在工具表里（调得到），又只分派进**该给的档**（不是六档全含 = 等于没收窄）',
-      `含 media 的档 ${withMedia.length}/6：${withMedia.join(', ')}`);
+    crit('M5', withMedia.length > 0 && withMedia.length < totalArchetypes,
+      'P-6 接线**两半都在**：新工具既在工具表里（调得到），又只分派进**该给的档**（不是全档全含 = 等于没收窄）',
+      `含 media 的档 ${withMedia.length}/${totalArchetypes}：${withMedia.join(', ')}`);
   }
 
   // ── P-7（M6）拆解器**搬出可注入件**、**接进引擎 planning 出口**、且**有闸有开关** ──────

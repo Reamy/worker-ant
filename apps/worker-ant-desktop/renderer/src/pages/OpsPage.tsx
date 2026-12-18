@@ -324,6 +324,10 @@ export default function OpsPage() {
                 {data.cron.value!.lastSuccess === false ? '（上次失败）' : ''}
               </p>
               <p className="text-mini text-ink-mute">阈值 30 分钟（与健康自检同一数）。</p>
+              {/* zx_20261215_2 S2：定时任务管理页入口（下钻页，不进一级导航——导航真源仍 24 项）。 */}
+              <button onClick={() => navigate('/schedules')} className="text-mini text-accent hover:underline">
+                定时任务管理（新建 / 启停 / 删除）
+              </button>
             </div>
           ) : <p className="text-sub text-ink-mute">读不到这块：{data?.cron.reason ?? emptyLabel}</p>}
         </Section>

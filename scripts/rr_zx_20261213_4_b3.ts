@@ -41,7 +41,8 @@ function sectionB(): void {
   console.log('\n【B】自动重试真因文案（F5）');
   const wd = sdkRetryResumeMessage({ sdk_failed_reason: 'watchdog_idle_timeout' });
   ok(wd.includes('看门狗中止') && wd.includes('不是模型报错'), 'B1 看门狗命中 ⇒ 说真因', wd);
-  ok(wd.includes('第 1 步重新执行') && wd.includes('用量照常计入'), 'B2 说清步号回退与用量', wd);
+  // zx_20261214_1 B3（M10）：重启改为**续步累计**——文案不再承诺“从第 1 步重来”。
+  ok(wd.includes('接着执行') && wd.includes('步号累计') && wd.includes('用量照常计入'), 'B2 说清续步与用量', wd);
   ok(sdkRetryResumeMessage({}) === SDK_RETRY_RESUME_MSG, 'B3 无真因 ⇒ 旧文案逐字不变');
   ok(sdkRetryResumeMessage({ sdk_failed_reason: 'ECONNRESET' }) === SDK_RETRY_RESUME_MSG, 'B4 其它 SDK 错 ⇒ 旧文案');
   const exec = readCode('apps/worker-ant-desktop/src/main/core/agent-executor.ts');
@@ -54,9 +55,13 @@ function sectionB(): void {
 function sectionC(): void {
   console.log('\n【C】降级通知同名换端点（F4）');
   const src = readCode('apps/worker-ant-desktop/src/main/core/exec-model-select.ts');
-  ok(src.includes('const primaryModelName = String(modelResult.model_name'), 'C1 换路前先留主选模型名');
+  // zx_20261214_1 B8（M1）：同名判据的基准改为 **pinned.requested**（用户指定模型），
+  //   ANS 首跳返回名可能已被换过；旧断言钉的是“用 modelResult.model_name 作基准”的旧真源。
+  ok(src.includes("const primaryModelName = String(pinned?.requested || modelResult.model_name || '未知')"), 'C1 换路前先留用户指定模型名');
   ok(src.includes('const sameModelSwap = swapped && String(modelResult.model_name'), 'C2 判定是否同名换路');
-  ok(src.includes('已切换到同一模型的其他供应商/端点'), 'C3 同名 ⇒ 明说换的是供应商/端点');
+  // zx_20261214_1 B8：文案成文搬到 model-selection.ts 的纯函数；exec-model-select 只调用它。
+  const msSrc = readCode('apps/worker-ant-desktop/src/main/core/model-selection.ts');
+  ok(msSrc.includes('已切换到同一模型的其他供应商/端点') && src.includes('degradeNoticeText({'), 'C3 同名 ⇒ 明说换的是供应商/端点（一处成文）');
   ok(src.includes('provider_name || modelResult.provider_id'), 'C4 文案用供应商人话名（回落 id）');
 }
 

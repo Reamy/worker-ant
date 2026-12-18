@@ -42,13 +42,13 @@ export function logStepExecution(
 }
 
 /** C2.2: 获取任务的完整执行追踪 */
-export function getExecutionTrace(db: Database.Database, taskId: string): Array<{ step: number; toolName: string; occurredAt: string; durationMs: number; tokens: number }> {
+export function getExecutionTrace(db: Database.Database, taskId: string): Array<{ step: number; toolName: string; toolCallId: string; occurredAt: string; durationMs: number; tokens: number }> {
   try {
     const events = db.prepare("SELECT payload, occurred_at FROM wa_event_log WHERE aggregate_type = 'task' AND aggregate_id = ? AND event_type = 'agent.step_executed' ORDER BY id ASC").all(taskId) as Array<{ payload: string; occurred_at: string }>;
     return events.map((e, i) => {
       let p: Record<string, unknown> = {};
       try { p = JSON.parse(e.payload); } catch { /* */ }
-      return { step: i + 1, toolName: (p.toolName as string) || 'unknown', occurredAt: e.occurred_at, durationMs: (p.durationMs as number) || 0, tokens: (p.tokens as number) || 0 };
+      return { step: i + 1, toolName: (p.toolName as string) || 'unknown', toolCallId: (p.toolCallId as string) || '', occurredAt: e.occurred_at, durationMs: (p.durationMs as number) || 0, tokens: (p.tokens as number) || 0 };
     });
   } catch { return []; }
 }

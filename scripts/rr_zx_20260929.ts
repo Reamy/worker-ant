@@ -842,10 +842,13 @@ async function groupC(): Promise<void> {
   // zx_20261109_1 B6 按符号重定向（非放宽）：`finally {` 与收尾调用之间现在夹着 B2 的注释（>400 字窗口失准），
   //   改为**同一 finally 块的符号边界**——从 `} finally {` 到块内 `unregisterTaskRun(taskId, controller)`
   //   这一段必须包含清理调用（两个锚点都是生产符号，不靠 magic 偏移）。
-  const iFin = aeC.indexOf('} finally {');
-  const iUnreg = aeC.indexOf('unregisterTaskRun(taskId, controller)', iFin);
-  const finBlock = iFin >= 0 && iUnreg > iFin ? aeC.slice(iFin, iUnreg) : '';
-  ok(finBlock.includes('cleanTranscribeTmp(transcribeTmp)')
+  // zx_20261215_1 B3：收口路的 `unregisterTaskRun` 移到 `closePromise` settle 后（`releaseRunRegistration` 在 try 内
+  //   ⇒ 首个 unregister 已不在 finally 里）；锚点改为**包含唯一 cleanTranscribeTmp 调用的那个 finally 块**到
+  //   块内守卫式注销行 `if (!closePathTaken) unregisterTaskRun(taskId, controller);`（更强形状：同块+顺序仍钉死）。
+  const iClean = aeC.indexOf('cleanTranscribeTmp(transcribeTmp)');
+  const iFin = iClean >= 0 ? aeC.lastIndexOf('} finally {', iClean) : -1;
+  const iUnreg = iFin >= 0 ? aeC.indexOf('if (!closePathTaken) unregisterTaskRun(taskId, controller);', iFin) : -1;
+  ok(iFin >= 0 && iClean > iFin && iUnreg > iClean
     && (aeC.match(/cleanTranscribeTmp\(/g) ?? []).length === 1,
     'C-28 ★★收口挂在 `finally` 上：达标收尾 / 三个早退口 / 抛错**三条出口都收**——挂在 return 前就只有一条出口收到');
 

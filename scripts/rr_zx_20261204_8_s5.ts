@@ -158,7 +158,9 @@ function droppedSubsetOf(dropped: string, source: string): { ok: boolean; missin
 // ── T0 契约 ────────────────────────────────────────────────────────────
 function groupT0(): void {
   console.log('\n=== T0 契约：三类名单固定 / detectKind 纯函数 / compress 未知类型不抛 ===');
-  eq([...COMPRESS_KINDS], ['terminal', 'diff', 'log'], 'T0-1 本轮恰三类（方案 §2.5：16 类 → 本轮 3 类）');
+  // zx_20261218_1 S2 改钉：三类 → 恰六类（既有三类原序不动，新三类排在其后 search > listing > json）。
+  eq([...COMPRESS_KINDS], ['terminal', 'diff', 'log', 'search', 'listing', 'json'],
+    'T0-1 恰六类（既有三类原序 + S2 扩 search/listing/json；名单唯一真源）');
   eq(typeof detectKind(''), 'object', 'T0-2 空串 ⇒ null（object 即 null）');
   eq(detectKind(terminalSample), 'terminal', 'T0-3 终端样例识别');
   eq(detectKind(diffManyHunks), 'diff', 'T0-4 diff 样例识别');

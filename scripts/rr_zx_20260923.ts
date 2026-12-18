@@ -1021,20 +1021,20 @@ async function main(): Promise<void> {
       'M7-A 拦截话术给出**路径限定**提交命令（add 与 commit 分两条、commit 带 `-- <paths>`），'
       + '并明说他人改动不要求提交（任务作用域提交，防并行任务互抢 index）');
 
-    // ── M7-B 放行留痕：`forcedByBudget` 短路时如实说出"没做什么" ────────────────
-    const WARN_BUDGET_SKIP = '预算强制收尾放行：产出内容充分性校验未执行';
-    crit('M7', countOcc(control7m, WARN_BUDGET_SKIP) === 1,
-      'M7-B ★ 内容门被短路时**留痕**：`forcedByBudget` 放行必须如实报出"没做什么"——'
-      + '原来整段静默跳过（既无 `[WARN]` 也无 ctx 键），于是"完成了、内容却从未校验"在账面上看不出来',
-      `去注释面 ${countOcc(control7m, WARN_BUDGET_SKIP)} 处`);
-    const secondGuard = (() => {
-      const i = control7m.indexOf('if (!forcedByBudget) {');
-      const j = control7m.indexOf('if (!forcedByBudget) {', i + 1);
-      return j < 0 ? '' : control7m.slice(j);
-    })();
-    crit('M7', /\} else \{[\s\S]*?预算强制收尾放行：产出内容充分性校验未执行/.test(secondGuard),
-      'M7-B 该说明**落在 `!forcedByBudget` 的 `else` 支**内（与它描述的那段跳过严格同源），不是写在别处的一句摆设'
-      + '（判据取**第二处** `if (!forcedByBudget) {` 之后的花括号配对，不按行号）');
+    // ── M7-B 放行留痕（zx_20261216_2 B1 / M-11 改钉）：不再"跳过内容门并只留 WARN" ────────────────
+    //   旧口径（本轮已改）：`forcedByBudget` 时整段跳过内容充分性/子任务门，只写
+    //   「预算强制收尾放行：产出内容充分性校验未执行…」。新真源：门照常跑；强制收尾且门未过时
+    //   记 gateFailures → forcedFinalizeGateCap 封顶 45 → paused_partial，不冒充 completed。
+    const OLD_WARN_BUDGET_SKIP = '预算强制收尾放行：产出内容充分性校验未执行';
+    crit('M7', countOcc(control7m, OLD_WARN_BUDGET_SKIP) === 0,
+      'M7-B zx_20261216_2 B1（M-11）：旧的「预算强制收尾放行：产出内容充分性校验未执行」已移除'
+      + '（不再整段跳过内容门/子任务门）',
+      `旧文案 ${countOcc(control7m, OLD_WARN_BUDGET_SKIP)} 处`);
+    crit('M7', control7m.includes('gateFailures.push(`内容充分性未通过：') &&
+      control7m.includes('forcedFinalizeGateCap(forcedByBudget, gateFailures, baseScoreWithCap)') &&
+      control7m.includes('预算强制收尾放行：内容充分性校验与子任务门已照常执行（未跳过）'),
+      'M7-B 新真源在位：强制收尾仍执行内容充分性校验/子任务门（门未过记 gateFailures → 封顶 45 暂停，不冒充完成）',
+      `gateFailures=${countOcc(control7m, 'gateFailures')} 处`);
     // ⚑ zx_20261109_1 B5 **按符号重定向（改钉更强的新真源，非放宽）**：写口由裸覆写改为
     //   `mergeFinalizeChecks(旧账, checks, runId)`——既仍落 `checks`（上屏），又保旧账不丢、新行带 run 前缀。
     crit('M7', countOcc(control7m, 'ctxJson.finalize_checks = mergeFinalizeChecks(ctxJson.finalize_checks, checks, ctx.runId)') === 1

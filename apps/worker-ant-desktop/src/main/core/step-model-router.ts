@@ -32,13 +32,22 @@
  *   · ANS 侧计费（exec-step 的 billing/quality 上报）仍按**任务粒度**模型记——步级成本以本账
  *     `context_json.step_models` 为准（按档位价格另算），两本账口径不同、互不覆盖；
  *   · flash 档模型不可得（ANS 零命中/网络失败）⇒ 该步回落 pro 执行：`tier` 记实际执行的
- *     'pro'、`fellBack: true` 如实记，不编一个没发生的 flash；
+ *     'pro'、`fellBack: true` 如实记，不编一个没发生的 flash；若 pro 模型本身即 flash 族
+ *     （如 `deepseek-v4-flash`），实际执行仍是 flash 族 ⇒ `fellBack: false`（zx_20261214_3 B3 M2′）；
  *   · 步没走到 finish（中止/看门狗掐断）⇒ 用量未知，**不入账**（不补 0——与
  *     `provider_usage_raw`「读不到字段就写 null、绝不补 0」同一条尺）；
  *   · 任务级重试（ai-task 重排队）沿用既有「本次重试不换模型」口径（zx_20260922_1 M4），本模块只管步级。
  */
 import type { LanguageModel, LanguageModelV1CallOptions, LanguageModelV1Prompt, LanguageModelV1StreamPart } from 'ai';
 import type Database from 'better-sqlite3';
+import { isQuotaExhaustedError } from './exec-error.js';
+
+/**
+ * zx_20261217_3 B1（M-01/M-22）：AI SDK `streamText` 的最大重试次数——**唯一真源**。
+ *   SDK 语义：首次调用 + 至多 `maxRetries` 次退避重试（共至多 1+N 次尝试）；
+ *   文案/落账/升档说明均由此派生，不再手抄「至多 3 次」与实现背离（旧实现 4 次尝试/文案 3 次）。
+ */
+export const STREAM_MAX_RETRIES = 3;
 
 // ── 两档起步：档位词表（真源在此，全仓只此一份）────────────────────────────────────────────
 
@@ -48,6 +57,22 @@ export type StepTier = (typeof STEP_TIERS)[number];
 
 /** 档位序（判单调用）：flash < pro。新增档位必须在此登记序值，否则重试升档的单调性无从判。 */
 export const STEP_TIER_RANK: Readonly<Record<StepTier, number>> = { flash: 0, pro: 1 };
+
+/**
+ * zx_20261214_3 B3（M2′）：**模型名是否 flash 族**（纯函数，零依赖）。
+ *
+ * 病根（S_final 262 次调用）：任务主模型本身就是 `deepseek-v4-flash`、flash 槽 null ⇒ 每个机械步
+ *   都走"flash 不可得回落 pro"分支，被记成 `fellBack=true`、收口行打印 `flash 0 / pro 262`；
+ *   实际执行模型与计费都是 flash。这里按**名字分词**判族（不靠模型名包含子串——`flashlight` 不算），
+ *   供回落判定与收口行统计使用：
+ *   · `deepseek-v4-flash` / `gemini-2.5-flash` / `flash-lite` / `deepseek-flash:free` ⇒ true；
+ *   · `deepseek-v4-pro` / `glm-5.3-pro` / `flashlight` / 空串 ⇒ false。
+ */
+export function isFlashModelName(name: unknown): boolean {
+  const s = String(name ?? '').trim();
+  if (!s) return false;
+  return s.split(/[^A-Za-z0-9]+/).some((tok) => /^flash\d*$/i.test(tok));
+}
 
 /**
  * 重试升档规则（**可机检常量**，方案 §5 S4 判据 2）：
@@ -160,14 +185,26 @@ export interface StepRouteRecord {
   step: number;
   /** 本步第几次模型调用（1＝首试；≥2＝SDK 重试——重试档位按 `RETRY_UPGRADE` 升）。 */
   attempt: number;
-  /** **实际执行**本步的档位（flash 无模型回落 pro 时如实记 'pro'，意图在 `reason` 里）。 */
+  /**
+   * **实际执行槽位**（flash 无模型回落 pro 时如实记 'pro'，意图在 `reason` 里）。
+   * zx_20261214_3 B3（M2′）：pro 槽位模型本身可能是 flash 族（如 deepseek-v4-flash），此时仍记
+   * 槽位 'pro'（SQL 多档占比语义不变）；展示分布由 `stepModelCheckLine` 按模型族统计。
+   */
   tier: StepTier;
   /** 实际执行本步的模型名（落账对得上账单，不写「请求了谁」）。 */
   model: string;
   /** 路由理由：hard_default / mechanical / retry_upgrade（fellBack 时意图与实行的差异看 fellBack）。 */
   reason: StepRouteReason;
-  /** true ＝ 想走 flash 但 flash 档不可得，实际走了 pro。 */
+  /** true ＝ 想走 flash 但 flash 档不可得，实际换到非 flash 族的 pro 模型执行（pro 本身即 flash 族时不算回落）。 */
   fellBack: boolean;
+  /**
+   * zx_20261216_4 S4：**可读的回落原因**（请求 flash 档却没走 flash 时为什么）。
+   *   · 真走了 flash / 非机械步 / 重试升档 ⇒ null（本来就没往 flash 落）；
+   *   · flash 档不可得（主模型含 reasoning 禁混跑 / ANS 未返回无 reasoning 便宜档）⇒ 一句可读原因；
+   *   · pro 本身即 flash 族（`fellBack=false`）时仍记录原因（请求档位没走成），便于对账可读。
+   * 旧记录无此键 ⇒ 读侧按 null/undefined 处理（不补造）。
+   */
+  fallbackReason?: string | null;
   /** 相对首试基档是否升了档（重试升档步为 true）。 */
   upgraded: boolean;
   /** 本步输入 token（finish part 给出才记；未走到 finish ⇒ null，不补 0）。 */
@@ -264,7 +301,8 @@ export const STEP_MODELS_MULTI_TIER_SQL =
 export const STEP_MODELS_EVENT_SQL =
   "SELECT event_type, json_extract(payload, '$.step') AS step, json_extract(payload, '$.attempt') AS attempt,"
   + " json_extract(payload, '$.tier') AS tier, json_extract(payload, '$.model') AS model,"
-  + " json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.cost') AS cost, occurred_at"
+  + " json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.fellBack') AS fell_back,"
+  + " json_extract(payload, '$.fallbackReason') AS fallback_reason, json_extract(payload, '$.cost') AS cost, occurred_at"
   + " FROM wa_event_log WHERE event_type = 'task.step_model' AND aggregate_id = ? ORDER BY id ASC";
 
 // ── 收口行（与 roiBudgetCheckLine / injectionHitRateCheckLine 同列同源，落 finalize_checks）──
@@ -272,6 +310,10 @@ export const STEP_MODELS_EVENT_SQL =
  * 收口账的一行：步级模型分布（无步级记录 ⇒ `null` 不出行；不编「flash 0 / pro 0」）。
  * 形状：`[INFO] 步级模型：flash 2 / pro 5（模型 2 种；重试升档 1 步；步成本合计 ¥0.078900）`。
  * 步成本有未知价步 ⇒ 如实说「有步未知价」，不把 null 当 0 求和。
+ *
+ * zx_20261214_3 B3（M2′）：计数按**实际执行模型族**（`isFlashModelName(s.model)`）而非槽位 `tier`——
+ *   主模型本身是 flash 族时，落账 `tier` 仍是执行槽位 'pro'（SQL 多档占比语义不变），但收口行必须
+ *   说"实际跑的是 flash 族"，不再打印 `flash 0 / pro 262` 误导。非 flash 名（如 glm-5.3-pro）仍计 pro。
  */
 export function stepModelCheckLine(db: Database.Database, taskId: string): string | null {
   const rec = readStepModelsRecord(db, taskId);
@@ -282,7 +324,8 @@ export function stepModelCheckLine(db: Database.Database, taskId: string): strin
   let costSum: number | null = null;
   let costUnknown = false;
   for (const s of rec.steps) {
-    tiers[s.tier] += 1;
+    const family: StepTier = isFlashModelName(s.model) ? 'flash' : 'pro';
+    tiers[family] += 1;
     models.add(s.model);
     if (s.reason === 'retry_upgrade') retryUpgrades += 1;
     if (s.cost === null || !Number.isFinite(s.cost)) costUnknown = true;
@@ -304,6 +347,11 @@ export interface StepTierModelSpec {
   name: string | null;
   /** 价格（USD/1k，与既有 input_price_per_1k 同口径）；未知 ⇒ null（成本记 null，不编 0）。 */
   price: { input: number | null; output: number | null } | null;
+  /**
+   * zx_20261216_4 S4：flash 档不可用的**可读原因**（接线层 `describeFlashUnavailable` 给出；可用/缺省 ⇒ null）。
+   * 仅当本步请求 flash 而 flash 档没有模型时，写进落账 `fallbackReason`。
+   */
+  unavailableReason?: string | null;
 }
 
 export interface StepRoutedModelOpts {
@@ -324,8 +372,19 @@ export interface StepRoutedModelOpts {
   onCallStart?: () => void;
   onFirstChunk?: () => void;
   onCallEnd?: () => void;
+  /**
+   * zx_20261214_1 B7（M2）：一次模型调用失败（SDK 即将退避重试/升档）时回调。
+   * 旧实现失败尝试无事件/无日志，用户只看到“卡住 5 分钟然后突然继续”；接线处据此落
+   * `[重试] 第 N 步第 X 次尝试失败…` 会话行。
+   */
+  onCallError?: (info: { step: number; attempt: number; error: string }) => void;
   /** 时刻源（可注入，rr 定账用；缺省 ISO now）。 */
   now?: () => string;
+  /**
+   * zx_20261214_3 B2（M10）：本 run 起跑前的累计步数基线（跨 resume 续号）。
+   * 缺省 0 ⇒ 步号从 1 起（旧行为逐字不变）；`reset()` 也回到该基线。
+   */
+  stepOffset?: number;
 }
 
 export interface StepRoutedModelHandle {
@@ -356,7 +415,8 @@ function finiteOr(v: unknown): number | null {
  * 把主模型包成步级路由模型。语义：
  *   · 每次 `doStream` ＝ 一步模型调用：先 `classifyStepKind` → `routeStepModel` 决策，再委派；
  *   · 同签名再次 doStream ＝ SDK 重试 ⇒ attempt+1 ⇒ 按重试规则升档（恒不低于原步）；
- *   · flash 请求但 flash 档无模型 ⇒ 落到 pro 执行，`fellBack: true`（tier 记实际执行的 'pro'）；
+ *   · flash 请求但 flash 档无模型 ⇒ 落到 pro 执行，`fellBack: true`（tier 记实际执行的 'pro'；
+ *     pro 模型本身即 flash 族时不算回落，`fellBack: false`）；
  *   · 透传 stream 分片，观测 `finish` 分片结算用量与成本 → `onDecision`（无 finish ＝ 未入账，不补 0）；
  *   · `doGenerate` 同一套路由（主链路不用它，仅为 LanguageModel 接口完整性而委派）。
  */
@@ -364,7 +424,9 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
   const cnyFactorOf = opts.cnyFactorOf ?? (() => 1);
   const now = opts.now ?? (() => new Date().toISOString());
   const ledger: StepRouteRecord[] = [];
-  let step = 0;
+  // zx_20261214_3 B2（M10）：续跑接着累计步号（缺省/非法/负数 ⇒ 0，保持旧行为）。
+  const stepOffset = Number.isFinite(Number(opts.stepOffset)) && Number(opts.stepOffset) > 0 ? Math.floor(Number(opts.stepOffset)) : 0;
+  let step = stepOffset;
   let attempt = 0;
   let lastSig = '';
 
@@ -372,21 +434,33 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
   const decide = (prompt: LanguageModelV1Prompt, attemptNow: number): {
     tier: StepTier; target: LanguageModel; modelName: string;
     price: { input: number | null; output: number | null } | null;
-    reason: StepRouteReason; fellBack: boolean; upgraded: boolean;
+    reason: StepRouteReason; fellBack: boolean; fallbackReason: string | null; upgraded: boolean;
   } => {
     const kind = classifyStepKind(prompt);
     const decision = routeStepModel({ mechanical: kind.mechanical, attempt: attemptNow });
     const flashReady = opts.flash.model != null && opts.flash.name != null;
+    // zx_20261216_4 S4：请求 flash 却走不了 flash 时，落**可读原因**（接线层由 pro 能力/ANS 取档结果给出）；
+    //   真走 flash、非机械步、重试升档（请求档位本就是 pro）都不是回落 ⇒ null。
+    const flashFallbackReason = decision.tier === 'flash' && !flashReady
+      ? (opts.flash.unavailableReason
+          ?? `flash 档未配置可用模型（${opts.flash.name ? `模型 ${opts.flash.name} 无 LanguageModel` : 'ANS 未解析到 flash 档'}）`)
+      : null;
     if (decision.tier === 'flash' && flashReady) {
       return {
         tier: 'flash', target: opts.flash.model as LanguageModel, modelName: String(opts.flash.name),
-        price: opts.flash.price, reason: decision.reason, fellBack: false, upgraded: decision.upgraded,
+        price: opts.flash.price, reason: decision.reason, fellBack: false, fallbackReason: null, upgraded: decision.upgraded,
       };
     }
+    // zx_20261214_3 B3（M2′）：主模型本身即 flash 族（如 deepseek-v4-flash）时，虽走了 pro 槽位，
+    //   实际执行与计费仍是 flash 族 ⇒ **不算回落**（fellBack=false），避免收口误报与 UI 无谓补读。
+    //   pro 模型是非 flash 名（glm-5.3-pro 等）才是真回落，fellBack 保持 true。
     return {
       tier: 'pro', target: opts.pro.model, modelName: opts.pro.name,
       price: opts.pro.price,
-      reason: decision.reason, fellBack: decision.tier === 'flash', upgraded: decision.upgraded,
+      reason: decision.reason,
+      fellBack: decision.tier === 'flash' && !isFlashModelName(String(opts.pro.name ?? '')),
+      fallbackReason: flashFallbackReason,
+      upgraded: decision.upgraded,
     };
   };
 
@@ -398,7 +472,7 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
     const d = decide(prompt, attemptNow);
     const rec: StepRouteRecord = {
       step, attempt: attemptNow, tier: d.tier, model: d.modelName, reason: d.reason,
-      fellBack: d.fellBack, upgraded: d.upgraded,
+      fellBack: d.fellBack, fallbackReason: d.fallbackReason, upgraded: d.upgraded,
       promptTokens: usage.promptTokens, completionTokens: usage.completionTokens,
       cost: stepCostCny(usage, d.price ?? { input: null, output: null }, cnyFactorOf, d.modelName),
       at: now(),
@@ -431,6 +505,14 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
         res = await d.target.doStream(options);
       } catch (e) {
         try { opts.onCallEnd?.(); } catch { /* 记账失败不影响执行 */ }
+        try { opts.onCallError?.({ step, attempt: attemptNow, error: e instanceof Error ? e.message : String(e) }); } catch { /* 观测失败不影响重试 */ }
+        // zx_20261217_3 B1（M-22）：额度/配额耗尽属不可重试——抛**普通 Error**（非 APICallError）让 AI SDK
+        //   的 retryWithExponentialBackoff 在 tryNumber=1 时直接抛出，不再空转 4 次；外层按账户级故障切换备用/暂停。
+        if (isQuotaExhaustedError(e)) {
+          const err = new Error(e instanceof Error ? e.message : String(e));
+          err.name = 'QuotaExhaustedError';
+          throw err;
+        }
         throw e;
       }
       let settled = false;
@@ -481,6 +563,6 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
   return {
     model,
     ledger,
-    reset: () => { step = 0; attempt = 0; lastSig = ''; ledger.length = 0; },
+    reset: () => { step = stepOffset; attempt = 0; lastSig = ''; ledger.length = 0; },
   };
 }

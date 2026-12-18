@@ -224,6 +224,16 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   //   关 ⇒ 不再落盘（装配时不给句柄、提示文案与旧口径一字不差）；**表与既有副本保留不删**——
   //   停用是"以后不记"，不是"把账烧了"。只有这条是整体停用口；64 MiB 是硬上限，不可关闭。
   'context.payload_store',
+  // zx_20261217_4 S1「可达」：节点私网可达地址随心跳共享（**缺省关**，读口 `readBoolSettingDefaultOff`）。
+  //   关（缺省）⇒ 心跳 payload **不带** `reachable` 键（默认不共享；ANS 台账 reach_addr 清回 NULL）；
+  //   开 ⇒ 才带本机私网 IPv4 + 入站门实际监听端口（只私网、不进能力卡与门牌）。
+  //   ⚠ 读端**必须**用 `readBoolSettingDefaultOff`——`boolSetting` 缺省即开会把"没设过"读成"已共享"。
+  'node.reachability_share',
+  // zx_20261217_2 S4「度」：评价标准卡接入执行链（**缺省关**，读口 `readBoolSettingDefaultOff`）。
+  //   关（缺省/影子模式）⇒ 只把标准卡记录落账 `context_json.quality_rubric`，**既有 0–100 分与
+  //   CAP0–CAP3 压降逐字不变**；开 ⇒ 以 rubric 总分替换基础分，压降逻辑原样后置。
+  //   ⚠ 读端**必须**用 `readBoolSettingDefaultOff`——`boolSetting` 缺省即开，会把影子期直接变成硬闸。
+  'engine.quality_rubric',
 ];
 
 /** 仅需 prepare().run()/.get()/.all() 的最小库接口——使本模块可脱 better-sqlite3，在受控回归里跑真逻辑 */

@@ -21,6 +21,9 @@ export type EventType = 'task.completed' | 'task.failed' | 'task.remote_redispat
   | 'job.inflight_released' | 'job.inflight_requeued' | 'job.requeue_exhausted'
   | 'task.released_by_user'
   | 'presence.update' | 'project.status_changed' | 'project.milestone_changed' | 'channel.started' | 'channel.stopped' | 'channel.status_changed' | 'deliverable.registered' | 'deliverable.status_changed' | 'file.created' | 'file.updated' | 'file.edited' | 'im.message_inbound' | 'im.message_outbound' | 'memory.changed' | 'node.presence_changed' | 'node.heartbeat' | 'device.discovered' | 'device.status_changed' | 'node.request_received' | 'node.request_completed' | 'node.request_dispatched' | 'node.request_result' | 'node.request_question' | 'node.request_answered'
+  // zx_20261218_14 S4：接收端管理员确认——待确认（接单/完成/澄清）事件。
+  //   ⚠ 只加 union 不加下方聚合映射 ⇒ 事件一行都不落库（静默），两处必须同步。
+  | 'node.request_pending_admin'
   // zx_20261018_2 批六「见新」：GUI 事件驱动刷新的三个**瞬态**类型。
   //   刻意**不进**下方那张聚合映射表：运行态/门态/一次门内调用是"此刻的投影"，
   //   真相已在 `wa_deliverables.status` / `wa_external_terminals` / `wa_external_calls`，
@@ -36,6 +39,10 @@ export type EventType = 'task.completed' | 'task.failed' | 'task.remote_redispat
   //   （`feedback-ingest.ts` 的跳 1；低频——每次摄取批量才几条，不属瞬态洪泛）。
   //   ⚠ 只加 union 不加下方聚合映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默），两处必须同步。
   | 'feedback.ingested'
+  // zx_20261217_4 S3「设备控制失败收口」：一次控制**重试/降级之后仍失败** ⇒ 落一行事件（通知由此起，
+  //   溯源由此查）。低频（每条命令至多一条）且是失败事实的唯一物证。
+  //   ⚠ 只加 union 不加下方聚合映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默），两处必须同步。
+  | 'device.control_failed'
   // zx_20261209_1 S6「评估维度与判据」：评估域四笔账（低频——维度变更一版本一条、双栏偏差
   //   超阈值一轮一条、反馈触发的降权/退役候选一规则一条，均不属瞬态洪泛）。
   //   ⚠ 只加 union 不加下方映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默），两处必须同步。
@@ -127,11 +134,16 @@ const EVENT_AGGREGATE_MAP: Record<string, { aggregate_type: string; idField: str
   //   ——与 `node.presence_changed`（持久化）/`node.heartbeat`（瞬态）同一取舍方向。
   'device.discovered': { aggregate_type: 'device', idField: 'deviceId' },
   'device.status_changed': { aggregate_type: 'device', idField: 'deviceId' },
+  // zx_20261217_4 S3：控制失败收口（有界重试 / 降级口径之后仍失败）——与上面两条同聚合（`device`、`deviceId`）。
+  //   ⚠ 只加 union 不加本映射 ⇒ 事件一行都不落库（静默），两处必须同步。
+  'device.control_failed': { aggregate_type: 'device', idField: 'deviceId' },
   // zx_20261004 M13: AI 终端经 ANS 派来的请求——**到场/收口皆持久化**。
   //   低频（一次派单 = 两条事件）、人可追溯（"谁派的、什么时候、办成没办成"）⇒ 进不可变事件日志，
   //   与 `node.heartbeat`（瞬态）方向相反；两件合看即是这次调用的**完整一生**（M13 面板据此刻画调用记录）。
   'node.request_received': { aggregate_type: 'node_request', idField: 'requestId' },
   'node.request_completed': { aggregate_type: 'node_request', idField: 'requestId' },
+  // zx_20261218_14 S4：接收端管理员确认——待确认与收到/回传同属入站聚合 `node_request`。
+  'node.request_pending_admin': { aggregate_type: 'node_request', idField: 'requestId' },
   // zx_20261011 M3: **出站**（本机派出去）——与入站（node_request）**刻意分两个聚合**：
   //   同一个 requestId 在两侧语义相反（一是我派的、一是派给我的），合成一个聚合会分不清方向。
   //   两类事件合看即是这次派发的**完整一生**（`node-dispatch-log.ts` 据此刻画出站台账）。

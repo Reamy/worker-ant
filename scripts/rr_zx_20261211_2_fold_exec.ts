@@ -55,6 +55,28 @@ async function main(): Promise<void> {
     ok(out[7]!.content.startsWith('结果 t7') && out[7]!.content.length > 400, 'F-1b ★最近 keep 条完整保留（未折）');
     ok(out[8]!.content === 'x'.repeat(100), 'F-1d 小消息（<minChars）原样不动（fail-open）');
     ok(stats.compressed >= 6 && stats.applied >= 6 && store.size >= 6, 'F-1e ★原文入 store、正文已替换（0→≥6）', `compressed=${stats.compressed} store=${store.size}`);
+    const hm = /原文句柄 (\S+?)（本 run 可取回）/.exec(out[0]!.content);
+    ok(!!hm && store.has(hm[1]!) && store.get(hm[1]!) === `结果 t0\n` + 'x'.repeat(500),
+      'F-1f ★文案里的句柄 == store 键（按展示句柄可回取原文；M-12 热修）', hm?.[1] ?? '');
+  }
+
+  console.log('\n【W-1b】生产形句柄：展示句柄与仓键一致（M-12 热修）');
+  {
+    const store = new Map<string, string>();
+    const msgs: Msg[] = [toolMsg('p0', 600), toolMsg('p1', 600), toolMsg('p2', 600)];
+    const { messages } = compactRunHistory(msgs as never, {
+      mode: 'on', keepToolMessages: 1, minChars: 300, aggressive: true,
+      store: { put: (h, raw) => { store.set(h, raw); return true; } },
+      handle: (n) => `run-abcd1234-${n}`, // 生产 run-stream-sdk 同形（核心 id，不自带 h- 前缀）
+    });
+    const out = messages as unknown as Msg[];
+    const hm = /原文句柄 (\S+?)（本 run 可取回）/.exec(out[0]!.content);
+    ok(!!hm && hm[1] === 'h-run-abcd1234-1', 'W-1b 展示句柄=标签+核心 id（h-run-… 单前缀）', hm?.[1] ?? String(out[0]!.content).slice(0, 80));
+    ok(!!hm && store.has(hm[1]!) && store.get(hm[1]!) === `结果 p0\n` + 'x'.repeat(600),
+      'W-1c ★按展示句柄可从 store 取回原文（双前缀旧实现必 miss 的反证）');
+    const rss2 = CODE(`${A}/src/main/core/run-stream-sdk.ts`);
+    ok(/handle:\s*\(seq\)\s*=>\s*`run-\$\{input\.taskId\.slice\(0,\s*8\)\}-\$\{seq\}`/.test(rss2),
+      'W-1d runSteppedBranch 的 handle 核心 id 不自带 h- 前缀');
   }
 
   console.log('\n【F-2】shadow 只记账不替换');
@@ -69,7 +91,8 @@ async function main(): Promise<void> {
   console.log('\n【F-3】生产形态：CoreToolMessage 数组 content 也能折叠（真机暴露：旧 contentString 只认字符串 ⇒ 生产死代码）');
   {
     const store = new Map<string, string>();
-    const partsMsg = (id: string, n: number) => ({ role: 'tool', content: [{ type: 'tool-result', toolCallId: id, toolName: 'read_file', result: `R${id}\n` + 'x'.repeat(n) }] });
+    // zx_20261215_1 B4（M-13）：read_file/read_document 证据不折 ⇒ 折叠样本改用仍可折的工具（bash）。
+    const partsMsg = (id: string, n: number, toolName = 'bash') => ({ role: 'tool', content: [{ type: 'tool-result', toolCallId: id, toolName, result: `R${id}\n` + 'x'.repeat(n) }] });
     const msgs = [partsMsg('t0', 500), partsMsg('t1', 500), partsMsg('t2', 500), partsMsg('t3', 500)]; // keep=1 ⇒ 前 3 折
     const { messages, stats } = compactRunHistory(msgs as never, { mode: 'on', keepToolMessages: 1, minChars: 300, aggressive: true, store: { put: (h, r) => { store.set(h, r); return true; } }, handle: (n) => `h${n}` });
     const out = messages as unknown as Array<{ content: Array<Record<string, unknown>> }>;
@@ -77,6 +100,42 @@ async function main(): Promise<void> {
       'F-3a ★数组 content 折成摘要（result 替换、结构仍为数组）', String(out[0]!.content[0]!.result).slice(0, 40));
     ok(out[0]!.content[0]!.toolCallId === 't0', 'F-3b ★toolCallId 配对保留');
     ok(stats.compressed >= 3 && stats.applied >= 3, 'F-3c 数组形态 compressed/applied ≥3', `compressed=${stats.compressed} applied=${stats.applied}`);
+  }
+
+  console.log('\n【M-13】证据不折：read_file / read_document 旧 tool 消息原样保留，其它工具仍折');
+  {
+    const store = new Map<string, string>();
+    const partsMsg = (id: string, n: number, toolName: string) => ({ role: 'tool', content: [{ type: 'tool-result', toolCallId: id, toolName, result: `R${id}\n` + 'x'.repeat(n) }] });
+    // 两侧标本：全读文件 ⇒ 一条不折；混入 bash ⇒ 只有 bash 折、读文件原样。
+    const readOnly = [partsMsg('r0', 500, 'read_file'), partsMsg('r1', 500, 'read_file'), partsMsg('r2', 500, 'read_document')];
+    const ro = compactRunHistory(readOnly as never, {
+      mode: 'on', keepToolMessages: 1, minChars: 300, aggressive: true,
+      store: { put: (h, r) => { store.set(h, r); return true; } }, handle: (n) => `h${n}`,
+    });
+    const roOut = ro.messages as unknown as Array<{ content: Array<Record<string, unknown>> }>;
+    ok(String(roOut[0]!.content[0]!.result).startsWith('Rr0') && String(roOut[1]!.content[0]!.result).startsWith('Rr1'),
+      'M-13a ★read_file/read_document 不被折叠（正文原样）');
+    eq([ro.stats.eligible, ro.stats.compressed, ro.stats.applied, store.size], [0, 0, 0, 0],
+      'M-13b 读文件跳过不计入 eligible/compressed/applied/store');
+    eq(ro.stats.skippedReason, 'evidence_skipped', 'M-13c skippedReason 如实记 evidence_skipped（不误报 below_min_chars）');
+    ok(!JSON.stringify(ro.messages).includes('旧工具结果已折叠'), 'M-13d 折叠文案不出现在读文件消息里');
+
+    const mixed = [
+      partsMsg('m0', 500, 'read_file'), partsMsg('m1', 500, 'bash'),
+      partsMsg('m2', 500, 'read_document'), partsMsg('m3', 500, 'bash'), partsMsg('m4', 500, 'bash'),
+    ];
+    const mx = compactRunHistory(mixed as never, {
+      mode: 'on', keepToolMessages: 1, minChars: 300, aggressive: true,
+      store: { put: (h, r) => { store.set(h, r); return true; } }, handle: (n) => `h${n}`,
+    });
+    const mxOut = mx.messages as unknown as Array<{ content: Array<Record<string, unknown>> }>;
+    ok(String(mxOut[0]!.content[0]!.result).startsWith('Rm0') && String(mxOut[2]!.content[0]!.result).startsWith('Rm2'),
+      'M-13e 混合消息里 read_file/read_document 仍原样');
+    ok(String(mxOut[1]!.content[0]!.result).includes('旧工具结果已折叠') && String(mxOut[3]!.content[0]!.result).includes('旧工具结果已折叠'),
+      'M-13f ★同形状 bash 仍折成摘要（豁免不外溢到其它工具）');
+    ok(String(mxOut[4]!.content[0]!.result).startsWith('Rm4'), 'M-13f2 最近 keep 条受保护（bash 原样）');
+    eq([mx.stats.eligible, mx.stats.compressed], [2, 2], 'M-13g eligible 只计可折的 bash（2 条），读文件 2 条不计');
+    eq(mxOut.map((m) => m.content[0]!.toolCallId), ['m0', 'm1', 'm2', 'm3', 'm4'], 'M-13h toolCallId 配对全部保留');
   }
 
   console.log('\n【W-1】接线：runSteppedBranch 用激进折叠');

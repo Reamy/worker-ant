@@ -122,7 +122,8 @@ function sectionS2(): void {
   const ipc = readCode(`${A}/src/main/ipc/project.ipc.ts`);
   ok(handlerBody(ipc, 'task:get').includes('collapseRuntimeEvidenceForDisplay'), 'S2-13 任务详情 IPC 走展示折叠');
   const execEvidence = readCode(`${A}/src/main/core/exec-evidence.ts`);
-  ok(/runtimeEvidence:\s*listRuntimeEvidence\(db,\s*taskId\)/.test(execEvidence), 'S2-14 判卷证据索引仍用 listRuntimeEvidence 原件');
+  // zx_20261214_1 B1（M3）：索引取全量（第三参 0），仍是原件、不折叠——钉更强的形状。
+  ok(/runtimeEvidence:\s*listRuntimeEvidence\(db,\s*taskId,\s*0\)/.test(execEvidence), 'S2-14 判卷证据索引仍用 listRuntimeEvidence 原件（全量）');
   ok(!execEvidence.includes('collapseRuntimeEvidenceForDisplay'), 'S2-15 判卷证据索引不引入折叠');
   const acceptance = readCode(`${A}/src/main/core/acceptance-check.ts`);
   ok(!acceptance.includes('collapseRuntimeEvidenceForDisplay'), 'S2-16 验收判据不引入折叠');

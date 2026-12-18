@@ -143,7 +143,8 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
     }
     const ce = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/completion-emit.ts'), 'utf-8')).join('\n');
     ok(/claimCompletedEmit\(ctx\)/.test(ce), 'A4 统一口复用 claim 幂等门');
-    ok(/完成事件发射失败/.test(ce) && /完成事件判定为本 run 已发过/.test(ce), 'A4 统一口两个失败/跳过分支均有痕迹');
+    // zx_20261214_1 B3（M15）：账上已有/本 run 已记但账上缺 两条分支都要有痕迹（旧文案“判定为本 run 已发过”已改为补发语义）。
+    ok(/完成事件发射失败/.test(ce) && /补发一次/.test(ce), 'A4 统一口两个失败/跳过分支均有痕迹');
     ok(/hasCompletionEvent\(db, taskId\)/.test(ce), 'A4 自检走只认 task.completed 的真源判据');
   }
 }

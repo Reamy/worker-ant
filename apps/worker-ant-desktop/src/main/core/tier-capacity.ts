@@ -211,7 +211,14 @@ export function countCustomPositions(db: CapacityDb): number {
   return countOf(db, 'SELECT COUNT(*) AS c FROM wa_positions WHERE COALESCE(builtin, 0) = 0');
 }
 
-/** 岗位例行数（`wa_position_routines` 全量；停用仍占位，删行才释放）。 */
+/**
+ * 岗位例行数（zx_20261215_4 S2 / M-06）：统一 `wa_schedules` 表 `owner_kind='routine'` 的**例行数**
+ * （同一例行的多条 cron 表达式共享 routine_id，按 routine_id 去重；停用仍占位，删行才释放）。
+ * 旧表 `wa_position_routines` 已降为迁移源/只读历史。
+ */
 export function countPositionRoutines(db: CapacityDb): number {
-  return countOf(db, 'SELECT COUNT(*) AS c FROM wa_position_routines');
+  return countOf(
+    db,
+    "SELECT COUNT(DISTINCT COALESCE(NULLIF(routine_id, ''), id)) AS c FROM wa_schedules WHERE owner_kind = 'routine'",
+  );
 }

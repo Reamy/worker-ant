@@ -547,8 +547,8 @@ async function main(): Promise<void> {
       });
       const empty = sets.filter(s => s.length === 0).length;
       const unknown = sets.flat().filter(n => !registered.has(n));
-      ok(sets.length === 6 && empty === 0 && unknown.length === 0,
-        '★ R-6 六档 `priorityTools` 皆为**在册工具的非空真子集**（M1 搬工具 / M2 改档位都不得写出不存在的工具名）',
+      ok(sets.length === 8 && empty === 0 && unknown.length === 0,
+        '★ R-6 八档 `priorityTools` 皆为**在册工具的非空真子集**（M1 搬工具 / M2 改档位都不得写出不存在的工具名；档数随 zx_20261213_3 S3 补 ui/design 由六转八）',
         `档数 ${sets.length} / 空档 ${empty} / 不在册 ${unknown.length}${unknown.length ? '：' + unknown.join(', ') : ''}`);
     }
   }

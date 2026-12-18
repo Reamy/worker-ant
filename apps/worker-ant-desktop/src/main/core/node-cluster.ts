@@ -35,6 +35,12 @@ export interface ClusterNode {
   tier: LicenseTier | null;
   /** 能力类目（取不到卡 ⇒ `[]`，不伪装成"什么都能干"）。 */
   capabilities: NodeCardCategory[];
+  /**
+   * zx_20261217_4 S2「免手填」：节点的**私网可达地址**（`host:port`）——直透 `GET /api/v1/nodes` 的
+   * `reach_addr`（同一份集群载荷，原样透传不加工）；未共享 / 未上送 / 本机合成行 ⇒ `null`
+   * （不知道就说不知道：不编地址、不猜端口）。面板据此自动取址「按需拉卡」；无地址时按钮禁用并写明原因。
+   */
+  reachAddr: string | null;
   /** 空闲槽位；未知 ⇒ `null`。 */
   freeSlots: number | null;
   /** CPU 使用率 0–100；未知 ⇒ `null`。 */
@@ -107,6 +113,15 @@ function capabilitiesOf(node: Pick<AnsNode, 'card'>): NodeCardCategory[] {
     ? ((node.card as { categories: unknown[] }).categories)
     : [];
   return raw.filter(isNodeCardCategory);
+}
+
+/**
+ * zx_20261217_4 S2「免手填」：台账行的 `reach_addr` **原样透传**（同一份 `GET /api/v1/nodes` 载荷）。
+ * 缺字段 / `null` / 空串 / 只有空白 ⇒ `null`——不补空串、不编地址。
+ */
+function reachAddrOf(node: Pick<AnsNode, 'reach_addr'>): string | null {
+  const raw = typeof node.reach_addr === 'string' ? node.reach_addr.trim() : '';
+  return raw || null;
 }
 
 /** 我方派给某节点的出站单 → (成功率, 平均耗时, 已收口样本数)。 */
@@ -188,6 +203,8 @@ export function buildClusterView(input: {
       local: isLocal,
       tier: isLocal ? input.localTier : tierOf(n),
       capabilities: capabilitiesOf(n),
+      // zx_20261217_4 S2「免手填」：台账里的 `reach_addr` 原样透传（未共享 ⇒ null）；面板据它自动取址拉卡。
+      reachAddr: reachAddrOf(n),
       freeSlots,
       cpu: num(s.cpu_usage_percent),
       mem: ratio(num(s.free_mem), num(s.total_mem)),
@@ -210,6 +227,8 @@ export function buildClusterView(input: {
       local: true,
       tier: input.localTier,
       capabilities: [],
+      // 本机行不在台账里（未注册 / 被人删）⇒ 没有可透传的 `reach_addr`——不编地址。
+      reachAddr: null,
       freeSlots: null,
       cpu: null,
       mem: null,

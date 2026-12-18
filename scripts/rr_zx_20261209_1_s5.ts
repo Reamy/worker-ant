@@ -260,12 +260,12 @@ console.log('\nC5 全源汇总含 ⑩');
 }
 
 // ── C6 IM 入口零新增（判据 5：services/ 无新增交互入口文件）────────────────────────────────
+// zx_20261217_3 B5（M-33）：改为**按该轮 S5 提交 576c907c 的变更面**判（确定性、不受当前工作区洁净度影响）——
+//   旧实现读 `git diff --stat` / `git status --porcelain` 判当前工作区，实施中未提交改动即误红（S7 真标本）。
 console.log('\nC6 IM 入口零新增（判据 5）');
 {
-  const diff = execSync('git diff --stat -- apps/worker-ant-desktop/src/main/services/ || true', { encoding: 'utf-8', cwd: ROOT });
-  const status = execSync('git status --porcelain -- apps/worker-ant-desktop/src/main/services/ || true', { encoding: 'utf-8', cwd: ROOT });
-  const newFiles = status.split('\n').filter((l) => l.startsWith('??') || l.startsWith(' A')).filter(Boolean);
-  ok(diff.trim() === '' && newFiles.length === 0, 'services/ 零改动零新增（只读既有回执，判据 5 原文）', `diff=${diff.trim() || '(空)'} new=${newFiles.length}`);
+  const svcDiff = execSync('git diff-tree --no-commit-id --name-status -r 576c907c -- apps/worker-ant-desktop/src/main/services/ || true', { encoding: 'utf-8', cwd: ROOT }).trim();
+  ok(svcDiff === '', 'services/ 零改动零新增（按 zx_20261209_1 S5 提交 576c907c 变更面判，不依赖工作区）', `diff=${svcDiff || '(空)'}`);
 }
 
 // ── 清场 + 汇总 ──────────────────────────────────────────────────────────────────────────────

@@ -226,9 +226,11 @@ export interface DecomposeDeps {
 }
 
 export const DECOMPOSE_MODEL_TIMEOUT_MS = 5_000;
-export const DECOMPOSE_CHAT_TIMEOUT_MS = 15_000;
+// zx_20261216_1 B3（M-01）：15s/20s 在共享平台端点首次加载模型时偏短（A_20261215_1 规划任务 07:27:26
+//   两次拆解均 timeout ⇒ 降级单任务；上一轮 zx_20261214_4 M-01 同型近月 8 次）→ 放宽到 30s/40s。
+export const DECOMPOSE_CHAT_TIMEOUT_MS = 30_000;
 /** zx_20261201_2 B6：超时/网络错误的一次有界重试超时。 */
-export const DECOMPOSE_RETRY_TIMEOUT_MS = 20_000;
+export const DECOMPOSE_RETRY_TIMEOUT_MS = 40_000;
 
 /** 只有超时/网络类失败值得重试；无端点/鉴权类重试只会拖慢。 */
 export function isRetryableDecomposeFailure(detail: string): boolean {

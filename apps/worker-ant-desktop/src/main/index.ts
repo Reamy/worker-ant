@@ -13,6 +13,11 @@ import { initProjectIpc, stopAllRuntimeProcesses } from './ipc/project.ipc.js';
 import { initPositionsIpc } from './ipc/positions.ipc.js';
 // zx_20261128_3 P1-c（RSI-6）：建议卡 → 立项。
 import { initImprovementIpc } from './ipc/improvement.ipc.js';
+// zx_20261215_2 S2（主线一·定时任务）：计划管理面 IPC（schedule:list/create/toggle/delete）
+//   + 到点促发扫描器（扫 wa_schedules → 落 source='cron' 任务行，执行复用既有 task-scheduler）。
+import { initScheduleIpc } from './ipc/schedule.ipc.js';
+import { SCHEDULE_SCAN_INTERVAL_MS, createScheduleTrigger } from './core/schedule-trigger.js';
+import type { ScheduleDb } from './core/schedule-store.js';
 import { initOpsIpc } from './ipc/ops.ipc.js';
 import { initImIpc, stopAllImAdapters } from './ipc/im.ipc.js';
 import { initAdminIpc, initSkillIpc, initMemoryIpc } from './ipc/admin.ipc.js';
@@ -21,6 +26,7 @@ import { initAnsIpc } from './ipc/ans.ipc.js';
 // zx_20261005 M14: 首启引导 IPC（`setup:state`）——判"要不要弹安装向导"从 localStorage 标志改为**按状态**。
 import { initSetupIpc } from './ipc/setup.ipc.js';
 import { initNodesIpc } from './ipc/nodes.ipc.js';
+import { initAdsIpc } from './ipc/ads.ipc.js';
 import { initDevicesIpc } from './ipc/devices.ipc.js';
 // zx_20261104_3 M3「联」: 授权台一屏（待接入终端 / 待授权设备 / 待答跨机问题；只读）。
 import { initApprovalIpc } from './ipc/approval.ipc.js';
@@ -125,8 +131,7 @@ import { registerProjectors } from './core/event-projectors.js';
 import { TaskScheduler } from './core/task-scheduler.js';
 import { setJobEnqueuer, enqueueJob } from './core/job-enqueuer.js';
 // zx_20261120_1 M2: 岗位例行触发与终态回填（零 electron；此处只做启动接线与事件旁路）。
-import { runRoutine, backfillRoutineRunForTask } from './core/routine-runner.js';
-import { getRoutine } from './core/position-routines.js';
+import { backfillRoutineRunForTask } from './core/routine-runner.js';
 // zx_20261120_3 M1「职·全」：项目级 cron 建单也走同一派生（项目默认岗位）。
 import { resolveDispatchPosition, positionContextFields } from './core/positions.js';
 import { registerAiTaskHandlers } from './core/jobs/ai-task.js';
@@ -464,8 +469,13 @@ app.whenReady().then(async () => {
   // zx_20261029_3 M3: 后台进程面板（list/stop/stopOrphan）——只报孤儿不自动杀，停前一律复核。
   const { initBackgroundIpc } = await import('./ipc/background.ipc.js');
   initBackgroundIpc(db);
+  // zx_20261215_2 S2: 定时计划管理面（schedule:list/create/toggle/delete）——只写 `wa_schedules`；
+  //   到点促发与落任务行在 core/schedule-trigger（下方主进程挂载），执行链路复用 task-scheduler。
+  initScheduleIpc(db, { ensureProject: () => ensureRelayProject(db!) });
   // zx_20261004 M4/M5/M6: 协同面板 IPC（nodes:list / nodes:update / nodes:card）。
   initNodesIpc(db);
+  // zx_20261218_14 S2：社区版广告位 IPC（ads:tick / ads:open / ads:dismiss / ads:getState / ads:setEnabled）。
+  initAdsIpc(db);
   // zx_20261017_1 批二: 审计视图（只读；Team 闸在 core 一处判，锁定不查库）。
   // zx_20261018_3 批七: 新增 `audit:export`（Team `audit_export`），落 `<dataDir>/exports/`。
   initAuditIpc(db, dataDir);
@@ -511,6 +521,10 @@ app.whenReady().then(async () => {
             denied: 'denied' in outcome,
             ...('reason' in outcome ? { reason: String(outcome.reason) } : {}),
             ...('result' in outcome ? { result: String(outcome.result) } : {}),
+            // zx_20261217_4 S3：失败收口的三件（是否重试过 / 下一步 / 第几次尝试）原样透传进规则运行账。
+            ...('retried' in outcome && outcome.retried !== undefined ? { retried: outcome.retried } : {}),
+            ...('next' in outcome && outcome.next !== undefined ? { next: String(outcome.next) } : {}),
+            ...('attempts' in outcome && outcome.attempts !== undefined ? { attempts: Number(outcome.attempts) } : {}),
           };
         },
         onRun: (r) => {
@@ -1194,6 +1208,12 @@ app.whenReady().then(async () => {
   try {
     const { backfillHumanCompletedDocPromotion } = await import('./core/deliverable-lifecycle.js');
     backfillHumanCompletedDocPromotion(db);
+    // zx_20261217_1 B4（修 M-34，用户裁定「只标记」）：历史 /tmp 探针/根外临时交付物只标 retired（不删行不删文件）。
+    try {
+      const { retireOutOfRootTempDeliverables } = await import('./core/task-artifacts.js');
+      const rr = retireOutOfRootTempDeliverables(db);
+      if (rr.retired > 0) console.log(`[task-artifacts] 已标记历史根外/探针交付物 retired ${rr.retired} 件`);
+    } catch { /* 清理失败不阻断启动 */ }
   } catch { /* 回填失败不阻断启动 */ }
 
   // zx_20261028_2 M1（为学日益，为道日损）: 存量终态任务里的**内联**世界快照一次性回收
@@ -1325,17 +1345,49 @@ app.whenReady().then(async () => {
       // zx_20261011_2 M3: 等作答上限改由设置 `node.clarify_wait_sec` 解析（缺省 180s）——读口**一处真源**。
       //   ⚠ 在闭包**外**先求值：`db` 是模块级 `let`，其非 null 收窄不进箭头函数体（tsc 红）。
       const clarifyWaitMs = resolveClarifyWaitMs(db);
-      setRequestAsker((id, question) => askRequester(id, question, { io: requestIo, timeoutMs: clarifyWaitMs }));
+      // zx_20261218_14 S4：接收端管理员确认门（缺省 off 行为逐字不变）；gate 读库与合并都在闭包外先取值。
+      const gateDb = db;
+      const gateNodeId = ensureNodeIdentity(db).id;
+      const { readRelayConfirmMode, gateBeforeRun, gateAfterRun, askLocallyThenUpstream } = await import('./core/node-relay-approval.js');
+      const { createRelayAuthPusher } = await import('./core/im/relay-auth-push.js');
+      const relayAuthPusher = createRelayAuthPusher({ push: (message, kind) => pushImOwnerNotice(gateDb, message, kind) });
+      setRequestAsker((id, question) =>
+        askLocallyThenUpstream({
+          db: gateDb,
+          requestId: id,
+          question: question.question,
+          timeoutMs: clarifyWaitMs,
+          nodeId: gateNodeId,
+          onPending: () => {
+            void eventBus.emit('node.request_pending_admin', {
+              requestId: id, category: '', requesterKeyPrefix: '', stage: 'clarify', question: question.question,
+            });
+            relayAuthPusher.onPending({ requestId: id, stage: 'clarify', question: question.question });
+          },
+          askUpstream: () => askRequester(id, question, { io: requestIo, timeoutMs: clarifyWaitMs }),
+        }),
+      );
       // 到场/收口（M13）：入**不可变事件日志**（两件合看即这次调用的一生），面板据此刻画调用记录。
       _nodeRequestWorker = startNodeRequestWorker({
-        nodeId: ensureNodeIdentity(db).id,
+        nodeId: gateNodeId,
         io: requestIo,
         runner: makeRelayRunner({ db, dataDir }),
+        gate: {
+          beforeRun: (req) => gateBeforeRun(gateDb, req, readRelayConfirmMode(gateDb), { nodeId: gateNodeId }),
+          afterRun: (req, outcome) => gateAfterRun(gateDb, req, outcome, readRelayConfirmMode(gateDb), { nodeId: gateNodeId }),
+        },
         onEvent: (e) => {
           // ⚠ **不再手抄白名单**（M10 修）：整对象透传（唯剔 `type` 作落库键）——见 `nodeRequestEventToLog`。
           //   白名单会漏新增字段（M9 的 `requestPayload` 就漏了⇒B 端台账缺"派来的是什么"）。
           const { type, data } = nodeRequestEventToLog(e);
           void eventBus.emit(type, data);
+          if (e.type === 'node.request_pending_admin') {
+            const requesterPrefix = e.requesterKeyPrefix;
+            relayAuthPusher.onPending({
+              requestId: e.requestId, stage: e.stage ?? 'accept', title: e.title, summary: e.summary,
+              question: e.question, category: e.category, requesterKeyPrefix: requesterPrefix,
+            });
+          }
         },
       });
       _nodeHeartbeat = startNodeHeartbeat(db, {
@@ -1482,6 +1534,74 @@ app.whenReady().then(async () => {
     } catch { /* 扫描失败不影响主流程 */ }
   }, 20_000));
 
+  // zx_20261215_2 S2（主线一·定时任务）：到点促发扫描器——每 20s 扫 `wa_schedules` 里
+  //   `enabled=1 AND next_run_at <= now` 的计划，以 `source='cron'` 落一条 `wa_tasks` pending 行并推进
+  //   `next_run_at/last_run_at`（同计划至多促发一次；失败退重试窗口）。执行链路全复用 `task-scheduler`。
+  //   首次扫描延后 5s（避开启动争用）；过期积压只补一次、不雪崩回放（见 schedule-trigger 头注释）。
+  if (db) {
+    const scheduleTrigger = createScheduleTrigger({
+      db: db as unknown as ScheduleDb,
+      ensureProject: () => ensureRelayProject(db!),
+      // zx_20261215_4 S2（M-06）：三类定时计划统一动作依赖（注入到 core；核心零 electron）
+      enqueueJob: (type, payload) => {
+        try { enqueueJob(db!, type, payload); } catch (e) { log.warn({ type, err: (e as Error).message }, '定时任务入队失败'); }
+      },
+      resolveProjectPosition: (projectId) => {
+        const derived = resolveDispatchPosition(db!, {
+          projectId,
+          allowProjectDefault: readBoolSetting(db!, 'position.default_from_project'),
+        });
+        return { positionId: derived.positionId, context: positionContextFields(derived) };
+      },
+      runProjectCommand: async ({ projectId, command }) => {
+        // 原 runCronHandler 的 cron_run_command 分支：异步 exec（不阻塞主进程）+ 写 cron 心跳契约。
+        const proj = db!.prepare("SELECT status, working_dir, cron_schedule FROM wa_projects WHERE id = ?").get(projectId) as
+          | { status?: string; working_dir?: string; cron_schedule?: string }
+          | undefined;
+        if (!proj || proj.status !== 'active') return { ok: false, error: 'project_inactive' };
+        try {
+          writeCronHeartbeat(projectId, proj.cron_schedule || '', true);
+          const { exec } = await import('node:child_process');
+          await new Promise<void>((resolve, reject) => {
+            exec(command, {
+              cwd: proj.working_dir || undefined,
+              timeout: 30 * 60 * 1000,
+              maxBuffer: 10 * 1024 * 1024,
+              encoding: 'utf-8',
+            }, (err) => { if (err) reject(err); else resolve(); });
+          });
+          writeCronHeartbeat(projectId, proj.cron_schedule || '', true);
+          return { ok: true };
+        } catch (e) {
+          const msg = (e as Error).message || String(e);
+          console.error(`[Cron] cron_run_command 执行失败:`, msg.slice(0, 500));
+          writeCronHeartbeat(projectId, proj.cron_schedule || '', false);
+          return { ok: false, error: msg };
+        }
+      },
+      emitTaskStatusChanged: (payload) => {
+        void eventBus.emit('task.status_changed', payload).catch(() => {});
+      },
+      onEvent: (e) => {
+        if (e.type === 'failed') log.error({ scheduleId: e.scheduleId, detail: e.detail }, '定时计划促发失败');
+        else if (e.type === 'fired') log.info({ scheduleId: e.scheduleId, detail: e.detail }, '定时计划到点促发');
+        else if (e.type === 'skipped') log.info({ scheduleId: e.scheduleId, detail: e.detail }, '定时计划跳过');
+      },
+    });
+    const runScheduleScan = () => {
+      try {
+        const r = scheduleTrigger.scanOnce();
+        if (r.fired > 0 || r.failed > 0) {
+          log.info({ fired: r.fired, failed: r.failed, skipped: r.skipped, taskIds: r.taskIds }, '定时计划扫描完成');
+        }
+      } catch (e) {
+        log.error({ error: (e as Error).message }, '定时计划扫描失败');
+      }
+    };
+    trackShutdownTimer(setTimeout(runScheduleScan, 5_000));
+    trackShutdownTimer(setInterval(runScheduleScan, SCHEDULE_SCAN_INTERVAL_MS));
+  }
+
   // zx_20260904_7 优化① (2026-09-04): 张力自动调节周期扫描——对 active 项目的 autoAdjust 张力按规则移滑块（每 5 分钟）
   trackShutdownTimer(setInterval(() => {
     if (!db) return;
@@ -1554,128 +1674,8 @@ app.whenReady().then(async () => {
     import('./core/system-bootstrap.js').then(({ startPeriodicInvariantCheck }) => { try { trackShutdownTimer(startPeriodicInvariantCheck(db!)); } catch (e) { console.warn('[工蚁] 定期架构抽查启动失败:', (e as Error).message); } }).catch(() => {});
   }, 5000));
 
-  // 注册活跃项目的 cron 定时作业（提取为可复用函数，供项目更新时重新注册）
-  const runCronHandler = async (projectId: string) => {
-    if (!db) return;
-    // 重新读取项目最新配置（cron_run_command/cron_create_task 可能已更新）
-    const projRow = db.prepare("SELECT status, context_json, working_dir, cron_schedule FROM wa_projects WHERE id = ?").get(projectId) as { status: string; context_json: string; working_dir: string; cron_schedule: string } | undefined;
-    if (!projRow || projRow.status !== 'active') return;
-    const ctxJson = JSON.parse(projRow.context_json || '{}');
-
-    // FIX-B: 优先执行 cron_run_command（直接执行外部脚本，绕过 AI Agent）
-    const runCmd = ctxJson.cron_run_command as string | undefined;
-    if (runCmd) {
-      try {
-        // 先更新心跳（cron 已触发）——盘后 run_scheduled.py 长流程要跑 20+ 分钟，
-        // 若只在执行完成后才写心跳，期间守护进程会误判「cron 不存活」而兜底重跑，导致重复推送。
-        writeCronHeartbeat(projectId, projRow.cron_schedule || '', true);
-        const { exec } = await import('node:child_process');
-        // 用异步 exec（回调）而非 execSync：execSync 会同步阻塞主进程，cron 脚本
-        // 卡住时（如盘前简报数据源/LLM 慢）直接导致界面假死。异步化后不阻塞事件循环。
-        await new Promise<void>((resolve, reject) => {
-          exec(runCmd, {
-            cwd: projRow.working_dir || undefined,
-            timeout: 30 * 60 * 1000,
-            maxBuffer: 10 * 1024 * 1024,
-            encoding: 'utf-8',
-          }, (err) => {
-            if (err) reject(err);
-            else resolve();
-          });
-        });
-        console.log(`[Cron] cron_run_command 执行成功: ${runCmd.slice(0, 80)}`);
-        // 更新 cron 心跳，让 A股守护进程识别 cron 存活，避免误判兜底
-        writeCronHeartbeat(projectId, projRow.cron_schedule || '', true);
-      } catch (e) {
-        console.error(`[Cron] cron_run_command 执行失败:`, (e as Error).message?.slice(0, 500));
-        writeCronHeartbeat(projectId, projRow.cron_schedule || '', false);
-      }
-      // 脚本生成 .txt 通知文件，由 F3 定时推送(im-router.ts)发送 IM，无需额外处理
-      return;
-    }
-
-    // cron_create_task 模板创建 AI 任务（仅无 cron_run_command 时）
-    const tmpl = ctxJson.cron_create_task as { title?: string; description?: string; priority?: number } | undefined;
-    if (tmpl?.title) {
-      const taskId = crypto.randomUUID();
-      // zx_20261120_3 M1：cron 建单按项目默认岗位（恰好一个启用岗位时；否则 none）。
-      const derivedPosition = resolveDispatchPosition(db, {
-        projectId,
-        allowProjectDefault: readBoolSetting(db, 'position.default_from_project'),
-      });
-      db.prepare(
-        "INSERT INTO wa_tasks (id, project_id, title, description, priority, status, source, context_json, position_id) VALUES (?, ?, ?, ?, ?, 'pending', 'cron', ?, ?)"
-      ).run(taskId, projectId, tmpl.title, tmpl.description || '', tmpl.priority ?? 0, JSON.stringify({
-        source: 'cron', cron_triggered: true,
-        ...positionContextFields(derivedPosition),
-      }), derivedPosition.positionId);
-      enqueueJob(db, 'ai-task', { taskId, projectId, source: 'cron' });
-      console.log(`[Cron] 定时触发: 项目=${projectId.slice(0, 8)} 任务=${taskId.slice(0, 8)}`);
-      return;
-    }
-
-    // 无命令无模板 → 恢复 source=cron 的暂停任务
-    const cronTasks = db.prepare("SELECT id FROM wa_tasks WHERE project_id = ? AND status = 'paused' AND source = 'cron' ORDER BY updated_at DESC").all(projectId) as Array<{ id: string }>;
-    if (cronTasks.length > 0) {
-      for (const t of cronTasks) {
-        db.prepare("UPDATE wa_tasks SET status = 'pending' WHERE id = ?").run(t.id);
-        // zx_20260915 P0-5(e): 该 `pending` 转移此前**无事件**（事件溯源里不存在，界面停在 paused 需手刷）——
-        //   D1 那处已于 M2 · P0-3(d) 补发，本处是同一病最后一个漏网的转移。
-        //   本次转 `pending` 后由调度器扫描（`task-scheduler.ts:405-413` 的 `getReadyTasks`）自动入队
-        //   `resume-ai-task`，载荷**仅 `{taskId}`**（无 message、无 initiator）⇒ 处理器取缺省 `'system'`、
-        //   自造 `[系统恢复]` 块；故"有未答复提问"时守卫会以 `[待回复]` 横幅替掉自造块（「继续」不等于「同意」）。
-        eventBus.emit('task.status_changed', { taskId: t.id, task_id: t.id, projectId, newStatus: 'pending', new_status: 'pending' }).catch(() => {});
-      }
-      console.log(`[Cron] 恢复 ${cronTasks.length} 个暂停的 cron 任务: 项目=${projectId.slice(0, 8)}`);
-    }
-  };
-
-  const registerProjectCron = (projectId: string) => {
-    if (!db) return;
-    const projRow = db.prepare("SELECT cron_schedule, cron_timezone FROM wa_projects WHERE id = ? AND status = 'active'").get(projectId) as { cron_schedule: string; cron_timezone: string } | undefined;
-    scheduler.unregisterCronJob(projectId);
-    if (!projRow?.cron_schedule) return;
-    try {
-      scheduler.registerCronJob(projectId, projRow.cron_schedule, projRow.cron_timezone || 'Asia/Shanghai', () => runCronHandler(projectId));
-      console.log(`[Cron] 已注册定时作业: 项目=${projectId.slice(0, 8)} cron="${projRow.cron_schedule}"`);
-    } catch (e) { console.error(`[Cron] 注册失败: 项目=${projectId.slice(0, 8)}`, (e as Error).message); }
-  };
-
-  const activeProjects = db.prepare("SELECT id FROM wa_projects WHERE status = 'active' AND cron_schedule IS NOT NULL AND cron_schedule != ''").all() as Array<{ id: string }>;
-  for (const proj of activeProjects) {
-    registerProjectCron(proj.id);
-  }
-  console.log(`[Cron] 已注册 ${activeProjects.length} 个项目的定时作业`);
-
-  // 注入 cron 重新注册回调（供 project.ipc.ts 项目更新时调用）
-  try {
-    const { setCronRegistrar } = await import('./ipc/project.ipc.js');
-    setCronRegistrar(registerProjectCron);
-  } catch {}
-
-  // zx_20261120_1 M2: 岗位例行——启动注册 + 变更重注册（与项目 cron 同一形态、各自一本账）。
-  //   只按「例行定义是否启用」注册；项目/岗位/绑定状态在每次触发时**现读**（停用即跳过并留痕），
-  //   故停用再启用无需重注册，定义本身变更才需要。
-  const registerRoutineJob = (routineId: string) => {
-    if (!db) return;
-    const routine = getRoutine(db, routineId);
-    if (!routine || Number(routine.enabled) !== 1) { scheduler.unregisterRoutineJob(routineId); return; }
-    scheduler.registerRoutineJob(routineId, routine.cron, routine.timezone || 'Asia/Shanghai', async () => {
-      if (!db) return;
-      const r = runRoutine(db, routineId, {
-        trigger: 'schedule',
-        enqueue: (taskId, projectId) => { enqueueJob(db!, 'ai-task', { taskId, projectId, source: 'routine' }); },
-      });
-      if (!r.ok) console.log(`[Routine] 未跑：${routineId.slice(0, 8)} reason=${r.reason}`);
-    });
-  };
-  try {
-    const ids = db.prepare('SELECT id FROM wa_position_routines WHERE enabled = 1').all() as Array<{ id: string }>;
-    for (const row of ids) registerRoutineJob(row.id);
-    console.log(`[Routine] 已注册 ${ids.length} 条岗位例行`);
-    const { setRoutineRegistrar } = await import('./ipc/positions.ipc.js');
-    setRoutineRegistrar(registerRoutineJob);
-  } catch (e) { console.warn('[Routine] 启动注册跳过:', (e as Error).message); }
+  // zx_20261215_4 S2（M-06）：项目级 cron / 岗位例行已统一由 wa_schedules + 上方 20s 扫描器驱动；
+  //   原 node-cron 双注册（runCronHandler/registerProjectCron/registerRoutineJob）已撤除，旧表由启动迁移迁入。
 
   // 任务完成 IM 通知已移至 ai-task.ts 的 F2 逻辑（智能内容 + 遍历所有渠道），此处不再重复推送
 

@@ -16,6 +16,8 @@ import { walkWorkingDir, type WorkingFile } from './working-dir-walk.js';
 // ⚠ 与 `working-dir-scan-cache` 互为 import（它要 `scanWorkingDirOnce`，本文件要 `factListingCached`）：
 //   两侧只在**函数体内**读对方绑定、顶层不求值 ⇒ ESM 循环安全（与 `exec-finalize` 回引 `agent-executor` 同形）。
 import { factListingCached } from './working-dir-scan-cache.js';
+// zx_20261218_3 S3（归因同源）：新增归因只认本任务写入账（`wa_task_files`）——读口与路径判据一处真源。
+import { isPathInLedger, normalizeLedgerPath, taskWrittenRelPaths } from './task-file-ledger.js';
 
 const logger = createLogger('world-snapshot');
 
@@ -351,12 +353,18 @@ async function enrichWithGit(snap: Record<string, unknown>, workingDir: string):
  *  zx_20261124_3 批6：额外挂 `gitStatus`/`gitHead`（若是 git 工作树）。采样上限**不变**（2000）——
  *  大仓全量 stat 的开销不在这里付；git 通道只补"仓库里哪些文件增删/改动"这件采样看不到的事。
  */
-export async function captureWorldSnapshot(db: Database.Database, projectId: string): Promise<Record<string, unknown> | null> {
+export async function captureWorldSnapshot(
+  db: Database.Database,
+  projectId: string,
+  opts?: { maxEntries?: number; deadlineMs?: number; yieldEvery?: number },
+): Promise<Record<string, unknown> | null> {
   try {
     const proj = db.prepare('SELECT working_dir FROM wa_projects WHERE id = ?').get(projectId) as { working_dir: string } | undefined;
     // zx_20261109_1 B2：一次扫描（walker + 全量 stat）产出候选与样本 size，快照由 `snapshotFromScan` 一处成文。
     //   采样面不变：文件仍由 `isSampledWorkingFile` 最终过滤（B1 剪枝口径），`fileCount` 仍记截断前真实总数。
-    const scan = proj?.working_dir ? await scanWorkingDirOnce(proj.working_dir) : null;
+    // zx_20261214_3 B5（M16）：可选 opts 透传 `scanWorkingDirOnce`（缺省行为不变：10s deadline / 200k 条目）；
+    //   回归里超大夹具可显式给非约束 deadline，避免并行满载时把「扫得慢」误报成 truncatedScan。
+    const scan = proj?.working_dir ? await scanWorkingDirOnce(proj.working_dir, opts) : null;
     const snap = snapshotFromScan(db, projectId, scan);
     if (!snap) return null;
     return await enrichWithGit(snap, proj?.working_dir ?? '');
@@ -506,9 +514,28 @@ function isGitDeleteCode(code: string): boolean { return code.includes('D'); }
 export function compareSnapshots(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
-  opts?: { taskId?: string; dataDir?: string; scopeTaskIds?: string[] },
+  opts?: {
+    taskId?: string; dataDir?: string; scopeTaskIds?: string[];
+    /**
+     * zx_20261218_3 S3（归因同源）：本任务写入账（`wa_task_files` 派生）。给了就**只认账内路径**作新增归因；
+     * 缺省不传 ⇒ 旧行为逐字不变（既有 rr 直测与旧调用点兼容）；删侧语义不动。
+     */
+    taskWrites?: { paths: string[]; writeCalls?: number };
+  },
 ): string[] {
   const issues: string[] = [];
+
+  // zx_20261218_3 S3（归因同源，M-09/M-13）：新增归因凭据 = 本任务写入账里列出的路径。
+  //   · 传了 `taskWrites` ⇒ 只有账内路径才报 `[文件新增]`；`paths` 为空 ⇒ 一条新增都不归因；
+  //   · **不按 `writeCalls > 0` 放行**：该计数连被拒的写调用也算（本轮真事故 `fileMutationCount=1`
+  //     来自被拒的 `/tmp` 写），它不是「本任务写过」的凭据；`writeCalls` 只作对账参考；
+  //   · 缺省不传 ⇒ 下面 `ownedWriteSet === null`，增删判定与前逐字一致。
+  const ownedWriteSet = opts?.taskWrites
+    ? new Set(opts.taskWrites.paths.map(normalizeLedgerPath).filter(Boolean))
+    : null;
+  const attributeAdditions = (list: string[], pickPath: (s: string) => string): string[] => (
+    ownedWriteSet === null ? list : list.filter((s) => isPathInLedger(pickPath(s), ownedWriteSet))
+  );
 
   // 增删两条告警的**唯一**成文处（采样通道与 git 通道共用，避免两套文案分家）。
   //   放在函数体内：`compareSnapshots` 仍是纯同步函数，本块不引入任何 I/O。
@@ -548,7 +575,8 @@ export function compareSnapshots(
       if (isGitAddCode(code)) deletions.push(p);
       else if (isGitDeleteCode(code)) additions.push(p);
     }
-    reportFileChanges(deletions, additions);
+    // zx_20261218_3 S3：git 通道的「新增」（含 untracked）只认本任务写入账；删侧保持现状。
+    reportFileChanges(deletions, attributeAdditions(additions, (s) => s));
   } else {
 
     const beforeFiles = new Set(before.fileHashes as string[]);
@@ -582,7 +610,8 @@ export function compareSnapshots(
       const actualAdditions = newFiles.filter(f => !deletedNames.has(extractName(f)));
 
       // zx_20261124_3 批6：增删两条告警由 `reportFileChanges` 一处成文（git 通道与采样通道同文案）。
-      reportFileChanges(actualDeletions, actualAdditions);
+      // zx_20261218_3 S3：采样通道的「新增」同样只认本任务写入账（`fileHashes` 形如 `<rel>:<size>`，取 `<rel>` 比）。
+      reportFileChanges(actualDeletions, attributeAdditions(actualAdditions, extractName));
     }
   }
   // 任务状态变更与文件采样无关（taskStates 从不截断）——截断时这一项照常如实比
@@ -636,32 +665,46 @@ export async function auditWorldConsistency(
       scan = opts?.scan ? await opts.scan.catch(() => null) : await scanWorkingDirOnce(workingDir);
       return scan;
     };
+    // zx_20261218_3 S3（归因同源，M-09/M-10）：**本任务写入账**（`wa_task_files`）——归因的唯一凭据。
+    //   三种情况必须分得清：有账（含 `[]`＝有表但确实没写过）⇒ 只认账内路径；`null`（缺表/异常）⇒
+    //   **回落现行 mtime 窗口扫描行为逐字不变**（旧夹具/老库兼容）。
+    let ownedRel: string[] | null = null;
+    try { ownedRel = taskWrittenRelPaths(db, taskId, workingDir); } catch { ownedRel = null; }
     // zx_20261104_1 M7：**第二证据通道**——本任务命令窗口内实际写入的文件。
     //   它与前后快照互补：快照截断时至少还有"本任务确实动过哪些文件"这一本账；
     //   与 fileMutationCount（write_file/edit_file 调用次数）对账，对不上时如实写差额，不静默。
+    //   zx_20261218_3 S3：有写入账时清单改由写账派生（mtime 窗口会扫到监控/ANS/日志等他人写入 ⇒ 冒名）；
+    //   与 fileMutationCount 的对账句保留，并注明引擎计数含被拒/未落盘调用（M-13）。
     if (opts?.runStartedAtMs) {
       try {
         const sc = await ensureScan();
         const since = opts.runStartedAtMs;
-        const names = (sc?.files ?? [])
-          .filter((f) => typeof f.mtimeMs === 'number' && f.mtimeMs >= since)
-          .map((f) => path.relative(workingDir, f.abs) || f.abs)
-          .sort();
+        const names = ownedRel !== null
+          ? [...new Set(ownedRel)].sort()
+          : (sc?.files ?? [])
+            .filter((f) => typeof f.mtimeMs === 'number' && f.mtimeMs >= since)
+            .map((f) => path.relative(workingDir, f.abs) || f.abs)
+            .sort();
         const shown = names.slice(0, SNAPSHOT_LIST_LIMIT);
         const tail = names.length > shown.length ? ` …（共 ${names.length} 个）` : '';
         const mut = typeof opts.fileMutationCount === 'number' ? opts.fileMutationCount : null;
         const diff = mut != null && mut !== names.length
-          ? `；与文件改写计数不符：引擎记 ${mut} 次、窗口盘点 ${names.length} 个（差额 ${Math.abs(mut - names.length)}；改写计数含同一文件多次编辑）`
+          ? (ownedRel !== null
+            ? `；与文件改写计数不符：引擎记 ${mut} 次写调用（含被拒/未落盘）、写账 ${names.length} 个（差额 ${Math.abs(mut - names.length)}；归因只认本任务写入账）`
+            : `；与文件改写计数不符：引擎记 ${mut} 次、窗口盘点 ${names.length} 个（差额 ${Math.abs(mut - names.length)}；改写计数含同一文件多次编辑）`)
           : '';
+        const channelBody = ownedRel !== null
+          ? `本任务写入账记 ${names.length} 个文件${shown.length ? `：${shown.join(', ')}${tail}` : ''}${diff}（只认本任务 wa_task_files 写入账，不是世界全量）`
+          : `本任务命令窗口写入 ${names.length} 个文件${shown.length ? `：${shown.join(', ')}${tail}` : ''}${diff}（这是本任务写过的，不是世界全量）`;
         const checks = Array.isArray(ctx.finalize_checks) ? (ctx.finalize_checks as string[]) : [];
-        if (!sc && workingDir) {
+        if (ownedRel === null && !sc && workingDir) {
           // 扫描不可用 ≠ 没写过文件：如实说"没盘点到"，不写"写入 0 个"。
           checks.push(tagWithRun('[INFO] 世界模型审计：工作目录扫描不可用，本轮未做命令窗口盘点', opts.runId));
-        } else if (sc?.truncatedScan) {
+        } else if (ownedRel === null && sc?.truncatedScan) {
           // G15：大仓上限触发 ⇒ 结论只覆盖已扫描部分，**不得**把截断写成"本任务未写文件"。
           checks.push(tagWithRun(`[INFO] 世界模型审计：工作目录过大（本轮只检查了前 ${sc.entriesScanned} 条，达到条目或时长上限后提前结束），未完成全量盘点与增删判定；已扫描范围内本任务命令窗口写入 ${names.length} 个文件${shown.length ? `：${shown.join(', ')}${tail}` : ''}${diff}（不是全量）`, opts.runId));
         } else {
-          checks.push(tagWithRun(`[INFO] 世界模型审计第二通道：本任务命令窗口写入 ${names.length} 个文件${shown.length ? `：${shown.join(', ')}${tail}` : ''}${diff}（这是本任务写过的，不是世界全量）`, opts.runId));
+          checks.push(tagWithRun(`[INFO] 世界模型审计第二通道：${channelBody}`, opts.runId));
         }
           // A_20261205_5 E：本任务写进项目 `data/` 的**非沙箱、非交付**文件 → 升 WARN（只可见、不阻断）。
           //   真事故：S3 的探针用生产 publish 写了两张假卡到 data/sent_payloads/20261205/，
@@ -723,6 +766,8 @@ export async function auditWorldConsistency(
     } catch { /* 子任务读不到时范围收窄为本任务（自身流转仍被排除） */ }
     const issues = compareSnapshots(before, after, {
       taskId, dataDir: opts?.dataDir, scopeTaskIds: [taskId, ...childIds],
+      // zx_20261218_3 S3：有写入账 ⇒ 新增归因只认账内路径；无表（null）⇒ 不传（旧行为逐字不变）。
+      ...(ownedRel !== null ? { taskWrites: { paths: ownedRel, writeCalls: opts?.fileMutationCount } } : {}),
     });
     // zx_20260922_1 M5（F7）：**分级**——「截断 ⇒ 没做判断」是如实说明（info），
     //   「比出 N 项不一致」才是告警（warn）。此前二者共用一条通道 ⇒ 大工作树上恒真的 [WARN]（狼来了）。

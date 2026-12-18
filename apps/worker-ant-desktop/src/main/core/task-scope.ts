@@ -79,6 +79,51 @@ export function isRestrictedScope(scope: TaskScope): boolean {
   return scope.mode !== 'unrestricted';
 }
 
+/**
+ * zx_20261218_3 S2（M-01）：任务写范围的**三态口径**（`TaskScopeMode` 的对外名字）。
+ *
+ * 拒绝文案（`tool-guards.ts` 的 `shellRejectAdvice` 与 `tools/write.ts` 的 `TASK_SCOPE_HINT`）
+ * 共用这一份口径，才知道「本任务到底能写到哪」——**不在文案里各写一份**。
+ * `unrestricted` 即「可写」，不叫 `unrestricted` 以免文案说「本任务写范围是 unrestricted」。
+ */
+export type WriteScopeKind = 'read-only' | 'plans-only' | 'read-write';
+
+/** 把 `TaskScope` 归一成三态写范围口径（与 `checkWriteScope` 同一套 mode，不再造第二套）。 */
+export function writeScopeKindOf(scope: TaskScope): WriteScopeKind {
+  return scope.mode === 'unrestricted' ? 'read-write' : scope.mode;
+}
+
+/**
+ * 任务级 scope 拒绝文案的**原句**（正文逐字保留：既有 rr 与用户可见文本都按它核对）。
+ * 移到 `task-scope.ts` 是因为拒绝建议的**一处真源**在这里：`write.ts` 的 `TASK_SCOPE_HINT`
+ * 与 `tool-guards.ts` 的 `taskScopeDenialHint` 同读它，不再两处手抄。
+ */
+export const TASK_SCOPE_BASE_HINT = '任务级权限边界（仅读/仅方案）由建单时的「权限边界」决定；对话回复不会改变它。请在任务详情页或任务管理页的编辑弹窗把「权限边界」改成「仅方案」/「可写」后重试（任务未结束时）；只出方案请选「仅方案」。';
+
+/**
+ * zx_20261218_3 S2（M-01）：写范围受限时追加的**出路句**。
+ *
+ * 病根：`tool-guards` 的 `illegal_char` 拒绝建议「先 write_file 写临时文件（/tmp/x.py）再跑」，
+ * 而 `write.ts` 的 scope 拒绝又把 `/tmp` 写拒掉——两份拒绝文案互相把模型引向死路
+ * （`wa_task_runtime_evidence` rowid 23978 → 23979 → 23980：多行 `python3 -c` 被判非法 ⇒
+ *  `write_file /tmp/zx18_3_probe.py` 被判 scope ⇒ 只好改回单行 `python3 -c` 才走通）。
+ * 本句把出路说到**本任务真能走通**的那条：单行内联探针 / 只读工具——不再指 `/tmp`。
+ */
+export const TASK_SCOPE_RESTRICTED_GUIDANCE = '若上一条 `bash` 拒绝建议你先写脚本再跑：本任务写范围不允许该路径，请改用单行 `python3 -c` / `node -e` 或 `read_file`/`search_content`。';
+
+/**
+ * 任务级 scope 拒绝的 **hint**（一处真源，按写范围决定要不要追加出路句）。
+ *
+ * · `read-only` / `plans-only` ⇒ 原句 + 出路句（写了 `/tmp` 之类的范围外路径时，模型下一手有路可走）；
+ * · `read-write` / 缺省（不传）⇒ **只有原句**——与改造前逐字一致，旧调用点与旧 rr 兼容。
+ */
+export function taskScopeDenialHint(writeScope?: WriteScopeKind): string {
+  if (writeScope === 'read-only' || writeScope === 'plans-only') {
+    return `${TASK_SCOPE_BASE_HINT} ${TASK_SCOPE_RESTRICTED_GUIDANCE}`;
+  }
+  return TASK_SCOPE_BASE_HINT;
+}
+
 /** `plans-only` 任务唯一允许的写根：`<workingDir>/plans`。 */
 export function plansRootOf(workingDir: string): string {
   return path.resolve(workingDir, 'plans');

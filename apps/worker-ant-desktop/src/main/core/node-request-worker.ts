@@ -23,6 +23,8 @@ import {
   type NodeCardCategory,
 } from '@worker-ant/shared-types';
 import { availableToolNames, type TaskArchetype } from './task-archetype.js';
+// zx_20261218_14 S4：待确认事件的标题/摘要口径与管理员确认模块同源。
+import { relayApprovalSummary, relayApprovalTitle } from './node-relay-approval.js';
 
 /**
  * 类目 → 原型档 的**唯一映射**（M12）。
@@ -98,7 +100,32 @@ export type RequestRunner = (
    *   在途执行并如实回传 `cancelled`。不传 ⇒ 不支持停止（旧执行体），跑完按真实结局回传。
    */
   cancelled?: () => Promise<boolean>,
+  /**
+   * zx_20261218_14 S4：接收端管理员在接单时追加的补充要求（可选）。不传 ⇒ 与旧行为逐字一致；
+   *   真机 `makeRelayRunner` 会将其拼进任务描述（`[本机管理员补充要求]` 段）。
+   */
+  opts?: { supplement?: string },
 ) => Promise<RequestRunResult>;
+
+/**
+ * zx_20261218_14 S4：**接收端管理员确认门**（注入点）。
+ *   · `beforeRun`：执行前问一次 —— `run`（可带补充）/ `wait`（不执行不回报，等管理员）/ `reject`（回传 cancelled）；
+ *   · `afterRun`：执行后问一次 —— `report`（照常回传，可替换 outcome）/ `hold`（先不回传，等管理员确认/退回）。
+ * 不注入 gate ⇒ worker 全流程与旧版逐字一致（既有回归零变化）。
+ */
+export type RelayBeforeRunResult =
+  | { action: 'run'; supplement?: string }
+  | { action: 'wait'; firstTime: boolean }
+  | { action: 'reject'; reason: string };
+
+export type RelayAfterRunResult =
+  | { action: 'report'; outcome: RequestRunResult }
+  | { action: 'hold'; firstTime: boolean };
+
+export interface RelayGate {
+  beforeRun(req: AnsNodeRequest): Promise<RelayBeforeRunResult> | RelayBeforeRunResult;
+  afterRun(req: AnsNodeRequest, outcome: RequestRunResult): Promise<RelayAfterRunResult> | RelayAfterRunResult;
+}
 
 /** 拉取 / 回传接口（注入点）：真机走 `ans-client`，回归喂假。 */
 export interface RequestIo {
@@ -118,9 +145,15 @@ export interface RequestIo {
 }
 
 export interface NodeRequestEvent {
-  type: 'node.request_received' | 'node.request_completed';
+  type: 'node.request_received' | 'node.request_completed' | 'node.request_pending_admin';
   requestId: string;
   category: string;
+  /** zx_20261218_14 S4：`node.request_pending_admin` 时标出待确认阶段（accept / complete / clarify）。 */
+  stage?: 'accept' | 'clarify' | 'complete';
+  /** 待确认事件可带的标题/摘要/问题（供 IM 推送复述；其它事件不带）。 */
+  title?: string;
+  summary?: string;
+  question?: string;
   /**
    * 回传终态时携带（`received` 时为 `undefined`）。
    * zx_20261030_1 M3：新增 `cancelled`——派活方叫停后真停的如实回报（既不是完成，也不是失败）。
@@ -157,6 +190,8 @@ export interface NodeRequestWorkerOpts {
   nodeId: string;
   io: RequestIo;
   runner: RequestRunner;
+  /** zx_20261218_14 S4：接收端管理员确认门（可选；缺省不拦截 = 旧行为逐字不变）。 */
+  gate?: RelayGate;
   /** 每件请求的**到场/收口**回调（M13）——真机接 `eventBus`（持久化事件），回归用于断言。异常不外溢。 */
   onEvent?: (e: NodeRequestEvent) => void;
 }
@@ -188,6 +223,40 @@ export function startNodeRequestWorker(opts: NodeRequestWorkerOpts): NodeRequest
       }
       let handled = 0;
       for (const req of requests) {
+        // zx_20261218_14 S4：接收端管理员确认门（before）。不注入 gate ⇒ 与旧版逐字一致。
+        let supplement: string | undefined;
+        if (opts.gate) {
+          let before: RelayBeforeRunResult;
+          try {
+            before = await opts.gate.beforeRun(req);
+          } catch {
+            before = { action: 'run' }; // gate 异常不拦执行（与旧行为同向）
+          }
+          if (before.action === 'wait') {
+            if (before.firstTime) {
+              emit({
+                type: 'node.request_pending_admin', requestId: req.id, category: req.category,
+                requesterKeyPrefix: req.requester_key_prefix, requestPayload: req.payload ?? {},
+                stage: 'accept', title: relayApprovalTitle(req), summary: relayApprovalSummary(req),
+              });
+            }
+            continue; // 未批不执行、不回报；下一轮再问
+          }
+          if (before.action === 'reject') {
+            const result = { error: 'admin_rejected', reason: before.reason, requestId: req.id };
+            try {
+              await io.report(req.id, { node_id: nodeId, status: 'cancelled', result });
+            } catch {
+              emit({ type: 'node.request_completed', requestId: req.id, category: req.category, status: 'error', result: { error: 'result report failed' }, requesterKeyPrefix: req.requester_key_prefix });
+              handled++;
+              continue;
+            }
+            emit({ type: 'node.request_completed', requestId: req.id, category: req.category, status: 'cancelled', result, requesterKeyPrefix: req.requester_key_prefix });
+            handled++;
+            continue;
+          }
+          supplement = before.supplement;
+        }
         emit({ type: 'node.request_received', requestId: req.id, category: req.category, requesterKeyPrefix: req.requester_key_prefix, requestPayload: req.payload ?? {} });
         const face = categoryToolFace(req.category);
         let outcome: RequestRunResult;
@@ -206,20 +275,40 @@ export function startNodeRequestWorker(opts: NodeRequestWorkerOpts): NodeRequest
             ? () => io.cancelStatus!(req.id).catch(() => false)
             : undefined;
           try {
-            outcome = await runner(req, face.tools, face.archetype, reportProgress, cancelProbe);
+            outcome = await runner(req, face.tools, face.archetype, reportProgress, cancelProbe, supplement ? { supplement } : undefined);
           } catch (e) {
             outcome = { status: 'error', result: { error: (e as Error)?.message || String(e) } };
           }
         }
+        // zx_20261218_14 S4：接收端管理员确认门（after）。返回 `report` 照常回传（可替换 outcome）；
+        //   `hold` ⇒ 不回报（下一轮重拉同一 assigned 件时 runner 回放同一 outcome，gate 再判）。
+        let finalOutcome: RequestRunResult = outcome;
+        if (opts.gate) {
+          try {
+            const after = await opts.gate.afterRun(req, outcome);
+            if (after.action === 'hold') {
+              if (after.firstTime) {
+                emit({
+                  type: 'node.request_pending_admin', requestId: req.id, category: req.category,
+                  requesterKeyPrefix: req.requester_key_prefix, requestPayload: req.payload ?? {},
+                  stage: 'complete', title: relayApprovalTitle(req), summary: relayApprovalSummary(req),
+                });
+              }
+              handled++;
+              continue;
+            }
+            finalOutcome = after.outcome;
+          } catch { /* gate 异常按原 outcome 回传，不卡死 */ }
+        }
         try {
-          await io.report(req.id, { node_id: nodeId, status: outcome.status, result: outcome.result });
+          await io.report(req.id, { node_id: nodeId, status: finalOutcome.status, result: finalOutcome.result });
         } catch {
           // 回传失败：**不谎报**；这件仍 `assigned`，下一轮会重拉（至少一次）。
           emit({ type: 'node.request_completed', requestId: req.id, category: req.category, status: 'error', result: { error: 'result report failed' }, requesterKeyPrefix: req.requester_key_prefix });
           handled++;
           continue;
         }
-        emit({ type: 'node.request_completed', requestId: req.id, category: req.category, status: outcome.status, result: outcome.result, requesterKeyPrefix: req.requester_key_prefix });
+        emit({ type: 'node.request_completed', requestId: req.id, category: req.category, status: finalOutcome.status, result: finalOutcome.result, requesterKeyPrefix: req.requester_key_prefix });
         handled++;
       }
       return handled;

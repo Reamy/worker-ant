@@ -32,11 +32,12 @@ import type Database from 'better-sqlite3';
 import { eventBus } from './event-bus.js';
 import { toolRegistry, SHELL_EXPLORE_QUOTA_KEY, deriveShellExploreQuota, type ExploreQuotaLedger } from './tool-registry.js';
 import { costGateReasonOf } from './exec-budget.js';
-import { stepCapRemainingText, quotaKeyOfTask } from './step-budget.js';
+import { stepCapRemainingText, quotaKeyOfTask, resolveConcludeReadOnlySteps, shouldInjectConcludeHint, buildConcludeHintText, buildConcludeHintEscalation } from './step-budget.js';
 // zx_20261127_4 B3-b：新代码直连新模块（不经执行体转手，见 agent-executor 的搬迁注记）。
 import { isExplicitSingleFileRead } from './exec-strategy.js';
+import { isHardCapGitClosingCommand, isStepCapClosingCommand } from './tool-guards.js';
 import { pauseTask } from './pause-task.js';
-import { BUDGET_HARD_PAUSE_RATIO_KEY } from './settings-keys.js';
+import { BUDGET_HARD_PAUSE_RATIO_KEY, CONCLUDE_READONLY_STEPS_SETTING_KEY } from './settings-keys.js';
 import { PAUSE_REASON_NO_PROGRESS, PAUSE_REASON_POLICY_PAUSED, PAUSE_REASON_TOOL_LOOP } from './pause-reason.js';
 // zx_20261108_1 B5：预算策略在**执行中**按真实累计评估（成本条件此前只在 `taskTokens: 0` 处评 ⇒ 永不触发）。
 import { evaluateBudgetPolicies } from './policy-engine.js';
@@ -70,6 +71,9 @@ import { stepTokenDelta, estimateTokensFromChars } from './token-estimate.js';
 import { suggestBudgetRaise } from './effective-budget.js';
 import { clearModelAvoidForTask } from './model-avoid.js';
 import { contextWaterOf } from './usage-accounting.js';
+// zx_20261216_4 S3「步级上下文瘦身」：步级归因——五源占比 + 折叠命中，落**既有** `injection_bill.step_attribution`。
+import { recordStepAttribution } from './injection-bill.js';
+import { stepFoldSnapshotOf } from './tool-result-fold-wire.js';
 import {
   BUDGET_HARD_STOP_TOOLS,
   BUDGET_WARN_TOOLS,
@@ -106,6 +110,151 @@ import {
 } from './agent-executor.js';
 
 const logger = createLogger('exec-step');
+
+/**
+ * zx_20261215_1 B2（M-09）→ zx_20261217_3 B2（M-30/M-31）→ zx_20261218_12 S7（M-11）：末步强制产出**保留集**。
+ * 提升到模块级导出：提示文案、禁用循环与 rr 同读这一份名单（不抄第二份）。
+ */
+export const OUTPUT_ONLY_TOOLS = new Set(['write_file', 'edit_file', 'create_deliverable', 'register_deliverable', 'finalize_task', 'ask_user', 'execute_command']);
+
+/**
+ * zx_20261218_12 S7（M-11）：末步强制产出提示里的「已禁用」集合 = **当前真实被禁用的非保留工具集合**。
+ *
+ * 病根：旧提示只报「本轮新增 `removed`」——第二次注入时 `removed` 已空，提示写「已禁用: 无」，
+ *   而 `read_file` 仍被 `disabledTools` 拒（真标本：模型在提示后照旧连发 `read_file`）。现在按
+ *   `disabledTools` 的真实集合 × 排除 7 件保留工具派生名单——与真实拒绝一致；保留工具永不误列。
+ */
+export function stepCapDisabledTools(input: {
+  toolMap: Record<string, unknown>;
+  disabledTools: ReadonlySet<string>;
+}): string[] {
+  return Object.keys(input.toolMap).filter((k) => !OUTPUT_ONLY_TOOLS.has(k) && input.disabledTools.has(k));
+}
+
+/** zx_20261218_12 S7（M-11）：提示里的「已禁用: …」一行文本——**空集合才允许写「无」**。 */
+export function stepCapDisabledLine(disabledNow: readonly string[]): string {
+  return `已禁用: ${disabledNow.join(', ') || '无'}`;
+}
+
+/**
+ * zx_20261218_12 S7（M-11）：末步强制产出 —— 把非保留工具逐个加入禁用集（返回本轮新增）。
+ * 从内联循环抽出的纯函数（零 DB 依赖）：rr 可直接喂工具表复现「首次触发 / 第二次注入」两态。
+ */
+export function disableStepCapExploreTools(input: {
+  toolMap: Record<string, unknown>;
+  disabledTools: Set<string>;
+  disableToolGracefully: (toolName: string, reason: string) => void;
+}): string[] {
+  const removed: string[] = [];
+  for (const key of Object.keys(input.toolMap)) {
+    if (!OUTPUT_ONLY_TOOLS.has(key) && !input.disabledTools.has(key)) {
+      input.disabledTools.add(key);
+      input.disableToolGracefully(key, `工具 ${key} 已禁用，请立即用 write_file 产出文件并 finalize_task 结束任务。`);
+      removed.push(key);
+    }
+  }
+  return removed;
+}
+
+/**
+ * zx_20261213_3 S5：读一条 setting 的**原始值**（读不到 / 读失败 ⇒ `undefined`）。
+ * 只给「本模块自己会做值域校验」的键用（如收口阈值由 `resolveConcludeReadOnlySteps` 兜），
+ * 免得多引一层数值读口；**不在这里做合法性判断**（判据只在其所属的纯函数里一份）。
+ */
+function readRawSetting(db: Database.Database, key: string): string | undefined {
+  try {
+    const r = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(key) as { value?: string } | undefined;
+    return r?.value;
+  } catch { return undefined; }
+}
+
+/**
+ * zx_20261218_3 S1：本步是否「纯只读步」——`toolCalls` 非空且**每一条**都是只读探索
+ * （判据只用既有 `isExplorationCall`，不另开第二把尺）。空工具步（纯文本/收尾）不算只读 ⇒ 归零。
+ */
+export function classifyReadOnlyStep(toolCalls: Array<{ toolName: string; args?: unknown }>): boolean {
+  return toolCalls.length > 0 && toolCalls.every((tc) => isExplorationCall(tc.toolName, tc.args));
+}
+
+/**
+ * zx_20261218_3 S1：**只读提示三级升级闸的唯一注入实现**（`createStepHandler` 每步调它一次；
+ * 受控回归用最小 DB 直跑同一份实现，不另抄逻辑）。
+ *
+ * 语义：
+ *  · 非只读步（写入类工具 / 收尾步 / 纯文本步）⇒ `readOnlySteps` 与 `concludeHintLevel` 归零，
+ *    并清掉 `context_json.conclude_hint`（上一段只读的提示账不再代表「本轮仍零写入」）。
+ *  · 只读步 ⇒ `readOnlySteps++`，到阈值后由 `buildConcludeHintEscalation` 给出当前级别；
+ *    只有**级别高于已提示级别**才注入（每级各响一次，同级不重复；幂等）。
+ *  · 每次注入只写 `context_json.conclude_hint = { level, atReadOnlySteps, atStepsUsed, remainingSteps, hintCount }`，
+ *    **不写 `wa_task_runtime_evidence`**（该表被拒绝率/只读证据/执行证据多处读取，写入非工具行会污染统计）。
+ * 不抬步数上限、不自动暂停——只注入一句话 + 落账。
+ */
+export interface ConcludeHintStepScope {
+  db: Database.Database;
+  taskId: string;
+  stepCount: number;
+  maxSteps: number;
+  readOnlySteps?: number;
+  concludeHintLevel?: number;
+  readOnlyStepsAtLastHint?: number;
+  concludeHintCount?: number;
+  /** zx_20261218_4 B7：本 run 身份（写进 conclude_hint.runId；跨 run 旧账不沿用）。 */
+  runId?: string;
+  concludeHintStaleChecked?: boolean;
+}
+
+export function applyConcludeHintEscalation(d: ConcludeHintStepScope, readOnlyNow: boolean): void {
+  const curRunId = String(d.runId ?? '');
+  if (!readOnlyNow) {
+    const had = (Number(d.readOnlySteps) || 0) > 0 || (Number(d.concludeHintLevel) || 0) > 0;
+    d.readOnlySteps = 0;
+    d.concludeHintLevel = 0;
+    d.readOnlyStepsAtLastHint = 0;
+    d.concludeHintCount = 0;
+    // zx_20261218_4 B7（M-22）：本段只读被打断 ⇒ 清账；另本 run 首次非只读步也查一次旧账
+    //   （上一 run 残留的 conclude_hint 与本 run runId 不符 ⇒ 清掉，防撞顶 note 误报「已提示仍零写入」）。
+    if (had || !d.concludeHintStaleChecked) {
+      d.concludeHintStaleChecked = true;
+      try {
+        const row = d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json?: string } | undefined;
+        const c = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
+        const oldHint = c.conclude_hint as { runId?: unknown } | undefined;
+        if (oldHint && (had || String(oldHint.runId ?? '') !== curRunId)) {
+          delete c.conclude_hint;
+          d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(c), d.taskId);
+        }
+      } catch { /* 清账失败不阻断；下个非只读步再试 */ }
+    }
+    return;
+  }
+  d.readOnlySteps = (Number(d.readOnlySteps) || 0) + 1;
+  const concludeThreshold = resolveConcludeReadOnlySteps(readRawSetting(d.db, CONCLUDE_READONLY_STEPS_SETTING_KEY));
+  const curLevel = Number(d.concludeHintLevel) || 0;
+  if (!shouldInjectConcludeHint(Number(d.readOnlySteps), concludeThreshold)) return;
+  const esc = buildConcludeHintEscalation(Number(d.readOnlySteps), concludeThreshold, { stepsUsed: d.stepCount, maxSteps: d.maxSteps });
+  if (esc.level <= curLevel || esc.level === 0) return; // 同级/更低不再响（每级一次，幂等）
+  const hintText = esc.level === 1 ? buildConcludeHintText(Number(d.readOnlySteps), concludeThreshold) : esc.text;
+  d.concludeHintLevel = esc.level;
+  d.readOnlyStepsAtLastHint = Number(d.readOnlySteps);
+  d.concludeHintCount = (Number(d.concludeHintCount) || 0) + 1;
+  d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+    .run(crypto.randomUUID(), d.taskId, hintText);
+  try {
+    const row = d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json?: string } | undefined;
+    const c = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
+    const maxSteps = Number(d.maxSteps) || 0;
+    const stepsUsed = Number(d.stepCount) || 0;
+    c.conclude_hint = {
+      level: esc.level,
+      atReadOnlySteps: Number(d.readOnlySteps),
+      atStepsUsed: stepsUsed,
+      remainingSteps: maxSteps > 0 ? Math.max(0, maxSteps - stepsUsed) : null,
+      hintCount: Number(d.concludeHintCount) || 1,
+      runId: curRunId,
+    };
+    d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(c), d.taskId);
+  } catch { /* 落账失败不阻断提示注入 */ }
+}
 
 /**
  * zx_20261212_2 B1（F18）：看门狗 abort 的调用可能已被 provider 计费，但不会产生 step_finished。
@@ -162,14 +311,33 @@ export interface StepScope {
   readonly modelBaseUrl?: string;
   /** zx_20261213_1 F24：连续只读探索步数（写入类工具/收尾步归零）。 */
   readOnlySteps?: number;
+  /** zx_20261218_3 S1：已注入的只读提示级别（0–3 单调递进；非只读步归零）。 */
+  concludeHintLevel?: number;
+  /** zx_20261218_3 S1：最近一次注入提示时的连续只读步数（落账/复核用）。 */
+  readOnlyStepsAtLastHint?: number;
+  /** zx_20261218_3 S1：本段连续只读已注入的提示次数（撞顶「已提示 M 次仍零写入」的 M）。 */
+  concludeHintCount?: number;
+  /** zx_20261218_4 B7：本 run 身份与旧账清理标记（跨 resume 不沿用上一 run 的 conclude_hint）。 */
+  runId?: string;
+  concludeHintStaleChecked?: boolean;
   /** zx_20261212_2 B1（F18）：本 run 新增消息的字符量——估算基数随对话增长，不再恒用开局快照。 */
   addAssembledChars?: (n: number) => void;
+  /**
+   * zx_20261214_1 B2（M9）：本步模型调用的 prompt token 数（per-step usage）。
+   * 看门狗阈值按**真实 prompt 体量**放大；缺省/旧夹具不推 ⇒ 维持开局配置（行为不变）。
+   */
+  onStepPromptTokens?: (promptTokens: number) => void;
   get estTokens(): number;
   get toolMap(): Record<string, unknown>;
   get savedTools(): Record<string, unknown>;
   get maxSteps(): number;
   get stepCount(): number;
   set stepCount(v: number);
+  /**
+   * zx_20261214_3 B2（M10）：本 run 起跑前的累计步数基线（`context_json.steps_total`）。
+   * 只用于**显示/落账/事件**的累计步号；`maxSteps`/步数闸仍只看当前 attempt 的 `stepCount`。
+   */
+  get stepsTotalBase(): number;
   get totalTokensUsed(): number;
   set totalTokensUsed(v: number);
   get totalCostUsed(): number;
@@ -247,6 +415,10 @@ export interface StepScope {
  * zx_20261205_3 A3：把「只留产出/收尾工具」的禁用逻辑收成一处——band 5 与预算宽限共用。
  * 这样生产只有**一份** `new Set<string>(BUDGET_HARD_STOP_TOOLS)`，静态接线判据仍只认导出的真名单。
  */
+const HARD_CAP_GIT_GUARD = Symbol('worker-ant.hard-cap-git-guard');
+// zx_20261217_3 B2（M-30/M-31）：末步预留的 execute_command 收尾白名单窄口（与预算硬上限窄口独立分层）。
+const STEP_CAP_EXEC_GUARD = Symbol('worker-ant.step-cap-exec-guard');
+
 function disableToHardStopTools(d: StepScope): { removed: string[]; outputOnly: Set<string> } {
   const outputOnly = new Set<string>(BUDGET_HARD_STOP_TOOLS);
   const removed: string[] = [];
@@ -257,6 +429,29 @@ function disableToHardStopTools(d: StepScope): { removed: string[]; outputOnly: 
       removed.push(key);
     }
   }
+  // zx_20261217_1 B2（修 M-19）：98% 硬上限保留 `execute_command` 的**仅收尾提交**窄口——
+  //   只放行单条 `git add -- <路径>` / `git commit -m "…" -- <路径>`；其它命令照拒（不取消预算闸）。
+  //   幂等：同一 toolMap 已包过则不再套第二层（避免拒绝文案递归/重复）。
+  const execStub = d.toolMap['execute_command'] as (ToolStubLike & { [HARD_CAP_GIT_GUARD]?: boolean }) | undefined;
+  if (execStub && typeof execStub.execute === 'function' && !execStub[HARD_CAP_GIT_GUARD]) {
+    const inner = execStub;
+    const wrapped = {
+      ...inner,
+      execute: async (args: unknown, opts?: unknown) => {
+        const rawCmd = (args as { command?: unknown } | undefined)?.command;
+        const cmd = typeof rawCmd === 'string' ? rawCmd : '';
+        if (!isHardCapGitClosingCommand(cmd)) {
+          return JSON.stringify({
+            error: '[预算硬上限] 仅放行收尾提交：git add -- <路径> / git commit -m "<说明>" -- <路径>（不得 --amend / -A / 组合命令）；其它命令已禁用，请 edit_file / write_file / finalize_task 收尾。',
+            deny_kind: 'budget_hard_cap',
+          });
+        }
+        return inner.execute(args, opts);
+      },
+      [HARD_CAP_GIT_GUARD]: true,
+    };
+    d.toolMap['execute_command'] = wrapped;
+  }
   return { removed, outputOnly };
 }
 
@@ -264,6 +459,96 @@ function disableToHardStopTools(d: StepScope): { removed: string[]; outputOnly: 
 function safeJsonLen(v: unknown): number {
   if (v == null) return 0;
   try { return JSON.stringify(v)?.length ?? 0; } catch { return 0; }
+}
+
+/**
+ * zx_20261214_1 B3（M10）：本轮应从第几步续起——**跨看门狗/后台等待的重启累计步号**，
+ * 但用户「重试/打回」把任务置回 `pending` 时清零（那是新的一次尝试，不继承旧账）。
+ *
+ * 口径：统计最近一次 `task.status_changed.newStatus='pending'` 之后的 `task.step_finished` 条数；
+ * 无 pending 记录（首次运行）则统计全部。读失败返回 0（不阻断起跑）。
+ */
+export function countStepsSinceLastPending(db: Database.Database, taskId: string): number {
+  try {
+    const row = db.prepare(
+      `SELECT COUNT(*) AS c FROM wa_event_log e
+        WHERE e.aggregate_id = ? AND e.event_type = 'task.step_finished'
+          AND e.id > COALESCE((
+            SELECT MAX(id) FROM wa_event_log
+             WHERE aggregate_id = ? AND event_type = 'task.status_changed'
+               AND json_extract(payload, '$.newStatus') = 'pending'
+          ), 0)`,
+    ).get(taskId, taskId) as { c?: number } | undefined;
+    return Math.max(0, Number(row?.c) || 0);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * zx_20261214_3 B2（M10）：**累计步数**的唯一纯算式 = 跨 run 基线 + 当前 attempt 步数。
+ *
+ * 为什么不把 `stepCount` 直接当累计：`stepCount` 同时喂着 `maxSteps`/末步预留/撞顶判据，
+ * 一旦喂入跨 run 累计（S_final 262 步 > maxSteps 73）会当场误触发步数闸。故两本账分开：
+ *   · 当前 attempt 的 `stepCount` —— 所有闸仍只认它；
+ *   · 累计 = 基线（`context_json.steps_total`，随 pause/resume 保留、真 retry 由 carryRetryContext 丢弃）+ attempt ——
+ *     只用于 `task.step_finished.step`、`context_json.steps_total`、`execution_metrics.stepsUsed` 与 completion_efficiency。
+ * 非法/负数按 0 处理（不编假数）。
+ */
+export function computeStepsTotal(base: unknown, attempt: unknown): number {
+  const b = Number(base);
+  const a = Number(attempt);
+  const baseN = Number.isFinite(b) && b > 0 ? Math.floor(b) : 0;
+  const attemptN = Number.isFinite(a) && a > 0 ? Math.floor(a) : 0;
+  return baseN + attemptN;
+}
+
+/**
+ * zx_20261214_3 B_final（M10 边界修正）：把「任务累计步」换算成**本 run 的偏移量**。
+ *
+ * 为什么不能直接把 `context_json.steps_total` 当基线相加：
+ *   · GUI/看门狗恢复会广播 `status_changed(pending)` ⇒ `countStepsSinceLastPending` 归零，基线应等于 prior；
+ *   · **后台作业让位恢复不写 pending**（`task-scheduler.watchBackgroundJobs` 直接入队 resume）⇒
+ *     `countStepsSinceLastPending` 返回的已是"自上次 pending 以来的全部步"（含上一 run），
+ *     若再叠加 `steps_total` 就会把历史步算两遍。
+ * 统一算式：`offset = max(0, priorTotal − countAtRunStart)`，之后 `累计 = offset + stepCount`：
+ *   · pending 恢复：countAtRunStart=0 ⇒ offset=prior（续号）；
+ *   · 让位恢复：countAtRunStart=prior ⇒ offset=0（不双计）；
+ *   · 真 retry：prior=0、countAtRunStart=0 ⇒ offset=0（归零）。
+ */
+export function computeStepsOffset(priorTotal: unknown, countAtRunStart: unknown): number {
+  const p = Number(priorTotal);
+  const c = Number(countAtRunStart);
+  const priorN = Number.isFinite(p) && p > 0 ? Math.floor(p) : 0;
+  const startN = Number.isFinite(c) && c > 0 ? Math.floor(c) : 0;
+  return Math.max(0, priorN - startN);
+}
+
+/**
+ * zx_20261214_3 B2（M18）：工具**公共安全网**——任意工具 `execute` 抛出的异常都转成
+ * `JSON.stringify({ error })` 工具结果，保证 SDK 始终拿到 tool-result（不会出现 assistant `tool_calls`
+ * 后缺 tool 消息的历史失衡 → 下一轮 HTTP 400）。
+ *
+ * 只包带 `execute` 函数的工具，原地替换（AI SDK 读同一对象引用）；不改变正常返回值。
+ */
+export function guardToolExecutes(tools: Record<string, unknown>): number {
+  let wrapped = 0;
+  for (const name of Object.keys(tools)) {
+    const tool = tools[name] as { execute?: unknown } | null | undefined;
+    if (!tool || typeof tool.execute !== 'function') continue;
+    const original = (tool.execute as (...a: unknown[]) => unknown).bind(tool);
+    tool.execute = async (...args: unknown[]): Promise<unknown> => {
+      try {
+        return await original(...args);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e ?? '未知错误');
+        logger.warn({ tool: name, err: msg }, '工具执行抛出异常，已转为工具结果错误（避免 tool_calls 失配）');
+        return JSON.stringify({ error: `工具 ${name} 执行异常：${msg}` });
+      }
+    };
+    wrapped++;
+  }
+  return wrapped;
 }
 
 export function createStepHandler(d: StepScope) {
@@ -317,7 +602,23 @@ export function createStepHandler(d: StepScope) {
     if (stepDelta.estimated) estimatedStep = true;
     d.totalTokensUsed += stepTokens;
     d.totalPromptTokens += stepPrompt;
+    // zx_20261214_1 B2（M9）：把本步真实 prompt 体量推给看门狗——150K token 的慢调用不再按
+    //   开局 60K chars 的 180s 阈值误杀。缺省不推（旧夹具行为零变）。
+    try { d.onStepPromptTokens?.(stepPrompt); } catch { /* 记账失败不阻断步回调 */ }
     d.totalCompletionTokens += stepComp;
+    // zx_20261216_4 S3「步级上下文瘦身」：步级归因——本步 promptTokens + 五源（tools/history/memory/knowledge/output）
+    //   占比 + 折叠命中，落既有 `context_json.injection_bill.step_attribution`（同账单键的兄弟字段，不新建表）。
+    //   装配期七源账由 `recordStepAttribution` 从 `context_watermark.token_breakdown.chars` 读（同口径，不另算）。
+    //   best-effort：归因账失败不得阻断步回调（与其它记账同纪律）。
+    try {
+      recordStepAttribution({
+        db: d.db, taskId: d.taskId,
+        step: computeStepsTotal(d.stepsTotalBase ?? 0, d.stepCount),
+        promptTokens: stepPrompt, promptEstimated: stepDelta.estimated,
+        ctxChars: d.ctxAssembledChars, completionTokens: d.totalCompletionTokens,
+        foldTotal: stepFoldSnapshotOf(d.toolMap),
+      });
+    } catch { /* 步级归因 best-effort，不阻断步回调 */ }
     const hasToolsNow = ((event as { toolCalls?: Array<unknown> }).toolCalls?.length || 0) > 0;
     // zx_20260904_7 统一记账 (2026-09-04): 每步调用增量写入 ANS billing（与"按模型/趋势"同源；异步失败不阻塞）
     if (stepTokens > 0) {
@@ -489,7 +790,7 @@ export function createStepHandler(d: StepScope) {
       d.textWritten += writtenText;
     }
     // 工具调用日志（诊断用：记录每步调用哪些工具）
-    const toolCalls = (event as { toolCalls?: Array<{ toolName: string; args?: unknown }> }).toolCalls || [];
+    const toolCalls = (event as { toolCalls?: Array<{ toolName: string; args?: unknown; toolCallId?: string }> }).toolCalls || [];
     const toolResults = (event as { toolResults?: Array<{ error?: unknown; result?: unknown }> }).toolResults || [];
     // Phase F (2026-08-28 zx_4): finalize 成功 → 立即终止循环（功成身退，避免恋栈空转导致超时误判失败）
     const finalizeIdx = toolCalls.findIndex(tc => tc.toolName === 'finalize_task');
@@ -517,10 +818,13 @@ export function createStepHandler(d: StepScope) {
       for (let i = 0; i < toolCalls.length; i++) {
         const tc = toolCalls[i]!;
         const tr = toolResults[i];
-        if (tr?.error != null) {
-          recordRuntimeEvidence(d.db, { taskId: d.taskId, tool: tc.toolName, ok: false, denyReason: String(tr.error) });
+        // zx_20261214_3 B2（M18）：缺 tool 结果 ≠ 成功（AI SDK 对抛错工具可能不发 tool-result）。
+        const missingResult = tr === undefined;
+        const errText = missingResult ? '工具未返回结果（已补记错误占位）' : (tr?.error != null ? String(tr.error) : '');
+        if (errText) {
+          recordRuntimeEvidence(d.db, { taskId: d.taskId, tool: tc.toolName, ok: false, denyReason: errText });
         }
-        let rawResult = tr?.error != null ? `[错误] ${String(tr.error)}` : String(tr?.result ?? '');
+        let rawResult = errText ? `[错误] ${errText}` : String(tr?.result ?? '');
         let resultStr = rawResult.slice(0, 500);
         // 工具结果超长落盘：>4096 字写入磁盘，DB 只存路径引用（防上下文溢出）
         if (rawResult.length > 4096) {
@@ -544,10 +848,13 @@ export function createStepHandler(d: StepScope) {
     }
     // Phase A (2026-08-28) 意义即使用：逐步执行流实时推送（让执行过程公开可验证，摆脱黑盒）
     // D2: 步骤详情扩展——耗时/本步token增量/工具成败，供前端「思考中」指示与步骤流展示
+    let stepDurationMs = 0;
     try {
       const now = Date.now();
+      stepDurationMs = Math.max(0, now - d.lastStepTs);
       const stepToolSummary = toolCalls.map(tc => `${tc.toolName}(${JSON.stringify(tc.args ?? {}).slice(0, 120)})`).join('; ');
-      const toolOk = toolResults.length === 0 || toolResults.every(tr => tr?.error == null);
+      // zx_20261214_3 B2（M18）：有工具调用时 toolResults 必须与 toolCalls 一一对应；缺结果判失败（不冒充成功）。
+      const toolOk = toolCalls.length === 0 ? true : (toolResults.length === toolCalls.length && toolResults.every(tr => tr?.error == null));
       // E1 (2026-09-04_2): 附累计预算 band（跨 resume 累计口径）——前端预算带随步进实时判 band，band 越界即"质变点"脉冲
       // zx_20260910_5 M1b (X5): 单计数器（totalTokensUsed 恢复时已含历史），band 改用单一真源 budgetBandOf
       const budgetRatioCum = d.maxTokens > 0 ? d.totalTokensUsed / d.maxTokens : 0;
@@ -561,8 +868,8 @@ export function createStepHandler(d: StepScope) {
       const contextWaterPct = water.pct;
       eventBus.emit('task.step_finished', {
         taskId: d.taskId, task_id: d.taskId, projectId: d.projectId,
-        step: d.stepCount,
-        duration_ms: now - d.lastStepTs,
+        step: computeStepsTotal(d.stepsTotalBase ?? 0, d.stepCount),
+        duration_ms: stepDurationMs,
         text: (event.text ?? '').slice(0, 2000),
         toolCalls: stepToolSummary.slice(0, 500),
         tokens: stepTokens,
@@ -694,13 +1001,14 @@ export function createStepHandler(d: StepScope) {
       d.degradationLevel = 0;
     }
 
-    // zx_20261213_1 F24：连续只读探索步——连续 20 步仍无写入时提示落笔，别等到步数触顶。
-    const readOnlyNow = toolCalls.length > 0 && toolCalls.every((tc) => isExplorationCall(tc.toolName, tc.args));
-    d.readOnlySteps = readOnlyNow ? (Number(d.readOnlySteps) || 0) + 1 : 0;
-    if (d.readOnlySteps === 20) {
-      d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-        .run(crypto.randomUUID(), d.taskId, `[只读提示] 已连续 ${d.readOnlySteps} 步只读探索且未写入；请直接用 write_file 写出产出/改动，或按现有信息收口，不要等步数触顶。`);
-    }
+    // zx_20261213_1 F24 / zx_20261213_3 S5「早点收口」+ zx_20261218_3 S1「三级升级 + 落账」：
+    //   连续只读探索步——到阈值提示落笔（L1 文案仍由 `buildConcludeHintText` 出，与现状逐字一致；
+    //   L2/L3 由 `buildConcludeHintEscalation` 出），每级只响一次、非只读步归零、触发事实落
+    //   `context_json.conclude_hint`。判据与文案**只在** `step-budget`
+    //   （`shouldInjectConcludeHint` / `buildConcludeHintText` / `buildConcludeHintEscalation`）；
+    //   阈值可配（setting `engine.conclude_readonly_steps`，缺省 20）。本处只调唯一注入实现。
+    const readOnlyNow = classifyReadOnlyStep(toolCalls);
+    applyConcludeHintEscalation(d, readOnlyNow);
     // zx_20261105_1 M6：探索配额/收敛闸的**逐调用拒绝**发生在工具桩内、不经过 `tools/shell.ts`，
     //   故在这里补一条运行证据（`ok:0` + `deny_kind=exploration_limit`）。判据与桩同源
     //   （`isExplorationCall`），工具回给模型的 JSON 仍由桩产出、逐字节不变。
@@ -726,16 +1034,13 @@ export function createStepHandler(d: StepScope) {
             //   不抬配额、不改预算默认值；只把“已经证明无效的继续试”停掉。
             //   计数在 `ExploreQuotaLedger`（实例每 run 新建；额度续算、拒绝计数不续）——执行体不增行。
             if (d.quotaLedger.noteDenial() === 5) {
+              // zx_20261217_1 B2（修 M-23）：熔断**不再暂停任务**（真标本 S6 被配额熔断 paused，靠人工恢复）。
+              //   改为：落一条明确限流提示，探索类调用继续按配额拒绝（同一把尺），任务保持运行以便用
+              //   write_file / edit_file / finalize_task 等非探索工具收尾。
               try {
                 d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-                  .run(crypto.randomUUID(), d.taskId, '[配额熔断] 本 run 已连续 5 次探索配额拒绝（grep/ls 等探索类调用）。请改用 read_file / search_content / list_files，或缩小范围后再恢复。任务已暂停，避免继续空转。');
-              } catch { /* 留痕失败不阻断暂停 */ }
-              pauseTask(d.db, {
-                taskId: d.taskId,
-                reason: PAUSE_REASON_POLICY_PAUSED,
-                note: '连续 5 次探索配额拒绝：请改用 read_file / search_content / list_files，或缩小范围后再恢复（配额不会因继续重试而恢复）。',
-              });
-              try { d.controller.abort(new Error('探索配额连续拒绝熔断')); } catch { /* abort 失败仍已暂停 */ }
+                  .run(crypto.randomUUID(), d.taskId, '[配额熔断] 本 run 已连续 5 次探索配额拒绝（grep/ls 等探索类调用）。探索类调用已限流（继续按配额拒绝）；请改用 read_file / search_content / list_files 或 write_file / edit_file 收尾，任务继续运行。');
+              } catch { /* 留痕失败不阻断 */ }
             }
           }
           return out;
@@ -835,7 +1140,7 @@ export function createStepHandler(d: StepScope) {
       if (cappedKeys.length > 0) parts.push(`${cappedKeys.join('、')} 收窄为「只拒探索类调用（ls/cat/find 等），收尾命令照常」`);
       if (parts.length > 0) {
         d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-          .run(crypto.randomUUID(), d.taskId, `[探索收敛] 探索类调用已 ≥${convergeHard} 次：${parts.join('；')}。请立即聚焦 write_file 产出并 finalize。`);
+          .run(crypto.randomUUID(), d.taskId, `[探索收敛] 探索类调用已 ≥${convergeHard} 次：${parts.join('；')}。请立即聚焦 write_file 产出并 finalize。（不占探索配额的出路仍可用：read_file / search_content / list_files）`);
       }
     }
 
@@ -858,7 +1163,9 @@ export function createStepHandler(d: StepScope) {
       try { d.controller.abort(new Error('无进展硬暂停')); } catch {}
     }
 
-    const stepErrors = toolResults.filter(r => r.error != null).length;
+    // zx_20261214_3 B2（M18）：缺 tool 结果也计入失败（与 toolOk 同尺）。
+    const missingToolResultCount = Math.max(0, toolCalls.length - toolResults.length);
+    const stepErrors = toolResults.filter(r => r.error != null).length + missingToolResultCount;
     d.toolErrorCount += stepErrors;
     d.toolCallCount += toolCalls.length;
     if (stepErrors > 0) d.consecutiveErrors++;
@@ -868,14 +1175,17 @@ export function createStepHandler(d: StepScope) {
     const stepToolNames: Array<{ toolName: string }> = [];
     for (let i = 0; i < toolCalls.length; i++) {
       const tc = toolCalls[i]!;
-      const hasError = toolResults[i]?.error != null;
+      const tr = toolResults[i];
+      const hasError = tr === undefined || tr.error != null;
       stepToolNames.push({ toolName: tc.toolName });
       try { recordToolUsage(d.db, d.projectId, d.archetype, tc.toolName, !hasError); } catch {}
     }
     // C2.1 · zx_20261021_4 批六：执行追踪事件**每步一条**。旧写法在工具循环里逐调用写，
     //   且每次都带**整步** `stepTokens` ⇒ 一个 5 工具步聚合后 token 虚高 5 倍，追踪里"步"也退化成"工具调用"。
     //   工具名经 `stepEventToolLabel` 去重合并（纯文本步如实标「（无工具）」），token 只记一次。
-    try { logStepExecution(d.db, d.taskId, d.projectId, { toolName: stepEventToolLabel(stepToolNames), tokens: stepTokens }); } catch {}
+    // zx_20261214_3 B2（M4）：补真实 duration / toolCallId（此前恒 0 / ''）；纯文本步 toolCallId 如实为空。
+    const stepToolCallIds = toolCalls.map(tc => tc.toolCallId).filter((id): id is string => typeof id === 'string' && id.length > 0).join(',');
+    try { logStepExecution(d.db, d.taskId, d.projectId, { toolName: stepEventToolLabel(stepToolNames), tokens: stepTokens, duration: stepDurationMs, toolCallId: stepToolCallIds }); } catch {}
 
     // 每5步评估失败风险，中高风险注入预警
     if (d.stepCount % 5 === 0 && d.stepCount > 0) {
@@ -1026,14 +1336,33 @@ export function createStepHandler(d: StepScope) {
     if (d.maxSteps - d.stepCount <= reserveSteps && d.stepCount > 0) {
       const delivCount = (d.db.prepare('SELECT COUNT(*) as c FROM wa_deliverables WHERE task_id = ?').get(d.taskId) as { c: number }).c;
       if (delivCount === 0 && d.writeToolCount === 0) {
-        const OUTPUT_ONLY_TOOLS = new Set(['write_file', 'edit_file', 'create_deliverable', 'register_deliverable', 'finalize_task', 'ask_user', 'execute_command', 'read_file']);
-        const removed: string[] = [];
-        for (const key of Object.keys(d.toolMap)) {
-          if (!OUTPUT_ONLY_TOOLS.has(key) && !d.disabledTools.has(key)) {
-            d.disabledTools.add(key);
-            d.disableToolGracefully(key, `工具 ${key} 已禁用，请立即用 write_file 产出文件并 finalize_task 结束任务。`);
-            removed.push(key);
-          }
+        // zx_20261215_1 B2（M-09）：末步强制产出只保留**产出/收尾类**工具——去掉 `read_file` 与 `execute_command`
+        //   （旧名单保留它们，真标本 cdc12813 里模型在末步提示后仍连发 read_file 直至用尽步数，强制产出落空）。
+        // zx_20261217_3 B2（M-30/M-31）：`execute_command` 保留但收窄为**收尾白名单**（git add/commit、typecheck/build、
+        //   rr 测试、轻量只读）；否则 S6 式任务在末步预留里连构建/提交都做不了，只能写 handoff+ask_user 求续跑。
+        // （保留集 `OUTPUT_ONLY_TOOLS` 已提升到模块级导出——提示、禁用循环与 rr 同读一份名单）
+        // zx_20261218_12 S7（M-11）：「已禁用」名单改为**当前真实被禁用的非保留工具集合**——
+        //   旧提示只报本轮新增 `removed`，第二次注入时它就是空的 ⇒ 写「已禁用: 无」而 read_file 仍被拒。
+        disableStepCapExploreTools({ toolMap: d.toolMap, disabledTools: d.disabledTools, disableToolGracefully: d.disableToolGracefully });
+        const disabledNow = stepCapDisabledTools({ toolMap: d.toolMap, disabledTools: d.disabledTools });
+        const execStub = d.toolMap['execute_command'] as (ToolStubLike & { [STEP_CAP_EXEC_GUARD]?: boolean; [HARD_CAP_GIT_GUARD]?: boolean }) | undefined;
+        if (execStub && typeof execStub.execute === 'function' && !execStub[STEP_CAP_EXEC_GUARD] && !execStub[HARD_CAP_GIT_GUARD]) {
+          const inner = execStub;
+          d.toolMap['execute_command'] = {
+            ...inner,
+            execute: async (args: unknown, opts?: unknown) => {
+              const rawCmd = (args as { command?: unknown } | undefined)?.command;
+              const cmd = typeof rawCmd === 'string' ? rawCmd : '';
+              if (!isStepCapClosingCommand(cmd)) {
+                return JSON.stringify({
+                  error: '[末步预留] 仅放行收尾命令：git add -- <路径> / git commit -m "<说明>" -- <路径>、typecheck/build、rr 测试与轻量只读；其它命令已禁用，请 edit_file/write_file/finalize_task 收尾。',
+                  deny_kind: 'step_cap_tool',
+                });
+              }
+              return inner.execute(args, opts);
+            },
+            [STEP_CAP_EXEC_GUARD]: true,
+          };
         }
         // zx_20261130_4 S5：剩余工作取**进度**（working_memory → history_summary → 本轮末步），
         //   不把整段 task_goal.goal 当"还没做"。
@@ -1052,7 +1381,7 @@ export function createStepHandler(d: StepScope) {
         //   却不说"没做完"这一后果——模型据此收尾时会把半成品当交付，用户也从交付文本里看不出来。
         //   措辞为**条件式**：此刻尚未被截（可能还剩 1-3 步就完成），写死"已被截"即预言；
         //   真正"已被截"的断言在收口处按实际步数判定（step-budget.stepsCapReached）后进交付文本。
-        ).run(crypto.randomUUID(), d.taskId, `[末步强制产出] 已进入末步预留（剩余 ${d.maxSteps - d.stepCount} 步 ≤ 预留 ${reserveSteps} 步；步数上限 ${d.maxSteps}，已用 ${d.stepCount}）且尚未产出。已禁用: ${removed.join(', ') || '无'}。保留: ${[...OUTPUT_ONLY_TOOLS].join(', ')}。请立即用 write_file 写入产出文件，然后 finalize_task 结束任务。**若目标未能全部完成，本次执行即是被上限所截**——须在收尾回复中如实说明未完成部分，勿视为交付完成。[收口提醒] 若产出已齐，先 finalize_task；不要重新探索。${progressText ? `剩余工作：${progressText.slice(0, 200)}` : ''}`);
+        ).run(crypto.randomUUID(), d.taskId, `[末步强制产出] 已进入末步预留（剩余 ${d.maxSteps - d.stepCount} 步 ≤ 预留 ${reserveSteps} 步；步数上限 ${d.maxSteps}，已用 ${d.stepCount}）且尚未产出。${stepCapDisabledLine(disabledNow)}。保留: ${[...OUTPUT_ONLY_TOOLS].join(', ')}。请立即用 write_file 写入产出文件，然后 finalize_task 结束任务。**若目标未能全部完成，本次执行即是被上限所截**——须在收尾回复中如实说明未完成部分，勿视为交付完成。[收口提醒] 若产出已齐，先 finalize_task；不要重新探索。${progressText ? `剩余工作：${progressText.slice(0, 200)}` : ''}`);
       }
     }
     // 预算追踪 + 强制执行
@@ -1065,6 +1394,8 @@ export function createStepHandler(d: StepScope) {
       const accComp = d.usageAccountingV2 ? d.totalCompletionTokens : d.legacyCompletionTokens;
       const accCost = d.usageAccountingV2 ? d.totalCostUsed : d.legacyCostUsed;
       ctxJson.tokens_used = accTokens;
+      // zx_20261214_3 B2（M10）：累计步数基线随任务走——pause/resume/让位保留（续号），真 retry 由 carryRetryContext 丢弃。
+      ctxJson.steps_total = computeStepsTotal(d.stepsTotalBase ?? 0, d.stepCount);
       ctxJson.legacy_usage = { prompt: d.legacyPromptTokens, completion: d.legacyCompletionTokens, tokens: d.legacyTokensUsed, cost: d.legacyCostUsed };
       // zx_20261012_3 批二（「算得真」）：若本步数字是"估"的（provider 未回 usage），累计一步计数——
       //   事后据 `tokens_estimated_steps` 即可辨"这笔 tokens_used 里有多少是推算，而非测量"（只增，不覆盖）。
@@ -1167,11 +1498,9 @@ export function createStepHandler(d: StepScope) {
         // zx_20260922_1 M6（F10）: 名单见 `BUDGET_HARD_STOP_TOOLS`（`escalate_to_human` 已补入）。
         // zx_20261205_3 A3：与预算宽限共用唯一禁用实现（生产仍只有一份 new Set）。
         const { removed, outputOnly } = disableToHardStopTools(d);
-        // zx_20260922_1 M6（挂账 G）: `edit_file` 不在白名单，上面的通用循环已把它加进 `removed`——
-        //   原写法再手工补一次 `'edit_file'` 拼文案，于是同一名字出现两次（真库标本原文可见）。
-        //   此处若 `edit_file` 因**其它**闸已禁而不在 `removed`，才补进名单（只补名单、不重复拼）。
-        if (d.toolMap['edit_file'] && !removed.includes('edit_file')) removed.push('edit_file');
-        insertBudgetMsg(`[预算超限] ${bandSrc}已用${bandPct}(硬上限)。已禁用: ${removed.join(', ') || '无'}。保留仅: ${[...outputOnly].join(', ')}。请立即 write_file 产出结果并 finalize_task 收尾（不再允许读取/执行回传大上下文）。`);
+        // zx_20260922_1 M6（挂账 G）/ zx_20261216_1 B2（M-15）：edit_file 已进 BUDGET_HARD_STOP_TOOLS 保留名单，
+        //   不再手工补进 removed（旧写法会在文案里谎称它被禁用）。
+        insertBudgetMsg(`[预算超限] ${bandSrc}已用${bandPct}(硬上限)。已禁用: ${removed.join(', ') || '无'}。保留仅: ${[...outputOnly].join(', ')}。请立即 edit_file 完成当前原子改动并 write_file/finalize_task 收尾（不再允许读取/执行回传大上下文；execute_command 仅放行 git add / git commit 收尾提交）。`);
       } else if (band >= 4 && prevBand < 4) {
         const OUTPUT_ONLY_TOOLS = new Set<string>(BUDGET_WARN_TOOLS);
         const removed: string[] = [];

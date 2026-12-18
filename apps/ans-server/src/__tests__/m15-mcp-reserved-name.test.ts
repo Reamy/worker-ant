@@ -31,7 +31,7 @@ import { handleRouteError } from '../utils/error-handler.js';
 function makeDb(): Database.Database {
   const db = new Database(':memory:');
   db.exec(`
-    CREATE TABLE ans_mcp_servers (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, endpoint TEXT NOT NULL, transport TEXT DEFAULT 'streamable-http', auth_config TEXT DEFAULT '{"type":"none"}', status TEXT DEFAULT 'active', health_check_at TEXT, cached_tools TEXT DEFAULT '[]', cached_server_info TEXT DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')));
+    CREATE TABLE ans_mcp_servers (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, endpoint TEXT NOT NULL, transport TEXT DEFAULT 'streamable-http', auth_config TEXT DEFAULT '{"type":"none"}', status TEXT DEFAULT 'active', health_check_at TEXT, cached_tools TEXT DEFAULT '[]', cached_server_info TEXT DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')), user_disabled INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE ans_audit_logs (id TEXT PRIMARY KEY, actor TEXT, action TEXT, resource_type TEXT, resource_id TEXT, detail TEXT DEFAULT '{}', created_at TEXT DEFAULT (datetime('now')));
   `);
   return db;

@@ -19,6 +19,8 @@ import { HELP_REGEX, QUERY_REGEX, START_REGEX } from '../services/im-commands.js
 // zx_20261110_1 B1（维特根斯坦·意义即用法）: 词表与判定收进纯规则模块——强建单/软研究/查询/否定四族词一处，
 //   LLM 不再被「分析/搜索/写」这类软研究词骗成建单。`im-commands.ts` 与本模块共用同一份，不再各留一套正则。
 import { classifyImText, type ImIntentToken } from './im-intent-rules.js';
+// zx_20261217_4 S4：家居意图提示只带 `ComfortFeeling` 这个既有词表类型（不新增词表/意图名）。
+import type { ComfortFeeling } from './intent-protocol.js';
 
 export type ImIntent = ImIntentToken | 'ambiguous';
 
@@ -31,7 +33,9 @@ export type ImRoute =
   | 'group_gate' | 'group_silent'
   | 'preference' | 'selection' | 'terminal_pair' | 'intent_approval' | 'approval' | 'agent_reply' | 'command'
   // zx_20261110_1 B2: 中置信模型判定先请用户确认（问题与答复两行都记这条路）。
-  | 'confirmation';
+  | 'confirmation'
+  // zx_20261217_4 S4: 家居意图（房间 + 感受两要素齐备）——走与 `device_intent` 工具同一条意图链。
+  | 'home_intent';
 
 export type ImConfidence = 'low' | 'medium' | 'high';
 
@@ -44,6 +48,11 @@ export interface ImIntentInput {
   hasProjectMention?: boolean;
   /** 规则全不命中时由 LLM 给出的候选；显式规则命中时**不采纳**。 */
   llmIntent?: ImIntent | null;
+  /**
+   * zx_20261217_4 S4：路由用**同一份设备台账**算好的家居意图提示（房间 + 感受两要素齐备才非空）。
+   * 纯提示——本模块不读台账、不另立词表；缺省 / `null` ⇒ 不进入本路（既有行为逐字不变）。
+   */
+  homeIntent?: { room: string; feeling: ComfortFeeling } | null;
 }
 
 export interface ImIntentDecision {
@@ -142,8 +151,10 @@ function llmDecision(llmIntent: ImIntent): ImIntentDecision {
 }
 
 /**
- * 给一条 IM 文本出**意图判定**。规则次序按方案：帮助 → 查询 → 启动 → 建单/@项目 → 问候 → LLM → 待澄清；
- * 群聊未 @ 机器人的判定**覆盖**启动/建单（拒绝），但不影响查询/帮助/问候。
+ * 给一条 IM 文本出**意图判定**。规则次序按方案：帮助 → 查询 → 启动 → 建单/@项目 → 家居意图（提示齐备时） → 问候 → LLM → 待澄清；
+ * 群聊未 @ 机器人的判定**覆盖**启动/建单/家居意图（拒绝），但不影响查询/帮助/问候。
+ * zx_20261217_5 B4（M-25）：家居意图**让位**显式启动/建单/@项目——此前排在它们之前，
+ *   「创建任务 客厅有点热」这类合成句会被家居意图抢占（复现见 rr_zx_20261217_5_b4）。
  */
 export function decideImIntent(input: ImIntentInput): ImIntentDecision {
   const text = stripBotMention(input.text, input.mentionsBot);
@@ -189,6 +200,22 @@ export function decideImIntent(input: ImIntentInput): ImIntentDecision {
             : `含建单动词——按建单处理（${cls.evidence.join('/')}）`,
           confidence: 'high',
         };
+  }
+
+  // 4b 家居意图（zx_20261217_4 S4；zx_20261217_5 B4 调序 M-25）：房间 + 感受两要素齐备才走到这里
+  //    （路由用台账算好 `homeIntent` 提示）。排在显式启动/建单/@项目**之后**、问候之前——合成句里
+  //    「创建任务 客厅有点热」不再被误执行成设备控制。**群聊未 @** 仍与启动/建单同一把尺（group_gate 拒）。
+  //    ⚠ 不新增意图名：`intent` 仍落既有 `ambiguous`，去向只由 `route='home_intent'` 标明。
+  if (input.homeIntent) {
+    if (inGroupNoMention) {
+      return { intent: 'ambiguous', route: 'group_gate', reason: '群聊未 @ 我，家居意图指令不受理', confidence: 'high' };
+    }
+    return {
+      intent: 'ambiguous',
+      route: 'home_intent',
+      reason: `认出家居舒适意图「${input.homeIntent.room} · ${input.homeIntent.feeling}」——走同一条意图链（规则优先）`,
+      confidence: 'high',
+    };
   }
 
   // 5 问候/致谢：闲聊，不建任务（群聊也回，属于"闲聊"允许面）。

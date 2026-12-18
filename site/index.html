@@ -6,7 +6,7 @@
     <title>工蚁 Worker Ant —— 跑在你机器上、用手机就能指挥的私有 AI 打工队</title>
     <meta
       name="description"
-      content="工蚁是一支跑在你自己机器上的私有 AI 打工队：对着手机说一句或发条微信就能派活，它在本机改文件、跑命令、提交 git，产出登记成可交付资产；更新断了能续，token / 费用按真实累计；团队包把工作流装进项目，跨机成果物校验后落库。执行在你机器上，代码不经过我们的服务器。开源 · AGPL-3.0。"
+      content="工蚁是一支跑在你自己机器上的私有 AI 打工队：对着手机说一句或发条微信就能派活，它在本机改文件、跑命令、提交 git，产出登记成可交付资产；任务可以定时到点自己跑，评价标准与模型选择看得见，记忆有回执、岗位经验能带走；更新断了能续，token / 费用按真实累计；团队包把工作流装进项目，跨机成果物校验后落库。执行在你机器上，代码不经过我们的服务器。开源 · AGPL-3.0。"
     />
     <meta name="theme-color" content="#faf8f5" />
     <meta property="og:type" content="website" />
@@ -21,7 +21,7 @@
     <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="stylesheet" href="/styles.css?v=0.12.0" />
+    <link rel="stylesheet" href="/styles.css?v=0.13.0" />
   </head>
   <body>
     <header class="nav">
@@ -59,7 +59,7 @@
           <div class="cta-row">
             <a
               class="btn btn-primary"
-              href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-mac-arm64.dmg"
+              href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-mac-arm64.dmg"
               rel="noopener"
               >下载 macOS 版</a
             >
@@ -70,7 +70,7 @@
 
           <p class="trust">
             开源（AGPL-3.0）· 引擎跑在你本机 · BYO Key，我们不碰你的模型账单 · macOS / Windows / Linux 安装包均已发布 ·
-            v0.12.0 起更新可断点续传
+            v0.13.0：到点自己干 · 标准看得见 · 记忆有回执
           </p>
 
           <figure class="hero-demo">
@@ -85,34 +85,45 @@
         </div>
       </section>
 
-      <!-- ============ 0.5 新能力（v0.12.0） ============ -->
+      <!-- ============ 0.5 新能力（v0.13.0） ============ -->
       <section id="new" class="band band-alt">
         <div class="wrap">
           <h2>这一版补的三件事</h2>
           <div class="cards-3">
             <article class="card">
-              <h3>更新断了能续</h3>
+              <h3>到点自己干：定时任务闭环</h3>
               <p>
-                下载中断后从
-                <strong>.part 断点接着下</strong>，指数退避重试；<strong>杀进程、重启应用也接着下</strong>。
+                新建任务就能勾<strong>定时执行</strong>（一次性 / 每天 / 工作日 / 每周 / 每月 / 自定义
+                cron）；发条微信也能建计划——先确认，后启用。
               </p>
-              <p>下完先本地校 sha512 再交给更新器。源不可达时仍会失败——续传不是万能，不承诺弱网必成。</p>
-            </article>
-            <article class="card">
-              <h3>账是真账：预算暂停一步抬</h3>
-              <p>token / 费用按<strong>真实累计</strong>展示，标「累计（N 次调用 / M 次重跑）」。</p>
               <p>
-                预算暂停时首屏<strong>「抬到建议值并恢复」</strong>一步按钮。真实硬闸缺省关，先迁移宽限，可在设置页开启。
+                统一一套调度引擎；<strong>到点才落任务、错过不补跑</strong>、同计划至多触发一次、连续失败自动停用。高危内容只建草稿待授权。
               </p>
             </article>
             <article class="card">
-              <h3>执行更稳、一屏看清</h3>
-              <p>看门狗随上下文体量放大；端点挂起<strong>避让 10 分钟</strong>、成功即清；暂停后不再被自动拉起。</p>
-              <p>任务详情首屏三问；<strong>当前模型</strong>用人话名并随执行刷新。thinking 主模型不再混档 400。</p>
+              <h3>标准看得见，模型选得准</h3>
+              <p>
+                8 类任务 × 5 维<strong>评价标准卡</strong>（正确性 / 完整性 / 可追溯 / 效率 /
+                可靠性）；开关缺省关，先影子落账、不改既有分数。
+              </p>
+              <p>
+                建单给模型 <strong>top-3 推荐</strong>（一个推荐 + 一行理由 +
+                价格）；任务级指定模型，下拉只列可用模型；推荐目录对齐 2026-12。
+              </p>
+            </article>
+            <article class="card">
+              <h3>记忆有回执，经验能带走</h3>
+              <p>任务收口问一句「记忆帮上忙了吗」——<strong>回执效果上屏</strong>，零回执显示「尚无回执」。</p>
+              <p>
+                岗位经验可一键生成<strong>技能草案</strong>（须人批）；团队共享库与团队包支持技能；技能管理分页、总览技能使用
+                Top 10。
+              </p>
             </article>
           </div>
           <p class="band-foot">
-            上一版（v0.11.0）的<strong>一句话派活 / 团队包 / 跨机成果物</strong>仍在；本版不重复占位。
+            上一版（v0.12.0）的<strong>更新续传 / 真实用量账 / 一屏看清</strong>， v0.11.0 的<strong
+              >一句话派活 / 团队包 / 跨机成果物</strong
+            >仍在；本版不重复占位。
           </p>
         </div>
       </section>
@@ -259,8 +270,12 @@
                 版本暂未提供。
               </p>
               <p class="muted">
-                <strong>v0.12.0 新增</strong>：自动更新断点续传（跨重启、下完校 sha512；源不可达时仍失败）；
-                真实用量账（累计 N 次调用 / M 次重跑）+ 预算暂停一步抬到建议值并恢复；看门狗随体量放大、 端点避让 10
+                <strong>v0.13.0 新增</strong>：定时任务闭环（新建任务 / IM 一句话 / Agent 工具面都能排班；错过不补跑、
+                连续失败 3 次自动停用）；评价标准卡（8 类任务 × 5 维，开关缺省关、先影子落账）；任务级模型指定与建单
+                top-3 推荐（下拉只列可用模型）；记忆回执与岗位技能草案、团队共享库 / 团队包技能；启动加载动画；
+                社区版赞助位（可关闭、仅匿名五字段）。<br />
+                <strong>v0.12.0 起已有</strong>：自动更新断点续传（跨重启、下完校 sha512；源不可达时仍失败）；
+                真实用量账（累计 N 次调用 / M 次重跑）+ 预算暂停一步抬到建议值并恢复；看门狗随体量放大、端点避让 10
                 分钟、暂停不自启、thinking 混档 400 根治；任务详情首屏三问 + 当前模型 chip。<br />
                 <strong>v0.11.0 起已有</strong>：一句话派活（语音 / 手机 / IM 同一任务，手机审批与成果）；
                 团队包（工作流模板 + 角色位，导入 ≠ 启用）；跨机成果物（sha1 / 字节校验、缺件说得清）；
@@ -275,14 +290,14 @@
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-mac-arm64.dmg"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-mac-arm64.dmg"
                   rel="noopener"
                   >macOS dmg →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-mac-arm64.zip"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-mac-arm64.zip"
                   rel="noopener"
                   >macOS zip</a
                 >
@@ -290,27 +305,27 @@
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-win-x64.exe"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-win-x64.exe"
                   rel="noopener"
                   >Windows 安装包 →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-linux-x86_64.AppImage"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-linux-x86_64.AppImage"
                   rel="noopener"
                   >Linux AppImage</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.12.0/worker-ant-0.12.0-linux-amd64.deb"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-linux-amd64.deb"
                   rel="noopener"
                   >Linux deb</a
                 >
               </p>
               <p>
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.12.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.13.0" rel="noopener"
                   >校验值（SHA-256）与发布说明</a
                 >
               </p>
@@ -442,7 +457,7 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             <strong>授权与安装包都已就绪</strong>：Pro、早鸟终身与 Team 授权包已在
             <a class="link" href="https://mbd.pub/o/author-bW2ZlHFtZg==/work" rel="noopener">面包多店铺</a>
             开售，企业版暂不售卖；macOS 版已完成 Developer ID 签名与 Apple 公证，Windows 与 Linux 版未签名但可正常安装，
-            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.12.0" rel="noopener"
+            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.13.0" rel="noopener"
               >三平台安装包均已在 GitHub Releases 发布</a
             >。桌面端自带 <strong>14 天团队版试用</strong>。
           </p>
@@ -459,7 +474,9 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
               <p>
                 引擎在你本机执行，文件、命令、git
                 都不经过我们的服务器。需要说准确的是模型调用：请求直达你自己配置的端点——用云端模型时，上下文会发给那家模型厂商；用本地模型或自建网关，内容才完全不出机。你填的模型
-                Key 只在你本机使用，当前版本没有遥测。
+                Key 只在你本机使用。当前版本没有行为遥测；<strong>仅社区版</strong>的赞助位会匿名回传曝光 / 点击 / 关闭
+                事件（五个字段：事件号 / 广告号 / 位 / 类型 /
+                时刻，不含用户、任务、IP、UA、Cookie），可在设置里一键关闭，Pro / Team 不展示赞助位。
               </p>
             </details>
             <details>
@@ -525,9 +542,19 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             <details>
               <summary>旧版本会自己更新吗？</summary>
               <p>
-                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.12.0 覆盖安装一次； 从 v0.10.0
+                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.13.0 覆盖安装一次； 从 v0.10.0
                 起可在应用内检查更新。v0.12.0 起下载断了会从断点续传，杀进程 /
                 重启应用也能接着下；但源本身不可达时仍会失败，不承诺弱网必成。
+              </p>
+            </details>
+            <details>
+              <summary>社区版为什么会出现赞助位？能关吗？</summary>
+              <p>
+                只有<strong>免费社区版</strong>会在空闲或长任务运行时偶尔显示一张纯文字赞助卡；Pro / Team
+                与试用期永不展示。 卡片固定带「赞助」标注、可点 × 关闭，也可在「设置 →
+                许可与系统」一键关闭。频控：最短间隔 10 分钟、每会话最多 8 条、每日最多 20 条、 同条关闭后 24
+                小时不再出现。<strong>不加载任何第三方脚本、图片或 iframe</strong>；匿名上报只有五个字段，不读取 IP / UA
+                / Cookie。
               </p>
             </details>
             <details>
@@ -553,7 +580,7 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
                   开售</strong
                 >；企业版暂不售卖。<strong>安装包已发布</strong>——macOS 版（Apple Silicon）已完成 Developer ID 签名与
                 Apple 公证；Windows 10/11 与 Linux x86_64 版未做代码签名，首次运行可能被系统提示。均可从
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.12.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.13.0" rel="noopener"
                   >GitHub Releases</a
                 >
                 下载。Intel Mac 版本暂未提供。桌面端自带 14 天团队版试用，可以先试再买。

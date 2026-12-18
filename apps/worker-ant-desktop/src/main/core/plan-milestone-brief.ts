@@ -114,12 +114,21 @@ function milestonePrefixOf(ms: string): string {
  */
 function dependencyTokens(raw: string, self: string): string[] {
   const out: string[] = [];
+  const prefix = milestonePrefixOf(self);
   const head = String(raw ?? '').split(/[（(]/)[0] ?? '';
-  const re = new RegExp(`\\b${milestonePrefixOf(self)}\\d{1,2}\\b`, 'gi');
-  for (const tok of head.matchAll(re)) {
-    const id = tok[0];
+  const push = (id: string): void => {
     if (id.toUpperCase() !== String(self).toUpperCase() && !out.includes(id)) out.push(id);
+  };
+  // zx_20261218_13 B4（M-17）：支持号段 `S1–S7` / `S1-S7` / `S1~S7` / `S1至S7`（按前缀展开、去自身、保序）。
+  const rangeRe = new RegExp(`\\b${escapeRe(prefix)}(\\d{1,2})\\s*[–—\\-~至]\\s*(?:${escapeRe(prefix)})?(\\d{1,2})\\b`, 'gi');
+  for (const m of head.matchAll(rangeRe)) {
+    const a = Number(m[1]); const b = Number(m[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a <= b && b - a <= 50) {
+      for (let n = a; n <= b; n++) push(`${prefix}${n}`);
+    }
   }
+  const re = new RegExp(`\\b${escapeRe(prefix)}\\d{1,2}\\b`, 'gi');
+  for (const tok of head.matchAll(re)) push(tok[0]);
   return out;
 }
 /** 状态词不是标题（防 `| S1 | false |` 这类证据表被当成排期表）。 */
@@ -145,7 +154,11 @@ function findScheduleRow(lines: string[], ms: string): ScheduleRowMeta | null {
     const header = rows.length >= 2 && isTableSeparator(rows[1]!.cells) ? rows[0]!.cells : null;
     const data = header ? rows.slice(2) : rows;
     for (const row of data) {
-      if (normalizeCell(row.cells[0] ?? '') !== normalizeCell(ms)) continue;
+      // zx_20261218_13 B4（M-17）：首列允许「S8（S_final）」这类括注别名（旧实现只认逐字 S8 ⇒ S8 排期行读不到）。
+      const firstRaw = String(row.cells[0] ?? '').trim();
+      const firstNorm = normalizeCell(firstRaw);
+      const firstAlias = /^([A-Za-z]{1,3}\d{1,2})\s*[（(][^）)]*[）)]$/.exec(firstRaw)?.[1] ?? '';
+      if (firstNorm !== normalizeCell(ms) && firstAlias.toUpperCase() !== String(ms).toUpperCase()) continue;
       if (!header) {
         // 兼容旧口径：无表头单行取第二列；状态词不认。
         const title = String(row.cells[1] ?? '').trim();
@@ -207,6 +220,34 @@ function listItemText(line: string): string | null {
 }
 
 /**
+ * zx_20261218_13 B1（M-18）：**引导行 / 组标题**判定——编号/列表项以冒号结尾，且其下紧接着
+ * 更深缩进的子列表项（如 `1. 新 scripts/rr_x.ts：` 下接 `   - （正）...`）。
+ *
+ * 这类行是判据组的标题，不是独立判据：单独计入会使判据总数比模型回显多 1 条 ⇒
+ * `criteria_echo_missing` 假「未判成」（S1/S2/S3/S5/S6 共 5 次复发）。
+ * 无子项的 `- 判据：内容` 保持原样（两侧标本）；`listItemText` 不动，只在此处按上下文跳过。
+ */
+function isNestedGroupLead(lines: readonly string[], idx: number): boolean {
+  const line = String(lines[idx] ?? '');
+  const item = listItemText(line);
+  if (item === null) return false;
+  if (!/[：:]\s*$/.test(item.trim())) return false;
+  const indentOf = (s: string): number => {
+    const m = /^([ \t]*)/.exec(s);
+    return m ? m[1]!.replace(/\t/g, '  ').length : 0;
+  };
+  const baseIndent = indentOf(line);
+  for (let k = idx + 1; k < lines.length; k++) {
+    const next = String(lines[k] ?? '');
+    if (!next.trim()) continue;
+    const nextIndent = indentOf(next);
+    if (nextIndent <= baseIndent) return false;
+    return listItemText(next) !== null || /^\s*[-*]\s+/.test(next);
+  }
+  return false;
+}
+
+/**
  * 判据标签的人类常见写法（`**验收标准**` 在实际方案里比 `**验收判据**` 更常见）。
  *
  * zx_20261209_2 F6（泛化）：不同模型/不同轮次生成的方案，判据标签写法差异极大——
@@ -234,7 +275,9 @@ function acceptanceFromSection(section: string, ms: string): { text: string; sou
   //   和 `#### 验收标准` 标题形——真方案里 `**验收标准**` 36 处、`**验收判据**` 仅 8 处。
   //   只在 `### Sx` 章节内调用本函数，不做全文匹配，避免把正文里的“判据”误当验收标准。
   const markerRe = new RegExp(`^\\s*(?:[-*]\\s*)?\\*\\*\\s*(?:${escapeRe(ms)}\\s*)?(?:${ACCEPT_LABELS})\\s*${LABEL_ANNOTATION}\\s*\\*\\*\\s*[：:]?\\s*(.*)$`, 'i');
-  const headingMarkerRe = new RegExp(`^#{1,6}\\s+(?:${escapeRe(ms)}\\s*)?(?:${ACCEPT_LABELS})\\s*${LABEL_ANNOTATION}\\s*[：:]?\\s*(.*)$`, 'i');
+  // zx_20261217_2 热修（M-11）：再认数字小节标题形 `### 4.3 验收判据`（旧口径只认 `### 验收判据` /
+  //   `### S1 验收判据`，数字前缀整行不命中 ⇒ 章节判据为空 ⇒「开始实施」7/7 被判空拒建）。
+  const headingMarkerRe = new RegExp(`^#{1,6}\\s+(?:\\d+(?:\\.\\d+)*[、.．]?\\s+)?(?:${escapeRe(ms)}\\s*)?(?:${ACCEPT_LABELS})\\s*${LABEL_ANNOTATION}\\s*[：:]?\\s*(.*)$`, 'i');
   // F6：纯文本标签行（无粗体、无标题）——`验收判据：` / `前置：` 一类模型常见写法。
   //   只认**行首**（可带引用符/列表符），避免正文里“验收判据：见下”之类的引用被误当起点。
   const plainMarkerRe = new RegExp(`^\\s*(?:>\\s*)?(?:[-*]\\s*)?(?:${escapeRe(ms)}\\s*)?(?:${ACCEPT_LABELS})\\s*${LABEL_ANNOTATION}\\s*[：:]\\s*(.*)$`, 'i');
@@ -255,6 +298,7 @@ function acceptanceFromSection(section: string, ms: string): { text: string; sou
   // zx_20261206_3 S2：方案常把「可复制命令」写成 fenced code block；块内 `# 1) …` 是注释，
   //   不能当标题提前 break（旧实现因此把整块判据读成空）。fence 内的行原样收入。
   let inFence = false;
+  let tableRows = 0;
   for (let j = start + 1; j < lines.length; j++) {
     const line = lines[j]!;
     const trimmed = line.trim();
@@ -265,16 +309,38 @@ function acceptanceFromSection(section: string, ms: string): { text: string; sou
     }
     if (/^```/.test(trimmed)) { inFence = true; continue; }
     if (/^#{1,4}\s/.test(line)) break;
+    // zx_20261216_1 B1（M-16）：判据写成 Markdown 表格（`**S1 验收判据**` + `| # | 判据 | 判法 |`）——
+    //   旧实现只认列表项，整张表被跳过 ⇒ 回落排期表「完成判据」列，丢掉「本里程碑有对应本地提交」等判据。
+    const tr = /^\s*\|(.+)\|\s*$/.exec(line);
+    if (tr) {
+      const cells = tr[1]!.split('|').map((c) => c.trim());
+      const isSep = (arr: string[]): boolean => arr.length > 0 && arr.every((c) => /^:?-{2,}:?$/.test(c));
+      if (isSep(cells)) continue;
+      const nextRow = j + 1 < lines.length ? /^\s*\|(.+)\|\s*$/.exec(lines[j + 1]!) : null;
+      if (nextRow && isSep(nextRow[1]!.split('|').map((c) => c.trim()))) continue; // 表头行（下一行是 |---|）
+      const text = cells.filter((c) => c !== '').join(' ｜ ');
+      if (text) { out.push(text); tableRows++; }
+      continue;
+    }
+    if (tableRows > 0) break; // 表格已结束——防把表后的「收口纪律」吞进判据
     // zx_20261207_5 S2：`- **回滚**：…` 一类字段行是**下一个字段**，不是判据——
     //   旧实现只认 bullet，①②③ 行被跳过，第一条 bullet 恰是回滚行，验收被写成「回滚：…」。
     //   加粗标签含「判据/验收」的仍算判据续行。
-    const field = /^\s*[-*]\s*\*\*\s*([^*]{1,20}?)\s*\*\*\s*[：:]/.exec(line);
-    if (field && !/判据|验收/.test(field[1]!)) {
+    // zx_20261218_4 B1（M-18）：只把**顶层**字段行（缩进 ≤1）当「下一个字段」打断判据；
+    //   缩进 ≥2 的嵌套子项（如 S2 §5.3 的 `   - **M-01 回放**：…`）是当前判据的续行，
+    //   旧实现把它们当字段行 break，导致整段判据被截成首行。
+    const field = /^([ \t]*)[-*]\s*\*\*\s*([^*]{1,20}?)\s*\*\*\s*[：:]/.exec(line);
+    const fieldIndent = field ? field[1]!.replace(/\t/g, '  ').length : 0;
+    if (field && fieldIndent <= 1 && !/判据|验收/.test(field[2]!)) {
       if (out.length > 0) break;
       continue;
     }
     const item = listItemText(line);
-    if (item !== null) { out.push(item); continue; }
+    if (item !== null) {
+      // zx_20261218_13 B1（M-18）：引导行（冒号结尾且下有嵌套子项）是判据组标题，不单独入判据。
+      if (isNestedGroupLead(lines, j)) continue;
+      out.push(item); continue;
+    }
     if (line.trim() === '') { if (out.length > 0) break; continue; }
     if (out.length > 0) break;
   }
@@ -295,13 +361,18 @@ function dependsOnFromSection(section: string, ms: string): string[] {
   const lines = String(section ?? '').split(/\r?\n/);
   // F6：不同模型/语言写的依赖标签——中文还有 前置/前置任务/依赖项，英文 Depends on/DependsOn。
   //   与判据标签同一思路：只认**字段行/行内字段**，不把正文里的“依赖”当依赖声明。
-  const DEP_LABELS = '前置依赖|依赖项|依赖|前置任务|前置|Depends\\s+on|DependsOn';
+  // zx_20261218_13 B4（M-17）：再认 `depends_on`（下划线变体）与 `**依赖：**…`（冒号在粗体内）。
+  const DEP_LABELS = '前置依赖|依赖项|依赖|前置任务|前置|depends_on|Depends\\s+on|DependsOn';
   const boldRe = new RegExp(`\\*\\*\\s*(?:${DEP_LABELS})\\s*\\*\\*\\s*[：:]\\s*([^\\n]*)`, 'i');
+  const boldInsideRe = new RegExp(`\\*\\*\\s*(?:${DEP_LABELS})\\s*[：:]\\s*\\*\\*\\s*([^\\n]*)`, 'i');
   const inlineRe = new RegExp(`(?:^|[｜|])\\s*(?:[-*]\\s*)?(?:${DEP_LABELS})\\s*[：:]\\s*([^\\n｜|]*)`, 'i');
   for (const line of lines) {
     // 旧口径：加粗字段行 `**依赖**：…`
     const bold = boldRe.exec(line);
     if (bold) return dependencyTokens(bold[1]!, ms);
+    // zx_20261218_13 B4（M-17）：`**依赖：**S1–S7`（冒号落在粗体内）——旧实现不认 ⇒ S8 depends_on 为空。
+    const boldInside = boldInsideRe.exec(line);
+    if (boldInside) return dependencyTokens(boldInside[1]!, ms);
     // zx_20261207_5 S3（泛化）：行内联写法（行首或 ｜/| 分隔后的「依赖：…」），前缀按本里程碑号派生
     const inline = inlineRe.exec(line);
     if (inline) {
@@ -327,9 +398,13 @@ export function extractMilestoneBrief(markdown: string, milestone: string): Mile
   // zx_20261208_1 D6：再认「角括号标签」形——`### S1「一」：名称`（方案常给里程碑加一个
   //   中文短标签，旧分隔符类里没有 `「` ⇒ 整条 heading 认不出 ⇒ title/acceptance 全空 ⇒ 拒绝建单）。
   //   标签本身不是标题：`「一」` 只作锚点吸收，标题仍取其后分隔符之后的正文（`S1「一」名称` 也认）。
+  // zx_20261217_2 热修（M-11）：再认括注形 `## 10. S_final（S7）收口：全量回归`——`（S7）` / `(S7)` 与
+  //   `「一」` 同作锚点吸收，且括注后允许**无分隔符**紧贴标题（否则 S_final 抽不出 ⇒ 拒建）。
   const headingRe = new RegExp(
     // zx_20261207_5 S2（泛化）：分隔符再认 `.`（`### S1. 名称`）；`(?!\\.\\d)` 防 `S1.1` 被 S1 误认。
-    `^#{2,4}\\s+(?:(?:[一二三四五六七八九十百0-9]+)[、.．]\\s*)?${escapeRe(ms)}(?!\\.\\d)(?:\\s*「[^」]*」)?(?:(?:\\s*[·:：\\-—.]\\s*|\\s+)(.*))?$`,
+    `^#{2,4}\\s+(?:(?:[一二三四五六七八九十百0-9]+)[、.．]\\s*)?${escapeRe(ms)}(?!\\.\\d)` +
+      `(?:\\s*(?:「[^」]*」|[（(][^）)]*[）)]))?` +
+      `(?:(?:\\s*[·:：\\-—.]\\s*|\\s+)(.*)|(?<=[」）)])(.*))?$`,
   );
 
   let headingTitle = '';
@@ -338,10 +413,28 @@ export function extractMilestoneBrief(markdown: string, milestone: string): Mile
   for (let i = 0; i < lines.length; i++) {
     const h = headingRe.exec(lines[i]);
     if (h) {
-      headingTitle = String(h[1] ?? '').trim();
+      headingTitle = String(h[1] ?? h[2] ?? '').trim();
       headingStart = i;
       headingLevel = (lines[i]!.match(/^#+/) ?? [''])[0].length;
       break;
+    }
+  }
+  // zx_20261217_2 热修（M-16）：板上登记号可能在方案标题里只作**括注**出现——
+  //   `## 10. S_final（S7）收口：全量回归`，里程碑板登记为 `S7`；按别名括注认领同一条标题。
+  if (headingStart < 0) {
+    const aliasRe = new RegExp(
+      `^#{2,4}\\s+(?:(?:[一二三四五六七八九十百0-9]+)[、.．]\\s*)?[A-Za-z][A-Za-z0-9_]*` +
+        `\\s*[（(]\\s*${escapeRe(ms)}\\s*[）)]` +
+        `(?:(?:\\s*[·:：\\-—.]\\s*|\\s+)(.*)|(?<=[）)])(.*))?$`,
+    );
+    for (let i = 0; i < lines.length; i++) {
+      const h = aliasRe.exec(lines[i]!);
+      if (h) {
+        headingTitle = String(h[1] ?? h[2] ?? '').trim();
+        headingStart = i;
+        headingLevel = (lines[i]!.match(/^#+/) ?? [''])[0].length;
+        break;
+      }
     }
   }
   const schedule = findScheduleRow(lines, ms);
@@ -350,7 +443,10 @@ export function extractMilestoneBrief(markdown: string, milestone: string): Mile
   // 章节仍从 heading 取（§5 详设），只有 heading 不存在时才用表行起点。
   // zx_20261208_6 S2-2：表行第 0 列可能只是里程碑号（表头把「里程碑」当标题列时取到 `**S1**`）——
   //   此时回退 heading 标题，绝不把号本身当标题（否则会拼成 `S1 **S1**`）。
-  const tableIsIdOnly = !!tableTitle && normalizeCell(tableTitle) === normalizeCell(ms);
+  const tableIsIdOnly = !!tableTitle && (
+    normalizeCell(tableTitle) === normalizeCell(ms)
+    || new RegExp(`^${escapeRe(ms)}\\s*[（(][^）)]*[）)]$`, 'i').test(tableTitle.trim())
+  );
   const title = tableIsIdOnly ? headingTitle : (tableTitle || headingTitle);
   const start = headingStart >= 0 ? headingStart : (schedule?.start ?? -1);
   const fromHeading = headingStart >= 0;
@@ -429,10 +525,16 @@ export function buildPlanMilestoneBrief(input: {
   const boundaryBlock = boundaries
     ? `\n\n【方案全局边界（所有里程碑适用）】\n${boundaries}`
     : '';
+  // zx_20261214_1 B10（M8）：S1 账本必须带「基线值表」——后续 S 的判据会跨 S 引用这些实测基线
+  //   （本轮 S2 的「useState 不高于 S1 基线」在 S1 账本里查无此值，真标本）。
+  const baselineNote = /^S1$/i.test(ms)
+    ? '\n\n【S1 账本要求】须含「基线值表」段：各态首屏项 / 默认展开段数 / 三深操作步数、`useState` 计数、'
+      + '模型选型链实测值、步数 / Token 口径与不变件占比——后续 S 的判据会引用它。'
+    : '';
   return {
     milestone: ms,
     title: `${ms} ${parts.title}`.trim(),
-    description: `${head}${body}${metaBlock}${boundaryBlock}`,
+    description: `${head}${body}${metaBlock}${boundaryBlock}${baselineNote}`,
     acceptance: parts.acceptance,
     acceptanceSource: parts.acceptanceSource ?? '',
     docPath: String(input.docPath ?? ''),

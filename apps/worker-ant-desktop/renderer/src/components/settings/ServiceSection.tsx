@@ -39,6 +39,9 @@ export interface ServiceSectionProps {
   runTimeoutMin: string;
   setRunTimeoutMin: (v: string) => void;
   commitRunTimeoutMin: (raw: string) => Promise<void>;
+  acceptanceTimeoutSec: string;
+  setAcceptanceTimeoutSec: (v: string) => void;
+  commitAcceptanceTimeoutSec: (raw: string) => Promise<void>;
   budgetHardRatio: string;
   setBudgetHardRatio: (v: string) => void;
   commitBudgetHardRatio: (raw: string) => Promise<void>;
@@ -46,6 +49,12 @@ export interface ServiceSectionProps {
   toggleCapGate: (on: boolean) => Promise<void>;
   strictFallback: boolean;
   toggleStrictFallback: (on: boolean) => Promise<void>;
+  /** zx_20261217_2 S4：评价标准卡硬闸（缺省关 ⇔ 影子模式；开 ⇒ rubric 总分替换基础分）。 */
+  qualityRubric: boolean;
+  toggleQualityRubric: (on: boolean) => Promise<void>;
+  /** zx_20261217_4 S1「可达」：节点私网可达地址共享（缺省关；开 ⇒ 心跳带本机私网地址，ANS 台账 reach_addr）。 */
+  reachabilityShare: boolean;
+  toggleReachabilityShare: (on: boolean) => Promise<void>;
 }
 
 export default function ServiceSection(p: ServiceSectionProps) {
@@ -228,6 +237,28 @@ export default function ServiceSection(p: ServiceSectionProps) {
             className="w-24 px-2 py-1 border rounded text-sm text-right"
           />
         </div>
+        {/* zx_20261216_1 B2（M-10）：验收核对超时——此前有键无 GUI 口（只能直接改 DB） */}
+        <div className="mt-4 pt-4 border-t flex items-center justify-between gap-3 sm:gap-4">
+          <div>
+            <p className="text-sm font-medium">
+              验收核对超时（秒）
+              <span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span>
+            </p>
+            <p className="text-xs text-ink-mute mt-0.5">
+              finalize 验收核对 LLM 调用超时（超时可按超时类型重试一次）。缺省 600 秒，可填 30–1800；空/非法按 600 处理。长方案 + 大证据体在慢端点下可能需 200s+（旧缺省 180s 会误判超时暂停）。下一次验收生效。
+            </p>
+          </div>
+          <input
+            type="number"
+            min={30}
+            max={1800}
+            step="1"
+            value={p.acceptanceTimeoutSec}
+            onChange={(e) => p.setAcceptanceTimeoutSec(e.target.value)}
+            onBlur={(e) => p.commitAcceptanceTimeoutSec(e.target.value)}
+            className="w-24 px-2 py-1 border rounded text-sm text-right"
+          />
+        </div>
       </div>
 
       {/* zx_20261210_2 S5：预算硬闸（token/费用取严，0=关；缺省 2 倍） */}
@@ -289,6 +320,34 @@ export default function ServiceSection(p: ServiceSectionProps) {
             </p>
           </div>
           <Switch on={p.strictFallback} onToggle={p.toggleStrictFallback} label="严格备用（缺硬需即拒）" />
+        </div>
+        {/* zx_20261217_2 S4：评价标准卡接入执行链——缺省关（影子模式），一键可回滚 */}
+        <div className="flex items-center justify-between gap-3 sm:gap-4 mt-4 pt-4 border-t">
+          <div>
+            <p className="text-sm font-medium">
+              评价标准卡硬闸（按五维标准卡计分）
+              <span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span>
+            </p>
+            <p className="text-xs text-ink-mute mt-0.5">
+              关（缺省）⇒ 影子模式：只把五维标准卡记分落账（context_json.quality_rubric），既有质量分与 CAP 压降逐字不变；
+              开 ⇒ 以标准卡总分替换基础分（CAP0–CAP3 压降仍生效）。主进程消费，下一个任务生效；一键可回滚关。
+            </p>
+          </div>
+          <Switch on={p.qualityRubric} onToggle={p.toggleQualityRubric} label="评价标准卡硬闸" />
+        </div>
+        {/* zx_20261217_4 S1「可达」：节点私网可达地址共享——缺省关；只上送私网地址、不进能力卡与门牌 */}
+        <div className="flex items-center justify-between gap-3 sm:gap-4 mt-4 pt-4 border-t">
+          <div>
+            <p className="text-sm font-medium">
+              共享私网可达地址
+              <span className="ml-1 text-meta px-1 py-0.5 rounded bg-warn-soft text-warn align-middle">主进程</span>
+            </p>
+            <p className="text-xs text-ink-mute mt-0.5">
+              关（缺省）⇒ 心跳不带地址（集群台账 reach_addr 为 null）；开 ⇒ 本机私网 IPv4 与入站门监听端口随心跳上送 ANS，
+              仅同账号集群经 /api/v1/nodes 可见，不进能力卡、门牌与日志。主进程消费，下一跳心跳生效。
+            </p>
+          </div>
+          <Switch on={p.reachabilityShare} onToggle={p.toggleReachabilityShare} label="共享私网可达地址" />
         </div>
       </div>
     </>

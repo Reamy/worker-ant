@@ -89,6 +89,10 @@ export const EXPLORATION_QUOTA_RATIO: Record<string, number> = {
   document: 0.6, research: 0.8,
   // zx_20261201_2 B2：规划子档（不是 archetype，仅作为配额派生键）——大仓盘点比单篇文档更费探索。
   plan_profile: 0.8,
+  // zx_20261213_3 S3：界面交互与编码同档（要跨多个组件/样式文件读数）；视觉设计比文档宽一点
+  //   （要对照多屏截图与规范原文）。两者都不抬硬线上限——有界补偿，不是无限配额。
+  ui: 0.5,
+  design: 0.6,
 };
 
 /** 探索硬线的**原型上限表**（唯一真源）；表外原型走 {@link EXPLORATION_HARD_CAP_DEFAULT}。 */
@@ -96,7 +100,9 @@ export const EXPLORATION_HARD_CAP: Record<string, number> = {
   // zx_20261203_6 S2-B「度」：30 → 40。真标本（怡寿里 S6，130 步、5 仓）：首轮把 30 用光后，
   //   续跑轮次仍被拒 11 次（其中 4–5 次是判据误判，已在 S2-A 修）。多仓 code 任务确实需要更多次
   //   只读盘点；40 仍受 ratio=0.5 × 步数派生约束，不抬成无限，小步数原型逐值不变。
-  code: 40,
+  // zx_20261218_13 B6（M-20）：40 → 48。S2（code，估 87 步）约 90 秒打满 40 次；ratio=0.5×87=44
+  //   被 cap 40 压住。抬到 48 让 87/96 步 code 按比例（44/48）拿到，40 步仍 20、80 步仍 40（不变）。
+  code: 48,
   configuration: 30,
   // zx_20261127_4 B3-a「度」：`research` 的 ratio 是**最高一档**（0.8），可上限一直卡在 20 ⇒ 对 ≥25 步的
   //   研究类任务，比例**从未生效**（`min(20, ceil(25×0.8)) = 20`）。真标本 `06f9ecf0`：29 页界面盘点，
@@ -106,7 +112,13 @@ export const EXPLORATION_HARD_CAP: Record<string, number> = {
   //   逐值不变；仍受 ratio 约束，不是无限配额。
   research: 36,
   // zx_20261201_2 B2：规划子档上限 36（40 步派生 32、60 步派生 36）；仍是有界补偿，不是无限配额。
-  plan_profile: 36,
+  // zx_20261218_12 S7（M-03）：36 → 48。真标本（zx_20261218_12 规划任务，60 步）91 秒打满 36 次探索，
+  //   而 ratio=0.8 本该派生出 48——上限把比例压住了。抬到 48 后：60 步拿到 48（比例首次生效）、
+  //   40 步仍 32、45 步仍 36（45×0.8=36）；仍是 ratio×步数 的有界派生，不是无限配额。
+  plan_profile: 48,
+  // zx_20261213_3 S3：界面交互的硬线抬到 30（与 configuration 同档）——真标本里改一处交互常要
+  //   串好几处组件/样式/文案；仍受 ratio=0.5 × 步数派生约束（30 步 ⇒ 15，远未触顶）。
+  ui: 30,
 };
 
 /** 表外原型的硬线上限（与分档前的固定值相同：不是"没给上限"，是这一类只给 20）。 */
@@ -292,6 +304,78 @@ export function buildStepContinuationNote(c: StepCapContinuation): string {
 }
 
 /**
+ * zx_20261217_5 B1（M-16）：撞步数上限暂停时的**收口指导语唯一真源**。
+ *
+ * 病根（S1 真标本）：`exec-close` 先写「已暂停待人工：请核验产出后"恢复继续"」，6 秒后调度器
+ * 又按 `shouldAutoResumeOnStepCap` 自动续跑——同一件事两句话互相否认。
+ * 故：当自动续跑确实会发生时，明示「系统将自动续跑（第 n/limit 次，续额 N 步）——无需人工点恢复」；
+ * 否则保持既有「已暂停待人工：请核验产出后"恢复继续"或"标记完成"」+ 续额说明。
+ */
+export function prematurePauseGuidance(autoResumeDue: boolean, c: StepCapContinuation | null): string {
+  if (autoResumeDue && c?.granted) {
+    return `已按未达标准暂停；系统将自动续跑（第 ${c.grants}/${c.limit} 次，续额 ${c.grantedSteps} 步）——无需人工点恢复，续跑后请按原目标完成并收口。`;
+  }
+  const contNote = c ? ` ${buildStepContinuationNote(c)}` : '';
+  return `已暂停待人工：请核验产出后"恢复继续"或"标记完成"。${contNote}`;
+}
+
+/**
+ * zx_20261218_12 S7（M-12）：`[收口复核]` 行是否该宣告「（系统将自动续跑，无需人工恢复）」。
+ *
+ * 病根：收口复核行在**任何** prematureEnd 下都按 `autoResumeDue` 追加这句——而按完成收口
+ * （`willCompleteByRunClose=true`，任务已被标 completed）时调度器**不会**再来续跑。同一屏
+ * 上「已完成」与「系统将自动续跑」并存 = 假话。
+ *
+ * 判据同源：`autoResumeDue` 仍取自 `shouldAutoResumeOnStepCap`（与调度器同一真源）；
+ *   此处只加一条——**只有会走 暂停 + 自动续跑 分支时才宣告**。空串 = 不追加（按完成收口）。
+ */
+export function closeReviewAutoResumeHint(o: {
+  autoResumeDue: boolean;
+  willCompleteByRunClose: boolean;
+}): string {
+  return o.autoResumeDue && !o.willCompleteByRunClose ? '（系统将自动续跑，无需人工恢复）' : '';
+}
+
+/**
+ * zx_20261218_13 B7（M-27）：**本 run 最终是否会按完成收口**的唯一纯判据。
+ *
+ * 病根：S7 的 `willCompleteByRunClose = hasRunOutput && score>=60` 未计入 `finalizeRunClose` 的验收闸——
+ *   验收 unjudged 完成分封顶恰为 **60**（`ACCEPTANCE_UNJUDGED_SCORE_CAP`），随后仍会因「验收未判成」暂停，
+ *   而 `[收口复核]` 已写「按完成收口」且省掉自动续跑提示。现把验收 verdict 与子任务闸并入同一判据，
+ *   供 exec-close 与测试同读。
+ *   口径：有本轮产出 ∧ 分≥60 ∧ 无待处置子任务（失败/未完成/未达）∧ closeVerdict 不是 unjudged/failed
+ *   ⇒ 才会走到 completed。`not_checked`（无题目/无判据）不阻断（与 finalizeRunClose 同尺）。
+ */
+export function runCloseWillComplete(o: {
+  hasRunOutput: boolean;
+  qualityScore: number;
+  closeVerdict: string;
+  childrenPending?: boolean;
+  unmetChildren?: boolean;
+}): boolean {
+  if (!o.hasRunOutput) return false;
+  if (!(Number(o.qualityScore) >= 60)) return false;
+  if (o.childrenPending === true || o.unmetChildren === true) return false;
+  if (o.closeVerdict === 'unjudged' || o.closeVerdict === 'failed') return false;
+  return true;
+}
+
+/**
+ * zx_20261218_12 S7（M-12）：被迫收尾但本轮已有产出时的**如实注记**（唯一文案真源）。
+ *
+ * 病根：验收 passed（如 6/6）却与「[已完成·未经验收]」并存——账上明明判过且通过。
+ *   · 验收 `passed` ⇒ `[已完成·验收通过·被迫收尾] …（验收 passed（N/N）…）`；
+ *   · 无验收 / 未判 / 未通过 ⇒ 保留既有 `[已完成·未经验收]`（不把没判过的说成通过）。
+ * 两条都带「目标达成因被迫收尾不宣告」——分数够也不替人宣告“达成”。
+ */
+export function buildPrematureCloseNote(o: { verdict: string; passedN: number; total: number }): string {
+  if (o.verdict === 'passed') {
+    return `[已完成·验收通过·被迫收尾] 预算/步数已到顶但本轮已有产出，按完成收口（验收 passed（${o.passedN}/${o.total}）；目标达成因被迫收尾不宣告）。`;
+  }
+  return '[已完成·未经验收] 预算/步数已到顶但本轮已有产出，按完成收口（目标达成因被迫收尾不宣告）。';
+}
+
+/**
  * zx_20261022_3 批十二（毛选·实事求是）：**撞顶续额是否该自动续跑**。
  *
  * 病根（真标本 1ec0a89a）：引擎撞顶当刻已发续额（`step_budget_bonus=86`），任务却停在 paused
@@ -388,17 +472,148 @@ export function stepCapRemainingFromCtx(ctxJson: Record<string, unknown>, lastSt
   });
 }
 
+/**
+ * zx_20261213_3 S5「早点收口」：**「是否该收口」判定的唯一一处**（承接 zx_20261213_1 F24）。
+ *
+ * 病根（治 T5）：连续只读步的触发阈值原先硬写在 `exec-step.ts` 里（`readOnlySteps === 20`），
+ *   一处数字既当判据又当文案参数——用户改不了，rr 也只能按字面 grep 钉住。
+ * 现在把阈值（缺省 20，可经 setting `engine.conclude_readonly_steps` 覆盖）、
+ *   触发判据、提示文案**三件都收在本模块**（纯函数，零 DB / 零 IO，rr 直跑生产同一份）。
+ *
+ * 语义：连续只读探索步（`readOnlySteps`，写入类工具/收尾步归零）**达到或超过**阈值即该提示收口。
+ *   「超过」也算——注入方负责只注入一次（用 `concludeHintDue` 的等值语义或自带 fired 标记），
+ *   本函数只回答「按阈值算，此刻是不是到了该收口的水位」。
+ */
+export const CONCLUDE_READONLY_STEPS_DEFAULT = 20;
+/** 允许的最小阈值（低于 3 步会把「先看一眼」都算成应该收口，反而逼迫模型瞎写）。 */
+export const CONCLUDE_READONLY_STEPS_MIN = 3;
+/** 允许的最大阈值（上限对齐探索硬上限的量级，再大就等于永不开腔）。 */
+export const CONCLUDE_READONLY_STEPS_MAX = 200;
+
+/** 阈值解析：缺省 20；setting 里的值非法（非数/越界）一律回落缺省，**不把脏值当阈值**。 */
+export function resolveConcludeReadOnlySteps(raw?: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return CONCLUDE_READONLY_STEPS_DEFAULT;
+  const v = Math.floor(n);
+  if (v < CONCLUDE_READONLY_STEPS_MIN || v > CONCLUDE_READONLY_STEPS_MAX) return CONCLUDE_READONLY_STEPS_DEFAULT;
+  return v;
+}
+
+/** 「连续只读步到阈值了」——本判定只此一处（≥ 阈值即到）。 */
+export function shouldInjectConcludeHint(readOnlySteps: number, threshold: number): boolean {
+  const steps = Number(readOnlySteps);
+  const limit = resolveConcludeReadOnlySteps(threshold);
+  return Number.isFinite(steps) && steps > 0 && steps >= limit;
+}
+
+/** 收口提示的文案（与「是否该收口」同模块，改口径不必两处找）。 */
+export function buildConcludeHintText(readOnlySteps: number, threshold?: number): string {
+  const limit = resolveConcludeReadOnlySteps(threshold);
+  return `[只读提示] 已连续 ${readOnlySteps} 步只读探索且未写入（阈值 ${limit} 步）；请直接用 write_file 写出产出/改动，或按现有信息收口，不要等步数触顶。`;
+}
+
+/**
+ * zx_20261218_3 S1「零产出只读链升级闸」：连续只读提示的**三级升级**（纯函数，零 DB / 零 IO）。
+ *
+ * 病根（M-03 · 真事故 `fc4e262d`）：20 步时 `[只读提示]` 只响 1 次，之后 40 步仍纯只读，
+ *   直到 `max_steps=60` 撞顶、零产出（5,770,942 tokens / ¥11.66）；一次提示不带剩余步数、也不再升级。
+ *
+ * 三级梯度（T = 阈值，缺省 20）：
+ *   L1（≥ T）   —— 与现状 `buildConcludeHintText` **逐字一致**；
+ *   L2（≥ 2T）  —— 仍未写入，带「已用 X/Y 步（剩 R 步）」；
+ *   L3（≥ 3T 或 stepsUsed ≥ 0.9 × maxSteps）—— 收口窗口，步数即将触顶。
+ * `maxSteps` 未设（0 / 缺省）⇒ 不写步数、不编「剩 R 步」。
+ * 「每级只响一次」由注入方按单调级别 `concludeHintLevel` 判（本函数只回答「此刻是哪一级」）。
+ * 不改步数上限、不自动暂停——本函数只出文案，不做任何处置。
+ */
+export interface ConcludeHintCtx {
+  /** 本轮已用步数（当前 attempt 的 stepCount；与 maxSteps 同尺）。 */
+  stepsUsed?: number;
+  /** 本轮步数上限；未设（0 / undefined）⇒ 不编步数。 */
+  maxSteps?: number;
+}
+
+export interface ConcludeHintEscalation {
+  /** 0 = 未到阈值（不注入）；1/2/3 = 对应升级级别。 */
+  level: 0 | 1 | 2 | 3;
+  /** 注入文案；level=0 时为空串。 */
+  text: string;
+}
+
+export function buildConcludeHintEscalation(
+  readOnlySteps: number,
+  threshold?: number,
+  ctx?: ConcludeHintCtx,
+): ConcludeHintEscalation {
+  const steps = Number(readOnlySteps);
+  const limit = resolveConcludeReadOnlySteps(threshold);
+  if (!shouldInjectConcludeHint(steps, limit)) return { level: 0, text: '' };
+  const used = Math.max(0, Math.floor(Number(ctx?.stepsUsed) || 0));
+  const maxRaw = Number(ctx?.maxSteps);
+  const hasMax = Number.isFinite(maxRaw) && maxRaw > 0;
+  const maxSteps = hasMax ? Math.floor(maxRaw) : 0;
+  // L3：≥ 3T 或 已用 ≥ 0.9×上限（即将触顶）——两者任一即到收口窗口。
+  if (steps >= 3 * limit || (hasMax && used > 0 && used >= 0.9 * maxSteps)) {
+    const usedPhrase = hasMax ? `，步数即将触顶（已用 ${used}/${maxSteps}）` : '，步数即将触顶';
+    return {
+      level: 3,
+      text: `[只读提示·收口窗口] 已连续 ${steps} 步只读且零写入${usedPhrase}。下一步必须是 write_file（最小可交付）或收口，否则触顶后本轮产出不视为完整交付。`,
+    };
+  }
+  // L2：≥ 2T 且仍未写入——带上已用/剩余步数（maxSteps 未设则不编数）。
+  if (steps >= 2 * limit) {
+    if (hasMax) {
+      const remaining = Math.max(0, maxSteps - used);
+      return {
+        level: 2,
+        text: `[只读提示·仍未写入] 已连续 ${steps} 步只读且零写入，已用 ${used}/${maxSteps} 步（剩 ${remaining} 步）。下一步请先 write_file 落最小可交付（或明确收口）；继续只读会在上限 ${maxSteps} 被截断。`,
+      };
+    }
+    return {
+      level: 2,
+      text: `[只读提示·仍未写入] 已连续 ${steps} 步只读且零写入。下一步请先 write_file 落最小可交付（或明确收口）；不要继续只读。`,
+    };
+  }
+  // L1：与现状逐字一致（复用 buildConcludeHintText，不造第二份文案）。
+  return { level: 1, text: buildConcludeHintText(steps, limit) };
+}
+
+/** 撞顶时用来判「已提示 M 次仍零写入」的提示账（取自 `context_json.conclude_hint`）。 */
+export interface StepCapConcludeHint {
+  level?: number;
+  /** 实际注入次数（缺省回落到 level：每级各响一次 ⇒ 次数 = 级别）。 */
+  hintCount?: number;
+  /** zx_20261218_4 B7：写账时的 runId（撞顶 note 只认本 run 的提示账，防跨 resume 残留误报）。 */
+  runId?: string;
+}
+
+/** zx_20261218_4 B7（M-22）：取本 run 的 conclude_hint；runId 不符（上一 run 残留）⇒ undefined。 */
+export function stepCapHintForRun(ctxJson: unknown, runId: string): StepCapConcludeHint | undefined {
+  const h = (ctxJson && typeof ctxJson === 'object' ? (ctxJson as { conclude_hint?: unknown }).conclude_hint : undefined) as StepCapConcludeHint | undefined;
+  if (!h || typeof h !== 'object') return undefined;
+  if (String(h.runId ?? '') !== String(runId ?? '')) return undefined;
+  return h;
+}
+
 /** 撞顶的如实告知——注入最终交付文本。
  *
  * 治的病（§1.5）：模型在步数用尽时被 SDK 截停，收尾文本只剩一句拼接的"开始 M0…开始 M2"，
  * 用户无从判断任务其实**没做完**，只当它做完了。故把"未完成、仅为上限所截"这句**事实**写进交付文本，
  * 并带上**进度里还没做完的部分**（由 `stepCapRemainingText` 派生，不是整段 goal），供人接手。
  *
- * `remaining` 为空则如实只说截断、不编"剩余工作"。 */
-export function buildStepCapNote(maxSteps: number, remaining: string): string {
+ * `remaining` 为空则如实只说截断、不编"剩余工作"。
+ *
+ * zx_20261218_3 S1「撞顶如实」：可选第三参 `hint` 取自 `context_json.conclude_hint`——
+ *   `level ≥ 2`（已提示过 L2 以上）且 `remaining` 为空时追加「本轮此前已提示 M 次仍零写入」；
+ *   缺省 / `level < 2` / 有剩余工作时**逐字不变**（保既有 rr 的文案钉）。该句只在本处造，不另写第二份。 */
+export function buildStepCapNote(maxSteps: number, remaining: string, hint?: StepCapConcludeHint): string {
   const rest = (remaining || '').trim();
   // A_20261205_5 F：不再断言「任务未完成」——本轮被截断是事实，但**任务是否完成以收口验收账为准**。
   //   真事故：S2 最后一条消息写「任务未完成」，收口却按 4/4 验收标了 completed，同一屏两句话打架。
-  return `[步数上限已到] 步数上限（${maxSteps}）已到：本轮被上限截断，**本轮产出不视为完整交付**。`
+  const baseNote = `[步数上限已到] 步数上限（${maxSteps}）已到：本轮被上限截断，**本轮产出不视为完整交付**。`
     + (rest ? `剩余工作：${rest}` : '请核验已产出的内容并决定是否恢复继续；完成与否以收口验收账为准。');
+  const level = Math.floor(Number(hint?.level) || 0);
+  if (level < 2 || rest) return baseNote;
+  const times = Math.max(1, Math.floor(Number(hint?.hintCount) || level));
+  return `${baseNote}本轮此前已提示 ${times} 次仍零写入。`;
 }

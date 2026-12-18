@@ -91,6 +91,20 @@ function recordFailure(db: DB, id: string, reason?: string): void {
 }
 
 /**
+ * zx_20261218_13 B8（M-29）：送达成功置 `sent` 的唯一 SQL 落点。
+ * 成功时同时清 `last_error`（旧教训：已送达行仍残留「配额已耗尽」旧错，台账/界面误读）；
+ * 旧库/旧夹具无 `last_error` 列（真标本 `rr_zx_20260911_4` 的迷你 DDL）⇒ 降级旧形状，不丢送达记账。
+ */
+function markOutboxSent(db: DB, id: string, pendingOnly: boolean): void {
+  const tail = pendingOnly ? " AND status = 'pending'" : '';
+  try {
+    db.prepare(`UPDATE wa_im_outbox SET status = 'sent', attempts = attempts + 1, next_retry_at = NULL, last_error = NULL WHERE id = ?${tail}`).run(id);
+  } catch {
+    db.prepare(`UPDATE wa_im_outbox SET status = 'sent', attempts = attempts + 1, next_retry_at = NULL WHERE id = ?${tail}`).run(id);
+  }
+}
+
+/**
  * zx_20260913 M1-4(罗尔斯·同一把尺): 出站送达态**写在事本身所在的行上**——补发账与对话视图同源。
  *
  * 病根: 出站行此前**只在发送成功后**落库, 发送失败在对话视图里静默缺席 ⇒ 同一件事在账里有行、
@@ -462,7 +476,7 @@ export async function retryOutboxEntry(
     reason = (err as Error).message;
   }
   if (ok) {
-    db.prepare("UPDATE wa_im_outbox SET status = 'sent', attempts = attempts + 1, next_retry_at = NULL WHERE id = ?").run(id);
+    markOutboxSent(db, id, false);
     // M1-4: 一处送达、两处同说——关联对话行同步由 failed 翻回 sent(否则对话视图永远停在"未送达")。
     flipConversationSent(db, id);
     emitRetriedOutbound(db, entry.channelId, entry.externalUserId, entryPreview(entry));
@@ -599,7 +613,7 @@ export async function retryImOutbox(
         reason = (err as Error).message;
       }
       if (ok) {
-        db.prepare("UPDATE wa_im_outbox SET status = 'sent', attempts = attempts + 1, next_retry_at = NULL WHERE id = ? AND status = 'pending'").run(id);
+        markOutboxSent(db, id, true);
         flipConversationSent(db, id); // M1-4: 与手动补发同一把尺——自动补发成功同样翻回关联对话行
         emitRetriedOutbound(db, row.channel_id as string, (row.external_user_id as string) || '', entryPreview(entryFromRow(row)));
         continue;

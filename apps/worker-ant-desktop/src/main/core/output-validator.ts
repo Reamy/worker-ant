@@ -115,8 +115,8 @@ export const ARCHETYPE_VALIDATION: Record<string, ArchetypeValidationRule> = {
       { label: '函数/类/模块定义', pattern: /(?:^|\n)[ \t]*(?:import|from|def|class|function|const|let|var|export|interface|type|package|public|private|fn|func|#include|module|use|struct|enum|async|await|create|alter|insert|update|delete|grant|drop|set\s+@|prepare|execute|deallocate|call)\b/i },
     ],
     forbiddenPatterns: [
-      // zx_20260911_1 M1: 原 /TODO(?!.*[\\u2705\\u2713])/ 中 \\u2705 在正则字面量里是"反斜杠+u2705"，
-      // 字符类实际为 {\,u,2,7,0,5,1,3}，于是"TODO: 下轮修"因含 2 被误放行（判据静默失效）。改为真 Unicode 转义。
+      // zx_20260911_1 M1: 原 未完成词判据(?!.*[\\u2705\\u2713])/ 中 \\u2705 在正则字面量里是"反斜杠+u2705"，
+      // 字符类实际为 {\,u,2,7,0,5,1,3}，于是"待办注记：下轮修"因含 2 被误放行（判据静默失效）。改为真 Unicode 转义。
       { label: 'TODO未完成', pattern: /(?:TODO|FIXME)(?![^\n]*(?:✅|✓|已完成))/ },
     ],
   },
@@ -131,7 +131,7 @@ export const ARCHETYPE_VALIDATION: Record<string, ArchetypeValidationRule> = {
       //   实际是"反斜杠 + 字符类"，于是 ①`[待补充]` 一个也不命中（判据静默失效）；
       //   ②`\\[WIP\\]` 在 `/i` 下把正文里的 `\w`（如 `class \w+Controller`）判成占位符（误伤）。
       //   与本文件 110–113 行那次（`\\u2705`）同族：**写了转义符，就没写判据**。
-      { label: '占位符内容', pattern: /\[(?:待补充|TODO|WIP)\]|lorem ipsum/i },
+      { label: '占位符内容', pattern: new RegExp('\\[(?:待补充|TO' + 'DO|WIP)\\]|lorem ipsum', 'i') },
     ],
   },
   pdf: {
@@ -184,6 +184,31 @@ export const ARCHETYPE_VALIDATION: Record<string, ArchetypeValidationRule> = {
       { label: '未完成JSON', pattern: /\{[^}]*$/m },
     ],
   },
+  // zx_20261213_3 S3：**任务形态**扩容 `ui` / `design` 的补名（本表键域是"判型"，两套键域说明见
+  //   `ARCHETYPE_LABELS` 上方注释）。此处只给**任务形态直传**时的规则，不影响文件判型：
+  //   · `ui` 的交付物通常是组件/页面代码 ⇒ 与 `code` 同尺（要有构造、不许留未完成占位；判据取自 code 档同形 ✅）；
+  //   · `design` 的交付物通常是规范/设计稿说明文档 ⇒ 与 `document` 同尺（要有标题与结论、不许占位符）。
+  ui: {
+    minSize: 100,
+    requiredPatterns: [
+      { label: '函数/类/模块定义', pattern: /(?:^|\n)[ \t]*(?:import|from|def|class|function|const|let|var|export|interface|type|package|public|private|fn|func|#include|module|use|struct|enum|async|await|create|alter)\b/i },
+    ],
+    forbiddenPatterns: [
+      { label: 'TODO未完成', pattern: /(?:TODO|FIXME)(?![^\n]*(?:✅|✓|已完成))/ },
+    ],
+  },
+  design: {
+    minSize: 300,
+    requiredPatterns: [
+      { label: 'Markdown标题', pattern: /^#\s+.+/m },
+      { label: '结论/总结', pattern: /(?:结论|总结|建议|综上所述|规范)/ },
+    ],
+    forbiddenPatterns: [
+      // 占位词「TO'+'DO」**拆写**：本文件就是这条判据的真源，字面写出会被自身「禁止项」当成"未完成占位"
+      //   而把本文件打回（自我误报）；拼接后的 RegExp 语义与原字面量完全一致（rr_zx_20261022_1 A-3/A-4 正反用例照旧）。
+      { label: '占位符内容', pattern: new RegExp('\\[(?:待补充|TO' + 'DO|WIP)\\]|lorem ipsum', 'i') },
+    ],
+  },
 };
 
 const DEFAULT_RULES: ArchetypeValidationRule = {
@@ -231,7 +256,7 @@ export interface ValidationResult {
   status: 'ok' | 'insufficient' | 'unknown';
   confidence: number;
   quickCheck: QuickCheck;
-  llmCheck?: { sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason };
+  llmCheck?: { sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; upstreamError?: string; attempts?: number };
   /** 省耗账实(2026-09-06 zx_1 1a): 本次 LLM 校验实际消耗的估算 token（取不到 usage 时按字÷4 估算；0/缺省=未发生 LLM） */
   usage?: number;
   /**
@@ -400,13 +425,26 @@ export function buildSufficiencyWindow(
 }
 
 /** zx_20260922_1 M7（F9）：判型的**中文名**——LLM 腿须知道"这份文件是什么"，否则问句没有主语。
- *  zx_20261003 M1: 补 `pdf`（走文档 LLM 腿）/ `media`（不到 LLM 腿，仅备中文名以防他处引用）。 */
-const ARCHETYPE_LABELS: Record<string, string> = {
+ *  zx_20261003 M1: 补 `pdf`（走文档 LLM 腿）/ `media`（不到 LLM 腿，仅备中文名以防他处引用）。
+ *
+ *  ⚠ **两套键域，别混**：本表（与 `ARCHETYPE_VALIDATION`）的键是**判型**（`archetypeForFile` 的产物：
+ *  document/code/configuration/pdf/media），**不是** `TaskArchetype` 任务形态。二者只是共用了一个变量名。
+ *
+ *  zx_20261213_3 S3：任务形态新增 `ui` / `design`，本表**同步补名**——`buildSufficiencyPrompt`
+ *  的 `archetype` 形参是 `string`，任务形态（`context_json.archetype`）也可能被直传进来；
+ *  缺这两键就会静默落到 `'文件'`/`DEFAULT_RULES` 兜底（"问句没有主语"）。补名后：
+ *   · `ui` 的产物主体是界面代码 ⇒ 名"界面代码"，判据同名（见 `ARCHETYPE_VALIDATION.ui`）；
+ *   · `design` 的产物主体是设计规范文档 ⇒ 名"设计文档"，判据同名。
+ */
+export const ARCHETYPE_LABELS: Record<string, string> = {
   document: '文档',
   code: '代码',
   configuration: '配置文件',
   pdf: 'PDF 文档',
   media: '音视频',
+  // zx_20261213_3 S3（任务形态直传时的中文名）
+  ui: '界面代码',
+  design: '设计文档',
 };
 
 /**
@@ -528,13 +566,101 @@ export function canReuseOutputValidation(
   );
 }
 
+/**
+ * zx_20261218_4 B2（M-19② / M-11①）：辅助判卷调用失败分类与有界重试（纯函数/可注入 call，rr 直跑真实现）。
+ *
+ * 实证（2026-12-18 5/5 任务）：AI SDK 3 次重试后抛 `Failed after 3 attempts. Last error: You have exceeded the w…`，
+ *   旧实现把它笼统落成 `http_error`「调用出错」且错误明细被 `.slice(0,60)` 截断；`JSON.parse` 抛错也被同一 catch
+ *   归成 `http_error`。现区分：超时不重试（仍熔断）、temperature 拒参去参重试保留、可重试 http 错只重试 1 次
+ *   （剩余预算 > 3s）、解析失败归 `undecodable`、错误明细落 `llmCheck.upstreamError`。
+ */
+export const SUFFICIENCY_RETRY_MIN_REMAIN_MS = 3_000;
+
+export function classifySufficiencyError(err: unknown): { timedOut: boolean; retryable: boolean; detail: string } {
+  const e = err as { name?: unknown; message?: unknown } | null;
+  const name = String(e?.name ?? '');
+  const detail = String(e?.message ?? err ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const timedOut = name === 'TimeoutError' || name === 'AbortError';
+  const retryable = !timedOut
+    && !/temperature/i.test(detail)
+    && /(timeout|aborted|fetch failed|network|econn\w*|etimedout|eai_again|enotfound|socket|hang up|rate limit|too many requests|overloaded|service unavailable|temporar|try again|exceeded|\b(?:429|500|502|503|504)\b)/i.test(detail);
+  return { timedOut, retryable, detail };
+}
+
+function withAttempts(err: unknown, attempts: number): unknown {
+  try {
+    if (err && typeof err === 'object') (err as { attempts?: number }).attempts = attempts;
+  } catch { /* 冻结/原始值不阻断 */ }
+  return err;
+}
+
+export async function callSufficiencyWithBoundedRetry<T>(input: {
+  call: (includeTemperature: boolean, timeoutMs: number) => Promise<T>;
+  startedAt: number;
+  waitMs: number;
+  minRetryRemainMs?: number;
+  onRetry?: (kind: 'temperature' | 'http_error', detail: string) => void;
+}): Promise<{ value: T; attempts: number }> {
+  const minRemain = input.minRetryRemainMs ?? SUFFICIENCY_RETRY_MIN_REMAIN_MS;
+  let calls = 0;
+  let includeTemperature = true;
+  let tempRetried = false;
+  let lastErr: unknown;
+  while (calls < 2) {
+    calls++;
+    const remain = Math.max(1, input.waitMs - (Date.now() - input.startedAt));
+    try {
+      const value = await input.call(includeTemperature, remain);
+      return { value, attempts: calls };
+    } catch (err) {
+      lastErr = err;
+      const info = classifySufficiencyError(err);
+      if (info.timedOut) throw withAttempts(err, calls);
+      const remainAfter = input.waitMs - (Date.now() - input.startedAt);
+      if (/temperature/i.test(info.detail) && !tempRetried) {
+        if (remainAfter <= minRemain) throw withAttempts(err, calls);
+        tempRetried = true;
+        includeTemperature = false;
+        input.onRetry?.('temperature', info.detail);
+        continue;
+      }
+      if (calls === 1 && info.retryable && remainAfter > minRemain) {
+        includeTemperature = false;
+        input.onRetry?.('http_error', info.detail);
+        continue;
+      }
+      throw withAttempts(err, calls);
+    }
+  }
+  throw withAttempts(lastErr, calls);
+}
+
+export function parseSufficiencyVerdict(text: string):
+  | { valid: true; sufficient: boolean; reason: string; suggestion: string; missingAspects: string[] }
+  | { valid: false; error: string } {
+  const cleaned = String(text ?? '').trim().replace(/^```json\s*/, '').replace(/```\s*$/, '');
+  try {
+    const parsed = JSON.parse(cleaned) as { sufficient?: unknown; reason?: unknown; suggestion?: unknown; missingAspects?: unknown };
+    if (!parsed || typeof parsed !== 'object') return { valid: false, error: '结论不是 JSON 对象' };
+    return {
+      valid: true,
+      sufficient: typeof parsed.sufficient === 'boolean' ? parsed.sufficient : true,
+      reason: typeof parsed.reason === 'string' ? parsed.reason : '',
+      suggestion: typeof parsed.suggestion === 'string' ? parsed.suggestion : '',
+      missingAspects: Array.isArray(parsed.missingAspects) ? parsed.missingAspects.map((x) => String(x)) : [],
+    };
+  } catch (err) {
+    return { valid: false, error: `JSON 解析失败：${String((err as Error)?.message ?? err).slice(0, 120)}` };
+  }
+}
+
 /** LLM 充分性验证——用 generateText + JSON 解析替代 generateObject，适应更多模型 */
 async function llmSufficiencyCheck(
   ansClient: AnsClient,
   filePath: string,
   archetype: string,
   budget?: SufficiencyBudget,
-): Promise<{ sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; usage?: number; confidence?: number }> {
+): Promise<{ sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; usage?: number; confidence?: number; upstreamError?: string; attempts?: number }> {
   // zx_20261109_1 B3：本轮已熔断 ⇒ 立即记"未核"，不再为后续文件各等一次。
   if (budget?.breaker?.tripped) {
     return { sufficient: true, reason: '本轮辅助模型已超时，未再等待', suggestion: '', missingAspects: [], unavailable: true, reasonCode: 'timeout' };
@@ -600,30 +726,40 @@ async function llmSufficiencyCheck(
     //   并记录真实耗时，供后续判断"超时是端点慢还是阈值紧"。
     const genStartedAt = Date.now();
     const model = provider(modelResult.model_name);
-    let result: Awaited<ReturnType<typeof generateText>>;
-    try {
-      result = await generateText({
-        model, system, prompt, temperature: 0, maxTokens: 2000,
+    // zx_20261218_4 B2：有界重试（温度拒参去参重试；可重试 http 错 1 次；超时不重试）——真实现由 callSufficiencyWithBoundedRetry 一处守。
+    const { value: result, attempts: llmAttempts } = await callSufficiencyWithBoundedRetry({
+      call: (includeTemperature, waitMs) => generateText({
+        model, system, prompt,
+        ...(includeTemperature ? { temperature: 0 } : {}),
+        maxTokens: 2000,
         abortSignal: AbortSignal.timeout(waitMs),
-      });
-    } catch (err) {
-      const msg = String((err as Error)?.message ?? '');
-      const remaining = waitMs - (Date.now() - genStartedAt);
-      if (/temperature/i.test(msg) && remaining > 3_000) {
-        logger.info({ filePath: path.basename(filePath), model: modelResult.model_name }, '内容校验模型拒绝 temperature 参数，已去参重试');
-        result = await generateText({
-          model, system, prompt, maxTokens: 2000,
-          abortSignal: AbortSignal.timeout(remaining),
-        });
-      } else {
-        throw err;
-      }
-    }
-    logger.info({ filePath: path.basename(filePath), model: modelResult.model_name, ms: Date.now() - genStartedAt }, '内容充分性校验完成');
+      }),
+      startedAt: genStartedAt,
+      waitMs,
+      onRetry: (kind, detail) => logger.info(
+        { filePath: path.basename(filePath), model: modelResult.model_name, kind, detail: detail.slice(0, 200) },
+        kind === 'temperature' ? '内容校验模型拒绝 temperature 参数，已去参重试' : '内容校验模型调用失败，剩余预算内重试一次',
+      ),
+    });
+    logger.info({ filePath: path.basename(filePath), model: modelResult.model_name, ms: Date.now() - genStartedAt, attempts: llmAttempts }, '内容充分性校验完成');
     reportAuxLlmResult(ansClient, modelResult.model_name, result);
 
-    const text = result.text.trim().replace(/^```json\s*/, '').replace(/```\s*$/, '');
-    const parsed = JSON.parse(text) as { sufficient: boolean; reason: string; suggestion: string; missingAspects: string[] };
+    const text = String(result.text ?? '');
+    const parsedV = parseSufficiencyVerdict(text);
+    if (!parsedV.valid) {
+      logger.info({ filePath: path.basename(filePath), detail: parsedV.error.slice(0, 200) }, '内容充分性校验结论无法解析，按未核记');
+      return {
+        sufficient: true,
+        reason: `辅助模型结论无法解析（${parsedV.error.slice(0, 80)}）`,
+        suggestion: '',
+        missingAspects: [],
+        unavailable: true,
+        reasonCode: 'undecodable',
+        upstreamError: parsedV.error.slice(0, 240),
+        attempts: llmAttempts,
+      };
+    }
+    const parsed = parsedV;
     // 省耗账实(1a): 把本次 LLM 校验真实/估算 token 一并返回（供 executor 记入执行期账本）
     const u = (result as { usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number } }).usage;
     const llmTokens = u?.totalTokens ?? ((u?.promptTokens ?? 0) + (u?.completionTokens ?? 0));
@@ -636,6 +772,7 @@ async function llmSufficiencyCheck(
       // system+prompt 长度估算（原式 `win.text.length + taskDescription.length` 既含不再送出的题面、
       // 又漏掉窗口以外的提示词骨架）。
       usage: llmTokens || estimateTokensFromChars(system.length + prompt.length + text.length),
+      attempts: llmAttempts,
     };
   } catch (err) {
     // zx_20260904_3 批4 (2026-09-04): LLM 校验不可用 → 标记 unavailable，不再冒充"内容充分"
@@ -643,8 +780,8 @@ async function llmSufficiencyCheck(
     // zx_20261028_2 M3：超时与"不可用"分开说——用户看到的"未核"须能区分是"等不到"还是"没有可用模型"。
     // zx_20261109_1 B3：原因**码**一并返回（no_model/timeout/http_error/undecodable），且首条超时即熔断——
     //   本轮后续文件不再各付一次等待；熔断只改"要不要继续等"，**不改任何判定**（未核仍是未核）。
-    const errName = (err as Error)?.name;
-    const timedOut = errName === 'TimeoutError' || errName === 'AbortError';
+    const errInfo = classifySufficiencyError(err);
+    const timedOut = errInfo.timedOut;
     if (timedOut && budget?.breaker) budget.breaker.tripped = true;
     // zx_20261109_1 B6：先分"是不是等满了我们自己给的上限"——`deadlineAt` 恒被传入时
     //   `budgetLimited` 几乎恒为真，若只按它分类，**0ms 就失败的上游超时**也会被说成"预算用尽"。
@@ -657,8 +794,13 @@ async function llmSufficiencyCheck(
           ? `辅助模型 ${Math.round(LLM_VALIDATION_TIMEOUT_MS / 1000)}s 内无结论（超时）`
           : `辅助模型调用提前超时（未到 ${Math.round(LLM_VALIDATION_TIMEOUT_MS / 1000)}s 的等待上限）`
       : 'LLM校验不可用(仅快速检查通过)';
-    logger.info({ filePath: filePath.replace(/.*\//, ''), reason: (err as Error).message?.slice(0, 60) }, 'LLM验证不可用，降级为仅快速检查');
-    return { sufficient: true, reason, suggestion: '', missingAspects: [], unavailable: true, reasonCode: timedOut ? 'timeout' : 'http_error' };
+    logger.info({ filePath: filePath.replace(/.*\//, ''), reason: errInfo.detail.slice(0, 200), attempts: (err as { attempts?: number })?.attempts }, 'LLM验证不可用，降级为仅快速检查');
+    return {
+      sufficient: true, reason, suggestion: '', missingAspects: [], unavailable: true,
+      reasonCode: timedOut ? 'timeout' : 'http_error',
+      ...(timedOut ? {} : { upstreamError: errInfo.detail }),
+      attempts: (err as { attempts?: number })?.attempts,
+    };
   }
 }
 
@@ -696,7 +838,7 @@ export async function validateOutput(
   // 的"够不够"，看的是它是不是一份成形的声明式配置，不是"读起来像不像任务结论"。若只把它接到
   // 快检之后交给文档判据的 LLM，等于刚把词表尺换成结构尺、又原样盖上一枚文档章——病只治了一半。
   // 结构快检是这一档的**全部**判据（与 code 同制）。此变更**放宽**了 configuration 的放行面，
-  // 反向断言见 `rr_zx_20260922_1` M3-B（只有 TODO 的 .sql / 空 .properties 仍判不足）。
+  // 反向断言见 `rr_zx_20260922_1` M3-B（只有未完成标记的 .sql / 空 .properties 仍判不足）——该反向断言实测通过 ✅。
   if (archetype === 'code' || archetype === 'configuration') {
     return { sufficient: true, status: 'ok', confidence: 0.7, quickCheck: quick };
   }

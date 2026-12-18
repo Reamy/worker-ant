@@ -26,6 +26,7 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import type { NetworkInterfaceInfo } from 'node:os';
 import { ansFailureNote, ansSignedRequest, isPlaceholderApiKey, resolveAnsCreds, type AnsSettingDb } from './ans-signed-request.js';
 import {
   PROJECT_CONCURRENCY_DEFAULT,
@@ -50,7 +51,12 @@ import type { PresenceProbe } from './node-card.js';
 // zx_20261201_1 S1（O1「在场」）：两个运行期信号——已批准端数（库）+ 入站门是否开着（服务状态）。
 //   判据在 `node-card.nodeCanDo` 一处，这里只**取事实**（不在心跳里再写一份判据）。
 import { countApprovedTerminals } from './tier-capacity.js';
-import { isInboundRunning } from './inbound-gate.js';
+// zx_20261217_4 S1「可达」：私网判定复用 `isPrivateAddress`（同一把尺，不另写一份）；
+//   端口取入站门**实际监听端口**（`inboundRunningPort`），仅 `isInboundRunning()` 为真时才带。
+import { isInboundRunning, inboundRunningPort, isPrivateAddress } from './inbound-gate.js';
+// zx_20261217_4 S1：开关键 `node.reachability_share` 是**缺省关**键族——读口必须用
+//   `readBoolSettingDefaultOff`（`readBoolSetting` 的语义是"只有明确说关才算关" ⇒ 缺省即开）。
+import { readBoolSettingDefaultOff, type BoolSettingDb } from './settings-bool.js';
 import type { DeviceDb } from './device-registry.js';
 import { resolveTeamGate } from './team-gate.js';
 // zx_20261130_2 S6（M1）：本机**档位**与派生它那件事同源——读许可的唯一入口 `resolveLicenseTier`，
@@ -69,6 +75,62 @@ export interface NodeCapacityBasis {
   disk: number | null;
   /** 余量最小的那一项（取严结果的来源）；全不可知 ⇒ `null`。 */
   bottleneck: CapacitySource | null;
+}
+
+/**
+ * zx_20261217_4 S1「可达」：节点私网可达地址快照——**只有**私网 IPv4 + 入站门实际监听端口。
+ *
+ * 为什么不带 scheme/path：这张快照只回答「此刻去哪台机器的哪个端口能对上话」，
+ * 拼成 URL 是调用方（S2 的 `parseProbeTarget`）的事——两件事不挤一份数据。
+ */
+export interface NodeReachable {
+  /** 本机私网 IPv4（`isPrivateAddress` 同尺；回环 127/8 不算）。 */
+  host: string;
+  /** 入站门实际监听端口（`inboundRunningPort()`）；未在听 ⇒ 整份快照为 null。 */
+  port: number;
+}
+
+/**
+ * zx_20261217_4 S1「可达」：**是否把本机私网可达地址随心跳共享出去**的设置键。
+ * 缺省关（`readBoolSettingDefaultOff`；键亦登记进 `BOOL_SETTING_KEYS` 白名单供设置页可点）。
+ */
+export const REACHABILITY_SHARE_SETTING_KEY = 'node.reachability_share';
+
+/**
+ * 从网卡枚举里挑本机**私网 IPv4**：私网判定复用 `isPrivateAddress`（同一把尺），
+ * 并排除 `internal` 与回环 `127/8`——回环对别人不可达，不是「可达给别人的地址」。
+ * 一个都没有 ⇒ `null`（**不写 127.0.0.1、不编默认地址**）。
+ * `ifaces` 可注入 ⇒ 受控回归给固定网卡标本（判据不依赖跑测机器的真实网络）。
+ */
+export function pickReachableHost(
+  ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = os.networkInterfaces(),
+): string | null {
+  for (const list of Object.values(ifaces)) {
+    for (const info of list ?? []) {
+      if (info.family !== 'IPv4' || info.internal) continue;
+      if (!isPrivateAddress(info.address)) continue;
+      if (/^127\./.test(info.address)) continue;
+      return info.address;
+    }
+  }
+  return null;
+}
+
+/**
+ * 组装可达快照：入站门**真在听**（`isInboundRunning()`）+ 合法端口 + 有私网 IPv4 ⇒ `{host, port}`；
+ * 任一不满足 ⇒ `null`（庄周·不预设：不知道就说不知道，不编地址、不补默认端口）。
+ */
+export function computeReachable(input: {
+  inboundRunning: boolean;
+  inboundPort: number;
+  ifaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+}): NodeReachable | null {
+  if (!input.inboundRunning) return null;
+  const port = input.inboundPort;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  const host = pickReachableHost(input.ifaces);
+  if (!host) return null;
+  return { host, port };
 }
 
 /** 本机环境快照——**一份**，喂心跳与喂本机行（M6）同源。 */
@@ -122,6 +184,12 @@ export interface NodeEnvSnapshot {
    * ⚠ 读不到许可（异常）⇒ `null`——**宁可说不知道，也不给缺失档位编一个默认档**。
    */
   tier: LicenseTier | null;
+  /**
+   * zx_20261217_4 S1「可达」：本机私网可达地址快照——**仅当**开关 `node.reachability_share` 开时
+   *   该键才出现（缺省关 ⇒ 键不出现，旧读取方零影响）；开但取不到私网地址/入站门未在听 ⇒ `null`。
+   *   ⚠ **不进能力卡与门牌**；仅随心跳到 ANS、只落 `ans_nodes.reach_addr` 一列。
+   */
+  reachable?: NodeReachable | null;
   collected_at: string;
 }
 
@@ -139,6 +207,8 @@ export interface CollectEnvOpts {
    * 与 `effectiveNodeParticipate` 的 `licenseOpts` **同一口径**——档位与"接不接活"读的是同一份许可。
    */
   licenseOpts?: ResolveLicenseOpts;
+  /** zx_20261217_4 S1：网卡枚举（受控回归注入固定标本）；缺省 `os.networkInterfaces()`。 */
+  ifaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
 }
 
 /** 真机用的 CPU 采样器单例——有状态，全进程共用一个（回归各造各的，见 `cpu-sampler.ts` 注释）。 */
@@ -261,6 +331,24 @@ export function collectNodeEnv(db: NodeSettingDb, opts: CollectEnvOpts = {}): No
     }
   })();
 
+  // zx_20261217_4 S1「可达」：开关**缺省关** ⇒ 快照**不带** `reachable` 键（默认不共享）；
+  //   开 ⇒ 才带：入站门在听且有私网 IPv4 给 `{host, port}`，否则如实 `null`（不写 127.0.0.1、不编默认）。
+  const reachableField: { reachable?: NodeReachable | null } = (() => {
+    try {
+      if (!readBoolSettingDefaultOff(db as unknown as BoolSettingDb, REACHABILITY_SHARE_SETTING_KEY)) return {};
+      return {
+        reachable: computeReachable({
+          inboundRunning: isInboundRunning(),
+          inboundPort: inboundRunningPort(),
+          ifaces: opts.ifaces,
+        }),
+      };
+    } catch {
+      // 读不到开关 ⇒ 按缺省关处理（不共享是保守方向，读失败不该把地址泄出去）。
+      return {};
+    }
+  })();
+
   return {
     platform: os.platform(),
     arch: os.arch(),
@@ -287,6 +375,7 @@ export function collectNodeEnv(db: NodeSettingDb, opts: CollectEnvOpts = {}): No
     capacity_free_ratio: capacity.freeRatio,
     capacity_basis: capacity.basis,
     tier,
+    ...reachableField,
     collected_at: new Date(opts.now ?? Date.now()).toISOString(),
   };
 }
@@ -525,6 +614,13 @@ export async function ensureNodeEnrolled(db: NodeSettingDb, opts: EnrollOpts = {
 
   const roleRaw = readNodeSetting(db, NODE_SETTING_KEYS.role);
   const creds = resolveAnsCreds(db as unknown as AnsSettingDb);
+  // zx_20261217_4 S1「可达」：开关开时才把可达快照随注册一并上送（缺省关 ⇒ 不带该键，默认不共享）。
+  let registerReachable: NodeReachable | null | undefined;
+  try {
+    if (readBoolSettingDefaultOff(db as unknown as BoolSettingDb, REACHABILITY_SHARE_SETTING_KEY)) {
+      registerReachable = computeReachable({ inboundRunning: isInboundRunning(), inboundPort: inboundRunningPort() });
+    }
+  } catch { registerReachable = undefined; }
   const req: NodeRegistrationRequest = {
     enrollment_token: token,
     node_id: identity.id,
@@ -534,6 +630,7 @@ export async function ensureNodeEnrolled(db: NodeSettingDb, opts: EnrollOpts = {
     ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
     // zx_20261011_1 M1：注册那一刻即按**生效参与**上报（许可锁 ⇒ 落 0，一次到位，不必等启动对账）。
     participate: effectiveNodeParticipate(db, opts.licenseOpts),
+    ...(registerReachable !== undefined ? { reachable: registerReachable } : {}),
   };
 
   try {

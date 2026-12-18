@@ -53,6 +53,12 @@ export interface ToolMeta {
  * 故静态 meta 与 `deriveShellExploreQuota` 的软文案**共用这一句**（同源同义，不在两处各抄一份）。
  */
 const EXPLORE_FREE_ALT_SOFT = '替代出路：read_file / search_content 不占本配额（盘点优先它们，而不是 grep -r），成果用 write_file 直接写入。';
+/**
+ * zx_20261218_1 S4（M-01）：**单文件只读豁免**那句话——静态 meta 与派生口两处 `hardMsg` 共用（一处变量，
+ * 不在两份文案里各抄一份）。单文件只读 `sed -n '<范围>p' <单个文件>` 与 head/tail 同性质，同免本配额
+ * （写回 `-i`/多文件/复杂脚本仍计，判据见 `exec-strategy.ts` 的 `isExplicitSingleFileRead`）。
+ */
+const SINGLE_FILE_SELFCHECK_NOTE = '单文件自检（wc/stat/file/shasum 单个文件、单文件只读 `sed -n \'<范围>p\'` 单个文件）不占本配额，可用来核对自己的产出；';
 
 export const SHELL_EXPLORE_QUOTA_KEY = 'shell_explore';
 export const SHELL_EXPLORE_QUOTA: ToolQuota = {
@@ -60,7 +66,7 @@ export const SHELL_EXPLORE_QUOTA: ToolQuota = {
   hard: 20,
   // 无步数上下文的 meta 声明也带免费替代句（与派生口同口径；配额数值不动）。
   softMsg: '[探索配额] 探索类命令已调用 12 次（bash 与 execute_command 共用这一本账；跑测试/构建/git 提交等收尾命令不计入）。硬线 20 次；立即停止探索——用 write_file 直接写入产出文件。' + EXPLORE_FREE_ALT_SOFT,
-  hardMsg: '[探索配额告警] 探索类命令已调用 20 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。',
+  hardMsg: '[探索配额告警] 探索类命令已调用 20 次（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。' + SINGLE_FILE_SELFCHECK_NOTE + '产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。',
 };
 
 /**
@@ -104,7 +110,7 @@ export function deriveShellExploreQuota(maxSteps: number, archetype?: string, ex
     //   旧文案只说"去写产出"，模型随后仍反复用 grep 碰壁（真库标本：同一任务链路 18 次 exploration_limit）。
     // zx_20261127_4 B3-c「度」：加一句"未复核须标注"——真标本 `06f9ecf0` 配额耗尽后凭记忆写了
     //   "自写 spinner 只有 SkillsPage 1 页"（实测 16 页 31 处），产出因此带过时数字而不自知。
-    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次${grantNote}（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。单文件自检（wc/stat/file/shasum 单个文件）不占本配额，可用来核对自己的产出；产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。${wideSearchNote}`,
+    hardMsg: `[探索配额告警] 探索类命令已调用 ${hard} 次${grantNote}（bash 与 execute_command 共用这一本账；收尾命令不计入），已达上限：探索类调用将被拒绝（跑测试/构建/git 提交等收尾命令照常放行）。替代出路：read_file / search_content 不占本配额（盘点文件优先用它们，而不是 grep -r）；成果用 write_file 直接写入。${SINGLE_FILE_SELFCHECK_NOTE}产出里凡**本轮未用命令核实过**的数字，必须标注「未复核」。${wideSearchNote}`,
   };
 }
 
@@ -177,11 +183,12 @@ export class ExploreQuotaLedger {
 }
 
 /**
- * 73 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
+ * 76 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
  * zx_20260921 M5 新增 `view_image` / `read_document` → 57+2；zx_20261004 M8 新增
  * `list_devices` / `device_status` / `device_control` → 59+3；zx_20261018_1 批五新增 `device_intent` → 62+1；
  * zx_20261030_2 M3 新增 `await_subagents` → 63+1；zx_20261125_2 B2 新增 `wait_background_job` / `yield_to_background` → 64+2；
- * zx_20261204_3 S2 新增 `retrieve_tool_output` → 73+1）。
+ * zx_20261204_3 S2 新增 `retrieve_tool_output` → 73+1；zx_20261217_2 S1 新增 `schedule_create` / `schedule_list` /
+ * `schedule_cancel` → 76+3）。
  *
  * `list_skills` 须在册：`toolRegistry.listReadOnlyNames()` 供 Step1 只读工具集派生（agent-executor），
  * 缺登即被剔出只读步——而「开跑第一步先看看有哪些技能」正是只读步最需要的场景。
@@ -219,6 +226,8 @@ export const TOOL_METAS: ToolMeta[] = [
   { name: 'read_file', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '读取文件' },
   // zx_20261204_3 S2「省」：折叠后的原文回取（只读、无副作用；`on` 模式才注册）。
   { name: 'retrieve_tool_output', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '回取本轮被折叠的工具输出原文' },
+  // zx_20261217_2 S1：定时计划只读列表（readonly/control 属形态底线 ⇒ 八形态天然可达；rr 断言收窄后在册）。
+  { name: 'schedule_list', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '列出定时计划' },
   { name: 'file_retrieval', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '检索文件内容' },
   { name: 'get_current_time', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '获取当前时间' },
   { name: 'list_project_tasks', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '列出项目任务' },
@@ -258,6 +267,10 @@ export const TOOL_METAS: ToolMeta[] = [
   { name: 'interrupt', category: 'control', isReadOnly: false, permissionLevel: 'normal', description: '中断任务' },
   { name: 'decide', category: 'control', isReadOnly: false, permissionLevel: 'normal', description: '多代理决策' },
   { name: 'send_message_to_task', category: 'control', isReadOnly: false, permissionLevel: 'normal', description: '向任务发消息' },
+  // zx_20261217_2 S1：定时计划建/停。建计划本身是普通写操作（`normal`）——高危内容在 `core/schedule-risk.ts`
+  //   内容层另闸（强制草稿 + requires_approval），不抬权限级别；两件同入 `WORLD_MUTATING_TOOLS`（暂停任务不得建/停计划）。
+  { name: 'schedule_create', category: 'control', isReadOnly: false, permissionLevel: 'normal', description: '新建定时计划（到点自动落任务；高危内容只建草稿待授权）' },
+  { name: 'schedule_cancel', category: 'control', isReadOnly: false, permissionLevel: 'normal', description: '停用定时计划（软停用，保留历史）' },
 
   // shell
   {
@@ -277,7 +290,9 @@ export const TOOL_METAS: ToolMeta[] = [
     category: 'shellReadonly',
     isReadOnly: false,
     permissionLevel: 'normal',
-    description: '执行只读 shell 命令',
+    // zx_20261214_1 B11（M7）：能力差异前置到工具描述——`bash` 只做单条只读、不支持 `cd`；
+    //   需在子目录跑或要写操作时改用 `execute_command`（此前模型反复用 `cd ... &&` 被拒）。
+    description: '执行只读 shell 命令（单条，不支持 cd；需在子目录跑或写操作请改用 execute_command）',
     quota: SHELL_EXPLORE_QUOTA,
     quotaKey: SHELL_EXPLORE_QUOTA_KEY,
   },

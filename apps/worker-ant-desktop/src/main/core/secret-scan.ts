@@ -17,6 +17,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 // 引号感知切段：与 tool-guards 的 `execute_command` 多段解析同一份，不另写一套。
 import { splitShellSegments } from './tool-guards.js';
+// zx_20261215_1 B1（M-14）：两步提交模板与 git-write-policy 同读一处真源。
+import { COMMIT_TWO_STEP_TEMPLATE, COMMIT_NO_COMBO_HINT } from './git-write-policy.js';
 
 export type SecretKind = 'password_arg' | 'password_key' | 'private_key' | 'cloud_key' | 'high_entropy';
 
@@ -111,6 +113,11 @@ export function scanForSecrets(text: string, opts?: { kinds?: readonly SecretKin
       if (PATH_LIKE_RE.test(token) && !/[=:]/.test(token)) continue;
       // zx_20261203_6 S3：CSV/JSON/模板等结构化长串不是凭据（真标本见 looksStructuredToken 注释）。
       if (looksStructuredToken(token)) continue;
+      // zx_20261216_1 B3（M-21）：中文文件名/报告名不是凭据——真标本 S3/S5：
+      //   `"A股智能投资顾问_20261215_S3震荡做T做深与反量化公式实施报告.md"` 因含大小写/数字/符号被判
+      //   high_entropy，逼模型把文件名拆成 REPORT_TOKENS 绕路。真凭据为 ASCII；含 CJK 一律跳过 high_entropy
+      //   （password/private/cloud key 规则照扫整行，不放宽）。
+      if (/[㐀-鿿]/.test(token)) continue;
       const hasUpper = /[A-Z]/.test(token);
       const hasLower = /[a-z]/.test(token);
       const hasDigit = /[0-9]/.test(token);
@@ -405,13 +412,14 @@ export function secretGateForCommand(
   const cwd = resolveGitCwd(command, workingDir);
   const hint = '请改用环境变量（如 WA_DEV_DB_PASSWORD），或由人工在引擎外提交/改写该行；run_privileged 同样先过本闸，不能绕过。';
   // zx_20261125_3 B1（P0）：组合命令先拒——执行前的 staged diff 扫不到同命令里尚未执行的 `git add`。
+  // zx_20261215_1 B1（M-14）：判据不放宽；文案与 git-write-policy 同读两步模板，模型直接照做。
   if (hasGitAddBeforeCommitOrPush(command)) {
     return {
       blocked: true,
       payload: {
-        error: '提交/推送被密钥闸拦截：同一条命令里不要组合 `git add` 与 `git commit`/`git push`。请先单独执行 `git add`，再单独执行 `git commit`（第二次调用会逐字扫描已暂存 diff）。',
+        error: `提交/推送被密钥闸拦截：同一条命令里不要组合 \`git add\` 与 \`git commit\`/\`git push\`。${COMMIT_TWO_STEP_TEMPLATE}${COMMIT_NO_COMBO_HINT}`,
         deny_kind: 'secret_in_commit',
-        hint,
+        hint: `${COMMIT_TWO_STEP_TEMPLATE}${COMMIT_NO_COMBO_HINT}第二次单独的 \`git commit\` 会逐字扫描已暂存 diff；${hint}`,
       },
     };
   }
@@ -446,6 +454,54 @@ export function secretGateForCommand(
     return { blocked: false };
   }
   return { blocked: false };
+}
+
+/**
+ * zx_20261218_4 B3（M-19①）：finalize 告警用的**新增片段口径**扫描——不把已跟踪文件里的既有高熵行误报成本任务改动。
+ *
+ * 规则：未跟踪/新加文件 ⇒ 全文 `scanForSecrets`；已跟踪文件 ⇒ `git diff HEAD -U0 -- <rel>` 交
+ *   `scanUnifiedDiff`（high_entropy 只报新增片段）；无论 diff 是否为空，**始终**全文再扫非熵真凭据
+ *   （password_arg/password_key/private_key/cloud_key，不放宽）；非 git 仓/读不到 ⇒ 回落全文扫（不静默）。
+ */
+export function scanForSecretsInTaskWrites(absPath: string, maxBytes = 200_000): FileSecretHit[] {
+  const out: FileSecretHit[] = [];
+  try {
+    const st = fs.statSync(absPath);
+    if (!st.isFile() || st.size > maxBytes) return out;
+    const text = fs.readFileSync(absPath, 'utf-8');
+    const full = (kinds?: readonly SecretKind[]): FileSecretHit[] =>
+      scanForSecrets(text, kinds ? { kinds } : undefined).map((h) => ({ ...h, file: absPath }));
+    const NON_ENTROPY: readonly SecretKind[] = ['password_arg', 'password_key', 'private_key', 'cloud_key'];
+    const rootRun = runGit(path.dirname(absPath), ['rev-parse', '--show-toplevel']);
+    const root = rootRun.ok ? rootRun.stdout.trim() : '';
+    // macOS 上 `/var/folders` 等路径可能是符号链接（git 报真实路径 `/private/var/...`）——两侧都用 realpath 再比。
+    let realRoot = root;
+    let realFile = absPath;
+    try { realRoot = fs.realpathSync(root); } catch { /* 用原值 */ }
+    try { realFile = fs.realpathSync(absPath); } catch { /* 用原值 */ }
+    const rel = realRoot ? path.relative(realRoot, realFile).replace(/\\/g, '/') : '';
+    if (!root || !rel || rel.startsWith('..')) return full();
+    const stRun = runGit(root, ['status', '--porcelain', '--', rel]);
+    const code = stRun.ok ? (stRun.stdout.split('\n')[0] ?? '').slice(0, 2) : '';
+    if (code === '??' || /A/.test(code)) return full();
+    let addedHits: FileSecretHit[] = [];
+    if (stRun.ok) {
+      const diff = runGit(root, ['diff', 'HEAD', '-U0', '--', rel]);
+      if (diff.ok && diff.stdout.trim()) {
+        addedHits = scanUnifiedDiff(diff.stdout)
+          .filter((h) => h.file === rel || h.file.endsWith('/' + rel) || rel.endsWith('/' + h.file))
+          .map((h) => ({ ...h, file: absPath }));
+      }
+    }
+    const seen = new Set<string>();
+    for (const h of [...addedHits, ...full(NON_ENTROPY)]) {
+      const key = `${h.line}|${h.kind}|${h.redacted}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(h);
+    }
+    return out;
+  } catch { return out; }
 }
 
 /** finalize 告警用：扫本任务写过的文件；只读、只报，不阻断。 */

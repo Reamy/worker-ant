@@ -52,6 +52,11 @@ export const NODE_SETTING_KEYS = {
   /** zx_20261011_2 M3: 向上游（派活方）等作答的上限（秒）；未配时回落 `CLARIFY_WAIT_SEC_DEFAULT`。 */
   clarifyWaitSec: 'node.clarify_wait_sec',
   /**
+   * zx_20261218_14 S4：**接收端管理员确认模式**（`off`/`accept`/`full`；未配/非法即 `off`）。
+   *   读口一处真源 `node-relay-approval.readRelayConfirmMode`；缺省 off 保持存量自动接单行为不变。
+   */
+  relayConfirmMode: 'node.relay_confirm_mode',
+  /**
    * zx_20261011_4 M1: 跨机**编排**模式（`off`/`auto`）——**未配即 `off`**（默认关，不惊扰既有行为）。
    *   读口一处真源 `node-orchestrate.readOrchestrateMode`；此键名只此一处（散落即漂）。
    */

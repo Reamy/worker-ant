@@ -29,9 +29,13 @@ export interface ApprovalInboxPayload {
   terminals: ReturnType<typeof buildApprovalInbox>['terminals'];
   devices: ReturnType<typeof buildApprovalInbox>['devices'];
   questions: ReturnType<typeof buildApprovalInbox>['questions'];
-  counts: { terminals: number; devices: number; questions: number; total: number };
-  /** 三段各自的写口闸（与写口引同一判据 `teamFeatureRefusal`）。 */
-  gates: { terminals: ApprovalActionGate; devices: ApprovalActionGate; questions: ApprovalActionGate };
+  /** zx_20261217_2 S2：待确认的高危定时计划（第四本账）。 */
+  schedules: ReturnType<typeof buildApprovalInbox>['schedules'];
+  /** zx_20261218_14 S5：跨机派单接收端管理员确认（第五本账）。 */
+  relays: ReturnType<typeof buildApprovalInbox>['relays'];
+  counts: { terminals: number; devices: number; questions: number; schedules: number; relays: number; total: number };
+  /** 各段写口闸（与写口引同一判据 `teamFeatureRefusal`）。 */
+  gates: { terminals: ApprovalActionGate; devices: ApprovalActionGate; questions: ApprovalActionGate; relays: ApprovalActionGate };
 }
 
 function gateOf(db: LicenseSettingDb, features: readonly TeamFeature[]): ApprovalActionGate {
@@ -51,7 +55,9 @@ export function initApprovalIpc(db: Database.Database): void {
         terminals: inbox.terminals.length,
         devices: inbox.devices.length,
         questions: inbox.questions.length,
-        total: inbox.terminals.length + inbox.devices.length + inbox.questions.length,
+        schedules: inbox.schedules.length,
+        relays: inbox.relays.length,
+        total: inbox.terminals.length + inbox.devices.length + inbox.questions.length + inbox.schedules.length + inbox.relays.length,
       };
       const payload: ApprovalInboxPayload = {
         ...inbox,
@@ -60,6 +66,7 @@ export function initApprovalIpc(db: Database.Database): void {
           terminals: gateOf(licDb, ['external_terminal', 'approval_inbox']),
           devices: gateOf(licDb, ['device_control']),
           questions: gateOf(licDb, ['multi_node']),
+          relays: gateOf(licDb, ['multi_node', 'approval_inbox']),
         },
       };
       return { data: payload };

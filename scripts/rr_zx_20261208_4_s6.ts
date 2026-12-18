@@ -233,11 +233,14 @@ function groupC5(): void {
     return;
   }
   const before = countBlocks(head);
-  const missing = before.filter((n) => !now.includes(n));
-  ok(missing.length === 0, 'C5-1 页面挂载的 Task 组件与改造前逐一相等（只改呈现，不删块）', missing.join(' ') || `${before.length} 个组件全在`);
+  // zx_20261217_1 B3（修 M-25 用户反馈）：TaskCost 折叠卡已并入首屏统一 `TaskBudgetSeat`（Token/费用/运行参数一席）；
+  //   除该块经用户裁定合并消失外，其余 Task 组件一块不得少（不放宽整体守卫）。
+  const mergedAway = new Set(['TaskCost']);
+  const missing = before.filter((n) => !now.includes(n) && !mergedAway.has(n));
+  ok(missing.length === 0, 'C5-1 页面挂载的 Task 组件与改造前逐一相等（仅 B3 经裁定并入 TaskCost）', missing.join(' ') || `${before.length} 个组件全在（TaskCost 已并入 TaskBudgetSeat）`);
 
   // 三层的「过程 / 收尾」内容仍在：两个段内分区的子块名单未变。
-  for (const block of ['TaskConversationCard', 'TaskMilestones', 'TaskEventTimeline', 'TaskDepsCard', 'TaskCost']) {
+  for (const block of ['TaskConversationCard', 'TaskMilestones', 'TaskEventTimeline', 'TaskDepsCard', 'TaskBudgetSeat']) {
     ok(now.includes(block), `C5-2 过程/收尾块仍在：${block}`);
   }
 }

@@ -420,6 +420,9 @@ async function main(): Promise<void> {
   try { fs.rmSync(wdir, { recursive: true, force: true }); } catch { /* 临时目录清理失败不影响断言 */ }
 
   console.log(`\n${fail === 0 ? '✅' : '❌'} rr_zx_20260928: ${pass} 通过 / ${fail} 失败\n`);
+  // zx_20261214_3 B5（M15）：此处曾摘掉全部 `exit` 监听器来绕过 pino transport worker 退出竞态；
+  // 根因已在 `core/logger.ts` 的 `WA_LOG_SYNC_ONLY=1` 同步模式修掉（run-rr-all 为子进程注入，
+  // 不再建 worker、不再挂 exit flush 钩子），故本绕过已删除。
   process.exit(fail === 0 ? 0 : 1);
 }
 

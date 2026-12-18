@@ -52,7 +52,35 @@ export interface RunCompactStats {
   rawChars: number;
   foldedChars: number;
   storeEntries: number;
-  skippedReason?: 'off' | 'no_old_tool_messages' | 'below_min_chars' | 'store_unavailable' | 'all_skipped';
+  skippedReason?: 'off' | 'no_old_tool_messages' | 'below_min_chars' | 'evidence_skipped' | 'store_unavailable' | 'all_skipped';
+}
+
+/**
+ * zx_20261215_1 B4（M-13）：**证据不折**白名单——与 `tool-result-fold.ts` 的 `FOLDABLE_TOOL_NAMES`
+ * 同尺：`read_file`/`read_document` 的返回是精确证据，不得折成一行摘要（折了只能靠 retrieve 回取，
+ * 模型往往在取回失败/多费一步后反复重读同一文件）。其它工具维持旧口径（仍按 minChars/keep 折叠）。
+ */
+export const NON_FOLDABLE_TOOL_NAMES: ReadonlySet<string> = new Set(['read_file', 'read_document']);
+
+/** 该 toolName 是否属于「证据不折」工具（非字符串/缺省 ⇒ false，不猜）。 */
+export function isEvidenceToolName(name: string | null | undefined): boolean {
+  return typeof name === 'string' && NON_FOLDABLE_TOOL_NAMES.has(name);
+}
+
+/**
+ * 取 tool 消息的 toolName（纯函数，便于单测）。
+ *   · 数组 content（AI SDK `CoreToolMessage` 生产形状）⇒ 取 `tool-result` part 的 `toolName`；
+ *   · 字符串 content（旧形/夹具形）拿不到 toolName ⇒ 返回 `null`。
+ *     ⚠ 不从正文猜工具名（猜错会把普通输出误当读文件漏折，或把读文件误折）——字符串形态维持旧行为。
+ */
+export function toolNameOfMessage(m: CoreMessage): string | null {
+  const c = (m as { content?: unknown }).content;
+  if (!Array.isArray(c)) return null;
+  for (const p of c as Array<Record<string, unknown>>) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type === 'tool-result' && typeof p.toolName === 'string' && p.toolName) return p.toolName;
+  }
+  return null;
 }
 
 /** 头 + 省略标注 + 尾；单条超长单行时按字符切。 */
@@ -139,7 +167,10 @@ export function compactRunHistory(
   const keep = Math.max(0, Math.floor(Number(opts.keepToolMessages ?? 4) || 0));
   const minChars = Math.max(0, Math.floor(Number(opts.minChars ?? 1200) || 0));
   const maxReplace = Math.max(1, Math.floor(Number(opts.maxReplace ?? 8) || 1));
-  const handleOf = opts.handle ?? ((seq: number) => `h-run-${seq}`);
+  // 句柄口径（zx_20261215 热修 M-12）：`handle` 是**核心 id**（不自带前缀），展示形 = `handleLabel + handle`；
+  //   store 键必须与**展示形**一致（模型按折叠文案里看到的句柄去 retrieve_tool_output 回取，
+  //   旧实现 put(handle) 而文案写 handleLabel+handle ⇒ 双前缀必 miss）。
+  const handleOf = opts.handle ?? ((seq: number) => `run-${seq}`);
   const handleLabel = opts.handleLabel ?? 'h-';
   const stats: RunCompactStats = {
     mode,
@@ -168,15 +199,19 @@ export function compactRunHistory(
   stats.protectedToolMessages = keep;
   const oldIndices = toolIndices.slice(0, toolIndices.length - keep);
   let seq = 0;
+  let evidenceSkipped = 0;
   for (const idx of oldIndices) {
     if (stats.compressed >= maxReplace) break;
+    // zx_20261215_1 B4（M-13）：读文件/读文档是证据，不折叠（不占 eligible、不占句柄序号）。
+    if (isEvidenceToolName(toolNameOfMessage(out[idx]!))) { evidenceSkipped += 1; continue; }
     const raw = contentString(out[idx]!);
     if (raw === null || raw.length < minChars) continue;
     if (!writableContent(out[idx]!)) continue; // 结构不可安全回写 ⇒ 不折（计入"不可折"，不进 eligible）
     stats.eligible += 1;
     seq += 1;
     const handle = handleOf(seq);
-    const handleText = `原文句柄 ${handleLabel}${handle}（本 run 可取回）`;
+    const displayHandle = `${handleLabel}${handle}`;
+    const handleText = `原文句柄 ${displayHandle}（本 run 可取回）`;
     const folded = opts.aggressive ? foldOldSummary(raw, handleText) : foldGeneric(raw, handleText);
     // 连同句柄提示一起算，必须更短；否则原文照旧。
     if (folded.length + 64 >= raw.length) continue;
@@ -189,7 +224,8 @@ export function compactRunHistory(
       continue;
     }
     let stored = false;
-    try { stored = opts.store.put(handle, raw); } catch { stored = false; }
+    // 键 = 文案里给模型看的展示形（不是裸 handle）——retrieve_tool_output 按它取。
+    try { stored = opts.store.put(displayHandle, raw); } catch { stored = false; }
     if (!stored) {
       stats.skippedReason = 'store_unavailable';
       continue;
@@ -199,7 +235,7 @@ export function compactRunHistory(
     stats.applied += 1;
     stats.storeEntries += 1;
   }
-  if (stats.eligible === 0) stats.skippedReason = 'below_min_chars';
+  if (stats.eligible === 0) stats.skippedReason = evidenceSkipped > 0 ? 'evidence_skipped' : 'below_min_chars';
   else if (stats.compressed === 0) stats.skippedReason = 'all_skipped';
   return { messages: out, stats };
 }

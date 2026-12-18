@@ -89,17 +89,21 @@ export function mcpRoutes(db: Database.Database) {
       .put(
         '/:id',
         ({ params: { id }, body }) => {
-          const existing = db.prepare('SELECT id FROM ans_mcp_servers WHERE id = ?').get(id);
+          const existing = db.prepare('SELECT id, status, user_disabled FROM ans_mcp_servers WHERE id = ?').get(id) as
+            | { id: string; status?: string; user_disabled?: number }
+            | undefined;
           if (!existing) throw notFound('MCP Server', id);
           // M15-⑥: 改名同样能撞上保留名（改完就永久不可达），故这一路也判
           if (isReservedMcpServerName(body.name)) {
             throw new AppError(ErrorCode.INVALID_REQUEST, `MCP 服务器名不合法：${MCP_GATEWAY_RESERVED_REASON}`, 400);
           }
           const authConfig = body.auth_config ? JSON.stringify(body.auth_config) : '{"type":"none"}';
+          // zx_20261217_3 B3（M-23）：用户禁用的服务编辑后仍保持禁用（启用走 /enable 显式动作）。
+          const nextStatus = Number(existing.user_disabled) === 1 ? 'disabled' : 'active';
           db.prepare(
             'UPDATE ans_mcp_servers SET name = ?, endpoint = ?, transport = ?, auth_config = ?, status = ? WHERE id = ?',
-          ).run(body.name, body.endpoint, body.transport ?? 'streamable-http', authConfig, 'active', id);
-          return { data: { id, ...body } };
+          ).run(body.name, body.endpoint, body.transport ?? 'streamable-http', authConfig, nextStatus, id);
+          return { data: { id, ...body, status: nextStatus } };
         },
         {
           body: t.Object({
@@ -110,16 +114,40 @@ export function mcpRoutes(db: Database.Database) {
           }),
         },
       )
+      // zx_20261217_3 B3（M-23）：明确「禁用 / 启用」语义（软禁用；禁用后所有执行/注入读点按 status='active' 过滤，不会注入）。
+      .post('/:id/disable', ({ params: { id } }) => {
+        const existing = db.prepare('SELECT id FROM ans_mcp_servers WHERE id = ?').get(id);
+        if (!existing) throw notFound('MCP Server', id);
+        db.prepare(
+          "UPDATE ans_mcp_servers SET status = 'disabled', user_disabled = 1, health_check_at = NULL WHERE id = ?",
+        ).run(id);
+        audit.log({ actor: 'api', action: 'disable_mcp', resource_type: 'mcp_server', resource_id: id, detail: {} });
+        return { data: { id, status: 'disabled', user_disabled: 1 } };
+      })
+      .post('/:id/enable', ({ params: { id } }) => {
+        const existing = db.prepare('SELECT id FROM ans_mcp_servers WHERE id = ?').get(id);
+        if (!existing) throw notFound('MCP Server', id);
+        db.prepare("UPDATE ans_mcp_servers SET status = 'active', user_disabled = 0 WHERE id = ?").run(id);
+        audit.log({ actor: 'api', action: 'enable_mcp', resource_type: 'mcp_server', resource_id: id, detail: {} });
+        return { data: { id, status: 'active', user_disabled: 0 } };
+      })
+      // 兼容：DELETE 语义改为「禁用」（保留旧调用方；不再声称删除）。
       .delete('/:id', ({ params: { id } }) => {
-        db.prepare('UPDATE ans_mcp_servers SET status = ?, health_check_at = NULL WHERE id = ?').run('disabled', id);
-        return { data: { id, status: 'disabled' } };
+        db.prepare(
+          "UPDATE ans_mcp_servers SET status = 'disabled', user_disabled = 1, health_check_at = NULL WHERE id = ?",
+        ).run(id);
+        return { data: { id, status: 'disabled', user_disabled: 1 } };
       })
       // 真实健康检查：连接MCP服务器执行initialize验证可用性
       .post('/:id/health-check', async ({ params: { id }, set }) => {
-        const server = db.prepare('SELECT id, name, endpoint FROM ans_mcp_servers WHERE id = ?').get(id) as
-          | { id: string; name: string; endpoint: string }
-          | undefined;
+        const server = db
+          .prepare('SELECT id, name, endpoint, user_disabled FROM ans_mcp_servers WHERE id = ?')
+          .get(id) as { id: string; name: string; endpoint: string; user_disabled?: number } | undefined;
         if (!server) throw notFound('MCP Server', id);
+        // zx_20261217_3 B3（M-23）：用户禁用的服务不得被健康检查「复活」——须先显式启用。
+        if (Number(server.user_disabled) === 1) {
+          throw new AppError(ErrorCode.INVALID_REQUEST, 'MCP 服务已被禁用——请先启用后再健康检查', 400);
+        }
 
         const discovery = await discoverMcpServer(server.endpoint);
 
@@ -150,10 +178,14 @@ export function mcpRoutes(db: Database.Database) {
       })
       // 手动刷新工具缓存
       .post('/:id/refresh', async ({ params: { id }, set }) => {
-        const server = db.prepare('SELECT id, name, endpoint FROM ans_mcp_servers WHERE id = ?').get(id) as
-          | { id: string; name: string; endpoint: string }
-          | undefined;
+        const server = db
+          .prepare('SELECT id, name, endpoint, user_disabled FROM ans_mcp_servers WHERE id = ?')
+          .get(id) as { id: string; name: string; endpoint: string; user_disabled?: number } | undefined;
         if (!server) throw notFound('MCP Server', id);
+        // zx_20261217_3 B3（M-23）：用户禁用后刷新不得把服务重新激活。
+        if (Number(server.user_disabled) === 1) {
+          throw new AppError(ErrorCode.INVALID_REQUEST, 'MCP 服务已被禁用——请先启用后再刷新工具缓存', 400);
+        }
 
         const discovery = await discoverMcpServer(server.endpoint);
 

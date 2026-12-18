@@ -21,6 +21,20 @@ function rawMessageOf(err: unknown): string {
 }
 
 /**
+ * zx_20261217_3 B1（M-01/M-22）：是不是**用量/额度耗尽**（周额/月额/配额用完，重试无意义）？
+ *
+ * 真标本（2026-12-17 S2 第 19 步，glm-5.4 火山方舟）：
+ *   `You have exceeded the weekly usage quota. It will reset at 2026-12-21 00:00:00 +0800 CST.`
+ * 旧口径只认 `quota exceeded` / `insufficient_quota`，语序相反 ⇒ 判成 unknown；
+ * 且 AI SDK 对可重试错误连试 4 次后才抛，期间任务静默 executing 10 分钟被超时回收。
+ * 判据只认**明确的额度/配额耗尽信号**（两侧标本：周额文案命中；普通连接超时/限流不命中）。
+ */
+export function isQuotaExhaustedError(err: unknown): boolean {
+  const raw = rawMessageOf(err);
+  return /exceeded\s+(?:the\s+)?(?:weekly|monthly|daily|usage|rate)?\s*quota|usage\s+quota|quota[^\n]{0,40}(?:exceeded|limit|reset|exhausted)|insufficient[_ ]quota|usage\s+limit|\bquota\b[^\n]{0,20}\bexceeded|余额不足|额度(?:已)?用尽|配额(?:已)?用尽/i.test(raw);
+}
+
+/**
  * zx_20261116_1 M5「溯」：这次失败是不是**瞬时限流**（ANS 429）？
  *
  * 病根（真事故 2026-11-16）：`executeTask` 外层 catch 把任何异常一律 `markTaskFailed` + `task.failed`——
@@ -55,6 +69,7 @@ export function classifyExecutionFailure(
   const raw = rawMessageOf(err);
   const reasonRaw = signal?.reason === undefined ? '' : rawMessageOf(signal.reason);
   if (raw === '任务执行超时' || reasonRaw === '任务执行超时') return 'run_timeout';
+  if (isQuotaExhaustedError(err)) return 'account_fatal';
   if (isRateLimitedError(err)) return 'rate_limited';
   const lower = raw.toLowerCase();
   if (/econnrefused|fetch failed|socket hang up|enotfound|econnreset|eai_again/.test(lower)) return 'transport';
@@ -96,6 +111,10 @@ export function resolveRunTimeoutMs(archetype: string | null | undefined, config
 export function describeExecutionError(err: unknown): string {
   const raw = rawMessageOf(err);
   const lower = raw.toLowerCase();
+  // zx_20261217_3 B1（M-22）：额度/配额耗尽——说清下一步（换模型/端点或等额度重置），不让人只看到英文原文。
+  if (isQuotaExhaustedError(err)) {
+    return `模型用量额度已用尽——请更换模型/端点或等待额度重置后再恢复。原始错误：${raw}`;
+  }
   if (/econnrefused|fetch failed|socket hang up|enotfound|econnreset|eai_again/.test(lower)) {
     return `${ANS_HINT}原始错误：${raw}`;
   }

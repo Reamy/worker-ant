@@ -211,8 +211,10 @@ function groupD(): void {
     'D10b 执行体把对齐后的形态/decision/planProfile 接回执行路径');
   ok(DOC_SHAPE_NOTICE.includes('不要因缺少 execute_command') && /docShapeNotice/.test(alignSrc),
     'D11 文档任务注入形态说明：题面的运行/编译不要求 execute_command');
-  ok(/reportShellMismatch\s*=\s*capabilityNeedsOf\(text\)\.shell[\s\S]{0,120}aligned\.explicitShell \|\| !aligned\.docOutput/.test(alignSrc),
-    'D12 不一致日志只对“真需要 shell 或非文档任务”报，消掉散文噪声');
+  // zx_20261216_4 S1（修 M-01）：判据收紧为「非文档产出（!docOutput）∧ 能力需 shell ∧ 无完整 shell」；
+  //   文档产出题面模板里的命令字样（`pnpm rr:all`/`git log`）不再误报。旧断言按新真源改钉。
+  ok(/reportShellMismatch\s*=\s*capabilityNeedsOf\(text\)\.shell[\s\S]{0,160}!aligned\.docOutput[\s\S]{0,80}!hasFullShell/.test(alignSrc),
+    'D12 不一致日志只对“非文档产出且能力需 shell”的形态报，消掉文档题面命令字样噪声');
 }
 
 function groupE(): void {

@@ -756,9 +756,11 @@ async function main(): Promise<void> {
     //   **更强**：由"点名四档不含"扩为"逐档枚举六档皆含"，覆盖面只增不减。
     const six = Object.keys(ARCHETYPE_TOOL_CATEGORIES) as Array<keyof typeof ARCHETYPE_TOOL_CATEGORIES>;
     const missing = six.filter((a) => !cats(a).includes('device'));
-    crit('M8', six.length === 6 && missing.length === 0,
-      `M8-D **六档逐档全含** \`'device'\`（zx_20261014_2 升底线：短祈使句落任一档都够得着设备三件）。`,
-      missing.length ? `缺档：${missing.join(' · ')}` : `六档齐备（${six.join(' · ')}）`);
+    // zx_20261213_3 S3：形态六扩八（`ui`/`design`）。判据由「恰六档」改为「总档数 = 8 ∧ **逐档**全含」——
+    //   档数被钉死（漏一档即红），覆盖面随形态扩容自动增长（新形态也必须够得着设备），只强不弱。
+    crit('M8', six.length === 8 && missing.length === 0,
+      `M8-D **八档逐档全含** \`'device'\`（zx_20261014_2 升底线：短祈使句落任一档都够得着设备三件）。`,
+      missing.length ? `缺档：${missing.join(' · ')}` : `八档齐备（${six.join(' · ')}）`);
     // 派生覆盖：类目表动了 ⇒ availableToolNames 自动跟随（改的是表不是函数）。
     const noDevCtl = six.filter((a) => !availableToolNames(a).includes('device_control'));
     crit('M8', noDevCtl.length === 0,

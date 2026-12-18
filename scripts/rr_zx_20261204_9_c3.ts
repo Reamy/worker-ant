@@ -79,7 +79,7 @@ function sectionQuota(): void {
   eq(resolveExplorationQuota(45, 'research').hard, 36, 'S9-8 45 步 research ⇒ 36（表上限，不是无限）');
 
   // 表外/其它形态逐字不变。
-  eq(EXPLORATION_HARD_CAP.code, 40, 'S9-9 code 硬线仍 40');
+  eq(EXPLORATION_HARD_CAP.code, 48, 'S9-9 code 硬线 48（B6 改钉；原 40）');
   eq(EXPLORATION_HARD_CAP.configuration, 30, 'S9-10 configuration 硬线仍 30');
   eq(EXPLORATION_QUOTA_RATIO.research, 0.8, 'S9-11 research ratio 仍 0.8');
   eq(EXPLORATION_QUOTA_RATIO.plan_profile, 0.8, 'S9-12 plan_profile ratio 仍 0.8');

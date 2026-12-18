@@ -1462,8 +1462,12 @@ CREATE TABLE wa_audit_events (
       ok(iUp > 0 && iCard > 0 && iPlan > 0 && iPlan > iUp && iPlan > iCard,
         'D′-1l ★截断调用在验收/需求卡/上游注入之后（测量面才看得见它们）',
         `upstream=${iUp} card=${iCard} plan=${iPlan}`);
-      ok(exec.includes('optionalEnd: historyRange.start') && exec.includes('optionalStart: Math.max(3, stablePrefixEnd)'),
-        'D′-1m 可删区间止于历史段起点（历史与关键注入天然不在可删面内）');
+      // zx_20261213_3 S6：下界改由随「不变件装配即裁剪」前移的 prefixEnd 表达（始终源自 stablePrefixEnd），
+      // 语义不变——可删面仍止于历史段起点、起于稳定前缀末尾；两种写法都认，但必须存在 prefixEnd←stablePrefixEnd 的赋值。
+      ok(exec.includes('optionalEnd: historyRange.start') &&
+        (exec.includes('optionalStart: Math.max(3, stablePrefixEnd)') ||
+          (exec.includes('optionalStart: Math.max(3, prefixEnd)') && exec.includes('let prefixEnd = stablePrefixEnd'))),
+        'D′-1m 可删区间止于历史段起点（历史与关键注入天然不在可删面内；S6 起下界取自 prefixEnd，其值源自 stablePrefixEnd）');
       eq([
         countOf(exec, 'messages.splice(compactPlan.dropStart, compactPlan.removed)'),
         countOf(exec, 'historyRange.start -= compactPlan.removed'),
@@ -2253,7 +2257,8 @@ CREATE TABLE wa_audit_events (
     //   故按符号取两处调用的相对位置（不按行号，重构后仍成立）。
     const cf = noComment(`${A}/src/main/core/tools/control-finalize.ts`);
     const iAcc = cf.indexOf('await checkAcceptanceCriteria(ctx, db, taskId, acceptanceCriteria)');
-    const iBlock = cf.indexOf('if (acceptanceBlock) return acceptanceBlock;');
+    // zx_20261217_1 B5（修 M-33）：block 拦截改带 acceptedFailedDivergence 豁免（用户裁定接受已判未达）；仍位于完成分封顶之前。
+    const iBlock = cf.indexOf('if (acceptanceBlock && !acceptedFailedDivergence) return acceptanceBlock;');
     const iCaps = cf.indexOf('const caps = completionCapFloors(');
     const iAcct = cf.indexOf('ctxJson.completion_quality = buildCompletionAccount({');
     const iFin = cf.indexOf('const finScore =');

@@ -41,9 +41,18 @@ export function stopHealthCheckScheduler(): void {
 async function runHealthChecks(db: Database.Database): Promise<void> {
   // MCP服务器检查
   const mcpServers = db
-    .prepare('SELECT id, name, endpoint, status, health_check_at FROM ans_mcp_servers')
-    .all() as Array<{ id: string; name: string; endpoint: string; status: string; health_check_at: string | null }>;
+    .prepare('SELECT id, name, endpoint, status, health_check_at, user_disabled FROM ans_mcp_servers')
+    .all() as Array<{
+    id: string;
+    name: string;
+    endpoint: string;
+    status: string;
+    health_check_at: string | null;
+    user_disabled?: number;
+  }>;
   for (const server of mcpServers) {
+    // zx_20261217_3 B3（M-23）：用户显式禁用的服务不参与健康检查、不得被自动重新激活。
+    if (Number(server.user_disabled) === 1) continue;
     try {
       const result = await discoverMcpServer(server.endpoint);
       if (result.success) {

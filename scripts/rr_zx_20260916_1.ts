@@ -330,8 +330,10 @@ async function main(): Promise<void> {
   console.log('\n【S1e】M1-5 两收口路同一结论 + M1-7 收窄后的判据');
   {
     // 两个出口消费同一判据：finalize 路（`acceptanceBlock` 拦）与 run_close 路（`closeVerdict` 停）
-    ok(/if \(acceptanceBlock\) return acceptanceBlock;/.test(aeSrc),
-      'M1-5 finalize 路：既有 `block` 拦截**仍在册**（未因新增终态闸而被删/被绕）');
+    // zx_20261217_1 B5（修 M-33）：拦截仍在册，形如 `if (acceptanceBlock && !acceptedFailedDivergence) return acceptanceBlock;`
+    //   （仅用户裁定接受已判未达偏差时豁免；未确认仍拦）。
+    ok(/if \(acceptanceBlock && !acceptedFailedDivergence\) return acceptanceBlock;/.test(aeSrc),
+      'M1-5 finalize 路：既有 `block` 拦截**仍在册**（仅 acceptedFailedDivergence 豁免，未因新增终态闸而被删/被绕）');
     // zx_20260916_3 M4：取值来源由"当轮返回载荷"改为**刚落账的账**（`closeAccNow`，验收调用之后读）。
     //   两者在同一次运行内同值；差别在**验收没跑**的那条路（开关关闭）：从前此处得 `not_checked`，
     //   而评分读的却是账上的 `failed` ⇒ 同一份 `context_json` 里"账说未通过、终态 completed"。
@@ -523,8 +525,9 @@ async function main(): Promise<void> {
     mkProj('wp-before', wsBefore); mkProj('wp-after', wsAfter);
 
     // zx_20260916_2 M3: 快照三函数改 async（让出事件循环）；此处**只补 await，断言一字不改**
-    const snapBefore = await captureWorldSnapshot(wdb, 'wp-before');
-    const snapAfter = await captureWorldSnapshot(wdb, 'wp-after');
+    // zx_20261214_3 B5（M16）：大夹具显式给非约束 deadline（不影响截断语义，只防满载并发下扫描超时误截断）
+    const snapBefore = await captureWorldSnapshot(wdb, 'wp-before', { deadlineMs: 120_000 });
+    const snapAfter = await captureWorldSnapshot(wdb, 'wp-after', { deadlineMs: 120_000 });
     ok(!!snapBefore && !!snapAfter, '夹具前置：两侧快照均采集成功（否则本节断言无意义）');
 
     // ── M3-6：如实**分开记录**真实总数与样本 ──
@@ -767,8 +770,10 @@ async function main(): Promise<void> {
       '★ M4-3② 措辞为**条件式**：该块触发时尚未被截（可能还剩 1–3 步就完成），写死"已被截"即预言');
     ok(!aeSrc.includes('已暂存产出'),
       '★ M4-3② 就地订正①：方案原拟文案的「已暂存产出」已**不采用**——该块触发条件恰是 `delivCount===0 && writeToolCount===0`（尚未产出），写它即为假');
-    ok(aeSrc.includes('`${removed.join(\', \') || \'无\'}`') || /已禁用: \$\{removed\.join/.test(aeSrc),
-      'M4-3② 就地订正②：`已禁用/保留` 两份事实**保留**（模型据以改用工具）——采取增补而非替换，不削信息');
+    ok(/stepCapDisabledLine\(disabledNow\)/.test(aeSrc)
+      && /const disabledNow = stepCapDisabledTools\(\{ toolMap: (?:d\.)?toolMap, disabledTools: (?:d\.)?disabledTools \}\)/.test(aeSrc)
+      && aeSrc.includes('input.disabledTools.has(k)'),
+      'M4-3② 就地订正②（zx_20261218_12 S7/M-11 改钉·更强）：`已禁用` 列为**当前真实被禁用的非保留工具集合**（stepCapDisabledTools(disabledTools) ⇒ disabledNow），不再只报本轮新增 removed（第二次注入不再写「已禁用: 无」）；`保留` 事实保留');
   }
 
   // ═════════════════════════════════════════════════════════════════════════

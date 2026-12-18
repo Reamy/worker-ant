@@ -35,7 +35,7 @@ import { HEAL_OUTCOME_LABEL, healOutcomeOf, type HealOutcome } from '../../../sr
 //   不在此手抄一份"ok/degraded/unavailable 各叫什么"。改前这里按 `status==='healthy'` 判——
 //   新三态进来后 `ok` 与 `unavailable` **会被显示成同一个词**（"空闲"），正是"名实不符"。
 import { HEALTH_LEVEL_LABEL, HEALTH_LEVEL_RANK, type HealthLevel, type HealthReport } from '../../../src/main/core/health-check.js';
-import { Clock, Activity, AlertTriangle, CheckCircle, XCircle, BarChart3, RefreshCw, TrendingUp, Wrench, Heart, FileText, GitBranch, Server } from 'lucide-react';
+import { Clock, Activity, AlertTriangle, CheckCircle, XCircle, BarChart3, RefreshCw, TrendingUp, Wrench, Heart, FileText, GitBranch, Server, Sparkles } from 'lucide-react';
 // 产出物类型词表——与产出物各页共此一份真源（此前此处另有窄表，缺 code 且简写 "MCP"/"守护"）
 import { DELIVERABLE_TYPE_LABEL } from '../lib/deliverable-view';
 // zx_20261011_5「名正而后事成」: 首屏**诚实空态**——首启判据补了模型前提，但"软跳过/老用户"仍可能无可用
@@ -176,6 +176,8 @@ export default function DashboardPage() {
   const [tab, setTab] = useState<'overview'|'events'|'stats'|'health'|'diagnostics'|'logs'>('overview');
   const [billing, setBilling] = useState<Array<{model_name?:string;model_id?:string;total_tokens_in:number;total_tokens_out:number;total_cost:number}>>([]);
   const [toolStats, setToolStats] = useState<Array<{tool_name:string;call_count:number;error_count:number}>>([]);
+  // zx_20261218_10：技能使用 Top 10（与工具调用同口径，近 7 天）
+  const [skillStats, setSkillStats] = useState<Array<{skill_name:string;call_count:number;error_count:number}>>([]);
   const [projHealth, setProjHealth] = useState<Array<Record<string,unknown>>>([]);
   const [trends, setTrends] = useState<Array<{date:string;calls:number;tokens:number}>>([]);
   const [logs, setLogs] = useState<string[]>([]);
@@ -205,12 +207,17 @@ export default function DashboardPage() {
   // zx_20261011_5: 模型可用性快照（首屏空态 banner 用）。与 loadAll 分开、**挂载即现探一次**
   //   （`force=true`）——不受 30s 轮询牵连，也覆盖 `setup:state` 为省往返而不探的格（有项目的老用户）。
   const [modelProbe, setModelProbe] = useState<ModelProbe | null>(null);
+  // zx_20261218_6（M-28）：模型状态探针可重探（挂载/聚焦/出错自动重试/手动按钮共用一处）。
+  const refreshModelProbe = useCallback(() => {
+    modelAvailability(true).then(setModelProbe).catch(() => setModelProbe(null));
+  }, []);
 
   const loadAll = useCallback(async () => {
     try { const [h, s] = await Promise.all([admin.health() as unknown as HealthData, admin.stats() as unknown as StatsData]); setHealth(h); setStats(s); } catch(e) { setError((e as Error).message); }
     try { const d = await invoke<EventItem[]>('admin:events'); setEvents((Array.isArray(d) ? d : []).slice(0, 50)); } catch {}
     try { const b = await ansProxy.get<Array<{model_name?:string;total_tokens_in:number;total_tokens_out:number;total_cost:number}>>('/api/v1/billing/usage?days=30'); setBilling(b as Array<{model_name?:string;total_tokens_in:number;total_tokens_out:number;total_cost:number}>||[]); } catch {}
     try { const ts = await invoke<{stats?:Array<{tool_name:string;call_count:number;error_count:number}>}>('admin:toolStats'); setToolStats((ts && ts.stats || []).slice(0, 10)); } catch {}
+    try { const ss = await invoke<{stats?:Array<{skill_name:string;call_count:number;error_count:number}>}>('admin:skillStats'); setSkillStats((ss && ss.stats || []).slice(0, 10)); } catch {}
     if (tab === 'health') { try { const ph = await invoke<Array<Record<string,unknown>>>('admin:projectHealth'); setProjHealth(Array.isArray(ph) ? ph : []); } catch {} }
     if (tab === 'stats') { try { const tr = await ansProxy.get<Array<{date:string;total_tokens:number;cost:number;call_count:number}>>('/api/v1/billing/usage/daily?days=30'); setTrends(Array.isArray(tr) ? tr.map((x) => ({ date: x.date, calls: x.call_count ?? 0, tokens: x.total_tokens ?? 0 })) : []); } catch {} }
     if (tab === 'logs') { try { const lg = await invoke<string[]>('admin:logs', { lines: 200, level: logLevel || undefined }); setLogs(Array.isArray(lg) ? lg : []); } catch {} }
@@ -277,7 +284,13 @@ export default function DashboardPage() {
 
   useEffect(() => { loadAll(); }, [loadAll]);
   // zx_20261011_5: 挂载即现探一次模型可用性（`force`）——`modelAvailability` 永不抛，失败如实回 null。
-  useEffect(() => { modelAvailability(true).then(setModelProbe).catch(() => setModelProbe(null)); }, []);
+  // zx_20261218_6 B1（M-28）：改走 refreshModelProbe；读失败后 15s 自动重探（可自愈瞬时超时）。
+  useEffect(() => { refreshModelProbe(); }, [refreshModelProbe]);
+  useEffect(() => {
+    if (!modelProbe || modelProbe.read !== 'error') return;
+    const t = window.setTimeout(() => refreshModelProbe(), 15_000);
+    return () => window.clearTimeout(t);
+  }, [modelProbe, refreshModelProbe]);
   useEffect(() => { if (tab === 'logs') { invoke<string[]>('admin:logs', { lines: 200, level: logLevel || undefined }).then(lg => setLogs(Array.isArray(lg) ? lg : [])).catch(() => {}); } }, [logLevel]);
   /**
    * S6（方案 §4.3.4「迁移顺序：… → Dashboard → …」，删轮询不并存）：
@@ -296,12 +309,13 @@ export default function DashboardPage() {
       if (now - lastFocusReload.current < 8000) return;
       lastFocusReload.current = now;
       void loadAll();
+      refreshModelProbe();
     };
     window.addEventListener('focus', onVisible);
     const onVis = () => { if (document.visibilityState === 'visible') onVisible(); };
     document.addEventListener('visibilitychange', onVis);
     return () => { window.removeEventListener('focus', onVisible); document.removeEventListener('visibilitychange', onVis); };
-  }, [loadAll]);
+  }, [loadAll, refreshModelProbe]);
 
   // A1 事件驱动刷新：订阅全局实时事件，节流触发 loadAll（30s 轮询降为兜底）
   const { subscribe } = useActivity();
@@ -466,11 +480,14 @@ export default function DashboardPage() {
         <div className="mb-4 rounded-control border px-4 py-3 flex items-center gap-3 bg-warn-soft border-warn/30">
           <AlertTriangle className="w-4 h-4 text-warn shrink-0" />
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-ink">⚠ 模型未就绪——任务可能跑不出成果</p>
+            {/* zx_20261214_1 B13（M26）：读失败 ≠ 没有模型——只有真读到目录且缺 chat 才说“未就绪”。 */}
+            <p className="text-sm font-semibold text-ink">{modelProbe?.read === 'ok' ? '⚠ 模型未就绪——任务可能跑不出成果' : '⚠ 模型状态未读取——服务可达，但读取模型列表失败'}</p>
             <p className="text-xs text-ink-soft">{modelsLine.text}</p>
           </div>
-          {modelProbe?.read === 'ok' && (
+          {modelProbe?.read === 'ok' ? (
             <Button size="sm" variant="secondary" onClick={() => navigate('/models')} className="shrink-0">去配置模型</Button>
+          ) : (
+            <Button size="sm" variant="secondary" onClick={refreshModelProbe} className="shrink-0">重新读取</Button>
           )}
         </div>
       )}
@@ -755,6 +772,8 @@ export default function DashboardPage() {
           {billing.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><BarChart3 className="w-4 h-4"/>Token 消耗 (按模型·近30×24h·ANS记账)</h3><div className="space-y-2">{billing.slice(0,8).map((b,i)=>{const total=b.total_tokens_in+b.total_tokens_out;const max=Math.max(...billing.map(x=>x.total_tokens_in+x.total_tokens_out));return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-32 text-xs text-ink-mute truncate">{b.model_name||b.model_id?.slice(0,20)||'unknown'}</span><div className="flex-1 bg-paper rounded-full h-4"><div className="bg-accent rounded-full h-4" style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-20 text-right text-xs text-ink-mute">{formatTokens(total)}</span></div>);})}</div></Section>}
           {/* 工具调用统计 */}
           {toolStats.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><Wrench className="w-4 h-4"/>工具调用 (Top 10)</h3><div className="space-y-2">{toolStats.map((t,i)=>{const total=t.call_count+t.error_count;const max=Math.max(...toolStats.map(x=>x.call_count+x.error_count));const errRate=total>0?(t.error_count/total*100):0;return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-36 text-xs text-ink-mute truncate">{t.tool_name}</span><div className="flex-1 bg-paper rounded-full h-4"><div className={`rounded-full h-4 ${errRate>20?'bg-bad':errRate>5?'bg-warn':'bg-ok'}`} style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-24 text-right text-xs text-ink-mute">{total}次{errRate>0?` (${errRate.toFixed(0)}%错)`:''}</span></div>);})}</div></Section>}
+          {/* zx_20261218_10：技能使用 Top 10（近 7 天；数据源 admin:skillStats） */}
+          {skillStats.length>0 && <Section padded={false} className="p-4"><h3 className="font-semibold mb-3 flex items-center gap-2"><Sparkles className="w-4 h-4"/>技能使用 (Top 10·近7天)</h3><div className="space-y-2">{skillStats.map((t,i)=>{const total=t.call_count;const max=Math.max(...skillStats.map(x=>x.call_count));const errRate=total>0?(t.error_count/total*100):0;return(<div key={i} className="flex items-center gap-2 text-sm"><span className="w-36 text-xs text-ink-mute truncate" title={t.skill_name}>{t.skill_name}</span><div className="flex-1 bg-paper rounded-full h-4"><div className={`rounded-full h-4 ${errRate>20?'bg-bad':errRate>5?'bg-warn':'bg-ok'}`} style={{width:`${max>0?(total/max*100):0}%`}}/></div><span className="w-24 text-right text-xs text-ink-mute">{total}次{errRate>0?` (${errRate.toFixed(0)}%错)`:''}</span></div>);})}</div></Section>}
         </div>
       ) : tab==='diagnostics' ? (
         <div className="space-y-4">

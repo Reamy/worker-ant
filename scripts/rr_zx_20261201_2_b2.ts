@@ -18,12 +18,18 @@ function ok(cond: boolean, label: string): void {
   else { fail++; console.error(`  FAIL ${label}`); }
 }
 
-// 40 步规划子档：ceil(40×0.8)=32，硬线上限 36，故 hard=32；软线仍是有界 12。
+// 40 步规划子档：ceil(40×0.8)=32，硬线上限 48，故 hard=32；软线仍是有界 12（S7 后不变）。
 eq(resolveExplorationQuota(40, 'plan_profile').hard, 32, 'plan_profile 40 步 hard=32');
-// 60 步规划子档：ceil(60×0.8)=48，被上限 36 截断。
-eq(resolveExplorationQuota(60, 'plan_profile').hard, 36, 'plan_profile 60 步 hard=36');
-// code 的既有硬线不因规划子档被抬高。
+// zx_20261218_12 S7（M-03）改钉（更强）：60 步规划子档硬线 36 → 48——ceil(60×0.8)=48 不再被上限压住。
+eq(resolveExplorationQuota(60, 'plan_profile').hard, 48, 'plan_profile 60 步 hard=48（S7/M-03 改钉）');
+// 两侧标本：45 步按 ratio 派生 36（< cap）、41 步派生 33——仍是"按比例派生"，不是写死常量。
+eq(resolveExplorationQuota(45, 'plan_profile').hard, 36, 'plan_profile 45 步按 ratio 派生 hard=36');
+eq(resolveExplorationQuota(41, 'plan_profile').hard, 33, 'plan_profile 41 步按 ratio 派生 hard=33');
+// 其它原型逐值不变（M-03 只抬 plan_profile 一档）。
 eq(resolveExplorationQuota(60, 'code').hard, 30, 'code 60 步 hard=30 不变');
+eq(resolveExplorationQuota(60, 'research').hard, 36, 'research 60 步 hard=36 不变');
+eq(resolveExplorationQuota(60, 'document').hard, 20, 'document 60 步 hard=20 不变');
+eq(resolveExplorationQuota(60, 'conversation').hard, 20, 'conversation 60 步 hard=20 不变');
 
 const ROOT = path.join(__dirname, '..');
 const fin = fs.readFileSync(path.join(ROOT, 'apps/worker-ant-desktop/src/main/core/tools/control-finalize.ts'), 'utf8');

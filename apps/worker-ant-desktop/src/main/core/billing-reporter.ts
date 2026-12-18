@@ -35,12 +35,18 @@ export interface BillingReporterOptions {
   flushEveryMs?: number;
   /** 队列硬上限（默认 500）；超出丢最旧。 */
   maxQueue?: number;
-  /** 单条最多尝试次数（默认 5）；超出丢弃并 warn。 */
+  /** 单条最多尝试次数（默认 30——覆盖 ANS 重启 ~5 分钟窗口不丢；旧默认 5 会被突发入队秒烧完）。 */
   maxAttempts?: number;
   /** 单条上报等待上限（默认 2000ms）；超时按失败处理并保留重试。 */
   postTimeoutMs?: number;
   /** 单次 flush 的总时间预算（默认 10000ms）；超预算即停，未发的留在队列。 */
   maxFlushMs?: number;
+  /** zx_20261217_5 B4（M-26）：失败后的退避基数（默认 2000ms，指数翻倍，封顶 retryMaxDelayMs）。 */
+  retryBackoffMs?: number;
+  /** 失败退避封顶（默认 60000ms）。 */
+  retryMaxDelayMs?: number;
+  /** 时钟注入口（缺省 Date.now；受控回归注入假时钟，不真等）。 */
+  now?: () => number;
 }
 
 export class BillingReporter {
@@ -54,14 +60,23 @@ export class BillingReporter {
   private readonly maxAttempts: number;
   private readonly postTimeoutMs: number;
   private readonly maxFlushMs: number;
+  private readonly retryBackoffMs: number;
+  private readonly retryMaxDelayMs: number;
+  private readonly now: () => number;
+  /** zx_20261217_5 B4（M-26）：失败退避闸——此刻前自动 flush 不再打 ANS（避免突发入队把 attempts 一遍烧光）。 */
+  private retryGateUntil = 0;
+  private consecutiveFailures = 0;
 
   constructor(opts: BillingReporterOptions = {}) {
     this.batchSize = Math.max(1, Math.floor(opts.batchSize ?? 10));
     this.flushEveryMs = Math.max(100, Math.floor(opts.flushEveryMs ?? 30_000));
     this.maxQueue = Math.max(1, Math.floor(opts.maxQueue ?? 500));
-    this.maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? 5));
+    this.maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? 30));
     this.postTimeoutMs = Math.max(100, Math.floor(opts.postTimeoutMs ?? 2_000));
     this.maxFlushMs = Math.max(100, Math.floor(opts.maxFlushMs ?? 10_000));
+    this.retryBackoffMs = Math.max(100, Math.floor(opts.retryBackoffMs ?? 2_000));
+    this.retryMaxDelayMs = Math.max(this.retryBackoffMs, Math.floor(opts.retryMaxDelayMs ?? 60_000));
+    this.now = opts.now ?? (() => Date.now());
   }
 
   /** 入队；重复 key 直接忽略（同一步同一类只报一次）。 */
@@ -74,25 +89,36 @@ export class BillingReporter {
       if (dropped) this.seen.delete(dropped.key);
       logger.warn({ dropped: dropped?.key, size: this.queue.length }, '计费队列已满，丢弃最旧一条');
     }
-    if (this.queue.length >= this.batchSize) void this.flush();
+    if (this.queue.length >= this.batchSize) void this.flushInternal(false);
     else this.arm();
   }
 
   /**
    * 取出并上报。单条失败即停（保序，避免后进先出打乱账）；
    * 返回 `{sent, pending}` 供 rr 做“请求数 ≤ 步数/5”的正向断言。
+   * zx_20261217_5 B4（M-26）：`flush()` 缺省为显式/强制（立刻尝试，旧调用与 rr 语义不变）；
+   *   自动触发（入队达批 / 定时器）走 `flushInternal(false)`——失败退避期内不打 ANS。
    */
-  async flush(): Promise<{ sent: number; pending: number }> {
+  async flush(opts: { force?: boolean } = {}): Promise<{ sent: number; pending: number }> {
+    return this.flushInternal(opts.force ?? true);
+  }
+
+  private async flushInternal(force: boolean): Promise<{ sent: number; pending: number }> {
     if (this.flushing) return { sent: 0, pending: this.queue.length };
+    // zx_20261217_5 B4（M-26）：自动 flush 在失败退避闸内直接让路（arm 到闸后），不消耗 attempts。
+    if (!force && this.now() < this.retryGateUntil) {
+      this.arm();
+      return { sent: 0, pending: this.queue.length };
+    }
     this.flushing = true;
     this.clearTimer();
-    const startedAt = Date.now();
+    const startedAt = this.now();
     let sent = 0;
     try {
       while (this.queue.length > 0) {
         // 总预算：ANS 不可达时不能让收口/主循环被一串 7s 的失败重试拖死。
-        if (Date.now() - startedAt >= this.maxFlushMs) {
-          logger.warn({ queued: this.queue.length, spentMs: Date.now() - startedAt }, '计费 flush 达到时间预算，余量留待下一轮');
+        if (this.now() - startedAt >= this.maxFlushMs) {
+          logger.warn({ queued: this.queue.length, spentMs: this.now() - startedAt }, '计费 flush 达到时间预算，余量留待下一轮');
           break;
         }
         const item = this.queue[0]!;
@@ -103,9 +129,14 @@ export class BillingReporter {
           ]);
           this.queue.shift();
           this.seen.delete(item.key);
+          this.consecutiveFailures = 0;
+          this.retryGateUntil = 0;
           sent++;
         } catch (err) {
           item.attempts = (item.attempts ?? 0) + 1;
+          this.consecutiveFailures += 1;
+          const backoff = Math.min(this.retryMaxDelayMs, this.retryBackoffMs * (2 ** (this.consecutiveFailures - 1)));
+          this.retryGateUntil = this.now() + backoff;
           if (item.attempts >= this.maxAttempts) {
             this.queue.shift();
             this.seen.delete(item.key);
@@ -113,6 +144,8 @@ export class BillingReporter {
               { key: item.key, attempts: item.attempts, error: (err as Error)?.message },
               '计费上报连续失败，已达上限并丢弃（该步账未上报）',
             );
+            this.consecutiveFailures = 0;
+            this.retryGateUntil = 0;
             continue;
           }
           logger.warn(
@@ -120,6 +153,7 @@ export class BillingReporter {
               key: item.key, attempts: item.attempts, error: (err as Error)?.message,
               model: item.body.model_id,
               tokens: (Number(item.body.tokens_in) || 0) + (Number(item.body.tokens_out) || 0),
+              retryInMs: backoff,
             },
             '计费上报失败，保留待下一轮重试',
           );
@@ -145,10 +179,12 @@ export class BillingReporter {
 
   private arm(): void {
     if (this.timer) return;
+    const now = this.now();
+    const delay = this.retryGateUntil > now ? Math.max(100, this.retryGateUntil - now) : this.flushEveryMs;
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.flush();
-    }, this.flushEveryMs);
+      void this.flushInternal(false);
+    }, delay);
     // Node 下不阻止进程退出；Electron 主进程本来常驻，unref 也让“没有其他句柄时”能退。
     (this.timer as unknown as { unref?: () => void }).unref?.();
   }

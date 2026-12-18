@@ -34,6 +34,8 @@ import {
   parsePositionPackage,
 } from './position-package.js';
 import type { PositionDb as PositionDbLike } from './positions.js';
+// zx_20261218_10：技能共享/导入复用项目技能草案写口（校验/占位/永不自动批准同一处）。
+import { createProjectSkillDraft } from './project-skills.js';
 
 /** 最小库接口（可脱 better-sqlite3 被 rr 直跑）。 */
 export interface TeamLibraryDb {
@@ -65,6 +67,8 @@ export interface LocalCandidates {
   profiles: LocalTeamItem[];
   /** 岗位（zx_20261115_4 M7）：本机岗位（四段 + 已采纳经验）——Team 的组织资产。 */
   positions: LocalTeamItem[];
+  /** 技能（zx_20261218_10）：本机已批准技能（项目技能 + 全局技能）。 */
+  skills: LocalTeamItem[];
   /**
    * 团队包（zx_20261202_8）：v1 **不落本机草稿**——作者在页面内临时组装后直接分享，
    * 故这里恒为空数组；保留槽位让"每个共享类目都有本机候选列"的判据仍可按槽派生。
@@ -133,9 +137,24 @@ export function listLocalItems(db: TeamLibraryDb): LocalCandidates {
       'SELECT id, name, category, enabled FROM wa_positions ORDER BY updated_at DESC, id LIMIT 201',
     );
   } catch { /* 表不存在 ⇒ 空候选 */ }
+  // 技能（zx_20261218_10）：只列已批准的本地技能（项目技能 + 全局技能）；draft/rejected 不冒充可分享。
+  let skills: Array<{ id: string; name: string; description: string; project_name: string; scope: string }> = [];
+  try {
+    skills = rows<{ id: string; name: string; description: string; project_name: string; scope: string }>(
+      `SELECT s.id, s.name, s.description, COALESCE(p.name, '') AS project_name, 'project' AS scope
+         FROM wa_project_skills s LEFT JOIN wa_projects p ON p.id = s.project_id
+        WHERE s.status = 'approved'
+        UNION ALL
+       SELECT g.id, g.name, g.description, '' AS project_name, 'global' AS scope
+         FROM wa_skills g
+        WHERE g.status = 'approved' AND (g.project_id IS NULL OR TRIM(g.project_id) = '')
+        ORDER BY name LIMIT 201`,
+    );
+  } catch { /* 表不存在/旧库 ⇒ 空候选 */ }
   const truncated = templates.length > CANDIDATE_LIMIT || memories.length > CANDIDATE_LIMIT
     || deliverables.length > CANDIDATE_LIMIT || domainPacks.length > CANDIDATE_LIMIT
-    || profiles.length > CANDIDATE_LIMIT || positions.length > CANDIDATE_LIMIT;
+    || profiles.length > CANDIDATE_LIMIT || positions.length > CANDIDATE_LIMIT
+    || skills.length > CANDIDATE_LIMIT;
   return {
     templates: templates.slice(0, CANDIDATE_LIMIT).map((r) => ({
       kind: 'template',
@@ -176,6 +195,12 @@ export function listLocalItems(db: TeamLibraryDb): LocalCandidates {
       title: r.name || '(未命名岗位)',
       subtitle: [r.category, Number(r.enabled) === 1 ? '' : '已停用'].filter(Boolean).join(' · '),
     })),
+    skills: skills.slice(0, CANDIDATE_LIMIT).map((r) => ({
+      kind: 'skill',
+      localId: r.id,
+      title: r.name || '(未命名技能)',
+      subtitle: [r.scope === 'global' ? '全局' : `项目：${r.project_name || '未知'}`, r.description].filter(Boolean).join(' · '),
+    })),
     // v1 不落本机草稿：团队包在页面内临时组装后直接分享，故候选恒空。
     bundles: [],
     truncated,
@@ -195,6 +220,48 @@ export class TeamLibraryError extends Error {
     super(message);
     this.name = 'TeamLibraryError';
   }
+}
+
+/** zx_20261218_10：读一条可分享的本地技能（项目技能优先，再全局技能）——只认 approved 且有步骤。 */
+export function readShareableSkill(db: TeamLibraryDb, localId: string): { name: string; description: string; steps: string[]; scope: 'project' | 'global'; projectId: string } {
+  const id = String(localId ?? '').trim();
+  if (!id) throw new TeamLibraryError('缺少技能 id');
+  try {
+    const row = db.prepare(
+      `SELECT s.id, s.name, s.description, s.steps_json, s.status, s.project_id
+         FROM wa_project_skills s WHERE s.id = ?`,
+    ).get(id) as { id?: string; name?: string; description?: string; steps_json?: string; status?: string; project_id?: string } | undefined;
+    if (row?.id) {
+      if (String(row.status ?? '') !== 'approved') throw new TeamLibraryError('只有已批准的项目技能才能分享');
+      const steps = jsonArray(row.steps_json).filter((s): s is string => typeof s === 'string' && s.trim() !== '');
+      if (steps.length === 0) throw new TeamLibraryError('技能没有步骤内容，不能分享');
+      return {
+        name: str(row.name), description: str(row.description), steps,
+        scope: 'project', projectId: str(row.project_id),
+      };
+    }
+  } catch (e) {
+    if (e instanceof TeamLibraryError) throw e;
+  }
+  try {
+    const row = db.prepare(
+      `SELECT id, name, description, config, status FROM wa_skills
+        WHERE id = ? AND (project_id IS NULL OR TRIM(project_id) = '')`,
+    ).get(id) as { id?: string; name?: string; description?: string; config?: string; status?: string } | undefined;
+    if (row?.id) {
+      if (String(row.status ?? '') !== 'approved') throw new TeamLibraryError('只有已批准的全局技能才能分享');
+      let steps: string[] = [];
+      try {
+        const cfg = JSON.parse(String(row.config ?? '{}')) as { instructions?: unknown };
+        if (Array.isArray(cfg.instructions)) steps = cfg.instructions.filter((s): s is string => typeof s === 'string' && s.trim() !== '');
+      } catch { /* 坏 config ⇒ 空步骤 ⇒ 下方拒 */ }
+      if (steps.length === 0) throw new TeamLibraryError('技能没有步骤内容，不能分享');
+      return { name: str(row.name), description: str(row.description), steps, scope: 'global', projectId: '' };
+    }
+  } catch (e) {
+    if (e instanceof TeamLibraryError) throw e;
+  }
+  throw new TeamLibraryError(`技能不存在：${id}`);
 }
 
 /**
@@ -287,6 +354,15 @@ export function shareItem(db: TeamLibraryDb, kind: TeamItemKind, localId: string
         // zx_20261204_2 S5-B：可调用技能随团队包一起走（导入侧固定落 draft，不绕过审批）。
         positionSkills: pkg.positionSkills,
       },
+    };
+  }
+
+  if (kind === 'skill') {
+    const sk = readShareableSkill(db, localId);
+    return {
+      kind,
+      title: firstChars(sk.name || '(未命名技能)', 200),
+      body: { name: sk.name, description: sk.description, steps: sk.steps },
     };
   }
 
@@ -477,6 +553,16 @@ export function previewTeamBody(kind: TeamItemKind, title: string, body: Record<
     out.note = '导入后四段只补不覆盖；经验一律落为待审候选，技能一律落待审批草案；批准/采纳后才注入或可调用。';
     return out;
   }
+  if (kind === 'skill') {
+    const steps = Array.isArray(body.steps) ? body.steps.map((x) => str(x)).filter((s) => s.trim() !== '') : [];
+    out.rows = rowsOf([
+      ['说明', str(body.description)],
+      ['步骤数', steps.length],
+    ]);
+    if (steps.length > 0) out.sections.push({ label: '步骤', content: steps.map((s, i) => `${i + 1}. ${s}`).join('\n') });
+    out.note = '导入后落目标项目为待审批草案（不绕过审批）；在「技能」页批准后才可调用。';
+    return out;
+  }
   if (kind === 'project_profile') {
     const profile = asRecord(body.profile);
     const runtime = asRecord(profile.runtime);
@@ -528,6 +614,17 @@ export function previewTeamBody(kind: TeamItemKind, title: string, body: Record<
     });
     if (posLines.length > 0) {
       out.sections.push({ label: `岗位（${posLines.length}）`, content: posLines.join('\n') });
+    }
+    const skills = Array.isArray(components.skills) ? components.skills : [];
+    // zx_20261218_10：团队包内技能（与岗位/模板同列，导入落目标项目待审批草案）。
+    if (skills.length > 0) {
+      const lines = skills.map((s) => {
+        const so = asRecord(s);
+        const desc = str(so.description);
+        const steps = Array.isArray(so.steps) ? so.steps.length : 0;
+        return `${str(so.name) || '(未命名技能)'}${desc ? ` · ${desc}` : ''}${steps > 0 ? `（${steps} 步）` : ''}`;
+      });
+      out.sections.push({ label: `技能（${skills.length}）`, content: lines.join('\n') });
     }
     // zx_20261203_3：工作流——每个模板先一行，再逐步列出「步骤 ← 角色（依赖）」。
     if (templates.length > 0) {
@@ -677,6 +774,26 @@ export function importItem(
     });
     if (!r.ok) throw new TeamLibraryError(`岗位导入失败：${r.message}`);
     return { id: r.value.position.id, kind, target: 'wa_positions' };
+  }
+
+  if (kind === 'skill') {
+    if (!projectId) throw new TeamLibraryError('导入技能须指定目标项目（技能依附于项目，不落全局库）');
+    const name = str(body.name).trim();
+    if (!name) throw new TeamLibraryError('共享条目缺少技能名称');
+    const stepsRaw = Array.isArray(body.steps) ? body.steps : [];
+    const steps = stepsRaw.filter((s): s is string => typeof s === 'string' && s.trim() !== '');
+    const r = createProjectSkillDraft(db as never, {
+      projectId,
+      name,
+      description: str(body.description),
+      steps,
+      source: 'team_library',
+    });
+    if (!r.ok) {
+      if (r.code === 'DUPLICATE') throw new TeamLibraryError(`目标项目已有同名技能「${name}」`);
+      throw new TeamLibraryError(r.code === 'NOT_FOUND' ? '目标项目不存在，无法导入技能' : `技能导入失败：${r.message}`);
+    }
+    return { id: r.skill.id, kind, target: 'wa_project_skills' };
   }
 
   if (kind === 'project_profile') {

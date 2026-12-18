@@ -182,7 +182,8 @@ async function main(): Promise<void> {
   `);
   db.prepare('INSERT INTO wa_projects (id, name, working_dir) VALUES (?, ?, ?)').run('p1', '夹具', work);
   let snap: Record<string, unknown> | null = null;
-  const snapM = await measureTicks(async () => { snap = await captureWorldSnapshot(db as unknown as AnyDb, 'p1'); });
+  // zx_20261214_3 B5（M16）：3000 文件大夹具显式给非约束 deadline，避免满载并发下扫描超时误截断
+  const snapM = await measureTicks(async () => { snap = await captureWorldSnapshot(db as unknown as AnyDb, 'p1', { deadlineMs: 120_000 }); });
   ok(snap !== null && Number((snap as { fileCount: number }).fileCount) === N_FILES,
     'A-快照臂确实干完了活：`fileCount` 记的是**真实总数**', `${N_FILES}`);
   ok(snapM.ticks >= 1, '★ A：`captureWorldSnapshot` 改异步后同样让出事件循环（原实现此处实测 maxLag=669ms）',

@@ -61,11 +61,45 @@ export function isOptionalPathLine(line: string): boolean {
 }
 
 /**
+ * zx_20261218_2 B2（M-13）：**反引号里的 shell 命令标本**不当作判据引用的交付路径。
+ *
+ * 真标本（zx_20261218_1 S4 判据）：``正例 `sed -n '1,60p' apps/x.ts`、`sed -n '181,260p' plans/…md` 豁免``
+ *   ——`apps/x.ts` 只是示例命令里的占位路径，不是要交付的文件；旧实现把它当交付路径核验，
+ *   直接触发 `criteria_path_missing` 拦收口（S4 靠用户 confirm_unjudged 豁免才收口）。
+ *
+ * 边界（沿用本模块 fail-open 纪律：宁可漏拦一条标本路径，不把合法判据判成不可核）：
+ *   · 只剔除**反引号/代码围栏内**、且**首词是 shell 命令**（sed/head/tail/cat/grep/awk/node/npx/pnpm/tsx/git）
+ *     的片段；正文里裸写的文件路径（如 `见 apps/.../TasksPage.tsx`）一律照旧核验。
+ *   · 纯路径/纯文件名片段（首词含 `/` 或 `.`，如 `plans/improve/zx.md`）不是命令标本 ⇒ 不剔除。
+ */
+const SHELL_SPECIMEN_HEADS: ReadonlySet<string> = new Set([
+  'sed', 'head', 'tail', 'cat', 'grep', 'awk', 'node', 'npx', 'pnpm', 'tsx', 'git',
+]);
+
+/** 把一行里的「shell 命令标本」代码片段替换为空格（保长度、不影响其余 token）。 */
+export function stripShellSpecimenSpans(line: string): string {
+  if (!line) return line;
+  let out = line;
+  // 三反引号围栏内的单行内容与单反引号行内代码一并处理（非贪婪匹配同一行内配对）。
+  out = out.replace(/```[^`]*```/g, ' ');
+  out = out.replace(/`([^`\n]*)`/g, (_m, inner: string) => {
+    const words = inner.trim().split(/\s+/);
+    const head = (words[0] ?? '').split('/').pop() ?? '';
+    if (!head) return _m;
+    // 纯路径片段（如 `src/a.ts`）首词含 `/` 或 `.` ⇒ 不是命令标本
+    if (/[/.]/.test(words[0] ?? '')) return _m;
+    return SHELL_SPECIMEN_HEADS.has(head) ? ' ' : _m;
+  });
+  return out;
+}
+
+/**
  * 判据文本 → **可能指向工作目录内文件**的相对引用（去重、保首次出现顺序）。
  *
  * 样本（rr 逐条钉住）：`src/pages/a.vue` ⇒ 命中；`src/a.ts:12` ⇒ 归一为 `src/a.ts`（行号剥掉）；
  *   `https://x/a/b.ts`、`dayjs`、`npm run build`、`GET/PUT`、`console.log`、`orders/create`、
  *   `@scope/pkg`、`institution.wxml`（单段）⇒ 一律不命中。
+ *   zx_20261218_2 B2：反引号里的 shell 命令标本（如 `sed -n '1,60p' apps/x.ts`）⇒ 不命中。
  */
 export function criteriaPathRefs(criteria: string): string[] {
   if (!criteria) return [];
@@ -74,7 +108,7 @@ export function criteriaPathRefs(criteria: string): string[] {
   // zx_20261208_1 D10(b)：逐行判——条件/否定行里的可选路径不进 missing（仍由判卷模型定）。
   for (const rawLine of String(criteria).split(/\r?\n/)) {
     if (isOptionalPathLine(rawLine)) continue;
-    const text = rawLine.replace(URLISH_RE, ' ');
+    const text = stripShellSpecimenSpans(rawLine).replace(URLISH_RE, ' ');
     for (const raw of text.match(TOKEN_RE) ?? []) {
       const token = normalizePathToken(raw);
       if (!token || seen.has(token)) continue;
@@ -203,15 +237,12 @@ export function collectPathBases(workingDir: string): { bases: string[]; truncat
   for (const name of tops) {
     const dir = path.join(wd, name);
     bases.push(dir);
+    // zx_20261215_1 B4（M-11 深层诱因）：二级枚举只为补固定的 `src` 一个名字，无需按子目录数截断——
+    //   旧实现 `subs.length > PATH_BASES_MAX_SUB` 即置 `truncated=true`，本仓 `data/` 有 222 项
+    //   会把整段「工作目录基底」fail-open 跳过、判据路径只能落到跨任务解析（旧轮 73e7de0b 事故）。
+    //   现在只在真有 `src` 时补它，枚举完整与否不再被无关子目录数误判。
     const subs = listChildDirs(dir);
-    if (!subs) continue;
-    let picked = subs;
-    if (picked.length > PATH_BASES_MAX_SUB) {
-      picked = picked.slice(0, PATH_BASES_MAX_SUB);
-      truncated = true;
-    }
-    // 只补 `src`：再往下扩会让 API 路由段（`orders/create`）等词误命中真实目录。
-    for (const sub of picked) if (sub === 'src') bases.push(path.join(dir, sub));
+    if (subs && subs.includes('src')) bases.push(path.join(dir, 'src'));
   }
   return { bases, truncated };
 }

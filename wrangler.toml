@@ -1,0 +1,11 @@
+# zx_20261218_15：Cloudflare Pages 项目配置（官网 workerant.cn 静态落地页 + 统一广告事件 Worker）
+# 绑定：D1 数据库 worker-ant-ads 以变量名 ADS_DB 供 site/_worker.js 使用（POST /api/ads/events）。
+# 若重建数据库：`npx wrangler d1 create worker-ant-ads` 后把 database_id 换成新 id 再 deploy。
+name = "worker-ant"
+compatibility_date = "2026-10-16"
+pages_build_output_dir = "site"
+
+[[d1_databases]]
+binding = "ADS_DB"
+database_name = "worker-ant-ads"
+database_id = "68cbe029-330b-4d03-bdb5-f067ada9d85a"

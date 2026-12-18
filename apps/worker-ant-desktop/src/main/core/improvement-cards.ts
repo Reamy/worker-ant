@@ -21,6 +21,8 @@ import { readLatestSimplificationReport } from './simplification-audit.js';
 import { getBottleneckSummary } from './bottleneck-analyzer.js';
 // S8（方案 §4.5）：改进账五字段与采纳四件的唯一真源（本文件只引用，不另抄一份字段清单）。
 import { formatAccountBlock, ADOPTION_REQUIREMENT_TEXT, type ImprovementAccount } from './improvement-ledger.js';
+// zx_20261217_2 S4：低分提案的 `rubric_gap`（维度/得分/阈值/证据指针）——形状与文案走同一份真源。
+import { formatRubricGapLine, parseRubricGap, type RubricGap } from './quality-rubric-chain.js';
 
 export type ImprovementCardKind = 'simplification_finding' | 'evolve_proposal' | 'principal_contradiction';
 
@@ -47,6 +49,11 @@ export interface ImprovementCard {
   counterEvidence?: string;
   /** S8：反例信号种类（`assert` / `err` / `log` / `grep`），随 `counterEvidence` 一起带。 */
   counterKind?: string;
+  /**
+   * zx_20261217_2 S4：低分提案的**标准卡缺口**（维度 / 得分 / 阈值 / 来源 / 证据指针）。
+   * 只在来源提案真带 `rubric_gap` 时才带；**有缺口的卡必须有 `counterEvidence` 才可立项**（无反例不立项）。
+   */
+  rubricGap?: RubricGap;
   /** 已有同 source_ref 的立项任务（可重复点也不新建） */
   existingTaskId?: string | null;
 }
@@ -135,15 +142,19 @@ export function buildImprovementCards(
       // S8：反例同口径——台账有才带（空串不冒充「已写反例」）。
       const counterEvidence = norm(p.counter_evidence);
       const counterKind = norm(p.counter_kind);
+      // zx_20261217_2 S4：提案 payload 带 `rubric_gap` ⇒ 卡上原样带出（形状不全的不当缺口，不假装有）。
+      const rubricGap = parseRubricGap(payload.rubric_gap);
+      const gapLine = formatRubricGapLine(rubricGap);
       cards.push({
         id: `proposal:${p.id}`,
         kind: 'evolve_proposal',
         title: `自产提案：${p.kind} · ${p.target}`,
-        detail: norm(p.note) || text || `待人工批准的 ${p.kind} 提案。`,
+        detail: [norm(p.note) || text || `待人工批准的 ${p.kind} 提案。`, gapLine].filter(Boolean).join('；'),
         severity: 'medium',
         projectId,
         suggestion: text,
         ...(counterEvidence ? { counterEvidence, ...(counterKind ? { counterKind } : {}) } : {}),
+        ...(rubricGap ? { rubricGap } : {}),
       });
     }
   } catch (err) {
@@ -211,8 +222,19 @@ export function createImprovementTaskFromCard(opts: CreateImprovementTaskOptions
   const cardId = String(opts.cardId ?? '').trim();
   if (!projectId || !cardId) return { ok: false, reason: 'bad_input' };
   const { cards } = buildImprovementCards(opts.db, { projectId, limit: 100 });
-  const card = cards.find((c) => c.id === cardId);
+  let card = cards.find((c) => c.id === cardId);
+  // zx_20261217_2 S4：自省提案是**全局**卡（带 `projectId` 读卡时被过滤掉）——低分提案带 `rubric_gap`
+  //   要能立项，故项目作用域查不到时回落全局卡（仍是**服务端重算**的卡，不接收客户端伪造内容）。
+  if (!card) {
+    const global = buildImprovementCards(opts.db, { limit: 200 });
+    card = global.cards.find((c) => c.id === cardId);
+  }
   if (!card) return { ok: false, reason: 'card_not_found' };
+  // zx_20261217_2 S4：带 `rubric_gap` 的低分提案**必须带反例原文**（`counterEvidence`）才可立项——
+  //   没有「出现什么就说明这条改进是错的」就等于不可验证。反例判据本身仍是 S8 那一道（本处只问有没有）。
+  if (card.rubricGap && !String(card.counterEvidence ?? '').trim()) {
+    return { ok: false, reason: 'missing_counter_evidence' };
+  }
 
   const dependsOn = [opts.dependsOnTaskId, ...(opts.extraDependsOn ?? [])]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
@@ -232,6 +254,8 @@ export function createImprovementTaskFromCard(opts: CreateImprovementTaskOptions
     card.detail,
     card.location ? `位置：${card.location}` : '',
     card.suggestion ? `建议：${card.suggestion}` : '',
+    // zx_20261217_2 S4：低分缺口随任务描述落盘（维度 / 得分 / 阈值 / 证据指针）——补齐时知道补哪一维。
+    formatRubricGapLine(card.rubricGap),
     '完成后给出可复核证据（文件:行 / 命令与输出），并说明该改进是否已消除。',
     // S8（方案 §4.5）：改进账五字段随任务描述落盘——立项时就写清"预期/影响面/影子验证/前后指标/回滚点"。
     //   未填的字段渲染成「（待补）」，`parseAccountBlock` 会把它读回成空（占位符不得冒充已填）。
@@ -247,6 +271,8 @@ export function createImprovementTaskFromCard(opts: CreateImprovementTaskOptions
     improvement_card: true,
     improvement_card_of: card.id,
     improvement_card_kind: card.kind,
+    // zx_20261217_2 S4：缺口随立项落账（采纳时可据此要求按维度前后值——见 judgeAdoption）。
+    ...(card.rubricGap ? { rubric_gap: card.rubricGap, rubric_version: card.rubricGap.version } : {}),
   });
   try {
     const r = opts.db.prepare(

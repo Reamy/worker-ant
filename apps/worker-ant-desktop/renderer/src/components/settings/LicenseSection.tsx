@@ -10,8 +10,9 @@
  * （`tier-catalog` / `pricing` / `tier-usage`）——本组件只上屏，不自行加档、不重算容量。
  */
 import { Package, RefreshCw, Monitor, Cpu, ListTree } from 'lucide-react';
-import type { Dispatch, SetStateAction } from 'react';
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import { Button } from '../ui';
+import { ads as adsApi, type AdsStatePayload } from '../../lib/ipc';
 import { Section } from '../ui/Card';
 import Switch from './Switch';
 import UsageBar from './UsageBar';
@@ -65,6 +66,15 @@ export interface LicenseSectionProps {
 
 export default function LicenseSection(p: LicenseSectionProps) {
   const card = 'bg-surface rounded-control border p-6';
+  // zx_20261218_14 S3：社区版赞助内容开关——读 main `ads:getState`（档位真源在 main，不在此另算）。
+  const [adsState, setAdsState] = useState<AdsStatePayload | null>(null);
+  useEffect(() => { adsApi.getState().then(setAdsState).catch(() => { /* 读不到不显示该栏 */ }); }, []);
+  const toggleAds = (v: boolean): void => {
+    setAdsState((s) => (s ? { ...s, enabled: v } : s));
+    void adsApi.setEnabled(v)
+      .then((r) => setAdsState((s) => (s ? { ...s, enabled: r.enabled } : s)))
+      .catch(() => { void adsApi.getState().then(setAdsState).catch(() => { /* 回读失败保持乐观态 */ }); });
+  };
   /** 高级区一行：中文名 + 键名 + 开关（键全部由白名单派生，新增键自动进区）。 */
   const advRow = (key: string) => (
     <div key={key} className="flex items-center justify-between gap-3 sm:gap-4">
@@ -173,6 +183,25 @@ export default function LicenseSection(p: LicenseSectionProps) {
               <span className="text-ink-mute">购买渠道筹备中（入口即将开放）</span>
             )}
           </div>
+
+          {/* zx_20261218_14 S3：社区版赞助内容开关（付费档永不展示；开关真源在 main `ads.enabled`） */}
+          {adsState && (
+            <div className="pt-3 border-t mt-3">
+              {adsState.adsRelevant ? (
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm text-ink-soft">显示赞助内容（社区版）</p>
+                    <p className="text-xs text-ink-mute mt-0.5">
+                      仅在你空闲或长任务后台运行时出现，可随时关闭；升级专业版/团队版不展示赞助内容。
+                    </p>
+                  </div>
+                  <Switch on={adsState.enabled} onToggle={toggleAds} label="显示赞助内容" />
+                </div>
+              ) : (
+                <p className="text-xs text-ink-mute">当前档位不展示赞助内容。</p>
+              )}
+            </div>
+          )}
 
           {/* 当前用量——项目/本机账号条 + 并发与节点；数字全来自 main `core/tier-usage.ts`，本页不重算 */}
           {p.usage && (

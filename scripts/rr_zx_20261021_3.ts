@@ -480,8 +480,8 @@ async function main(): Promise<void> {
     // zx_20261022_3 批八：`project_profile` 入册（4→5；逐成员枚举仍不放宽）。
     // zx_20261115_4 M7：`position` 入册（5→6；逐成员枚举仍不放宽）。
     // zx_20261202_8：`bundle` 入册（6→7；团队包 = manifest + 一组岗位/模板的可安装单元）。
-    eq([...TEAM_ITEM_KINDS], ['template', 'memory', 'deliverable', 'domain_pack', 'project_profile', 'position', 'bundle'],
-      'F-7 ★共享类型词表七类（唯一定处 shared-types）');
+    eq([...TEAM_ITEM_KINDS], ['template', 'memory', 'deliverable', 'domain_pack', 'project_profile', 'position', 'skill', 'bundle'],
+      'F-7 ★共享类型词表八类（唯一定处 shared-types）');
     for (const k of TEAM_ITEM_KINDS) ok(TEAM_ITEM_KIND_LABEL[k].length > 0, `F-8 人话名非空：${k}`);
     const ansTeam = CODE('apps/ans-server/src/routes/team.ts');
     ok(/TEAM_ITEM_KINDS\.join\(/.test(ansTeam), 'F-9 ★ANS 报错文案由 `TEAM_ITEM_KINDS` 派生（不手抄类目串）');

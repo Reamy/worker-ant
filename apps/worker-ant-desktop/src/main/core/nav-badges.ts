@@ -87,10 +87,10 @@ function countTasksNeedYou(db: Database.Database): number {
   return Number(row?.n ?? 0);
 }
 
-/** 待审件数——与 `/inbox` 页、与 IM「授权待办」提示同一份 `buildApprovalInbox`（三段合计）。 */
+/** 待审件数——与 `/inbox` 页、与 IM「授权待办」提示同一份 `buildApprovalInbox`（五段合计；S5 起含跨机派单待确认）。 */
 function countInbox(db: Database.Database): number {
   const inbox = buildApprovalInbox(db);
-  return inbox.terminals.length + inbox.devices.length + inbox.questions.length;
+  return inbox.terminals.length + inbox.devices.length + inbox.questions.length + inbox.schedules.length + inbox.relays.length;
 }
 
 /**

@@ -201,7 +201,7 @@ async function main(): Promise<void> {
     addBoard(db, 'p-plan', 'M2.5');
     addConv(db, 't-b1', 'tool', `[write_file] {"ok":true,"path":"${path.join(tmpdir, 'b1.txt')}"}`);
     const m = listenMilestones();
-    const res = finalizeRunClose({
+    const res = await finalizeRunClose({
       db, ctx: { dataDir: tmpdir } as never, taskId: 't-b1', projectId: 'p',
       archetype: 'research', adaptiveStrategy: { modelStrategy: 'x', temperature: 0 },
       fileMutationCount: 1, finalContent: '', stepCount: 1,
@@ -227,7 +227,7 @@ async function main(): Promise<void> {
     addBoard(db2, 't-b2', 'M7');
     addConv(db2, 't-b2', 'tool', `[write_file] {"ok":true,"path":"${path.join(tmpdir, 'b2.txt')}"}`);
     const m2 = listenMilestones();
-    const res2 = finalizeRunClose({
+    const res2 = await finalizeRunClose({
       db: db2, ctx: { dataDir: tmpdir } as never, taskId: 't-b2', projectId: 'p',
       archetype: 'research', adaptiveStrategy: { modelStrategy: 'x', temperature: 0 },
       fileMutationCount: 1, finalContent: '', stepCount: 1,

@@ -177,10 +177,12 @@ export function relayTaskTitle(req: AnsNodeRequest): string {
  * 派单载荷的**结构化字段读取**——`payload.title/description/acceptance_criteria` 只在**非空字符串**时取用，
  * 否则逐级回退（description → prompt → 整份 JSON）。纯函数，rr 直引。
  */
-export function relayTaskFields(req: AnsNodeRequest): { description: string; acceptanceCriteria: string } {
+export function relayTaskFields(req: AnsNodeRequest, supplement?: string): { description: string; acceptanceCriteria: string } {
   const p = req.payload ?? {};
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-  const description = str(p.description) || str(p.prompt) || JSON.stringify(p);
+  const baseDescription = str(p.description) || str(p.prompt) || JSON.stringify(p);
+  const sup = typeof supplement === 'string' ? supplement.trim().slice(0, 2000) : '';
+  const description = sup ? `${baseDescription}\n\n[本机管理员补充要求]\n${sup}` : baseDescription;
   const acceptanceCriteria = str(p.acceptance_criteria);
   return { description, acceptanceCriteria };
 }
@@ -266,7 +268,7 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const progressMinIntervalMs = deps.progressMinIntervalMs ?? 2000;
 
-  return async (req, _tools, archetype, progress, cancelled): Promise<RequestRunResult> => {
+  return async (req, _tools, archetype, progress, cancelled, runOpts): Promise<RequestRunResult> => {
     // M2：进度**节流**（每单一份状态）——步数没变不重复说（同一件事第二次说没有信息量）；
     //   两次上报至少隔 `progressMinIntervalMs`（默认 2s，防写放大）。
     let lastStep = -1;
@@ -354,7 +356,7 @@ export function makeRelayRunner(deps: RelayRunnerDeps): RequestRunner {
         const tasks = new TaskManager(db);
         // zx_20261018_1 批一 R-7：验收标准**随单落库**（远端判卷读的就是这个字段）——
         //   旧对端不发该键 ⇒ 空串（与建单默认一致），不编造。
-        const fields = relayTaskFields(req);
+        const fields = relayTaskFields(req, runOpts?.supplement);
         // zx_20261115_1 M6「实」：**告诉远端"你的工作目录在哪"**。
         //   真标本（跨机 E2E）：中继项目明明有 `working_dir`，模型却按训练直觉去写 `/workspace/…`（本机不存在）
         //   ⇒ 触发越界审批 → 在不可交互任务里被抑制 → 最终 `output_missing`，一件本可完成的活白跑。

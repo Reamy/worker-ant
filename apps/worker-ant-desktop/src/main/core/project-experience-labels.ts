@@ -19,6 +19,7 @@ export const EXPERIENCE_MIN_FAILURES = 3;
 /** 已知 `deny_kind` → 可执行建议。未知 kind 不给建议（只计数）。 */
 export const PITFALL_ADVICE: Record<string, string> = {
   illegal_char: 'bash 不支持换行/管道/命令替换；拆成多条只读命令，写文件用 write_file。',
+  segment_limit: '命令段数超过单次上限；拆成多次单独调用，校验类多条 grep/echo 可写成单个脚本或用 read_file/search_content 代替。',
   exploration_limit: '探索配额耗尽；先用 search_content 定位目标文件，别枚举整树。',
   redirect: '重定向写文件被禁止；改用 write_file。',
   not_in_whitelist: '命令不在只读白名单；换等价只读命令，或走 execute_command 的特权路径。',
@@ -27,6 +28,7 @@ export const PITFALL_ADVICE: Record<string, string> = {
 
 export const PITFALL_LABEL: Record<string, string> = {
   illegal_char: '命令含非法字符/换行/管道',
+  segment_limit: '命令段数超过单次上限',
   exploration_limit: '探索配额耗尽',
   redirect: '重定向写文件被拒',
   not_in_whitelist: '命令不在只读白名单',

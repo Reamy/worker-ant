@@ -10,9 +10,10 @@
  *   · 每步取 `result.usage` 求和；
  *   · 步间用 `compactRunHistory` 压缩（`shadow` 不替换，`on` 替换）。
  */
-import { streamText, type CoreMessage, type LanguageModel, type StepResult, type Tool } from 'ai';
+import { streamText, ToolExecutionError, type CoreMessage, type LanguageModel, type StepResult, type Tool } from 'ai';
+import { STREAM_MAX_RETRIES } from './step-model-router.js';
 import { compactRunHistory, type RunCompactMode, type RunCompactStats, type RunCompactStore } from './run-compact.js';
-import { runSteppedLoop } from './run-step-loop.js';
+import { runSteppedLoop, countToolCallsInMessages, isEmptyModelStep, emptyModelResponseError, EMPTY_MODEL_RESPONSE_MAX_RETRIES, EMPTY_MODEL_RESPONSE_RETRY_DELAY_MS, type StepRunResult } from './run-step-loop.js';
 import { getToolFoldRun } from './tool-result-fold-wire.js';
 // zx_20261206_2 S7：每一步的 provider usage 喂给入口折叠器（折前算账）+ 落 `provider_usage_raw` 供收口读 cache 三字段。
 import { noteEntryFoldUsage } from './entry-fold-run.js';
@@ -106,47 +107,67 @@ export async function runSteppedStream(input: SteppedStreamInput): Promise<Stepp
     shouldStop: () => input.abortSignal.aborted,
     compact,
     runStep: async (messages) => {
-      // zx_20261209_2 S4「恒」：**每步**各起一次首包窗口——首包宽限按本次调用算，不只看整 run 第一次。
-      try { input.onModelCallStart?.(); } catch { /* 记账失败不影响执行 */ }
-      try {
-        const result = await streamText({
-          model: input.model,
-          messages,
-          tools: input.tools,
-          maxSteps: 1,
-          temperature: input.temperature,
-          maxTokens: input.maxOutputTokens,
-          maxRetries: 3,
-          abortSignal: input.abortSignal,
-          onStepFinish: input.onStepFinish,
-        });
-        let firstChunk = true;
-        for await (const chunk of result.fullStream) {
-          if (firstChunk) {
-            firstChunk = false;
-            try { input.onModelCallFirstToken?.(); } catch { /* 记账失败不影响执行 */ }
+      // zx_20261215_1 B3：空模型响应显式处置——不当作正常最终答复收口；重试 1 次仍为空则抛出明确错误。
+      for (let emptyRetry = 0; ; emptyRetry++) {
+        // zx_20261209_2 S4「恒」：**每步**各起一次首包窗口——首包宽限按本次调用算，不只看整 run 第一次。
+        try { input.onModelCallStart?.(); } catch { /* 记账失败不影响执行 */ }
+        let out: StepRunResult;
+        try {
+          const result = await streamText({
+            model: input.model,
+            messages,
+            tools: input.tools,
+            maxSteps: 1,
+            temperature: input.temperature,
+            maxTokens: input.maxOutputTokens,
+            maxRetries: STREAM_MAX_RETRIES,
+            abortSignal: input.abortSignal,
+            onStepFinish: input.onStepFinish,
+          });
+          let firstChunk = true;
+          let streamError: unknown = null;
+          for await (const chunk of result.fullStream) {
+            // zx_20261217_3 B1（M-01/M-22）：AI SDK 把重试耗尽后的模型调用错误放进 fullStream 的
+            //   `{type:'error'}` 分片（而非抛异常）；旧循环忽略它 ⇒ 错误被吞、任务静默 executing 等超时回收。
+            //   这里捕获并在消费后抛出（工具执行错误仍按既有忽略口径，不改变工具层行为）。
+            if (chunk.type === 'error') { streamError = chunk.error; continue; }
+            if (firstChunk) {
+              firstChunk = false;
+              try { input.onModelCallFirstToken?.(); } catch { /* 记账失败不影响执行 */ }
+            }
+            input.onChunk(chunk.type);
+            if (chunk.type === 'text-delta' && chunk.textDelta) input.onTextDelta(chunk.textDelta);
+            // zx_20261211_1 S1：工具调用增量上屏（生成中即可见"正在调用 <tool>"）。
+            else if (chunk.type === 'tool-call-streaming-start') input.onToolDelta?.(chunk.toolName, '');
+            else if (chunk.type === 'tool-call-delta') input.onToolDelta?.(chunk.toolName, chunk.argsTextDelta);
+            else if (chunk.type === 'tool-call') input.onToolDelta?.(chunk.toolName, '');
           }
-          input.onChunk(chunk.type);
-          if (chunk.type === 'text-delta' && chunk.textDelta) input.onTextDelta(chunk.textDelta);
-          // zx_20261211_1 S1：工具调用增量上屏（生成中即可见"正在调用 <tool>"）。
-          else if (chunk.type === 'tool-call-streaming-start') input.onToolDelta?.(chunk.toolName, '');
-          else if (chunk.type === 'tool-call-delta') input.onToolDelta?.(chunk.toolName, chunk.argsTextDelta);
-          else if (chunk.type === 'tool-call') input.onToolDelta?.(chunk.toolName, '');
+          if (streamError && !ToolExecutionError.isInstance(streamError)) throw streamError;
+          input.onStepEnd();
+          const response = await result.response;
+          const text = await result.text;
+          const usage = await result.usage;
+          const finishReason = await result.finishReason;
+          out = {
+            newMessages: (response.messages ?? []) as CoreMessage[],
+            text: text ?? '',
+            usage: { promptTokens: Number(usage?.promptTokens) || 0, completionTokens: Number(usage?.completionTokens) || 0 },
+            finishReason: String(finishReason ?? ''),
+            aborted: input.abortSignal.aborted,
+          };
+        } finally {
+          try { input.onModelCallEnd?.(); } catch { /* 记账失败不影响执行 */ }
         }
-        input.onStepEnd();
-        const response = await result.response;
-        const text = await result.text;
-        const usage = await result.usage;
-        const finishReason = await result.finishReason;
-        return {
-          newMessages: (response.messages ?? []) as CoreMessage[],
-          text: text ?? '',
-          usage: { promptTokens: Number(usage?.promptTokens) || 0, completionTokens: Number(usage?.completionTokens) || 0 },
-          finishReason: String(finishReason ?? ''),
-          aborted: input.abortSignal.aborted,
-        };
-      } finally {
-        try { input.onModelCallEnd?.(); } catch { /* 记账失败不影响执行 */ }
+        const empty = isEmptyModelStep({
+          text: out.text,
+          toolCallCount: countToolCallsInMessages(out.newMessages),
+          promptTokens: out.usage?.promptTokens,
+          completionTokens: out.usage?.completionTokens,
+          aborted: out.aborted,
+        });
+        if (!empty) return out;
+        if (emptyRetry >= EMPTY_MODEL_RESPONSE_MAX_RETRIES) throw emptyModelResponseError(emptyRetry);
+        await new Promise((resolve) => setTimeout(resolve, EMPTY_MODEL_RESPONSE_RETRY_DELAY_MS));
       }
     },
   });
@@ -263,11 +284,14 @@ export async function runLegacyStream(input: LegacyStreamInput): Promise<{
     maxSteps: input.maxSteps,
     temperature: input.temperature,
     maxTokens: input.maxOutputTokens,
-    maxRetries: 3,
+    maxRetries: STREAM_MAX_RETRIES,
     abortSignal: input.abortSignal,
     onStepFinish: input.onStepFinish,
   });
+  let streamError: unknown = null;
   for await (const chunk of result.fullStream) {
+    // zx_20261217_3 B1（M-01/M-22）：捕获 `{type:'error'}` 分片（同 stepped 分支），非工具错误在消费后抛出。
+    if (chunk.type === 'error') { streamError = chunk.error; continue; }
     input.onChunk();
     if (chunk.type === 'text-delta' && chunk.textDelta) input.onTextDelta(chunk.textDelta);
     // zx_20261211_1 S1：工具调用增量上屏（生成中即可见"正在调用 <tool>"）。
@@ -275,6 +299,7 @@ export async function runLegacyStream(input: LegacyStreamInput): Promise<{
     else if (chunk.type === 'tool-call-delta') input.onToolDelta?.(chunk.toolName, chunk.argsTextDelta);
     else if (chunk.type === 'tool-call') input.onToolDelta?.(chunk.toolName, '');
   }
+  if (streamError && !ToolExecutionError.isInstance(streamError)) throw streamError;
   input.onStepEnd();
   const finalContent = await result.text;
   const usage = await result.usage;
@@ -350,7 +375,9 @@ export async function runSteppedBranch(input: SteppedBranchInput): Promise<{
     onModelCallFirstToken: input.onModelCallFirstToken,
     onModelCallEnd: input.onModelCallEnd,
     store: input.mode === 'on' ? store : undefined,
-    handle: (seq) => `h-run-${input.taskId.slice(0, 8)}-${seq}`,
+    // zx_20261215 热修 M-12：handle 只给核心 id；默认 handleLabel='h-' 拼成展示形 `h-run-<task8>-<seq>`，
+    //   与 store 键（compactRunHistory 按展示形 put）一致，retrieve_tool_output 才能取回原文。
+    handle: (seq) => `run-${input.taskId.slice(0, 8)}-${seq}`,
     keepToolMessages: 6,
     minChars: 400,
     maxReplace: 12,

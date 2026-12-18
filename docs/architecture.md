@@ -1,6 +1,6 @@
 # 工蚁系统架构文档
 
-> **现行形态（2026-12-13，v0.12.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
+> **现行形态（2026-12-18，v0.13.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
 > 2026-08-08 之前的「浏览器三服务（:9410 Web / :9411 Server / :3001 ANS）」已归档到 `apps/_archive/`，**勿改勿跑**，本文不再描述。
 > 以源码为准。
 
@@ -101,6 +101,27 @@
 | `core/im/outbound-envelope.ts`                                 | IM 出站信封：任务名 / 阶段 / 可回复项三件套，每条消息一屏可答                  |
 | `core/task-id-suggest.ts` / `core/plan-doc-lint.ts`            | 任务 ID 近似提示；方案文档 lint 与验收词表同源                                 |
 
+### v0.13.0 变更（按职责）
+
+| 模块                                                                                                                     | 职责                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `core/schedule-engine.ts` / `schedule-store.ts` / `schedule-trigger.ts` / `schedule-sync.ts` / `schedule-risk.ts`        | 统一调度：`wa_schedules` 单表、cron/interval/once、20s 扫描 CAS、错过不补跑、连续失败 3 次停用、通用/项目/岗位例行同源、高危内容风险闸   |
+| `core/im-schedule-intent.ts` / `im-intent-confirmation.ts`                                                               | IM 一句话建定时任务：中文时间词表、缺钟点澄清、确认后启用、高危转授权台                                                                  |
+| `core/eval-rubric.ts` / `quality-rubric-chain.ts`                                                                        | 8 形态 × 5 维评价标准卡（四级覆盖、版本化、缺必需维度不编分）；`engine.quality_rubric` 缺省关，影子落账 / 硬闸可回滚                     |
+| `core/model-recommend.ts` / `model-availability.ts`                                                                      | 建单 top-3 模型推荐（能力/价格规则）、可用模型判据（下拉与推荐同尺）                                                                     |
+| `core/memory-receipt.ts` / `memory-feedback-view.ts`                                                                     | 任务终态记忆回执（`helped`/`misled`）、记忆页效果上屏、零回执不冒充 0                                                                    |
+| `core/position-skills.ts` + 岗位页 / `project-skills.ts`                                                                 | 岗位经验 → 技能草案（须人批）；团队共享库、团队包 v3 支持技能（落待审批草案）                                                            |
+| `core/skill-usage-stats.ts` / `local-skills-query.ts`                                                                    | 总览技能使用 Top 10；本地技能 `UNION ALL` 分页（修 `wa_project_skills` 缺 `category` 列）                                                |
+| `core/ads/ad-policy.ts` / `ad-store.ts` / `ad-feed.ts` / `ad-runtime.ts` + `site/_worker.js` + `scripts/ads-publish.mjs` | 社区版赞助位：档位/频控/开关、官网静态 JSON 主 + GitHub raw 备 + ANS 兼容、匿名事件五字段（D1 幂等）、本地待报队列                       |
+| `core/node-relay-approval.ts` + `im/approval-inbox.ts`                                                                   | 跨机接单管理员确认（`node.relay_confirm_mode` 缺省 off；accept / clarify / complete 三阶段）                                             |
+| `core/node-heartbeat.ts`（`reachable`）/ `node-probe.ts`                                                                 | 节点可达地址共享（`node.reachability_share` 缺省关）、按需拉卡免手填                                                                     |
+| `core/device-retry.ts` + `tools/device.ts` + `notification-service.ts`                                                   | 设备控制失败归类（transient/permanent/unknown）、仅 transient 重试 1 次、人话下一步、同设备 5 分钟冷却通知、`device.control_failed` 溯源 |
+| `core/context-compress.ts`                                                                                               | 确定性压缩 3 类 → 6 类（新增 search / listing / json；未知 fail-open 逐字节原样；不报 token / 百分比）                                   |
+| `core/estimate-calibration.ts` / `estimate-budget-view.ts` / `exec-budget.ts`                                            | 预估按「同项目 + 同形态」分桶校准（离群截断 + 中位数）；估算-预算-步数同尺展示（不自动改预算）                                           |
+| `core/step-budget.ts` / `exec-step.ts` / `task-scheduler.ts`                                                             | 只读提示 20/40/60 三级升级；探索配额单文件只读 `sed -n` 同豁免；在途作业活体判定同源、终态不覆写                                         |
+| `renderer/src/assets/loading.mp4` + `App.tsx`                                                                            | 启动加载页：WA 动画完整播一次后循环等待                                                                                                  |
+| `core/im/task-notice-format.ts`                                                                                          | IM 通知少而准：超 1500 字截断（保护结论/要点/下一步）、同任务非终态短窗冷却 120s、终态白名单                                             |
+
 ## 技术栈
 
 | 层            | 技术                                        |
@@ -126,10 +147,14 @@
   - 记忆与知识：`wa_memories` / `wa_knowledge_triples` / `wa_knowledge_cards` / `wa_project_knowledge` / `wa_domain_packs`
   - IM 与通知：`wa_im_channels` / `wa_im_conversations` / `wa_im_outbox` / `wa_notifications`
   - 执行与协同：`wa_jobs` / `wa_approvals` / `wa_external_calls` / `wa_devices` / `wa_device_actions` / `wa_external_terminals`
+  - 调度与协同确认（v0.13.0）：`wa_schedules` / `wa_relay_approvals`
+  - 技能与记忆（v0.13.0）：`wa_project_skills` / `wa_position_skills` / `wa_position_lessons` / `wa_memory_feedback` / `wa_installed_bundles`
+  - 广告（v0.13.0）：`wa_ad_events`（桌面本地匿名事件账）
   - 配置：`wa_settings` / `wa_skills`
 - `data/ans-server.db` —— ANS 库。核心表：`ans_ai_providers` / `ans_ai_models` / `ans_model_endpoints` /
   `ans_api_keys` / `ans_nodes` / `ans_skills` / `ans_mcp_servers` / `ans_plugins` / `ans_entitlements` /
-  `ans_billing_records` / `ans_audit_logs`。
+  `ans_billing_records` / `ans_audit_logs`；v0.13.0 增 `ans_ad_campaigns` / `ans_ad_events` / `ans_ads_settings`（ANS 广告源），`ans_nodes` 增 `reach_addr`。
+- Cloudflare D1 `worker-ant-ads`（`ad_events`）：官网静态版匿名广告事件（五字段 + `received_at`；不存 IP/UA/用户标识）。
 - dev 数据目录为仓库根 `data/`；生产为 `app.getPath('userData')`。
 
 ## 核心流程

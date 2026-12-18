@@ -39,6 +39,9 @@ export const WORLD_MUTATING_TOOLS = [
   'enter_plan_mode',
   'exit_plan_mode',
   'send_message_to_task',
+  // zx_20261217_2 S1：建/停定时计划会改变世界（写 wa_schedules ⇒ 到点落任务），暂停任务不得建/停。
+  'schedule_create',
+  'schedule_cancel',
   // zx_20261125_2 B2：让出会改任务上下文并暂停本轮——属变更类，须走状态闸。
   'yield_to_background',
   // shell —— 命令即世界

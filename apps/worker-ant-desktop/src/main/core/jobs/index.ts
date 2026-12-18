@@ -44,7 +44,7 @@ import {
 // zx_20261029_1「知」：项目须知生成作业（LLM 只在 `project-brief-job.ts` 一处）。
 import { BRIEF_GENERATE_TIMEOUT_MS, runProjectBriefInit } from '../project-brief-job.js';
 // zx_20261122_1 M3「自·产」：拒绝留痕 → 自省规则提案（只产 pending）；新建后发瞬态线。
-import { generateAcceptanceFailureProposals, generateDenialRuleProposals, generateQualityLowProposals, generateSkillProposals, generatePauseReasonProposals, generatePrincipalContradictionProposals, generateSimplificationFindingProposals, produceAskUserRefusalProposals, produceFeedbackRejectionProposals, produceRepeatedRegistrationProposals } from '../self-evolve-scan.js';
+import { generateAcceptanceFailureProposals, generateDenialRuleProposals, generateQualityLowProposals, generateSkillProposals, generatePauseReasonProposals, generatePrincipalContradictionProposals, generateSimplificationFindingProposals, produceAskUserRefusalProposals, produceFeedbackRejectionProposals, produceRepeatedRegistrationProposals, detectZeroFeedback } from '../self-evolve-scan.js';
 // zx_20261209_1 S5「反馈回流管道」：反馈摄取作业（只读既有 IM 回执与桌面验收操作事件 → 反省记忆）。
 import { feedbackMemoryApiOf, ingestFeedback } from '../feedback-ingest.js';
 import { emitKnowledgeChanged, emitModelAdvisorChanged } from '../refresh-events.js';
@@ -75,6 +75,22 @@ interface JobDeps {
    */
   endActionFallback?: (a: { actionId: string; terminalId: string; kind: EndActionKind; payload: Record<string, unknown>; reason: string }) => Promise<string | null> | string | null;
 }
+
+/**
+ * zx_20261218_1 S1，zx_20261218_2 B1（M-17）订正：**无 taskId 长跑后台作业**超声明预算的
+ * 告警上界（`register` 第三参 `orphanGraceMs`）。
+ *
+ * 调度器把「本进程仍在 await 的 handler」判为活体、**任何年龄都不按龄释放/重排**（重排不能终止
+ * 已启 Promise，只会并发复制第二份）；这里声明的上界现在**仅作告警判据**：活体运行时长 ≥
+ * max(全局宽限, 声明值) 时 `reconcileInflight` 告警一次（同 runToken），不重排、不改行状态。
+ * 非活体（无 awaiting token 的陈旧条目，如进程恢复遗留）仍按既有 `orphanMsOf` 宽限有界重排到顶。
+ * - `consolidate-memories`：原按实测 13–16 分钟取 ~2× = 30 分钟；M-17 复核历史 40 条中 21 条
+ *   >30 分钟（最长 846 分钟）⇒ 30 分钟不再作为释放上界，只作超预算告警门槛。
+ * - `embed-memory`：每轮最多 20 条 × 单条 `AbortSignal.timeout(30_000)` + 60s 余量 = 11 分钟
+ *   （由 handler 自身循环上界派生，不拍脑袋）。
+ */
+export const CONSOLIDATE_MEMORIES_ORPHAN_GRACE_MS = 30 * 60_000;
+export const EMBED_MEMORY_ORPHAN_GRACE_MS = 20 * 30_000 + 60_000;
 
 /** 注册所有后台作业处理器 */
 export function registerAllJobs(deps: JobDeps): void {
@@ -140,7 +156,7 @@ export function registerAllJobs(deps: JobDeps): void {
       logger.error({ errMsg: (err as Error).message }, 'embed-memory: 作业执行失败');
     }
     finally { _embedRunning = false; }
-  });
+  }, { orphanGraceMs: EMBED_MEMORY_ORPHAN_GRACE_MS });
 
   // 启动后延迟处理积压 + 30分钟定期执行
   setTimeout(() => { scheduler.enqueue('embed-memory', {}).catch(() => {}); }, 3000);
@@ -560,7 +576,7 @@ export function registerAllJobs(deps: JobDeps): void {
     } catch (err) {
       logger.error({ errMsg: (err as Error).message }, 'consolidate: 记忆巩固作业失败');
     }
-  });
+  }, { orphanGraceMs: CONSOLIDATE_MEMORIES_ORPHAN_GRACE_MS });
 
   // Phase 1.1: 调度consolidate-memories每小时执行一次（启动后延迟5分钟首跑）
   setTimeout(() => { scheduler.enqueue('consolidate-memories', {}).catch(() => {}); }, 300_000);
@@ -729,10 +745,12 @@ export function registerAllJobs(deps: JobDeps): void {
       const rReg = produceRepeatedRegistrationProposals(db);
       // zx_20261209_1 S5 ⑩：用户反馈打回（反省记忆 → 规则提案；先入记忆再入提案，本处只读记忆）。
       const rFeedback = produceFeedbackRejectionProposals(db);
-      const created = [...r.created, ...rAcc.created, ...rQual.created, ...rSkill.created, ...rPause.created, ...rContra.created, ...rSimple.created, ...rAsk.created, ...rReg.created, ...rFeedback.created];
+      // zx_20261218_12 S2 ⑪：久无回执（近 N 天注入 ≥ 阈值且回执 0 ⇒ 一条知识待办；同自然周只提醒一次）。
+      const rZeroFeedback = detectZeroFeedback(db);
+      const created = [...r.created, ...rAcc.created, ...rQual.created, ...rSkill.created, ...rPause.created, ...rContra.created, ...rSimple.created, ...rAsk.created, ...rReg.created, ...rFeedback.created, ...rZeroFeedback.created];
       if (created.length > 0) {
         emitKnowledgeChanged('self_evolve.scan', { created: created.length });
-        logger.info({ created: created.length, denial: r.created.length, acceptance: rAcc.created.length, quality: rQual.created.length, skill: rSkill.created.length, pause: rPause.created.length, contradiction: rContra.created.length, simplification: rSimple.created.length, askUser: rAsk.created.length, registration: rReg.created.length, feedbackRework: rFeedback.created.length, counts: r.counts.slice(0, 5) }, '自省扫描：已生成规则提案（待人工批准）');
+        logger.info({ created: created.length, denial: r.created.length, acceptance: rAcc.created.length, quality: rQual.created.length, skill: rSkill.created.length, pause: rPause.created.length, contradiction: rContra.created.length, simplification: rSimple.created.length, askUser: rAsk.created.length, registration: rReg.created.length, feedbackRework: rFeedback.created.length, zeroFeedback: rZeroFeedback.created.length, counts: r.counts.slice(0, 5) }, '自省扫描：已生成规则提案（待人工批准）');
       }
     } catch (err) {
       logger.warn({ errMsg: (err as Error).message }, '自省扫描失败（不影响主流程）');

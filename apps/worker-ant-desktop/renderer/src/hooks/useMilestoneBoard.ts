@@ -11,6 +11,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, tasks, newClientRequestId } from '../lib/ipc';
 import { implBriefRefusal } from '../lib/milestone-brief-guard';
+// zx_20261218_13 B4（M-17）：收口/最终里程碑解析出空依赖时的防误跑判据（纯模块，可直测）。
+import { finalMilestoneDepGuard } from '../../../src/main/core/milestone-dep-guard.js';
 import { planBatchTargets } from '../lib/milestone-batch';
 import { confirmDialog } from '../lib/dialog';
 import { useSchemeDocStale, type SchemeDocStaleView } from './useSchemeDocStale';
@@ -210,15 +212,28 @@ export function useMilestoneBoard(i: MilestoneBoardInputs): MilestoneBoard {
       // zx_20261206_1 S18：批量时 `implOf` 读**本批已建**的实时映射（不是初始板快照），
       //   否则同批 S10→S11 会因 S10 尚未进 state 而误判“前置未建”。
       const depMs = Array.from(new Set((brief.dependsOn ?? []).map((x) => String(x || '').trim()).filter((x) => x && x !== m)));
+      // zx_20261218_13 B4（M-17）：收口/最终里程碑若解析出空依赖（方案还有其它里程碑），默认不直接建单
+      //   （S8 旧病：空 depends_on 被调度器当无依赖立刻拉起）；需显式确认才落单。
+      const otherMilestones = planMilestones.filter((x) => x.milestone !== m).length;
+      const depGuard = finalMilestoneDepGuard({ milestone: m, title: brief.title, dependsOn: depMs, otherMilestoneCount: otherMilestones });
+      if (depGuard.block) {
+        const proceed = await confirmDialog({
+          title: `${depGuard.reason}\n\n仍要按「无前置依赖」创建吗？`,
+        });
+        if (!proceed) return { kind: 'skipped', milestone: m, reason: depGuard.reason || '收口里程碑空依赖，已取消建单' };
+      }
       const depIds = depMs.map((d) => String(implOf(d) || '').trim());
       const missingDep = depMs.filter((_d, i) => !depIds[i]);
       if (missingDep.length > 0) {
         return { kind: 'skipped', milestone: m, reason: `前置 ${missingDep.join('、')} 尚未建实施任务` };
       }
       // zx_20261203_4 S1：实施任务挂到方案任务下（第 6 参 parentTaskId），既保留 scheme_ref，又继承岗位。
+      // zx_20261217_2 热修（M-17）：依赖随建单一并写入（原子落库），不再等建单后 update——防调度 1s 窗口抢跑。
       const created = await tasks.create(
         projectId, brief.title, brief.description, 0, brief.acceptance || undefined,
         taskId, taskId, newClientRequestId(),
+        undefined, undefined, undefined,
+        depIds.filter(Boolean).length > 0 ? { depends_on: depIds.filter(Boolean).join(',') } : undefined,
       );
       const receipt = created as {
         parentCompleted?: boolean;
@@ -252,7 +267,7 @@ export function useMilestoneBoard(i: MilestoneBoardInputs): MilestoneBoard {
     } catch (e) {
       return { kind: 'failed', milestone: m, error: (e as Error)?.message || String(e) };
     }
-  }, [taskId, projectId]);
+  }, [taskId, projectId, planMilestones]);
 
   const applyCreated = useCallback((r: Extract<CreateOneResult, { kind: 'created' }>): void => {
     // 就地乐观更新：任务已真实创建，行应立即从“待实施”变“进行中 + 落地任务”。

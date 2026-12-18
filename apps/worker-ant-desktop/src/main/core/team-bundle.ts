@@ -14,14 +14,15 @@ import {
   parsePositionPackage,
   type PositionPackage,
 } from './position-package.js';
-import { importItem, type TeamLibraryDb } from './team-library.js';
+import { importItem, readShareableSkill, type TeamLibraryDb } from './team-library.js';
+import { createProjectSkillDraft } from './project-skills.js';
 import type { PositionDb as PositionDbLike } from './positions.js';
 import type { TeamItem } from '@worker-ant/shared-types';
 
 export const BUNDLE_FORMAT = 'worker-ant-bundle';
-export const BUNDLE_FORMAT_VERSION = 2;
-/** 接受的格式版本：v1（无角色位，旧包）与 v2（带 `position` 角色位）。 */
-export const BUNDLE_FORMAT_VERSIONS = [1, 2] as const;
+export const BUNDLE_FORMAT_VERSION = 3;
+/** 接受的格式版本：v1（无角色位，旧包）、v2（带 `position` 角色位）、v3（新增 `components.skills`）。 */
+export const BUNDLE_FORMAT_VERSIONS = [1, 2, 3] as const;
 export type BundleFormatVersion = (typeof BUNDLE_FORMAT_VERSIONS)[number];
 
 export interface BundleTemplateComponent {
@@ -30,6 +31,13 @@ export interface BundleTemplateComponent {
   description: string;
   subtasks: unknown[];
   keywords: unknown[];
+}
+
+/** zx_20261218_10：团队包内的技能组件（与本机可分享技能同一形状；导入落目标项目 draft）。 */
+export interface BundleSkillComponent {
+  name: string;
+  description: string;
+  steps: string[];
 }
 
 export interface WorkerAntBundle {
@@ -46,6 +54,7 @@ export interface WorkerAntBundle {
   components: {
     positions: PositionPackage[];
     templates: BundleTemplateComponent[];
+    skills: BundleSkillComponent[];
   };
 }
 
@@ -57,7 +66,7 @@ export interface BundleDb extends TeamLibraryDb {
 }
 
 export interface BundleComponentResult {
-  kind: 'position' | 'template';
+  kind: 'position' | 'template' | 'skill';
   id: string;
   target: string;
 }
@@ -74,6 +83,8 @@ export interface InstallBundleInput {
   appVersion: string;
   /** 已注册的 MCP server 名；`null` = 注册表不可读（放行 + 警告）。 */
   knownMcp: string[] | null;
+  /** zx_20261218_10：含技能组件时的目标项目（技能落该项目待审批草案；无技能可省略）。 */
+  projectId?: string | null;
 }
 
 export interface BuildBundleInput {
@@ -84,6 +95,8 @@ export interface BuildBundleInput {
   requiresMcpServers?: string[];
   positionIds: string[];
   templateIds: string[];
+  /** zx_20261218_10：本机技能 id（项目/全局已批准技能）随团队包一起走。 */
+  skillIds?: string[];
   /**
    * zx_20261203_3：模板本地 id → 每步角色名（岗位名）。
    *   · 非空字符串 = 设该步角色（必须 ∈ 本包岗位名，否则整包拒）；
@@ -208,8 +221,9 @@ export function validateBundle(raw: unknown): BundleResult<WorkerAntBundle> {
   const comp = c as Record<string, unknown>;
   const positionsRaw = asArray(comp.positions);
   const templatesRaw = asArray(comp.templates);
-  if (positionsRaw.length === 0 && templatesRaw.length === 0) {
-    return bad('EMPTY', '团队包至少要包含一个岗位或模板');
+  const skillsRaw = asArray(comp.skills);
+  if (positionsRaw.length === 0 && templatesRaw.length === 0 && skillsRaw.length === 0) {
+    return bad('EMPTY', '团队包至少要包含一个岗位、模板或技能');
   }
 
   const positions: PositionPackage[] = [];
@@ -235,6 +249,17 @@ export function validateBundle(raw: unknown): BundleResult<WorkerAntBundle> {
     });
   }
 
+  const skills: BundleSkillComponent[] = [];
+  for (const sk of skillsRaw) {
+    if (!sk || typeof sk !== 'object' || Array.isArray(sk)) return bad('BAD_SKILL', '技能组件须为对象');
+    const skf = sk as Record<string, unknown>;
+    const sn = str(skf.name).trim();
+    if (!sn) return bad('BAD_SKILL', '技能组件缺少 name');
+    const steps = asArray(skf.steps).filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim());
+    if (steps.length === 0) return bad('BAD_SKILL', `技能组件「${sn}」缺少 steps`);
+    skills.push({ name: sn, description: str(skf.description), steps });
+  }
+
   return {
     ok: true,
     value: {
@@ -248,7 +273,7 @@ export function validateBundle(raw: unknown): BundleResult<WorkerAntBundle> {
         ...(str(mf.minAppVersion) ? { minAppVersion: str(mf.minAppVersion) } : {}),
         requires: { mcpServers },
       },
-      components: { positions, templates },
+      components: { positions, templates, skills },
     },
   };
 }
@@ -271,8 +296,9 @@ export function buildBundle(db: TeamLibraryDb, input: BuildBundleInput): BundleR
   const version = str(input.version).trim() || '1.0.0';
   const positionIds = [...new Set((input.positionIds || []).map((x) => str(x).trim()).filter(Boolean))];
   const templateIds = [...new Set((input.templateIds || []).map((x) => str(x).trim()).filter(Boolean))];
-  if (positionIds.length === 0 && templateIds.length === 0) {
-    return bad('EMPTY', '团队包至少要包含一个岗位或模板');
+  const skillIds = [...new Set((input.skillIds || []).map((x) => str(x).trim()).filter(Boolean))];
+  if (positionIds.length === 0 && templateIds.length === 0 && skillIds.length === 0) {
+    return bad('EMPTY', '团队包至少要包含一个岗位、模板或技能');
   }
 
   const positions: PositionPackage[] = [];
@@ -333,6 +359,16 @@ export function buildBundle(db: TeamLibraryDb, input: BuildBundleInput): BundleR
     });
   }
 
+  const skills: BundleSkillComponent[] = [];
+  for (const id of skillIds) {
+    try {
+      const sk = readShareableSkill(db, id);
+      skills.push({ name: sk.name, description: sk.description, steps: sk.steps });
+    } catch (e) {
+      return bad('BAD_SKILL', `技能 ${id} 无法打包：${(e as Error)?.message || String(e)}`);
+    }
+  }
+
   const requiresMcpServers = [...new Set((input.requiresMcpServers || []).map((x) => str(x).trim()).filter(Boolean))];
   return {
     ok: true,
@@ -347,7 +383,7 @@ export function buildBundle(db: TeamLibraryDb, input: BuildBundleInput): BundleR
         ...(str(input.minAppVersion).trim() ? { minAppVersion: str(input.minAppVersion).trim() } : {}),
         requires: { mcpServers: requiresMcpServers },
       },
-      components: { positions, templates },
+      components: { positions, templates, skills },
     },
   };
 }
@@ -409,6 +445,12 @@ export function installBundle(db: BundleDb, input: InstallBundleInput): InstallB
     }
   }
 
+  // zx_20261218_10：含技能组件 ⇒ 必须指定目标项目（技能依附项目、落待审批草案）。
+  const targetProjectId = str(input.projectId).trim();
+  if (bundle.components.skills.length > 0 && !targetProjectId) {
+    return bad('SKILL_TARGET_REQUIRED', '该团队包含技能组件，安装前请先选择目标项目（技能落为目标项目的待审批草案）');
+  }
+
   // 3. 原子写入：必须有事务原语（不允许"装一半"）。
   //    直接以 `db.transaction(fn)` 调用以保留 `this`；node:sqlite 由 `withTransaction` 挂同形方法。
   const txFn = (db as { transaction?: unknown }).transaction;
@@ -445,6 +487,23 @@ export function installBundle(db: BundleDb, input: InstallBundleInput): InstallB
         };
         const r = importItem(db, item);
         components.push({ kind: 'template', id: r.id, target: r.target });
+      }
+      for (const skill of bundle.components.skills) {
+        const r = createProjectSkillDraft(db as never, {
+          projectId: targetProjectId,
+          name: skill.name,
+          description: skill.description,
+          steps: skill.steps,
+          source: 'team_library',
+        });
+        if (!r.ok) {
+          if (r.code === 'DUPLICATE') {
+            warnings.push(`技能已存在跳过：${skill.name}`);
+            continue;
+          }
+          throw new Error(`技能导入失败（${skill.name}）：${r.message}`);
+        }
+        components.push({ kind: 'skill', id: r.skill.id, target: 'wa_project_skills' });
       }
       db.prepare(
         `INSERT INTO wa_installed_bundles

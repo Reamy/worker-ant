@@ -67,6 +67,19 @@ export function logFilePrefix(raw: string | undefined): string {
 const LOG_FILE_PREFIX = logFilePrefix(process.env.WA_LOG_FILE_PREFIX);
 
 /**
+ * zx_20261214_3 B5（M15）：同步日志模式（`WA_LOG_SYNC_ONLY=1`，由 `scripts/run-rr-all.mjs` 为回归子进程注入）。
+ *
+ * 病根：`pino.transport(...)` 每个流起一个 worker 线程，并在进程 `exit` 上挂 `flushSync` 钩子；并行回归
+ * 满载时 worker 偶发 10s 内不应答 ⇒ 退出钩子抛 `_flushSync took too long (10s)`，把「0 失败」的进程
+ * 退出码翻成 1（断言全绿与退出码打架）。此模式下**完全不创建** transport：只同步写 stdout，不落按天滚动
+ * 文件（rr 帧不回读日志文件），故既无 worker 也无 exit 钩子，退出码只由断言决定。
+ *
+ * 模块求值期定案（与 `isDev`/`LOG_FILE_PREFIX` 同一条"import 阶段就要定"的理由：40 处 `createLogger`
+ * 都在 import 阶段执行）。缺省关闭 ⇒ 桌面生产行为不变（仍是 pino-pretty/pino-roll + transport）。
+ */
+const LOG_SYNC_ONLY = process.env.WA_LOG_SYNC_ONLY === '1';
+
+/**
  * 解析子进程 stderr 输出的日志级别。
  * Python 生态中 stderr 是默认日志通道，大量 INFO 级别日志不应被误报为 WARN。
  *
@@ -92,30 +105,36 @@ export function parseStderrLevel(output: string): pino.Level {
 export function createLogger(module: string) {
   const streams: pino.StreamEntry[] = [];
 
-  // 控制台输出（开发环境用pino-pretty，生产用JSON）
-  if (isDev) {
-    streams.push({
-      level: 'debug',
-      stream: pino.transport({ target: 'pino-pretty', options: { colorize: true, translateTime: 'SYS:HH:MM:ss', ignore: 'pid,hostname' } }),
-    });
+  if (LOG_SYNC_ONLY) {
+    // zx_20261214_3 B5（M15）：rr/测试同步模式——绝不调 pino.transport（无 worker / 无 exit flush 钩子）。
+    // 只留一条同步 stdout 流；rr 不回读按天滚动文件，省掉 pino-roll worker 即省掉整类退出竞态。
+    streams.push({ level: isDev ? 'debug' : 'info', stream: pino.destination({ dest: 1, sync: true }) });
   } else {
-    streams.push({ level: 'info', stream: process.stdout });
-  }
+    // 控制台输出（开发环境用pino-pretty，生产用JSON）
+    if (isDev) {
+      streams.push({
+        level: 'debug',
+        stream: pino.transport({ target: 'pino-pretty', options: { colorize: true, translateTime: 'SYS:HH:MM:ss', ignore: 'pid,hostname' } }),
+      });
+    } else {
+      streams.push({ level: 'info', stream: process.stdout });
+    }
 
-  // 文件输出——按天分割
-  streams.push({
-    level: 'info',
-    stream: pino.transport({
-      target: 'pino-roll',
-      options: {
-        file: path.join(getLogDir(), LOG_FILE_PREFIX),
-        frequency: 'daily',
-        mkdir: true,
-        dateFormat: 'yyyy-MM-dd',
-        extension: '.log',
-      },
-    }),
-  });
+    // 文件输出——按天分割
+    streams.push({
+      level: 'info',
+      stream: pino.transport({
+        target: 'pino-roll',
+        options: {
+          file: path.join(getLogDir(), LOG_FILE_PREFIX),
+          frequency: 'daily',
+          mkdir: true,
+          dateFormat: 'yyyy-MM-dd',
+          extension: '.log',
+        },
+      }),
+    });
+  }
 
   const dest = pino.multistream(streams);
   _flushables.push(dest as unknown as FlushableDest);

@@ -34,12 +34,89 @@ import { PAUSE_REASON_POLICY_PAUSED } from './pause-reason.js';
 import { pushImNotify } from './im/im-notify.js';
 import type { TaskArchetype } from './task-archetype.js';
 // zx_20261107_1 B6：选型五要素的**结构化载体**（行体由它派生，落 `context_json.model_selection`）。
-import { formatModelSelectionReason, type ModelSelection, type ModelSelectionPinned } from './model-selection.js';
+import { formatModelSelectionReason, degradeNoticeText, persistModelSelection, type ModelSelection, type ModelSelectionPinned } from './model-selection.js';
 import { resolvePinnedModel } from './model-preference.js';
 import { readModelAvoid } from './model-avoid.js';
 import { createLogger } from './logger.js';
+// zx_20261214_4 S1: `chat/completions` 全路径的唯一真源（`packages/ans-client/src/chat-url.ts`），
+//   桌面探活复核不另手拼一份（`/v1`、`/v1beta` 等 URL 形态由它按 url 自身结构处理）。
+import { resolveChatCompletionsUrl } from '@worker-ant/ans-client';
 
 const logger = createLogger('exec-model-select');
+
+// ── zx_20261214_4 S1: 探活「同一把尺」与「同 URL 不算降级」的零依赖纯函数 ─────────────────────
+//   · 状态码集合与 ANS `apps/ans-server/src/routes/models.ts:62` 同尺，不另立第二份口径；
+//     `/models` 回这些码常是网关特性（真标本：火山方舟 Agent Plan 网关对 Bearer Key 的 /models
+//     回 401，而同一把 Key 的 chat/completions 正常 200），不代表 Key 坏、更不代表端点死。
+//   · 判「同 URL」前做规范化（trim / 去尾斜杠 / 忽略 query·hash / host 大小写不敏感），
+//     免得 `https://A.example/v1/` 与 `https://a.example/v1` 被当成两个端点，
+//     把「其实没换」放大成「已切换」。
+export const CHAT_FALLBACK_STATUSES: ReadonlySet<number> = new Set([401, 403, 404, 405]);
+
+/** `GET /models` 非 2xx 且状态码落 `CHAT_FALLBACK_STATUSES` ⇒ 该用 `POST /chat/completions` 复核；500 等真故障照实报。 */
+export function shouldChatProbeFallback(status: number, ok: boolean): boolean {
+  return !ok && CHAT_FALLBACK_STATUSES.has(status);
+}
+
+/** 规范化端点 URL 以便「同否」比较：trim、忽略 query/hash、host 小写（`new URL` 负责）、去尾斜杠。 */
+export function normalizeUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    u.hash = '';
+    u.search = '';
+    u.pathname = u.pathname.replace(/\/+$/, '');
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    // 解析不出（无 scheme 等）——退化为 trim + 去尾斜杠 + 小写比较，不编一个更长的 URL。
+    return s.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+/** 两个端点 URL 是否同一个（规范化后相等）；任一为空 ⇒ `false`（无从判定不当作同）。 */
+export function isSameEndpointUrl(a: unknown, b: unknown): boolean {
+  const na = normalizeUrl(a);
+  if (!na) return false;
+  return na === normalizeUrl(b);
+}
+
+// ── zx_20261214_4 S2: 探活结论按规范化 URL 短窗复用（进程内） ─────────────────────
+//   · 为什么：候选端点常常同一 URL（DB 实测三端点 url 一字不差），一次选型里
+//     `checkHealth(mr.url)` 与 `checkHealth(tier2.url)` 打的是同一条 `/models`；
+//     跨任务、跨恢复重跑也各自重测。短窗复用把同 URL 的第二次探活短路掉。
+//   · 键 = `normalizeUrl(url)`（与 S1 同一归一函数，**键不含 api_key**，防泄密）；
+//     纯内存 Map，进程重启即清（不做持久化）。
+//   · TTL 取短（基于实测 ~90ms/次探活的真实量级，不是「5s 超时」）：
+//     `ok=true` 45s（避免把短暂抖动恢复的端点长期误判为死）；
+//     `ok=false` 15s（更短：缓存错误「不可用」结论收益极小、风险是被缓存结论压过实时恢复；
+//     命中缓存的 `ok=false` 仍只是「探活未过 ≠ 端点已死」，判据语义不变）。
+export const HEALTH_PROBE_TTL_OK_MS = 45_000;
+export const HEALTH_PROBE_TTL_FAIL_MS = 15_000;
+/** 短窗复用缓存：键 = 规范化 URL（不含 api_key），值 = 真探结论与写入时刻。 */
+const healthProbeCache: Map<string, { ok: boolean; at: number }> = new Map();
+/** 可注入时钟（受控回归跨 TTL 用）；缺省 `Date.now`。 */
+let healthProbeNow: () => number = () => Date.now();
+/** 注入时钟（测试替换）；传回 `() => Date.now()` 即还原。 */
+export function setHealthProbeClock(now: () => number): void { healthProbeNow = now; }
+/** 清空探活缓存（进程内所有 URL 的短窗结论）。 */
+export function clearHealthProbeCache(): void { healthProbeCache.clear(); }
+/** 读探活缓存：命中且未过 TTL ⇒ 返回结论；过期/无键/空 URL ⇒ `null`（该真探）。 */
+export function readHealthProbeCache(url: unknown): boolean | null {
+  const key = normalizeUrl(url);
+  if (!key) return null;
+  const hit = healthProbeCache.get(key);
+  if (!hit) return null;
+  const ttl = hit.ok ? HEALTH_PROBE_TTL_OK_MS : HEALTH_PROBE_TTL_FAIL_MS;
+  if (healthProbeNow() - hit.at >= ttl) { healthProbeCache.delete(key); return null; }
+  return hit.ok;
+}
+/** 写探活缓存（真探结论 + 时刻）；空 URL 不写（无从归一，不跟别处串）。 */
+export function writeHealthProbeCache(url: unknown, ok: boolean): void {
+  const key = normalizeUrl(url);
+  if (!key) return;
+  healthProbeCache.set(key, { ok, at: healthProbeNow() });
+}
 
 /** 与 `AgentContext.getAnsClient` 的返回**同形**（只取本段用到的那一个方法，避免把整个 ctx 类型拖进来）。 */
 export interface AnsClientLike {
@@ -156,6 +233,30 @@ export interface ModelSelectPicked {
 
 export type ModelSelectResult = ModelSelectStopped | ModelSelectPicked;
 
+/**
+ * zx_20261214_3 B3（M1/M23）：相同系统通知**只落一条**（按 `task_id + role='system' + content` 精确判重）。
+ *
+ * 病根（真标本）：任务每次恢复都会重跑选型段，同一事实的 `[降级通知]` / `[选型·指定]` / `[选型·沿用]`
+ *   被一字不差地再写一遍（06:26 与 06:35 两条同文），会话流被复读噪声淹没。
+ * 口径：**同文幂等、变文重发**——事实变了（换到别的模型/端点/成因）文案自然不同 ⇒ 照常落新行；
+ *   判重失败或写失败一律不阻断选型（best-effort）。`[选型·指定/沿用]` 与 `context_json.model_selection`
+ *   仍每次尝试落库（写口不变），这里只抑制重复的**会话行**。
+ */
+export function insertSystemNoticeOnce(db: Database.Database, taskId: string, content: string): boolean {
+  try {
+    const hit = db.prepare(
+      "SELECT 1 AS hit FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content = ? LIMIT 1",
+    ).get(taskId, content) as { hit?: number } | undefined;
+    if (hit) return false;
+    db.prepare(
+      "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",
+    ).run(crypto.randomUUID(), taskId, content);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function selectModelForTask(o: {
   db: Database.Database;
   taskId: string;
@@ -228,9 +329,6 @@ export async function selectModelForTask(o: {
     if (avoid.length > 0) (modelReq as Record<string, unknown>).excludeUrls = avoid;
   } catch { /* 坏 ctx 不带避让 */ }
   const modelResult = await ansClient.getOptimalModel(modelReq as Parameters<typeof ansClient.getOptimalModel>[0]) as Record<string, unknown>;
-  // zx_20261213_4 B3（F4）：换路会就地改写 `modelResult`，先留主选的模型名——降级通知据此判断
-  //   「是不是换成了同名模型」，否则用户只看到"已切换至 <同一个名字>"，信息量为零。
-  const primaryModelName = String(modelResult.model_name ?? '未知');
   // zx_20261212_2 B12（F9/F32）：辅助路排除 reasoning 后零命中，ANS 会放宽回退；如实留 WARN。
   if (modelResult.capabilityFallback === 'exclude') {
     logger.warn({ taskId: taskId.slice(0, 8), model: String(modelResult.model_name ?? '') }, '辅助选型：排除 reasoning 后零命中，已回退到 reasoning 模型（capabilityFallback=exclude）');
@@ -285,6 +383,7 @@ export async function selectModelForTask(o: {
 
   // zx_20261211_2 ③ 同能力成本护栏：主选非 cost-optimal 时，再按「同能力 + 最便宜」问一次；
   //   仅当候选**完全满足**本任务能力（missing=[]）且更便宜才换用。fail-open，绝不降能力（用户原则：正确优先）。
+  let costGuardrailSwapped = false;
   if (modelStrategy !== 'cost-optimal') {
     try {
       const cheaper = await ansClient.getOptimalModel({ ...modelReq, strategy: 'cost-optimal' } as Parameters<typeof ansClient.getOptimalModel>[0]) as Record<string, unknown>;
@@ -297,6 +396,7 @@ export async function selectModelForTask(o: {
         }, 'reuse');
         // zx_20261212_2 B9（F26）：换到更便宜的模型时，模型行 id 也要跟着换。
         if (cheaper.model_id) modelResult.model_id = cheaper.model_id;
+        costGuardrailSwapped = true;
         logger.info({ taskId: taskId.slice(0, 8), from: String(modelResult.model_name), to: String(cheaper.model_name), strategy: modelStrategy }, '选型成本护栏：同能力更便宜的模型被采用');
       }
     } catch { /* fail-open：护栏失败不影响主选 */ }
@@ -354,9 +454,10 @@ export async function selectModelForTask(o: {
     //   坏账户（zx_20260929 §4-17）。`capabilities` 随跳走，由 `applySwap` 一并处理（M6-1c）。
     applySwap(sdkFallbackCfg, 'drop');
     logger.warn({ taskId: taskId.slice(0, 8), provider: sdkFallbackCfg.url, model: sdkFallbackCfg.model_name }, '账户级故障→切换到备用 provider');
-    db.prepare(
-      "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
-    ).run(crypto.randomUUID(), taskId, `[降级通知] 检测到 AI 供应商账户级故障，已自动切换到备用 provider: ${sdkFallbackCfg.model_name}`);
+    insertSystemNoticeOnce(
+      db, taskId,
+      `[降级通知] 检测到 AI 供应商账户级故障，已自动切换到备用 provider: ${sdkFallbackCfg.model_name}`,
+    );
   }
 
   // zx_20260920_1 M4（五-13「要了没人给」）: 如实说出**要的是什么能力**。
@@ -401,10 +502,23 @@ export async function selectModelForTask(o: {
    * 命中**备用端点**时提升为首选：把该模型自己的名字/钥匙/价格/窗口/输出上限/能力**一起**搬过来——
    *   只搬 `model_name` 会留下上一个模型的价格与窗口，成本账与上下文水位就和实际在用的模型脱节。
    */
-  // zx_20261107_1 B6：三处指定（恢复路 > 项目级 > 全局默认）由 `resolvePinnedModel` **一处**裁定。
-  //   恢复路仍是第一优先 ⇒ 既有恢复行为逐字不变；两处新入口只在没有恢复路时生效。
-  const pinned = resolvePinnedModel(db, projectId, preferredModel);
+  // zx_20261107_1 B6：指定（恢复路 > 任务级 > 项目级 > 全局默认）由 `resolvePinnedModel` **一处**裁定。
+  //   恢复路仍是第一优先 ⇒ 既有恢复行为逐字不变；zx_20261217_2 S5 起传入 `taskId` 读任务级覆盖
+  //   （第三级覆盖：任务 > 项目 > 全局；池外不硬塞，照下方既有回落路径如实回落）。
+  const pinned = resolvePinnedModel(db, projectId, preferredModel, taskId);
   const wantedModel = pinned?.requested ?? '';
+  // zx_20261214_1 B8（M1）：降级通知判「同名」的基准是**用户指定/固定**的模型（pinned.requested），
+  //   不是 ANS 首跳返回的名字——首跳可能已被换过，拿它比会把「同名换端点」误报成「换了模型」。
+  const primaryModelName = String(pinned?.requested || modelResult.model_name || '未知');
+  // zx_20261217_1 B1（修 M-22）：保留 pin 提升前的 ANS 端点快照——若 pinned 把选型换成一个缺硬需能力的模型，
+  //   降级选型前可回找「能力满足的端点」，不再让全局默认静默覆盖出 0 步 failed。
+  const prePinSnap = {
+    url: modelResult.url, model_name: modelResult.model_name, api_key: modelResult.api_key,
+    capabilities: modelResult.capabilities,
+    input_price_per_1k: modelResult.input_price_per_1k, output_price_per_1k: modelResult.output_price_per_1k,
+    provider_id: modelResult.provider_id, provider_currency: modelResult.provider_currency,
+    model_id: modelResult.model_id,
+  };
   let preferredInPool = false;
   if (wantedModel) {
     const sameHop = mr.sameProviderFallback as Record<string, unknown> | undefined;
@@ -425,14 +539,31 @@ export async function selectModelForTask(o: {
     }
   }
 
-  const checkHealth = async (url: string, apiKeyStr: string) => {
+  const checkHealth = async (url: string, apiKeyStr: string, modelName = '') => {
+    // zx_20261214_4 S2（短窗复用）：同一规范化 URL 在 TTL 内直接返回上次真探结论，不再打网络。
+    //   判据语义不变：仍只回布尔；命中缓存的 `ok=false` 也只是「探活未过」，不等于端点已死。
+    const cachedHit = readHealthProbeCache(url);
+    if (cachedHit !== null) return cachedHit;
     try {
       const r = await fetch(url.replace(/\/$/, '') + '/models', {
         headers: { Authorization: `Bearer ${apiKeyStr}` },
         signal: AbortSignal.timeout(5_000),
       });
-      return r.ok;
-    } catch { return false; }
+      if (r.ok) { writeHealthProbeCache(url, true); return true; }
+      // zx_20261214_4 S1（与 ANS 同一把尺）：`GET /models` 非 2xx 且状态码 ∈ CHAT_FALLBACK_STATUSES 时，
+      //   按 ANS `buildChatProbeRequest` 的语义，用**产品真实调用路径** `POST {base}/chat/completions`
+      //   （最小 1 token 空样请求）复核一次，以复核结果为准。
+      //   ⚠ 500 等真网关故障不在集合内 ⇒ 照实报，不拿兜底掩盖。
+      if (!shouldChatProbeFallback(r.status, r.ok)) { writeHealthProbeCache(url, false); return false; }
+      const cr = await fetch(resolveChatCompletionsUrl(url), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKeyStr}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelName, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      writeHealthProbeCache(url, cr.ok);
+      return cr.ok;
+    } catch { writeHealthProbeCache(url, false); return false; }
   };
   let swapped = false;
   /** zx_20261022_3 批六: 换到的那一跳与层级——降级可见化要**按实际在用的那个**成文。 */
@@ -440,17 +571,25 @@ export async function selectModelForTask(o: {
   let swappedTier: 2 | 3 | 0 = 0;
   /** 探活没过又**无处可换**时的真因（M6-2）；空串=没这回事。 */
   let noSwapReason = '';
-  if (!(await checkHealth((mr.url as string) || '', (mr.api_key as string) || ''))) {
+  if (!(await checkHealth((mr.url as string) || '', (mr.api_key as string) || '', String(mr.model_name ?? '')))) {
     // zx_20261022_3 批六（称器于事 / 知行合一）: **备用里先挑能力齐的**。
     //   已定案（2026-10-02）「可用性备用不回验」**不推翻**——仍不因缺能力而拒（strict 模式除外，见下），
     //   但若候选里**恰好有一跳**带齐硬需，就没有理由还按"tier2 优先"的偶然次序把它跳过。
     //   判据复用 `assessCapabilityGate`（与选型定稿后那道硬需闸同一把尺，不另立第二份缺口账）；
     //   清单**缺席**（旧 ANS / 旧账）⇒ 两 missing 皆空 ⇒ 视为"无从比对"，不因此降级排序（fail-open）。
     const cands: Array<{ hop: EndpointHop; tier: 2 | 3 }> = [];
-    const tier2Ok = tier2?.url ? await checkHealth(tier2.url, tier2.api_key || '') : false;
+    const tier2Ok = tier2?.url ? await checkHealth(tier2.url, tier2.api_key || '', String(tier2.model_name ?? '')) : false;
     if (tier2Ok) cands.push({ hop: tier2!, tier: 2 });
     // tier3 沿用既有兜底语义：不探活也进候选（它是"同族也救不了"时的最后一跳）。
     if (tier3?.url) cands.push({ hop: tier3, tier: 3 });
+    // zx_20261214_4 S1：**同 URL 不算降级**——备用与当前端点规范化后是同一个 URL 时，切过去等于没切
+    //   （pinned 提升后 tier3 兜底恰是同一端点就是此情形），不置 `swapped=true`、不设 `swappedHop`、
+    //   不产出「已切换」文案；改记一条 INFO 日志并如实保留原端点续跑。
+    //   做法：把同 URL 的候选从候选池剔出（留档在 `sameUrlCands` 供「实无切换」分支如实说明）。
+    const sameUrlCands = cands.filter((c) => isSameEndpointUrl(c.hop.url, mr.url));
+    for (let i = cands.length - 1; i >= 0; i--) {
+      if (isSameEndpointUrl(cands[i].hop.url, mr.url)) cands.splice(i, 1);
+    }
     const capable = cands.find((c) => assessCapabilityGate(modelCaps, c.hop).hardMissing.length === 0);
     const chosen = capable ?? cands[0];
     if (chosen) {
@@ -461,6 +600,13 @@ export async function selectModelForTask(o: {
       logger.warn(
         { taskId: taskId.slice(0, 8), tier: chosen.tier, capabilityPreferred: !!capable },
         `主模型不可用→${chosen.tier === 2 ? '同provider备用' : '跨provider备用'}${capable ? '（能力齐全优先）' : ''}`,
+      );
+    } else if (sameUrlCands.length > 0) {
+      // 有备选，但都在**同一个 URL** 上：探活没过 ≠ 端点已死，原端点续跑；不说「已切换」。
+      noSwapReason = '主模型探活未通过，备选与当前同 URL（实无切换）';
+      logger.info(
+        { taskId: taskId.slice(0, 8), url: mr.url, model: mr.model_name, tiers: sameUrlCands.map((c) => c.tier) },
+        '探活未通过但备选与当前同 URL，实无切换',
       );
     } else {
       // zx_20260929 M6-2（实事求是）: **探活没过、且一处备用都没有**——此前这里 `degraded` 保持 `false`，
@@ -532,12 +678,34 @@ export async function selectModelForTask(o: {
           ).run(crypto.randomUUID(), taskId, line);
         } catch { /* 记不上不阻断 */ }
         logger.warn({ taskId: taskId.slice(0, 8), ctxWindow, upCtx, model: upgradeTarget.model_name, missing: upCmp.missing }, line);
-      } else if (await checkHealth(upgradeTarget.url, upgradeTarget.api_key || '')) {
+      } else if (await checkHealth(upgradeTarget.url, upgradeTarget.api_key || '', String(upgradeTarget.model_name ?? ''))) {
         applySwap(upgradeTarget, 'reuse');
         logger.warn({ taskId: taskId.slice(0, 8), ctxWindow, upCtx }, '主模型context窗口过小→自动升级');
       }
     }
   }
+  // zx_20261217_1 B1（修 M-22）：**硬需能力纠偏**——当前在用模型（可能是 pinned 提升后的全局默认）缺硬需能力时，
+  //   先在同 provider 备用 / 跨 provider 备用 / pin 提升前的 ANS 首选里找「硬需能力满足」的一跳并换过去；
+  //   不因一个缺 vision 的默认模型把整单判死，也不静默（落 `[选型·纠偏]` 系统行；pinnedSelection 随后按最终模型记 applied=false）。
+  try {
+    const preGate = assessCapabilityGate(modelCaps, modelResult);
+    if (preGate.hardMissing.length > 0 && !swapped) {
+      const curName = String(modelResult.model_name ?? '');
+      const pool: Array<Record<string, unknown>> = [];
+      if (String(prePinSnap.model_name ?? '') !== curName && prePinSnap.url) pool.push(prePinSnap as Record<string, unknown>);
+      if (tier2?.url) pool.push(tier2 as unknown as Record<string, unknown>);
+      if (tier3?.url) pool.push(tier3 as unknown as Record<string, unknown>);
+      const capable = pool.find((c) => assessCapabilityGate(modelCaps, c).hardMissing.length === 0);
+      if (capable) {
+        applySwap(capable as unknown as EndpointHop, 'reuse');
+        if (capable.model_id) modelResult.model_id = capable.model_id;
+        const line = `[选型·纠偏] 在用模型 ${curName || '未知'} 缺硬需能力 [${preGate.hardMissing.join(', ')}]，已改用能力满足的 ${String(capable.model_name ?? '未知')}`;
+        insertSystemNoticeOnce(db, taskId, line);
+        logger.warn({ taskId: taskId.slice(0, 8), from: curName, to: String(capable.model_name ?? ''), hardMissing: preGate.hardMissing }, line);
+      }
+    }
+  } catch { /* 能力纠偏失败不阻断：下方硬需闸照常裁决 */ }
+
   // zx_20260929 M6-2: 降级通知**带真因**。两种情形不是一回事，文案分开说：
   //   ① 真换了端点 —— 「主模型不可用，已切换至 X」；
   //   ② 探活没过又无处可换 —— 仍在**原**端点跑，故不许说"已切换"，也不许把"探活没通过"说成"模型不可用"。
@@ -550,13 +718,15 @@ export async function selectModelForTask(o: {
     const providerLabel = String(modelResult.provider_name || modelResult.provider_id || '').trim();
     const where = [providerLabel, hostOf(modelResult.url)].filter(Boolean).join(' · ');
     const sameModelSwap = swapped && String(modelResult.model_name ?? '') === primaryModelName;
-    const line = swapped
-      ? (sameModelSwap
-        ? `[降级通知] 主模型端点不可用，已切换到同一模型的其他供应商/端点（${String(modelResult.model_name ?? '未知')}${where ? ` · ${where}` : ''}）`
-        : `[降级通知] 主模型不可用，已切换至 ${modelResult.model_name}${where ? `（${where}）` : ''}`)
-      : `[降级通知] ${noSwapReason}（探活打的是 ${String(mr.url || '')}/models，未通过不等同于端点已死），仍按 ${modelResult.model_name} 继续`;
-    db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-      .run(crypto.randomUUID(), taskId, line);
+    const line = degradeNoticeText({
+      swapped,
+      sameModel: sameModelSwap,
+      modelName: String(modelResult.model_name ?? '未知'),
+      where,
+      noSwapReason,
+      probedUrl: String(mr.url || ''),
+    });
+    insertSystemNoticeOnce(db, taskId, line);
   }
 
   // zx_20261104_1 M5 / zx_20261107_1 B6：指定结果按**最终在用**的模型成文——中间换过路（探活/上下文升级）
@@ -567,23 +737,27 @@ export async function selectModelForTask(o: {
     const finalName = String(modelResult.model_name ?? '未知');
     const applied = finalName === wantedModel;
     pinnedSelection = { source: pinned.source, requested: wantedModel, applied };
-    const sourceLabel = pinned.source === 'project' ? '项目级设置' : '全局默认';
+    const sourceLabel = pinned.source === 'task' ? '任务级指定' : pinned.source === 'project' ? '项目级设置' : '全局默认';
+    // zx_20261216_1 B2（M-13）：降档原因分型说准——「同能力成本护栏换用更便宜」与「指定模型未出现在
+    //   本次 ANS 选型返回的端点池」不是一回事，二者都不是「端点不可用」的断言（S1 真标本：pro 端点 active
+    //   却被说成「不在本次可用端点中」）。
+    const notAppliedWhy = costGuardrailSwapped
+      ? `已由同能力成本护栏换用更便宜的 ${finalName}（非端点不可用）`
+      : !preferredInPool
+        ? `未出现在本次 ANS 选型返回的端点池中，已自动选型为 ${finalName}`
+        : `本次未能沿用（最终为 ${finalName}），已自动选型`;
     const line = pinned.source === 'resume'
       ? (applied
         ? `[选型·沿用] 恢复沿用上次模型 ${wantedModel}`
-        : !preferredInPool
-          ? `[选型·沿用] 上次模型 ${wantedModel} 不在本次可用端点中，已重新选型为 ${finalName}`
-          : `[选型·沿用] 上次模型 ${wantedModel} 本次未能沿用（最终为 ${finalName}），已重新选型`)
+        : costGuardrailSwapped
+          ? `[选型·沿用] 上次模型 ${wantedModel} 已由同能力成本护栏换用更便宜的 ${finalName}（非端点不可用）`
+          : !preferredInPool
+            ? `[选型·沿用] 上次模型 ${wantedModel} 未出现在本次 ANS 选型返回的端点池中，已重新选型为 ${finalName}`
+            : `[选型·沿用] 上次模型 ${wantedModel} 本次未能沿用（最终为 ${finalName}），已重新选型`)
       : (applied
         ? `[选型·指定] 已按${sourceLabel}使用模型 ${wantedModel}`
-        : !preferredInPool
-          ? `[选型·指定] 指定模型 ${wantedModel} 不在本次可用端点中，已自动选型为 ${finalName}`
-          : `[选型·指定] 指定模型 ${wantedModel} 本次未能沿用（最终为 ${finalName}），已自动选型`);
-    try {
-      db.prepare(
-        "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
-      ).run(crypto.randomUUID(), taskId, line);
-    } catch { /* 记不上不阻断执行 */ }
+        : `[选型·指定] 指定模型 ${wantedModel} ${notAppliedWhy}`);
+    insertSystemNoticeOnce(db, taskId, line);
   }
 
   // zx_20260930 M10（维特根斯坦·意义即使用）: **图片能力闸用"实际在用的那个模型"判**。
@@ -641,11 +815,12 @@ export async function selectModelForTask(o: {
   // zx_20261107_1 B6：结构化副本落 `context_json.model_selection`——**只 `json_set` 一个键**，
   //   绝不整份覆写（`context_json` 的兄弟键：附件/目标/方案…不能被这一笔抹掉）。
   //   写失败不阻断执行（与上方会话行同一立场）。
-  try {
-    db.prepare(
-      "UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.model_selection', json(?)) WHERE id = ?"
-    ).run(JSON.stringify(selection), taskId);
-  } catch { /* 记不上不阻断执行 */ }
+  // zx_20261214_2 S3（腿一·换路留痕）：写点收成 `persistModelSelection` **一处**（同键、同形状、同纪律）。
+  //   ⚠ 位置仍是**全部换路之后**：走到这里 `modelResult` 已是最终在用的那一跳（`tier2`/`tier3`/
+  //     `sdk_fallback`/上下文升级都在这段上方换完，`selection` 也由它派生），故落库的 `model` 与执行期
+  //     真实在用的 `modelResult.model_name` 一致——「换路留痕」靠的正是**写点靠后**这一条，
+  //     而不是执行中再补写第二次（那会变成第二套选型账）。
+  persistModelSelection(db, taskId, selection);
 
   // zx_20261013_1 批一（称器于事 · 毛选「主要矛盾」）: **硬需能力缺 ⇒ 如实拒，不静默跑**。
   //   分档真源见 `CAPABILITY_DEMAND`（`vision`/`chat`/`function-calling` 为硬需；`code`/`reasoning` 为软需）。
@@ -672,6 +847,13 @@ export async function selectModelForTask(o: {
       ).run(crypto.randomUUID(), taskId, `[选型失败] ${why}`);
     } catch { /* 记不上不阻断抛出 */ }
     logger.warn({ taskId: taskId.slice(0, 8), model: modelResult.model_name, demand: modelCaps, got: capGate.got, hardMissing: capGate.hardMissing }, why);
+    // zx_20261217_1 B1（修 M-22）：给用户可行动的下一步（保持抛出的 why 与 capabilityGateMessage 逐字同源）。
+    try {
+      insertSystemNoticeOnce(
+        db, taskId,
+        `[选型建议] 硬需能力 [${capGate.hardMissing.join(', ')}] 无可用模型；可改任务执行形态（任务详情「执行形态（覆盖）」）、或在「模型管理」补齐模型能力/取消或更换全局默认模型后重试。`,
+      );
+    } catch { /* 建议行写失败不阻断抛出 */ }
     throw new Error(why);
   }
 

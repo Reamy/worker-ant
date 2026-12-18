@@ -75,7 +75,12 @@ export interface ExploreLedgerLike {
   snapshot(): ExploreLedgerSnapshot;
 }
 
-/** 从任务 context 恢复探索账；读不到/坏 JSON ⇒ 空账（不抛、不阻断执行）。 */
+/**
+ * 从任务 context 恢复探索账；读不到/坏 JSON ⇒ 空账（不抛、不阻断执行）。
+ *
+ * zx_20261214_1 B9（M14）：执行体**不再调用**本函数——探索配额按 run 重新起算，
+ *   重启后的重复探索不把上一轮计数带回（持久化仍由 `writeExploreLedger` 供审计/展示）。
+ */
 export function hydrateExploreLedger(db: ExploreLedgerDb, taskId: string, ledger: ExploreLedgerLike): void {
   try {
     const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;

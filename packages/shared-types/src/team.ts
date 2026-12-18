@@ -6,9 +6,10 @@
  */
 
 /**
- * 共享件七类：任务模板 / 记忆 / 成果元数据 / 领域包 / 项目画像（zx_20261022_3 批八）/
+ * 共享件八类：任务模板 / 记忆 / 成果元数据 / 领域包 / 项目画像（zx_20261022_3 批八）/
  * 岗位（zx_20261115_4 M7：四段 + 已采纳经验——岗位是组织资产，不是个人收藏）/
- * 团队包（zx_20261202_8：manifest + 一组岗位/模板的可安装单元）。
+ * 技能（zx_20261218_10：本机已批准技能可独立共享；导入落目标项目待审批草案）/
+ * 团队包（zx_20261202_8：manifest + 一组岗位/模板/技能的可安装单元）。
  * ⚠ 新增一类须穷举全部读取谓词：ANS 路由（kind 校验与拒因文案）、`core/team-library.ts`
  *   （候选/分享/导入三分支）、`ipc/team.ipc.ts`、`renderer/.../TeamLibraryPage.tsx`（列由本表派生）。
  */
@@ -19,6 +20,7 @@ export const TEAM_ITEM_KINDS = [
   'domain_pack',
   'project_profile',
   'position',
+  'skill',
   'bundle',
 ] as const;
 export type TeamItemKind = (typeof TEAM_ITEM_KINDS)[number];
@@ -41,6 +43,7 @@ export const TEAM_ITEM_MAX_BODY_BYTES_BY_KIND: Record<TeamItemKind, number> = {
   domain_pack: TEAM_ITEM_MAX_BODY_BYTES,
   project_profile: TEAM_ITEM_MAX_BODY_BYTES,
   position: TEAM_ITEM_MAX_BODY_BYTES,
+  skill: TEAM_ITEM_MAX_BODY_BYTES,
   bundle: TEAM_ITEM_MAX_BODY_BYTES_BUNDLE,
 };
 /** 取某类型的载荷上限（ANS 写口唯一调用点；改刻度只改上表）。 */
@@ -58,6 +61,7 @@ export const TEAM_ITEM_KIND_LABEL: Record<TeamItemKind, string> = {
   domain_pack: '领域包',
   project_profile: '项目画像',
   position: '岗位',
+  skill: '技能',
   bundle: '团队包',
 };
 

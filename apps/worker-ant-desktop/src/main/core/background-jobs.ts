@@ -297,7 +297,10 @@ export function settleBackgroundJob(
   const raw = db.prepare('SELECT * FROM wa_background_jobs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   if (!raw) return;
   const row = viewRow(raw);
-  if (row.status !== 'running') return;
+  // zx_20261215_3 B1（M-13 根因）：`leftover` 行仍要让孩子进程 close 落 `exit_code`/`ended_at`——
+  //   否则行先被判 leftover（前台跟踪行或探针）后真退出时收不到终态账，证据 `run:` 失真。
+  //   `stopped` / `unsupported` / `exited` 仍早退（终态已定，不再覆盖）。
+  if (row.status !== 'running' && row.status !== 'leftover') return;
   const pgid = toInt(row.pgid);
   const pid = toInt(row.pid);
   // 没拿到 pid（spawn 失败）⇒ unsupported；Windows 无进程组语义 ⇒ exited；组活 ⇒ leftover；否则 exited。
@@ -487,13 +490,6 @@ export async function waitBackgroundJob(
 }
 
 /**
- * 对账一遍未终结的行（启动时/打开面板时跑）：
- *   running ∧ 组已散 ⇒ exited（进程已随上次会话退出，结束时刻未知，`ended_at` 保持 NULL 不编）。
- *   任何态 ∧ 组仍活 ∧ 非 leftover ⇒ leftover（`leftover_probe_at` 记检出时刻）。
- *   leftover ∧ 组已散 ⇒ exited（`leftover_probe_at` 保留——它曾遗留过，这是账上的事实）。
- * 返回状态发生变化的行数（计数器类断言据此判 0→N，不只看"不抛"）。
- */
-/**
  * zx_20261212_2 B7（F31）：探针把 `leftover/running` 收敛为 `exited` 时，**刷新已写证据**。
  *
  * 病根：后台作业先落 `leftover` 证据（ok=false / exit_code=null），随后进程组散掉由探针改成
@@ -520,6 +516,18 @@ function refreshEvidenceAfterProbeExit(db: BackgroundDb, row: BackgroundJobRow):
   } catch { /* 证据追加失败不阻断探针 */ }
 }
 
+/**
+ * 对账一遍未终结的行（启动时/打开面板时跑）：
+ *   running ∧ 组已散 ⇒ exited（进程已随上次会话退出，结束时刻未知，`ended_at` 保持 NULL 不编）。
+ *   running ∧ 组仍活 ∧ `tracking_only = 1` ⇒ leftover（`leftover_probe_at` 记检出时刻）：
+ *     只限**前台命令的跟踪行**——命令已返回、留下的孙进程仍在组里，这才是 leftover 的语义。
+ *   running ∧ 组仍活 ∧ `tracking_only = 0` ⇒ **保持 running**（zx_20261215_3 B1 / M-07）：
+ *     真后台作业在跑时组本来就活着，探针不得把它误标 leftover（会被调度器当"命令已返回"）；
+ *     它的终态由子进程 close 经 `settleBackgroundJob` 落账。
+ *   leftover ∧ 组已散 ⇒ exited（`leftover_probe_at` 保留——它曾遗留过，这是账上的事实；
+ *     legacy 真后台 leftover 行（老库存量）仍走这一路收敛）。
+ * 返回状态发生变化的行数（计数器类断言据此判 0→N，不只看"不抛"）。
+ */
 export function probeLeftovers(db: BackgroundDb, deps: GroupAliveDeps = {}): number {
   if ((deps.platform ?? process.platform) === 'win32') return 0;
   const rows = db.prepare(
@@ -531,7 +539,7 @@ export function probeLeftovers(db: BackgroundDb, deps: GroupAliveDeps = {}): num
     const row = viewRow(raw);
     const pgid = row.pgid as number;
     const alive = isAlive(pgid);
-    if (alive && row.status !== 'leftover') {
+    if (alive && row.status === 'running' && row.tracking_only === 1) {
       db.prepare(
         `UPDATE wa_background_jobs SET status = 'leftover', leftover_probe_at = datetime('now') WHERE id = ?`,
       ).run(row.id);
@@ -580,6 +588,18 @@ export function backgroundWaitVerdict(status: string | null | undefined): Backgr
 /** 该状态是否阻塞任务收口（running/leftover 仍占着进程组）。 */
 export function isBlockingBackgroundStatus(status: string | null | undefined): boolean {
   return status === 'running' || status === 'leftover';
+}
+
+/**
+ * zx_20261217_5 B5（M-22）：等待中后台作业仍活（`leftover`/`unsupported`）时的**唯一告知语**。
+ *
+ * 长作业（如 `pnpm rr:all --keep`）让出等待后进程组仍活是正常等待态；旧文案说「任务保持暂停；请…停止它」
+ * 与 `[让出等待] … 退出后自动恢复` 互相打架、易被读成卡死。现明示「已让出本轮等待，退出后自动恢复、无需操作」，
+ * 仅在真需中止时给可选中止路径。
+ */
+export function leftoverWaitNotice(jobId: string, status: string, command?: string | null): string {
+  const cmd = String(command ?? '').slice(0, 180);
+  return `[后台作业仍在运行] ${jobId} 状态=${status}（命令已返回、进程组仍活）${cmd ? `：${cmd}` : ''}。任务已让出本轮等待其退出，退出后将自动恢复，无需操作（如需中止可到「活动 → 后台进程」停止）。`;
 }
 
 /** 本任务仍在跑/遗留的后台作业（finalize/update_task_status 的收口闸）。 */

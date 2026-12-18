@@ -8,7 +8,6 @@ import { ipcMain } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import cron from 'node-cron';
 import { recordAudit } from '../core/audit-log.js';
 // zx_20261121_3 M4「见·首」：知识决定生效后发一根瞬态线，铃铛/待办中心订阅即刷。
 import { emitKnowledgeChanged } from '../core/refresh-events.js';
@@ -23,6 +22,8 @@ import {
   type PositionRoutineInput,
 } from '../core/position-routines.js';
 import { runRoutine } from '../core/routine-runner.js';
+// zx_20261215_4 S2（M-06）：cron 校验与统一调度引擎同源（parseCron），不再引 node-cron。
+import { parseCron } from '../core/schedule-engine.js';
 // zx_20261120_3 M4「积·技」：岗位可调用技能（草案/审批/列表）。
 import {
   approvedPositionSkillNames,
@@ -30,6 +31,7 @@ import {
   decidePositionSkill,
   ensurePositionSkillDraftFromLesson,
   ensurePositionSkillDraftsFromLessons,
+  explainPositionSkillDraftability,
   listPositionSkills,
 } from '../core/position-skills.js';
 // zx_20261209_1 S5「同管道双喂」：技能统计同源（skillFeedbackStats 唯一定义处）。
@@ -419,7 +421,11 @@ export function initPositionsIpc(db: Database.Database): void {
       if (!r.ok) return { error: { code: r.code, message: r.message } } satisfies IpcFailure;
       writeAudit('position.lesson_promote', r.position.id, { lessonId: id, target: input.target });
       // zx_20261129_4 乙：晋升为「技能」⇒ 幂等生成岗位技能草案（人工批准前不注册）。
-      if (input.target === 'skills') ensurePositionSkillDraftFromLesson(db, id);
+      // zx_20261218_12 S3：保留该调用，并把草案生成回执随包返回（只读可核，不改成功/失败语义）。
+      if (input.target === 'skills') {
+        const skillDraft = ensurePositionSkillDraftFromLesson(db, id);
+        return { data: { position: r.position, lesson: r.lesson, skillDraft } };
+      }
       return { data: { position: r.position, lesson: r.lesson } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
@@ -448,7 +454,12 @@ export function initPositionsIpc(db: Database.Database): void {
         writeAudit('position.lesson_promote', item.positionId, { lessonId: item.id, target, batch: true });
       }
       // zx_20261129_4 乙：批量晋升为「技能」⇒ 幂等补齐岗位技能草案（人工批准前不注册）。
-      if (target === 'skills') ensurePositionSkillDraftsFromLessons(db);
+      // zx_20261218_12 S3：保留该调用，并把幂等补齐回执 `{ created, skipped, reasons }` 随包返回
+      //   （reasons 与 `positions:skillDraftability` 同形同源；target !== 'skills' 时不出现该键）。
+      if (target === 'skills') {
+        const skillDrafts = ensurePositionSkillDraftsFromLessons(db);
+        return { data: { results: r.results, promoted: r.promoted, skipped: r.skipped, position: r.position, skillDrafts } };
+      }
       return { data: { results: r.results, promoted: r.promoted, skipped: r.skipped, position: r.position } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
@@ -559,6 +570,29 @@ export function initPositionsIpc(db: Database.Database): void {
     }
   });
 
+  // zx_20261218_12 S3「岗·零」：**只读分诊**——「为什么 wa_position_skills 是 0」。
+  //   判据与写路共用 `skillDraftRejection`（core 里同一把尺），本文件只做壳：不写库、不改任何状态。
+  //   返回 `{ readable, total, eligible, reasons }`；reasons 键名与 skillDraftRejection 同源。
+  ipcMain.handle('positions:skillDraftability', async () => {
+    try {
+      return { data: explainPositionSkillDraftability(db) };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
+  // zx_20261218_12 S3「岗·零」：**一键补齐技能草案**（幂等；只写 draft，永不自动批准、不自动注入）。
+  //   返回 `{ created, skipped, reasons }`——reasons 为写后分诊快照（与 positions:skillDraftability 同形）。
+  ipcMain.handle('positions:ensureSkillDrafts', async () => {
+    try {
+      const r = ensurePositionSkillDraftsFromLessons(db);
+      if (r.created > 0) writeAudit('position.skill_ensure_drafts', 'batch', { created: r.created, skipped: r.skipped });
+      return { data: r };
+    } catch (e) {
+      return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } } satisfies IpcFailure;
+    }
+  });
+
   ipcMain.handle('positions:skillCreate', async (_event, input?: Record<string, unknown>) => {
     try {
       const r = createPositionSkillDraft(db, {
@@ -636,7 +670,7 @@ export function initPositionsIpc(db: Database.Database): void {
     const expr = String(raw ?? '').trim();
     if (!expr) return false;
     const parts = expr.split(/[\n;]+/).map((s) => s.trim()).filter(Boolean);
-    return parts.length > 0 && parts.every((p) => cron.validate(p));
+    return parts.length > 0 && parts.every((p) => parseCron(p).ok);
   };
   const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 

@@ -346,7 +346,7 @@ ok((pip.match(/grantGoalDeviationQuota\(ctx\)/g) || []).length === 2, '★GUI �
 // zx_20261112_1 B3 增第 7 个入口（IM「继续/恢复」）——逐成员在册，不是把计数放宽。
 const imQuotaSites: Array<[string, string]> = [
   ['resumeWithQuota(ctx.db, taskId);', 'IM「暂停/继续」（B3 新增）'],
-  ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm' } });", '审批确认'],
+  ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm', ...(isOptionMatch ? { value: msgText } : {}) } });", '审批确认'],
   ['resumeWithQuota(ctx.db, r.taskId, { answer:', '回退路径选项/确认'],
   ['resumeWithQuota(db, task.id);', '编号启动'],
   ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'reply' } });", '直接回复'],

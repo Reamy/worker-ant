@@ -35,24 +35,36 @@ export interface CompletionEmitInput {
   tag: CompletionEmitTag;
 }
 
-/** 发一次 `task.completed`（同一 run 只发一次），两条失败路径都留痕。 */
-export function emitCompletionEvent(input: CompletionEmitInput): void {
+/**
+ * 发一次 `task.completed`（跨出口幂等以**落库事实**为准），两条失败路径都留痕。
+ *
+ * zx_20261214_1 B3（M15）：旧实现只看内存 `ctx.completedRuns`——本 run 若已记过（例如两个出口
+ * 先后触发、或恢复 run 复用了同一身份），就跳过发射；一旦首次发射没落库，就永远补不回来
+ * （S2 真标本：`seen:[b2ab4e3c]` + 账上 0 条）。现改为：账上已有 ⇒ 跳过；账上缺但本 run
+ * 已记过 ⇒ **补发一次**。并且 `await` 落库后再由调用方做收口自检，避免「刚发完就去查」的竞态。
+ */
+export async function emitCompletionEvent(input: CompletionEmitInput): Promise<void> {
   const { db, ctx, taskId, projectId, fileMutationCount, acceptance, tag } = input;
-  if (claimCompletedEmit(ctx)) {
-    eventBus
-      .emit('task.completed', {
-        taskId,
-        task_id: taskId,
-        projectId,
-        run_id: ctx.runId,
-        ...buildTaskOutcome(db, taskId, fileMutationCount),
-        acceptance,
-      })
-      .catch((err) => logger.error({ err, taskId, runId: ctx.runId, tag }, '完成事件发射失败'));
+  if (hasCompletionEvent(db, taskId)) {
+    const decision = completedEmitDecision(ctx);
+    logger.info({ taskId, runId: decision.id, seen: decision.seen, tag }, '已有 task.completed 事件，跳过发射');
     return;
   }
-  const decision = completedEmitDecision(ctx);
-  logger.warn({ taskId, runId: decision.id, seen: decision.seen, tag }, '完成事件判定为本 run 已发过，未再发');
+  const allowed = claimCompletedEmit(ctx);
+  if (!allowed) {
+    const decision = completedEmitDecision(ctx);
+    logger.warn({ taskId, runId: decision.id, seen: decision.seen, tag }, '本 run 已记过但账上缺事件——补发一次');
+  }
+  await eventBus
+    .emit('task.completed', {
+      taskId,
+      task_id: taskId,
+      projectId,
+      run_id: ctx.runId,
+      ...buildTaskOutcome(db, taskId, fileMutationCount),
+      acceptance,
+    })
+    .catch((err) => logger.error({ err, taskId, runId: ctx.runId, tag }, '完成事件发射失败'));
 }
 
 /**

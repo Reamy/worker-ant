@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { confirmDialog } from '../lib/dialog';
-import { projects, tasks as tasksApi, nodes, invoke, newClientRequestId, positions as positionsApi, packs as packsApi, type Position } from '../lib/ipc';
+import { projects, tasks as tasksApi, nodes, invoke, newClientRequestId, positions as positionsApi, packs as packsApi, schedules as schedulesApi, type Position, type ScheduleView } from '../lib/ipc';
 // zx_20261112_1 B2「任」: 岗位建议打分只引 main 侧纯函数（零 LLM、确定性），不手抄第二份算法。
 import { scorePositionsForTask } from '../../../src/main/core/positions.js';
 import { useSettings } from '../lib/settingsStore';
@@ -28,9 +28,14 @@ import { accountBadgeTask as accountBadge, awaitingAgeOf, isAwaitingReplyTask as
 import { remoteRunBadgeOf } from '../lib/node-view';
 // zx_20261121_3 M5：页头 / 主按钮 / 三态收进共用原语（呈现层，判据与请求原样）
 import { PageHeader, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
+import { ScheduleKindFields, TaskPrioritySelect } from '../components/schedule/ScheduleFields';
+// zx_20261217_2 S6「建任务模型推荐」：默认「自动（推荐：top1）」+ top-3 候选 + 「其他…（全目录）」，推荐算法只在 core 一处。
+import { ModelRecommendField } from '../components/task/ModelRecommendField';
+import { AUTO_MODEL_CHOICE, modelChoiceToOverride } from '../../../src/main/core/model-recommend.js';
+import { browserTimezone, isoToLocalDateTimeInput, priorityLabel, timezoneLabel } from '../lib/schedule-form';
 
 // zx_20260908 M2(B2a): task:list 派生列——已完成任务成果摘要(deliverable_count/primary_count/acc p-t)
-interface Task { id: string; project_id: string; title: string; description?: string; status: string; priority: number; source: string; parent_task_id?: string; depends_on?: string; acceptance_criteria?: string; /* zx_20261208_2 S2: 任务级权限边界（建单后此前不可见/不可改） */ permission_scope?: string | null; /* zx_20261028_2 M2: 列表不再带整份 ctx，只带摘录键 */ context_digest?: string; created_at: string; updated_at: string; deliverable_count?: number; primary_count?: number; acc_total?: number | null; acc_passed?: number | null; /* zx_20261112_1 B2: 指派岗位名（读时 JOIN 现取，空=未指派） */ position_name?: string; position_id?: string; }
+interface Task { id: string; project_id: string; title: string; description?: string; status: string; priority: number; source: string; parent_task_id?: string; depends_on?: string; acceptance_criteria?: string; schedule_id?: string | null; /* zx_20261208_2 S2: 任务级权限边界（建单后此前不可见/不可改） */ permission_scope?: string | null; /* zx_20261028_2 M2: 列表不再带整份 ctx，只带摘录键 */ context_digest?: string; created_at: string; updated_at: string; deliverable_count?: number; primary_count?: number; acc_total?: number | null; acc_passed?: number | null; /* zx_20261112_1 B2: 指派岗位名（读时 JOIN 现取，空=未指派） */ position_name?: string; position_id?: string; }
 
 /** zx_20261205_2 D1：题面 `- ` bullet 数 / 验收条数——只提示，不阻断。 */
 const countReqBullets = (text: string): number => (String(text ?? '').match(/^\s*[-*•]\s+/gm) ?? []).length;
@@ -59,6 +64,8 @@ function getBottleneckExplain(t: Task): string|null {
   if (dp != null) parts.push(`动态优先级 ${dp}`);
   return parts.join(' · ');
 }
+
+/** zx_20261216_3：一次性时间已改用中文年月日时分下拉（OnceDateTimePicker / isoToLocalDateTimeInput）。 */
 
 const PAGE_STATE_KEY = 'wa_tasks_page_state';
 // zx_20261018_3 D8: 折叠集合按项目分开存；没有记录的项目在渲染前用这一个共享空集兜底。
@@ -100,6 +107,20 @@ export default function TasksPage() {
   const [showCreate, setShowCreate] = useState(false);
   // zx_20261013_1 批二(K7): attachmentPaths——建任务时一并挂的本地件（绝对路径，main 侧落盘+写 context_json）。
   const [newTask, setNewTask] = useState({ title:'', description:'', priority:0, acceptance_criteria:'', parentTaskId:'', planTaskId:'', attachmentPaths:[] as string[], positionId:'', deadlineAt:'', permissionScope:'', deliverableFormat:'' });
+  // zx_20261217_2 S6：新建任务的模型选择——默认「自动」（不写覆盖）；选候选 ⇒ 建单时交 `task:create` 的 `model_override`（S5 任务级覆盖）。
+  const [newTaskModel, setNewTaskModel] = useState<string>(AUTO_MODEL_CHOICE);
+  // zx_20261215_5：新建任务弹窗「定时执行」——勾选后把当前任务保存为通用定时计划（不立即建任务），
+  //   到点由统一调度引擎落成普通任务；一次性（once）/ 每 N 分钟 / cron 五段三选一。
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedKind, setSchedKind] = useState<'once'|'interval'|'cron'>('once');
+  const [schedRunAt, setSchedRunAt] = useState('');
+  const [schedCron, setSchedCron] = useState('0 9 * * *');
+  const [schedIntervalMin, setSchedIntervalMin] = useState('60');
+  const [schedTimezone, setSchedTimezone] = useState(() => browserTimezone());
+  const resetScheduleForm = () => { setSchedEnabled(false); setSchedKind('once'); setSchedRunAt(''); setSchedCron('0 9 * * *'); setSchedIntervalMin('60'); setSchedTimezone(browserTimezone()); };
+  // zx_20261216_2 B2（M-29/M-31）：本项目通用定时计划——任务管理页直接可见、可跳转调整、可看最近促发任务。
+  const [projectSchedules, setProjectSchedules] = useState<ScheduleView[]>([]);
+  const [schedListErr, setSchedListErr] = useState('');
   // zx_20261204_9 S8「界」：与详情页共用同一份预填 hook。
   useScopePrefill(showCreate, newTask, setNewTask);
   // zx_20261112_1 B2「任」: 建单弹窗岗位候选（只列本项目已启用岗位；建议只提示，不自动选）。
@@ -186,6 +207,17 @@ export default function TasksPage() {
   const [showEdit, setShowEdit] = useState(false);
   const [editing, setEditing] = useState<Task | null>(null);
   const [editForm, setEditForm] = useState({ title:'', description:'', priority:0, acceptance_criteria:'', positionId:'', permissionScope:'' });
+  // zx_20261215_5：编辑任务弹窗的定时计划调整（关联 generic 计划可改/取消；无计划可新增；项目/例行计划只读提示）。
+  const [editSchedEnabled, setEditSchedEnabled] = useState(false);
+  const [editSchedKind, setEditSchedKind] = useState<'once'|'interval'|'cron'>('once');
+  const [editSchedRunAt, setEditSchedRunAt] = useState('');
+  const [editSchedCron, setEditSchedCron] = useState('0 9 * * *');
+  const [editSchedIntervalMin, setEditSchedIntervalMin] = useState('60');
+  const [editSchedTimezone, setEditSchedTimezone] = useState(() => browserTimezone());
+  const [editLinkedSchedule, setEditLinkedSchedule] = useState<ScheduleView | null>(null);
+  const [editLinkedWasActive, setEditLinkedWasActive] = useState(false);
+  const [editLinkedOther, setEditLinkedOther] = useState('');
+  const [editSchedLoading, setEditSchedLoading] = useState(false);
   // 模板任务
   const [templates, setTemplates] = useState<Array<Record<string, unknown>>>([]);
   // D4: 列表实时执行进度（task.step_finished 轻量更新，免整表刷新）
@@ -202,12 +234,13 @@ export default function TasksPage() {
   // 行内动作的「在途」与结果反馈：此前请求失败被 `catch {}` 静默吞掉——用户点了没反应也不知为何。
   // 反馈形状与产出物页同尺（3s 自动消失、成功绿/失败红）；在途期间该行动作不可再点（防重复提交）。
   const [acting, setActing] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
-  const showToast = (msg: string, type: 'success' | 'error') => { setToast({ msg, type }); setTimeout(() => setToast(null), 3000); };
+  const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const showToast = (msg: string, type: 'success' | 'error' | 'info') => { setToast({ msg, type }); setTimeout(() => setToast(null), 3000); };
   const failMsg = (e: unknown) => (e as Error)?.message || '未知原因';
 
   useEffect(() => { loadProjects(); loadTemplates(); }, []);
   useEffect(() => { if(selectedPid) loadTasks(); }, [selectedPid]);
+  useEffect(() => { if (selectedPid) void loadSchedules(); else { setProjectSchedules([]); setSchedListErr(''); } }, [selectedPid]);
   // 持久化选中项目 + 任务类别，返回任务管理时恢复（避免重置为默认）
   useEffect(() => { try { localStorage.setItem(PAGE_STATE_KEY, JSON.stringify({ pid: selectedPid, filter })); } catch {} }, [selectedPid, filter]);
   // Phase A (2026-08-28 zx_5): 任务列表实时状态——订阅任务状态事件，防抖刷新列表（事上磨练：列表实时）
@@ -291,6 +324,26 @@ export default function TasksPage() {
     setLoading(false);
   }
   async function loadTemplates() { try { const t = await tasksApi.templates(); setTemplates((t as Array<Record<string, unknown>>) || []); } catch { setTemplates([]); } }
+  // zx_20261216_2 B2（M-29）：定时执行创建后只落 wa_schedules、不立即落 wa_tasks；此前任务管理完全看不到。
+  //   现按当前项目筛出通用定时计划，直接在任务管理列出（不是任务行，不混入 tasksTotal/筛选）。
+  async function loadSchedules() {
+    try {
+      const d = await schedulesApi.list() as unknown as { items?: ScheduleView[] };
+      const all = Array.isArray(d.items) ? d.items : [];
+      setProjectSchedules(all.filter((s) => s.project_id === selectedPid && (s.owner_kind ?? 'generic') === 'generic'));
+      setSchedListErr('');
+    } catch (e) {
+      setProjectSchedules([]);
+      setSchedListErr((e as Error)?.message || '读不到定时计划');
+    }
+  }
+  async function handleToggleSchedule(s: ScheduleView) {
+    try {
+      await schedulesApi.toggle(s.id, !s.enabled);
+      showToast(s.enabled ? '已停用定时计划' : '已启用定时计划', 'success');
+      await loadSchedules();
+    } catch (e) { showToast(`操作失败：${failMsg(e)}`, 'error'); }
+  }
   function applyTemplate(tplId: string) { const t = templates.find(x => x.id === tplId); if (t) setNewTask({ ...newTask, title: t.name as string, description: t.description as string }); }
   // 一个动作 = 一次在途标记 + 一条明确反馈（成功/失败各自有话说，不再静默）
   async function runAction(key: string, fn: () => Promise<unknown>, okMsg: string, failPrefix: string) {
@@ -308,6 +361,8 @@ export default function TasksPage() {
     }
     if (acting) return;
     setActing(`${id}:status:completed`);
+    // zx_20261214_1 B6（A1）：主进程可能先补判验收（最长约 180s）——立即给可见反馈，不再是死按钮。
+    showToast('正在核验验收判据（最多约 3 分钟，请勿重复点击）…', 'info');
     try {
       try {
         await tasksApi.updateStatus(id, 'completed');
@@ -370,16 +425,117 @@ export default function TasksPage() {
     if (creating) return;
     setCreating(true);
     try {
+      if (schedEnabled) {
+        // zx_20261215_5：只写统一 wa_schedules，不调 task:create（不立即建任务）；到点由 20s 扫描器落普通任务。
+        const title = newTask.title.trim();
+        const description = newTask.description.trim();
+        if (!title) throw new Error('请先填写标题（定时计划用它作为任务标题）');
+        const base = {
+          projectId: selectedPid,
+          prompt: title,
+          title,
+          description,
+          acceptance: newTask.acceptance_criteria.trim(),
+          priority: newTask.priority,
+          timezone: schedTimezone.trim(),
+          ...(newTask.positionId ? { positionId: newTask.positionId } : {}),
+        };
+        let saved: unknown;
+        if (schedKind === 'once') {
+          if (!schedRunAt) throw new Error('请选择一次性执行时间');
+          const when = new Date(schedRunAt);
+          if (!Number.isFinite(when.getTime())) throw new Error('一次性执行时间格式无效');
+          if (when.getTime() <= Date.now()) throw new Error('一次性执行时间需晚于当前时间');
+          saved = await schedulesApi.create({ ...base, kind: 'once', runAt: when.toISOString() });
+        } else if (schedKind === 'interval') {
+          const mins = Number(schedIntervalMin);
+          if (!Number.isInteger(mins) || mins <= 0) throw new Error('「每隔几分钟」需为正整数');
+          saved = await schedulesApi.create({ ...base, kind: 'interval', intervalSeconds: mins * 60 });
+        } else {
+          const expr = schedCron.trim();
+          if (!expr) throw new Error('请填写自定义 cron 表达式（或选择每天/工作日/每周/每月）');
+          saved = await schedulesApi.create({ ...base, kind: 'cron', cron: expr });
+        }
+        const nextAt = ((saved as { item?: { next_run_at?: string | null } })?.item?.next_run_at) || '';
+        setShowCreate(false); positionTouchedRef.current = false;
+        setNewTask({title:'',description:'',priority:0,acceptance_criteria:'',parentTaskId:'',planTaskId:'',attachmentPaths:[],positionId:'',deadlineAt:'',permissionScope:'',deliverableFormat:''}); setNewTaskModel(AUTO_MODEL_CHOICE);
+        setCreatePlans([]); resetScheduleForm();
+        showToast(`已保存为定时计划${nextAt ? `（下次触发：${new Date(nextAt).toLocaleString()}）` : ''}——已列在任务管理上方「定时计划」，也可在 运维 → 定时任务 查看`, 'success');
+        void loadSchedules();
+        return;
+      }
       const reqId = createReqIdRef.current || (createReqIdRef.current = newClientRequestId());
       const created = await tasksApi.create(selectedPid, newTask.title, newTask.description, newTask.priority, newTask.acceptance_criteria || undefined, newTask.parentTaskId || undefined, newTask.planTaskId || undefined, reqId, newTask.attachmentPaths.length > 0 ? newTask.attachmentPaths : undefined, newTask.positionId || undefined, positionTouchedRef.current, {
         deadline_at: newTask.deadlineAt || undefined,
         permission_scope: newTask.permissionScope || undefined,
         deliverable_format: newTask.deliverableFormat || undefined,
+        // zx_20261217_2 S6：选了候选模型 ⇒ 建单即写 S5 任务级覆盖；「自动」⇒ 不传该键（不覆盖）。
+        model_override: modelChoiceToOverride(newTaskModel) ?? undefined,
       }) as unknown as { parentCompleted?: boolean; hint?: string } | undefined;
-      setShowCreate(false); positionTouchedRef.current = false; setNewTask({title:'',description:'',priority:0,acceptance_criteria:'',parentTaskId:'',planTaskId:'',attachmentPaths:[],positionId:'',deadlineAt:'',permissionScope:'',deliverableFormat:''}); setCreatePlans([]); loadTasks();
+      setShowCreate(false); positionTouchedRef.current = false; setNewTask({title:'',description:'',priority:0,acceptance_criteria:'',parentTaskId:'',planTaskId:'',attachmentPaths:[],positionId:'',deadlineAt:'',permissionScope:'',deliverableFormat:''}); setNewTaskModel(AUTO_MODEL_CHOICE); setCreatePlans([]); loadTasks();
       // zx_20261117_1 M5「接」：挂到已完成父任务下 ⇒ 如实提示"父结论不会重算"（不拦，只告知）。
       if (created?.parentCompleted && created.hint) showToast(created.hint, 'success');
-    } catch{} finally { setCreating(false); }
+    } catch(e) { showToast(`创建失败：${failMsg(e)}`, 'error'); } finally { setCreating(false); }
+  }
+  function resetEditSchedule() {
+    setEditSchedEnabled(false);
+    setEditSchedKind('once');
+    setEditSchedRunAt('');
+    setEditSchedCron('0 9 * * *');
+    setEditSchedIntervalMin('60');
+    setEditSchedTimezone(browserTimezone());
+    setEditLinkedSchedule(null);
+    setEditLinkedWasActive(false);
+    setEditLinkedOther('');
+    setEditSchedLoading(false);
+  }
+  async function openEditTask(t: Task) {
+    setEditing(t);
+    setEditForm({ title: t.title, description: t.description || '', priority: t.priority, acceptance_criteria: t.acceptance_criteria || '', positionId: t.position_id || '', permissionScope: t.permission_scope || '' });
+    resetEditSchedule();
+    setShowEdit(true);
+    const sid = String((t as Task & { schedule_id?: string | null }).schedule_id ?? '').trim();
+    if (!sid) return;
+    setEditSchedLoading(true);
+    try {
+      const d = await schedulesApi.list() as unknown as { items?: ScheduleView[] };
+      const sch = (d.items ?? []).find((x) => x.id === sid);
+      if (sch) {
+        if ((sch.owner_kind ?? 'generic') !== 'generic') {
+          setEditLinkedOther(sch.owner_kind === 'project' ? '项目 cron' : '岗位例行');
+        } else {
+          const active = !!sch.enabled && (sch.kind !== 'once' || !!sch.next_run_at);
+          setEditLinkedSchedule(sch);
+          setEditLinkedWasActive(active);
+          setEditSchedEnabled(active);
+          setEditSchedKind(sch.kind);
+          setEditSchedCron(sch.cron || '0 9 * * *');
+          const sec = Number(sch.interval_seconds ?? 0);
+          setEditSchedIntervalMin(sec >= 60 && sec % 60 === 0 ? String(sec / 60) : '1');
+          setEditSchedRunAt(sch.kind === 'once' && sch.next_run_at && active ? isoToLocalDateTimeInput(sch.next_run_at) : '');
+          setEditSchedTimezone(sch.timezone || '');
+        }
+      }
+    } catch { /* 读不到计划不阻断编辑任务：按无关联显示 */ }
+    setEditSchedLoading(false);
+  }
+  function scheduleInputFromForm(kind: 'once'|'interval'|'cron', title: string, description: string, acceptance: string, priority: number, positionId: string) {
+    const base = { prompt: title, title, description, acceptance, priority, timezone: editSchedTimezone.trim(), ...(positionId ? { positionId } : {}) };
+    if (kind === 'once') {
+      if (!editSchedRunAt) throw new Error('请选择一次性执行时间');
+      const when = new Date(editSchedRunAt);
+      if (!Number.isFinite(when.getTime())) throw new Error('一次性执行时间格式无效');
+      if (when.getTime() <= Date.now()) throw new Error('一次性执行时间需晚于当前时间');
+      return { ...base, kind: 'once' as const, runAt: when.toISOString(), enabled: true };
+    }
+    if (kind === 'interval') {
+      const mins = Number(editSchedIntervalMin);
+      if (!Number.isInteger(mins) || mins <= 0) throw new Error('「每隔几分钟」需为正整数');
+      return { ...base, kind: 'interval' as const, intervalSeconds: mins * 60 };
+    }
+    const expr = editSchedCron.trim();
+    if (!expr) throw new Error('请填写自定义 cron 表达式（或选择每天/工作日/每周/每月）');
+    return { ...base, kind: 'cron' as const, cron: expr };
   }
   async function handleUpdate() {
     if (!editing || acting) return;
@@ -400,8 +556,33 @@ export default function TasksPage() {
         body.permission_scope = editForm.permissionScope;
       }
       await tasksApi.update(editing.id, body);
+      // zx_20261215_5：定时计划调整（与任务保存同一动作：先存任务，再按需更新/取消/新建计划）
+      if (editLinkedSchedule) {
+        if (editSchedEnabled) {
+          const schedInput = scheduleInputFromForm(
+            editSchedKind, editForm.title.trim(), editForm.description.trim(), editForm.acceptance_criteria.trim(),
+            editForm.priority, editForm.positionId || editing.position_id || '',
+          );
+          // 表单型计划（有 title）随任务标题/描述同步；旧 prompt-only 计划保留原 prompt 指令。
+          if (editLinkedSchedule.title) schedInput.prompt = editForm.title.trim();
+          await schedulesApi.update(editLinkedSchedule.id, schedInput as never);
+        } else if (editLinkedWasActive) {
+          if (await confirmDialog({ title: '关闭定时执行将删除该定时计划（当前任务保留），继续吗？' })) {
+            await schedulesApi.remove(editLinkedSchedule.id);
+          } else {
+            setActing(null);
+            return;
+          }
+        }
+      } else if (!editLinkedOther && !editSchedLoading && editSchedEnabled) {
+        const schedInput = scheduleInputFromForm(
+          editSchedKind, editForm.title.trim(), editForm.description.trim(), editForm.acceptance_criteria.trim(),
+          editForm.priority, editForm.positionId || editing.position_id || '',
+        );
+        await schedulesApi.create({ projectId: editing.project_id, ...schedInput } as never);
+      }
       showToast('任务已更新', 'success');
-      setShowEdit(false); setEditing(null); await loadTasks();
+      setShowEdit(false); setEditing(null); resetEditSchedule(); await loadTasks();
     } catch (e) { showToast(`更新失败：${failMsg(e)}`, 'error'); }
     finally { setActing(null); }
   }
@@ -522,7 +703,7 @@ export default function TasksPage() {
   })();
 
   // zx_20261121_3 M5：新建任务的唯一入口（页头主行动与空态出口共用，行为与原先逐字一致）。
-  const openCreate = () => { positionTouchedRef.current = false; setNewTask(prev => ({ ...prev, positionId: '' })); setShowCreate(true); };
+  const openCreate = () => { positionTouchedRef.current = false; setNewTask(prev => ({ ...prev, positionId: '' })); resetScheduleForm(); setShowCreate(true); };
   // zx_20261121_3 M5：页头一句主张——只由本页已读到的数派生；未读到时如实说"正在读取"。
   const tasksClaim = !selectedPid
     ? '尚未选择项目——先在下方选一个项目'
@@ -534,12 +715,12 @@ export default function TasksPage() {
 
   return (
     <div>
-      {toast && <div className={`fixed top-4 right-4 z-50 px-4 py-2 rounded shadow-lg text-sm ${toast.type === 'success' ? 'bg-ok text-paper' : 'bg-bad text-paper'}`}>{toast.msg}</div>}
+      {toast && <div className={`fixed top-4 right-4 z-50 px-4 py-2 rounded shadow-lg text-sm ${toast.type === 'success' ? 'bg-ok text-paper' : toast.type === 'info' ? 'bg-accent text-paper' : 'bg-bad text-paper'}`}>{toast.msg}</div>}
       <PageHeader
         eyebrow="任务"
         title="任务管理"
         claim={tasksClaim}
-        actions={<Button size="sm" variant="ghost" onClick={() => loadTasks()} icon={<RefreshCw className="w-3.5 h-3.5" />} aria-label="刷新">刷新</Button>}
+        actions={<Button size="sm" variant="ghost" onClick={() => { void loadTasks(); void loadSchedules(); }} icon={<RefreshCw className="w-3.5 h-3.5" />} aria-label="刷新">刷新</Button>}
         primaryAction={<Button variant="primary" size="sm" onClick={openCreate} icon={<Plus className="w-3.5 h-3.5" />}>新建任务</Button>}
       />
       {/* zx_20261121_3 M5：已有旧行时的刷新失败也要说清（行仍可见，但它们是上一次读到的） */}
@@ -562,6 +743,57 @@ export default function TasksPage() {
         <span className="text-xs text-ink-mute tnum">{filtered.length} 个任务{allTasks.length < tasksTotal ? `（已加载 ${allTasks.length}/${tasksTotal}）` : ''}</span>
         {allTasks.length < tasksTotal && <button onClick={()=>loadTasks(true)} disabled={loading} className="px-2 py-1 text-xs border rounded-control hover:bg-paper disabled:opacity-50">加载更多</button>}
       </div>
+
+      {/* zx_20261216_2 B2（M-29/M-31）：定时计划不是 wa_tasks 行，此前任务管理看不到；
+          这里把本项目通用定时计划独立列在任务列表上方（不混入任务计数/筛选），并给出调整入口与最近任务回链。 */}
+      {schedListErr ? (
+        <div className="mb-3 rounded-control border border-bad/30 bg-bad-soft/30 px-3 py-2 text-xs text-bad">定时计划读取失败：{schedListErr}</div>
+      ) : projectSchedules.length > 0 ? (
+        <div className="mb-4 rounded-control border border-line bg-surface p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-ink-soft">定时计划（待触发，共 {projectSchedules.length} 条 — 到点自动创建任务）</span>
+            <button className="text-xs text-accent hover:underline" onClick={() => navigate('/schedules')}>管理全部定时任务</button>
+          </div>
+          <div className="divide-y divide-line">
+            {projectSchedules.map((s) => (
+              <div key={s.id} className="flex flex-col gap-2 py-2 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${s.enabled ? 'bg-accent' : 'bg-line-strong'}`} />
+                    <button
+                      className="truncate text-sm font-medium text-ink hover:text-accent"
+                      title="点击到 运维 → 定时任务 查看/调整"
+                      onClick={() => navigate('/schedules')}
+                    >{s.title || s.prompt}</button>
+                    {s.priority > 0 ? <span className="text-micro text-warn shrink-0">优先级：{priorityLabel(s.priority)}</span> : null}
+                    <span className="text-micro shrink-0 rounded border border-line px-1.5 py-0.5 text-ink-soft">{s.enabled ? '启用中' : '已停用'}</span>
+                  </div>
+                  {s.description ? (
+                    <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-xs text-ink-soft" title={s.description}>{s.description}</p>
+                  ) : null}
+                  <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-ink-mute">
+                    <span>项目：{s.project_name || (projList.find((p) => p.id === s.project_id)?.name) || s.project_id || '未指定'}</span>
+                    <span>岗位：{s.position_name || s.position_id || '不指定岗位'}</span>
+                    <span>时区：{timezoneLabel(s.timezone)}</span>
+                    <span>下次触发：{s.next_run_at ? formatDbTime(s.next_run_at) : '—'}</span>
+                    {s.last_task ? (
+                      <button
+                        className="text-accent hover:underline"
+                        title="最近一次由本计划促发的任务（后续每次到点都会新建一条带 schedule_id 的关联任务）"
+                        onClick={() => navigate(`/tasks/${s.last_task!.id}`)}
+                      >最近任务：{s.last_task.id.slice(0, 8)}（{s.last_task.status}）</button>
+                    ) : <span>尚未到点触发（触发后生成关联任务）</span>}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button className="rounded-control border px-2 py-1 text-xs hover:bg-paper" onClick={() => navigate('/schedules')}>调整</button>
+                  <button className="rounded-control border px-2 py-1 text-xs hover:bg-paper" onClick={() => void handleToggleSchedule(s)}>{s.enabled ? '停用' : '启用'}</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {view==='kanban' ? (
         <div className="overflow-x-auto">
@@ -625,6 +857,9 @@ export default function TasksPage() {
 <span className={`text-xs px-1.5 py-0.5 rounded-full shrink-0 ${taskStatusPill(t.status)}`}>{statusText(TASK_STATUS_LABEL, t.status)}
 </span>{t.position_name&&<span title={`指派岗位：${t.position_name}（执行时注入其说明/规范/技能/知识与已采纳经验）`} className="text-micro px-1.5 py-0.5 rounded-full shrink-0 bg-ok-soft text-ok">岗：{t.position_name}
 </span>}
+{/* zx_20261216_2 B2（M-31）：到点促发的任务带 schedule_id，行上明文显示来自哪个定时计划并可回链。 */}
+{t.source==='cron'&&t.schedule_id?<button onClick={(e)=>{e.stopPropagation();navigate('/schedules');}} title={`由定时计划促发（${String(t.schedule_id)}）；到点每次新建一条关联任务`} className="text-micro px-1.5 py-0.5 rounded-full shrink-0 bg-accent-soft text-accent">◷ {projectSchedules.find((x)=>x.id===t.schedule_id)?.title||'来自定时计划'}
+</button>:null}
 {badge&&<span title={badge.title} className={`text-micro px-1 py-0.5 rounded-full shrink-0 ${badge.cls}`}>{badge.text}
 </span>}
                 {(t.depends_on||'').split(',').map(s=>s.trim()).filter(Boolean).slice(0,3).map(did=>idTitleMap.get(did)?<button key={did} onClick={(e)=>{e.stopPropagation();navigate(`/tasks/${did}`);}} title={`前置任务: ${idTitleMap.get(did)}`} className="text-micro px-1 py-0.5 rounded bg-bad-soft text-bad hover:bg-bad-soft shrink-0">前置:{String(idTitleMap.get(did)).slice(0,10)}
@@ -678,7 +913,7 @@ export default function TasksPage() {
 </button>}
 {(t.status==='completed'||t.status==='failed'||t.status==='archived')&&<button aria-label="删除" onClick={()=>handleDelete(t.id)} className="p-1 hover:bg-bad-soft rounded" title="删除"><Trash2 className="w-3.5 h-3.5 text-bad"/>
 </button>}
-<button aria-label="编辑" onClick={()=>{setEditing(t);setEditForm({title:t.title,description:t.description||'',priority:t.priority,acceptance_criteria:t.acceptance_criteria||'',positionId:t.position_id||'',permissionScope:t.permission_scope||''});setShowEdit(true);}} className="p-1 hover:bg-paper rounded" title="编辑"><Edit className="w-3.5 h-3.5 text-ink-mute"/>
+<button aria-label="编辑" onClick={()=>void openEditTask(t)} className="p-1 hover:bg-paper rounded" title="编辑"><Edit className="w-3.5 h-3.5 text-ink-mute"/>
 </button></div></div></div>);
       })}</div>}
 
@@ -690,19 +925,22 @@ export default function TasksPage() {
 </div>{packSuggestions.length>0&&<div className="rounded-control border border-ok/30 bg-ok-soft/60 px-3 py-2"><div className="text-xs text-ok mb-1">本项目可用的领域经验包（按题面命中）——启用只影响本项目后续任务的上下文，不会自动改已有任务</div>{packSuggestions.map(p=><div key={p.id} className="flex items-center gap-2 text-xs text-ok py-0.5"><span className="flex-1 truncate" title={p.hits.join('、')}>{p.name}（命中 {p.hits.slice(0,3).join('、')}）</span><button type="button" onClick={()=>void applySuggestedPack(p.id)} disabled={packsBusy} className="shrink-0 px-2 py-0.5 rounded bg-ok text-paper hover:bg-ok disabled:opacity-50">{packsBusy?'处理中…':'启用并用于本项目'}
 </button><button type="button" onClick={()=>void dismissSuggestedPack(p.id)} className="shrink-0 px-2 py-0.5 rounded border border-ok/30 text-ok hover:bg-ok-soft">忽略</button></div>)}
 </div>}
-<div><label className="block text-sm font-medium mb-1">优先级</label><select value={newTask.priority} onChange={e=>setNewTask({...newTask,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div>
+<div><label className="block text-sm font-medium mb-1">优先级</label><TaskPrioritySelect value={newTask.priority} onChange={(v)=>setNewTask({...newTask,priority:v})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"/></div>
 <div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={newTask.acceptance_criteria} onChange={e=>setNewTask({...newTask,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={5} placeholder="完成标准（可选）"/>
 {countReqBullets(newTask.description)>=5&&acceptanceCount(newTask.acceptance_criteria)<=2&&<p className="mt-1 text-mini text-warn">题面有 {countReqBullets(newTask.description)} 条 `- ` 要求，验收只有 {acceptanceCount(newTask.acceptance_criteria)} 条；建议逐条对照后再提交（不阻断）。</p>}
 {/* zx_20261202_5 S6：契约六件之三（不填 = 未声明；enforceContract 缺省开时缺一不派，任务仍可留本机执行）。 */}
 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-  <div><label className="block text-xs text-ink-mute mb-1">截止时间（契约）</label><input value={newTask.deadlineAt} onChange={e=>setNewTask({...newTask,deadlineAt:e.target.value})} placeholder="如 2026-12-31 18:00" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
-  <div><label className="block text-xs text-ink-mute mb-1">权限边界（契约）</label><input value={newTask.permissionScope} onChange={e=>setNewTask({...newTask,permissionScope:e.target.value})} placeholder="仅读 / 仅方案 / 可写" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
-  <div><label className="block text-xs text-ink-mute mb-1">产出格式（契约）</label><input value={newTask.deliverableFormat} onChange={e=>setNewTask({...newTask,deliverableFormat:e.target.value})} placeholder="如 Markdown 报告 / diff" className="w-full px-2 py-1.5 border rounded-control text-xs"/></div>
+  <div><label className="block text-xs text-ink-mute mb-1">截止时间（契约）</label><input value={newTask.deadlineAt} disabled={schedEnabled} onChange={e=>setNewTask({...newTask,deadlineAt:e.target.value})} placeholder="如 2026-12-31 18:00" className="w-full px-2 py-1.5 border rounded-control text-xs disabled:opacity-50"/></div>
+  <div><label className="block text-xs text-ink-mute mb-1">权限边界（契约）</label><input value={newTask.permissionScope} disabled={schedEnabled} onChange={e=>setNewTask({...newTask,permissionScope:e.target.value})} placeholder="仅读 / 仅方案 / 可写" className="w-full px-2 py-1.5 border rounded-control text-xs disabled:opacity-50"/></div>
+  <div><label className="block text-xs text-ink-mute mb-1">产出格式（契约）</label><input value={newTask.deliverableFormat} disabled={schedEnabled} onChange={e=>setNewTask({...newTask,deliverableFormat:e.target.value})} placeholder="如 Markdown 报告 / diff" className="w-full px-2 py-1.5 border rounded-control text-xs disabled:opacity-50"/></div>
 </div>
 {criteriaSuggestions.length>0&&<div className="mt-2 rounded-control border border-accent/30 bg-accent-soft/50 px-3 py-2"><div className="flex items-center justify-between gap-2"><span className="text-xs text-accent">判据候选（点击「采用」才写入；不采用则照常记为未设验收标准）</span><button type="button" onClick={()=>adoptCriteria(criteriaSuggestions)} className="shrink-0 text-xs px-2 py-0.5 rounded bg-accent text-paper hover:bg-accent">全部采用</button></div><ul className="mt-1.5 space-y-1">{criteriaSuggestions.map(c=><li key={c} className="flex items-center gap-2 text-xs text-accent"><span className="flex-1 break-all">{c}
 </span><button type="button" onClick={()=>adoptCriteria([c])} className="shrink-0 px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></li>)}
 </ul></div>}
-</div><div><label className="block text-sm font-medium mb-1">父任务（可选）</label><select value={newTask.parentTaskId} onChange={e=>setNewTask({...newTask,parentTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">无（独立任务）</option>{parentOptions.map(o=>{const st=statusText(TASK_STATUS_LABEL, o.status); return <option key={o.id} value={o.id}>{(o.title||'').slice(0,40)}
+</div>
+{/* zx_20261217_2 S6：模型字段——默认「自动（推荐：top1）」，选候选即写本任务的任务级覆盖（建单同段落库）。 */}
+<ModelRecommendField title={newTask.title} description={newTask.description} value={newTaskModel} onChange={setNewTaskModel} />
+<div><label className="block text-sm font-medium mb-1">父任务（可选）</label><select value={newTask.parentTaskId} disabled={schedEnabled} onChange={e=>setNewTask({...newTask,parentTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"><option value="">无（独立任务）</option>{parentOptions.map(o=>{const st=statusText(TASK_STATUS_LABEL, o.status); return <option key={o.id} value={o.id}>{(o.title||'').slice(0,40)}
 {o.status==='completed'?' ✓':''}（{st}）</option>;})}
 </select></div><div><label className="block text-sm font-medium mb-1">岗位（可选）</label><select value={newTask.positionId} onChange={e=>{positionTouchedRef.current=true; setNewTask({...newTask,positionId:e.target.value});}} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">不指派岗位</option>{positionOptions.map(p=><option key={p.id} value={p.id}>{p.name}
 </option>)}
@@ -710,17 +948,42 @@ export default function TasksPage() {
 {positionSuggestion&&positionSuggestion.positionId!==newTask.positionId&&<div className="mt-1.5 flex items-center gap-2 text-xs text-ink-mute"><span>建议：{positionSuggestion.name}（命中 {positionSuggestion.hits.slice(0,3).join('、')}）</span><button type="button" onClick={()=>{positionTouchedRef.current=true; setNewTask({...newTask,positionId:positionSuggestion.positionId});}} className="shrink-0 px-2 py-0.5 rounded border border-accent/30 text-accent hover:bg-accent-soft">采用</button></div>}
 {positionOptions.length===0&&<p className="mt-1 text-xs text-ink-mute">本项目没有已启用的岗位——可到「岗位」页启用并绑定本项目。</p>}
 </div>{/* zx_20260909_1 M4(Z1): 新建即选"关联方案(规划)"——创建即落 scheme_ref, 先于 ≈10s 自动动工; 仅 link_at_create 开 & 同项目有方案任务 */}
-{linkOn && createPlans.length>0 && <div><label className="block text-sm font-medium mb-1">🔗 关联方案（规划）</label><select value={newTask.planTaskId} onChange={e=>setNewTask({...newTask,planTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">无（不关联方案）</option>{createPlans.map(p=><option key={p.id} value={p.id}>{(p.title||'').slice(0,40)}（{statusText(TASK_STATUS_LABEL, p.status)} · M{p.milestoneCount}）</option>)}
+{linkOn && createPlans.length>0 && <div><label className="block text-sm font-medium mb-1">🔗 关联方案（规划）</label><select value={newTask.planTaskId} disabled={schedEnabled} onChange={e=>setNewTask({...newTask,planTaskId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"><option value="">无（不关联方案）</option>{createPlans.map(p=><option key={p.id} value={p.id}>{(p.title||'').slice(0,40)}（{statusText(TASK_STATUS_LABEL, p.status)} · M{p.milestoneCount}）</option>)}
 </select></div>}
+{/* zx_20261215_5：定时执行——把当前任务保存成通用定时计划（到点自动落普通任务，不立即执行） */}
+<div className="rounded-control border border-line-strong p-3 space-y-2">
+  <label className="flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+    <input type="checkbox" checked={schedEnabled} onChange={e=>setSchedEnabled(e.target.checked)} />
+    定时执行（到点自动创建任务，不立即执行）
+  </label>
+  {schedEnabled && (
+    <div className="space-y-2">
+      <ScheduleKindFields
+        kind={schedKind}
+        setKind={setSchedKind}
+        runAt={schedRunAt}
+        setRunAt={setSchedRunAt}
+        intervalMinutes={schedIntervalMin}
+        setIntervalMinutes={setSchedIntervalMin}
+        cron={schedCron}
+        setCron={setSchedCron}
+        timezone={schedTimezone}
+        setTimezone={setSchedTimezone}
+      />
+      <p className="text-xs text-ink-mute">到点后由统一调度引擎落成一条普通任务（本次不立即创建）；cron 按系统本地时区解释，一次性计划触发一次后自动停用。</p>
+      <div className="rounded-control border border-warn/30 bg-warn-soft/40 px-3 py-2 text-xs text-warn">定时计划会保存：标题、描述、优先级、验收标准、岗位。父任务 / 关联方案 / 附件 / 契约三项不随计划保存（到点创建普通任务后再补）。</div>
+    </div>
+  )}
+</div>
 {/* zx_20261013_1 批二(K7): 本地挂件——选/拖文件随建任务一并挂上（件就在手边，路在此接通） */}
-<div><label className="block text-sm font-medium mb-1">附件（可选）</label><div onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();dropAttachments(e.dataTransfer?.files??null);}} onClick={pickAttachments} className="border-2 border-dashed rounded-control p-3 text-center text-xs text-ink-mute hover:border-accent/40 hover:text-accent cursor-pointer">拖文件到此，或点击选择（图片/文档/音视频）</div>{newTask.attachmentPaths.length>0&&<ul className="mt-2 space-y-1">{newTask.attachmentPaths.map(p=><li key={p} className="flex items-center justify-between gap-2 text-xs bg-paper rounded px-2 py-1"><span className="truncate" title={p}>{p.split(/[\\/]/).pop()}
+<div><label className="block text-sm font-medium mb-1">附件（可选）</label><div onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault(); if (schedEnabled) return; dropAttachments(e.dataTransfer?.files??null);}} onClick={()=>{ if (schedEnabled) return; void pickAttachments(); }} className={`border-2 border-dashed rounded-control p-3 text-center text-xs text-ink-mute ${schedEnabled ? 'opacity-40 pointer-events-none' : 'hover:border-accent/40 hover:text-accent cursor-pointer'}`}>拖文件到此，或点击选择（图片/文档/音视频）</div>{newTask.attachmentPaths.length>0&&<ul className="mt-2 space-y-1">{newTask.attachmentPaths.map(p=><li key={p} className="flex items-center justify-between gap-2 text-xs bg-paper rounded px-2 py-1"><span className="truncate" title={p}>{p.split(/[\\/]/).pop()}
 </span><button type="button" onClick={()=>removeAttachment(p)} className="text-bad hover:text-bad shrink-0">移除</button></li>)}
 </ul>}
-</div></div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowCreate(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleCreate} disabled={!newTask.title || creating} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{creating ? '创建中…' : '创建'}
+</div></div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowCreate(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleCreate} disabled={!newTask.title || creating} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">{creating ? '创建中…' : schedEnabled ? '保存定时计划' : '创建'}
 </button></div></div></div>}
       {showEdit && editing && <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={()=>setShowEdit(false)}><div className="bg-surface rounded-card shadow-lg p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto" onClick={e=>e.stopPropagation()}><h3 className="text-lg font-bold mb-4">编辑任务</h3><div className="space-y-3"><div><label className="block text-sm font-medium mb-1">标题</label><input value={editForm.title} onChange={e=>setEditForm({...editForm,title:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent"/>
 </div><div><label className="block text-sm font-medium mb-1">描述</label><textarea value={editForm.description} onChange={e=>setEditForm({...editForm,description:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={6}/>
-</div><div><label className="block text-sm font-medium mb-1">优先级</label><select value={editForm.priority} onChange={e=>setEditForm({...editForm,priority:Number(e.target.value)})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value={0}>普通</option><option value={1}>优先</option><option value={2}>紧急</option><option value={3}>最高</option></select></div>
+</div><div><label className="block text-sm font-medium mb-1">优先级</label><TaskPrioritySelect value={editForm.priority} onChange={(v)=>setEditForm({...editForm,priority:v})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"/></div>
 <div><label className="block text-sm font-medium mb-1">验收标准</label><textarea value={editForm.acceptance_criteria} onChange={e=>setEditForm({...editForm,acceptance_criteria:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm focus:outline-none focus:ring-2 focus:ring-accent leading-relaxed resize-y" rows={4} placeholder="完成标准（可选）"/>
 {countReqBullets(editForm.description)>=5&&acceptanceCount(editForm.acceptance_criteria)<=2&&<p className="mt-1 text-mini text-warn">题面有 {countReqBullets(editForm.description)} 条 `- ` 要求，验收只有 {acceptanceCount(editForm.acceptance_criteria)} 条；建议逐条对照后再提交（不阻断）。</p>}
 </div><div><label className="block text-sm font-medium mb-1">岗位（可选）</label>{editing.status==='completed'||editing.status==='archived'?<p className="text-xs text-ink-mute">任务已结束（完成/归档）——不能改派岗位：那会改写已沉淀经验的来路。</p>:<><select value={editForm.positionId} onChange={e=>setEditForm({...editForm,positionId:e.target.value})} className="w-full px-3 py-2 border rounded-control text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-accent"><option value="">不指派岗位</option>{positionOptions.map(p=><option key={p.id} value={p.id}>{p.name}
@@ -743,7 +1006,45 @@ export default function TasksPage() {
       </select>}
   <p className="mt-1 text-xs text-ink-mute">任务级写作用域；对话回复不会改变它。只出方案请选「仅方案」。</p>
 </div>
-</div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>setShowEdit(false)} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleUpdate} disabled={!editForm.title} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button></div></div></div>}
+{/* zx_20261215_5：编辑任务时调整定时计划（关联 generic 可改/取消；无计划可新增；项目/例行只读提示） */}
+{editSchedLoading ? (
+  <div className="text-xs text-ink-mute">正在读取关联的定时计划…</div>
+) : editLinkedOther ? (
+  <div className="rounded-control border border-line bg-paper px-3 py-2 text-xs text-ink-soft">该任务由「{editLinkedOther}」定时计划产生；如需调整触发时间，请到{editLinkedOther === '项目 cron' ? '项目页' : '岗位页'}管理。</div>
+) : (
+  <div className="rounded-control border border-line-strong p-3 space-y-2">
+    <label className="flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+      <input type="checkbox" checked={editSchedEnabled} onChange={e=>setEditSchedEnabled(e.target.checked)} />
+      {editLinkedSchedule ? '定时计划（调整触发设置）' : '定时执行（到点按本任务内容再创建一条新任务）'}
+    </label>
+    {editLinkedSchedule && !editLinkedWasActive && editLinkedSchedule.kind === 'once' && (
+      <p className="text-xs text-ink-mute">原一次性计划已执行；勾选并填写新的执行时间可重新定时（到点再创建一条新任务）。</p>
+    )}
+    {editLinkedSchedule && editLinkedWasActive && !editSchedEnabled && (
+      <p className="text-xs text-warn">取消勾选并保存将删除该定时计划（当前任务保留，不再定时触发）。</p>
+    )}
+    {!editLinkedSchedule && (
+      <p className="text-xs text-ink-mute">到点会按你保存的标题/描述/验收/优先级/岗位再创建一条普通任务；当前任务不自动执行。</p>
+    )}
+    {editSchedEnabled && (
+      <div className="space-y-2">
+        <ScheduleKindFields
+          kind={editSchedKind}
+          setKind={setEditSchedKind}
+          runAt={editSchedRunAt}
+          setRunAt={setEditSchedRunAt}
+          intervalMinutes={editSchedIntervalMin}
+          setIntervalMinutes={setEditSchedIntervalMin}
+          cron={editSchedCron}
+          setCron={setEditSchedCron}
+          timezone={editSchedTimezone}
+          setTimezone={setEditSchedTimezone}
+        />
+      </div>
+    )}
+  </div>
+)}
+</div><div className="flex justify-end gap-2 mt-6"><button onClick={()=>{setShowEdit(false); resetEditSchedule();}} className="px-4 py-2 border rounded-control text-sm hover:bg-paper">取消</button><button onClick={handleUpdate} disabled={!editForm.title} className="px-4 py-2 bg-accent text-paper rounded-control text-sm hover:bg-accent/90 disabled:opacity-50">保存</button></div></div></div>}
     </div>
   );
 }

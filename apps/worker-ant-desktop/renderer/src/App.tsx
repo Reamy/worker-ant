@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { useState, useEffect, Suspense, lazy } from 'react';
+import { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import AppLayout from './components/AppLayout';
 import LoginPage from './pages/LoginPage';
 // zx_20260909 X1(就地成果抽屉): 全局轻状态 Provider——任意入口 open(id) 就地展开主要成果详情(版本流/验收/溯源/预览)
@@ -9,6 +9,9 @@ import { requestImOutbox } from './lib/uiIntent';
 // zx_20261011_5: 补一条**会话级**软跳过出口（`isOnboardingSkipped`）——判据不变，只是给"先逛逛"的用户放行一次。
 import { needsSetup } from './lib/firstRun';
 import { isOnboardingSkipped } from './lib/onboardingSkip';
+// zx_20261218_7：启动加载页使用 WA 动画（源：business-plan/materials/images/loading.mp4）。
+import loadingLoop from './assets/loading.mp4';
+import { introSafetyMs, shouldHoldStartup } from './lib/startup-gate';
 
 // 代码分割：页面组件懒加载，减少首屏 JS 体积
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
@@ -43,6 +46,9 @@ const InboxPage = lazy(() => import('./pages/InboxPage'));
 // zx_20261208_4 S4：自进化台账 / 效能页。**不登记进 `navConfig.ts`**（方案边界⑤：不新增导航入口）——
 //   它由运维页「自省周报」卡片进入（深链 `/self-evolve`），是同一域内的下钻页，不是新的一级入口。
 const SelfEvolvePage = lazy(() => import('./pages/SelfEvolvePage'));
+// zx_20261215_2 S2：定时任务管理页（`/schedules`）。同样**不登记进 `navConfig.ts`**（导航真源仍 24 项）——
+//   由运维页「cron 心跳」卡片的入口进入（深链），是同一域内的下钻页，不是新的一级入口。
+const SchedulesPage = lazy(() => import('./pages/SchedulesPage'));
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'));
 const PreferencesPage = lazy(() => import('./pages/PreferencesPage'));
 // zx_20261005 M14: 两个向导各归其位——`SetupPage`（真·安装向导，`/onboarding`，阻塞）
@@ -50,6 +56,67 @@ const PreferencesPage = lazy(() => import('./pages/PreferencesPage'));
 const SetupPage = lazy(() => import('./pages/SetupPage'));
 const PreferencesWizardPage = lazy(() => import('./pages/PreferencesWizardPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+
+/** zx_20261218_7/8：全屏启动加载页——首轮动画必须完整播完一次；加载未完成时继续循环等待。 */
+function StartupLoading({ ready, onIntroDone }: { ready: boolean; onIntroDone: () => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const safetyRef = useRef<number | undefined>(undefined);
+  const doneRef = useRef(false);
+  const [introDone, setIntroDone] = useState(false);
+  const finishIntro = () => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    setIntroDone(true);
+    onIntroDone();
+  };
+  const armSafety = (ms: number) => {
+    if (safetyRef.current !== undefined) window.clearTimeout(safetyRef.current);
+    safetyRef.current = window.setTimeout(finishIntro, ms);
+  };
+  useEffect(() => {
+    // 兜底：视频/元数据一直不响应也不永久卡在启动页。
+    const hard = window.setTimeout(finishIntro, 8000);
+    return () => {
+      window.clearTimeout(hard);
+      if (safetyRef.current !== undefined) window.clearTimeout(safetyRef.current);
+    };
+  }, []);
+  const handleEnded = () => {
+    if (safetyRef.current !== undefined) {
+      window.clearTimeout(safetyRef.current);
+      safetyRef.current = undefined;
+    }
+    finishIntro();
+    if (!ready) {
+      // 首轮已完整播完但应用尚未加载完 ⇒ 从头继续循环等待。
+      const v = videoRef.current;
+      if (v) {
+        try { v.currentTime = 0; void v.play().catch(() => {}); } catch { /* ignore */ }
+      }
+    }
+  };
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-paper px-6">
+      <div className="text-center flex flex-col items-center">
+        <video
+          ref={videoRef}
+          src={loadingLoop}
+          className="h-40 w-40 sm:h-48 sm:w-48 rounded-2xl object-cover shadow-sm ring-1 ring-line"
+          autoPlay
+          muted
+          playsInline
+          preload="auto"
+          loop={introDone}
+          onLoadedMetadata={(e) => armSafety(introSafetyMs(e.currentTarget.duration))}
+          onEnded={handleEnded}
+          onError={() => finishIntro()}
+          aria-hidden="true"
+        />
+        <p className="mt-4 text-ink-mute text-sm">工蚁启动中…</p>
+      </div>
+    </div>
+  );
+}
 
 function PageLoader() {
   return (
@@ -63,6 +130,8 @@ function ProtectedRoute() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   // zx_20261005 M14: 首启拦人改由**状态**定（`setup:state`）；`null` = 还没答上来，此时先别拦也别放行。
   const [setup, setSetup] = useState<boolean | null>(null);
+  // zx_20261218_8：首轮启动动画是否已完整播放一次（就绪 + 播完才放行；未就绪则循环等待）。
+  const [introDone, setIntroDone] = useState(false);
   // zx_20261011_5: 会话级软跳过——挂载时取一次（跳过后必 `navigate` 到受保护路由 ⇒ 本组件重挂载，届时读到新值）。
   const [dismissed] = useState<boolean>(() => isOnboardingSkipped());
 
@@ -134,15 +203,9 @@ function ProtectedRoute() {
     }
   }
 
-  if (authed === null || setup === null) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-paper">
-        <div className="text-center">
-          <div className="animate-spin h-8 w-8 border-2 border-accent border-t-transparent rounded-full mx-auto mb-3" />
-          <p className="text-ink-mute text-sm">工蚁启动中…</p>
-        </div>
-      </div>
-    );
+  const loadingReady = authed !== null && setup !== null;
+  if (shouldHoldStartup(loadingReady, introDone)) {
+    return <StartupLoading ready={loadingReady} onIntroDone={() => setIntroDone(true)} />;
   }
 
   if (!authed) return <Navigate to="/login" replace />;
@@ -201,6 +264,8 @@ export default function App() {
           <Route path="/ops" element={<OpsPage />} />
           {/* zx_20261208_4 S4：自进化台账（效能列 + 退役）。下钻页，不进导航表。 */}
           <Route path="/self-evolve" element={<SelfEvolvePage />} />
+          {/* zx_20261215_2 S2：定时任务管理页（下钻页，不进导航表；入口在运维页 cron 心跳卡片）。 */}
+          <Route path="/schedules" element={<SchedulesPage />} />
           <Route path="/activity" element={<ActivityPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/tasks" element={<TasksPage />} />

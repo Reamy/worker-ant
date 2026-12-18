@@ -20,10 +20,18 @@ export function cnyFactor(modelName: string): number { return modelPriceInUsd(mo
 // 只读探索工具：连续多次调用(不同参数)属正常探索，不参与"同工具循环"检测
 export const EXPLORATION_TOOLS = new Set(['read_file', 'list_files', 'search_content', 'file_retrieval', 'get_current_time']);
 // 只读型 bash 命令（目录/文件探索）：与 EXPLORATION_TOOLS 一视同仁，避免 find/ls/cat 枚举大型源码被误判为死循环。
-// 不含 python3/node/git/sed/awk/echo——它们可能有副作用或真死循环，仍参与循环检测。
+// 不含 python3/node/git/echo——它们可能有副作用或真死循环，仍参与循环检测。
+// zx_20261215_3 B3（M-09）：`sed`/`awk` 的只读读文件形态（`sed -n … file`、`awk '…' file`）同样是探索——
+//   它们早在 bash 白名单 `SAFE_READONLY_COMMANDS` 里可执行，却没在这里计数，导致模型靠 `sed -n`/`awk`
+//   绕过探索配额（S2 在 40 次告警后仍大量放行）。写形 `sed -i`/带输出重定向仍由 bash 白名单拒绝，判据不放宽。
+// zx_20261218_1 S4（M-01）：改钉——**单文件只读** `sed -n '<行号范围>p' <单个文件>` 与 `head/tail` 同豁免
+//   （`isExplicitSingleFileRead` 补认这一支）；sed 的写回（`-i`）/多文件/复杂脚本（`-e`/`-f`/`w`/`r`/`e`/`s`）
+//   仍计配额；`awk` 仍不豁免。本集合（探索分类）一字未动——豁免只在 `isExplicitSingleFileRead` 一处。
 export const READ_ONLY_BASH_CMDS = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'find', 'tree', 'pwd', 'grep', 'file', 'du', 'df', 'diff', 'which', 'whoami', 'date', 'env', 'uname',
   // zx_20261105_1 M6：只读内省也是探测（与 bash 白名单同批增补）。
-  'javap', 'stat', 'shasum', 'md5sum']);
+  'javap', 'stat', 'shasum', 'md5sum',
+  // zx_20261215_3 B3：只读读文件形态的 sed/awk（与 SAFE_READONLY_COMMANDS 同尺）。
+  'sed', 'awk']);
 
 /**
  * zx_20261105_1 M6：构建/运行命令**一律不计探索次数**。
@@ -37,9 +45,12 @@ export const BUILD_RUN_COMMANDS = new Set([
 ]);
 
 export function isExplorationCall(toolName: string, args: unknown): boolean {
+  // zx_20261218_3 S2（M-02）：两把 shell 的「只读探索」判据都再或上**只读内联解释器探针**
+  //   （`python3 -c` / `node -e`，判据见 `isReadOnlyInlineInterpreterProbe`）——与 `countsTowardToolQuota`
+  //   同引这一份，故 `python3 -c` 配额耗尽后与 `grep -rn` 一样被 `exploration_limit` 拒。
   if (EXPLORATION_TOOLS.has(toolName)) return true;
   const cmd = (args as { command?: string } | undefined)?.command?.trim() ?? '';
-  if (toolName === 'bash') return isReadOnlyProbeCommand(args);
+  if (toolName === 'bash') return isReadOnlyProbeCommand(args) || isProbeScriptCommand(args) || isReadOnlyInlineInterpreterProbe(args);
   if (toolName === 'execute_command') {
     // ① 只读验证命令(如 python3 -m py_compile / --version)不参与循环检测，避免收尾验证被误判为死循环（zx_20260909 #7a 原意）
     if (/^(python3?|node)\s+(-m\s+py_compile|--version|-V|-v)\b/.test(cmd)) return true;
@@ -47,7 +58,7 @@ export function isExplorationCall(toolName: string, args: unknown): boolean {
     //   旧写法只答 ①，于是同一条 `ls -la`：`bash` 判探索、`execute_command` 判"非探索"——换一把 shell 即
     //   绕过探索收敛闸与配额处置（与 F13「换个名字做同一件事」同族）。两支相或后，两把 shell 在
     //   **计数尺**（`exploreCmdN` / `countsTowardToolQuota`）与**处置尺**（`makeNonExplorationCappedTool`）上同判。
-    return isReadOnlyProbeCommand(args);
+    return isReadOnlyProbeCommand(args) || isProbeScriptCommand(args) || isReadOnlyInlineInterpreterProbe(args);
   }
   return false;
 }
@@ -64,11 +75,65 @@ export function isReadOnlyProbeCommand(args: unknown): boolean {
 }
 
 /**
+ * zx_20261216_1 B3（M-14）：**跑自写探针脚本**也计探索——`write_file _probe_*.py` + `python3 <它>` 曾是
+ * 绕过探索配额的路径（S1 前 3.5 分钟写 12 个 `_probe_*.py` 跑了 59 次 bash；撞 40 次配额后又写
+ * `_probe_..._grep.py` 继续跑）。只认脚本 basename 以 `_probe` 开头（或落 `data/_sandbox/` 的一次性脚本），
+ * 不把正常测试/构建/校验命令算进来（它们照常不计额度）。
+ */
+export function isProbeScriptCommand(args: unknown): boolean {
+  const cmd = (args as { command?: string } | undefined)?.command?.trim() ?? '';
+  if (!cmd) return false;
+  if (BUILD_RUN_COMMANDS.has(cmd.split(/\s+/)[0]?.split('/').pop() ?? '') === false) return false;
+  return /\b(?:python3?|node|tsx|ts-node)\s+(?:[^\s;|&]*\/)?(?:_probe[^\s;|&]*\.(?:py|m?js|cjs|ts))/i.test(cmd)
+    || /\b(?:python3?|node|tsx|ts-node)\s+(?:[^\s;|&]*\/)?data\/_sandbox\/[^\s;|&]*\.(?:py|m?js|cjs|ts)\b/i.test(cmd);
+}
+
+/**
+ * zx_20261218_3 S2（M-02）：**只读内联解释器探针**——`python3 -c '<script>'` / `node -e '<expr>'`（`--eval` 同）。
+ *
+ * 病根（真事故 `fc4e262d` 监控 M-02，v2 已订正前提）：计数尺与拦截尺**本已同判**（两处都读
+ *   `isExplorationCall`）——真因是**分类白名单**：`python3`/`node` 在 `BUILD_RUN_COMMANDS` ⇒
+ *   `isReadOnlyProbeCommand` 恒 false，`isProbeScriptCommand` 只认 `_probe*.py`/`data/_sandbox` ⇒
+ *   `python3 -c "…"` 被判「非探索」⇒ 既不计入 36、也不被拦，可无限只读查库/扫盘绕过配额
+ *   （实况：配额 36/36 打满后 `python3 -c` 仍放行，`grep -rn` 已被 `exploration_limit` 拒）。
+ *   本函数补的是**分类判据**（一处），不是再造第二把尺——它经同一个 `isExplorationCall` 被
+ *   计数（`countsTowardToolQuota`）与处置（`makeNonExplorationCappedTool`）同引。
+ *
+ * 只认：解释器（`python`/`python3`/`node`）+ 内联开关（`-c` / `-e` / `--eval`）+ 非空脚本，且
+ *   · **单行**：含换行 ⇒ false（多行 `python3 -c` 仍由 `illegal_char` 判据拒，不在此误放）；
+ *   · **引号外无 shell 元字符**（`| & ; \` $ > < ( ) { }`）——引号里的 `;`/`|` 是脚本内容（同
+ *     `maskQuotedSegments` 口径），引号外的才是管道/重定向/串联。
+ *
+ * 不归它管的口径（**一字不动**）：
+ *   · `python3 <file>` / `node <file>` 的测试/构建脚本仍不计探索（只认既有 `_probe*.py`/`data/_sandbox` 规则）；
+ *   · `python3 -m py_compile` 等只读验证仍不计配额（`countsTowardToolQuota` 不含它）；
+ *   · 单文件只读豁免（`isExplicitSingleFileRead`：head/tail/cat/grep 单文件/`sed -n`）仍是另一把窄尺，不动。
+ */
+export function isReadOnlyInlineInterpreterProbe(args: unknown): boolean {
+  const raw = (args as { command?: string } | undefined)?.command?.trim() ?? '';
+  if (!raw) return false;
+  if (/[\n\r]/.test(raw)) return false;
+  if (/[|><;&`$(){}]/.test(maskQuotedSegments(raw))) return false;
+  const words = splitShellWords(raw);
+  const head = (words[0] ?? '').split('/').pop() ?? '';
+  const flag = words[1] ?? '';
+  const script = words[2] ?? '';
+  if (!script.trim()) return false;
+  if (head === 'python' || head === 'python3') return flag === '-c';
+  if (head === 'node') return flag === '-e' || flag === '--eval';
+  return false;
+}
+
+/**
  * zx_20261125_3 B5「限」：**明确单文件只读**——只用于 A3 探索配额的窄豁免，不改循环检测。
  *
  * 真标本：子任务 3 有 17 次 `exploration_limit`，多为 `head/cat/grep` 单个文件被拒；模型改用
  * `python3` 绕过。本判据只认五条命令、单个文件、无递归/glob/管道/重定向；`ls/find/grep -r` 仍计配额。
  * 纯函数、零 IO：文件/目录靠 basename 含 `.` 保守判定（无扩展名文件不豁免，宁可多计）。
+ *
+ * zx_20261218_1 S4（M-01）：补认**单文件只读 `sed -n '<行号范围>p' <单个文件>`**（与 head/tail 同性质；
+ *   真标本 12/36 次探索是它，50 秒打满硬线）。只认 `-n` + 纯行号范围脚本 + 恰好一个文件操作数，
+ *   写回/多文件/复杂脚本仍计配额（判据见 `isReadonlySedRangePrint`）；`awk` 仍不豁免。
  */
 export function isExplicitSingleFileRead(args: unknown): boolean {
   const raw = (args as { command?: string } | undefined)?.command?.trim() ?? '';
@@ -79,6 +144,9 @@ export function isExplicitSingleFileRead(args: unknown): boolean {
   // 按"引号内容算一个词"分词：`grep "a|b" f` ⇒ ['grep','a|b','f']。
   const words = splitShellWords(raw);
   const head = (words[0] ?? '').split('/').pop() ?? '';
+  // zx_20261218_1 S4（M-01）：单文件只读 `sed -n '<行号范围>[p]' <单个文件>` 与 head/tail 同豁免。
+  //   只认 `-n` + 纯行号范围脚本 + 恰好一个文件操作数；`-i`/`-e`/`-f`/写回命令/多文件/通配一律不豁免。
+  if (head === 'sed') return isReadonlySedRangePrint(words.slice(1));
   // zx_20261127_4 B3-b：补上"产出后自检"用的四条元数据命令（`stat` 看大小/mtime、`file` 看类型、
   //   `shasum`/`md5sum` 看内容指纹）——它们同样是**单文件**、无递归、无通配，与 `wc` 同性质。
   if (!['cat', 'head', 'tail', 'wc', 'grep', 'stat', 'file', 'shasum', 'md5sum'].includes(head)) return false;
@@ -116,10 +184,46 @@ export function isExplicitSingleFileRead(args: unknown): boolean {
   const target = head === 'grep'
     ? (patternViaOption ? (operands.length === 1 ? operands[0]! : '') : (operands.length === 2 ? operands[1]! : ''))
     : (operands.length === 1 ? operands[0]! : '');
+  return isSingleFileOperand(target);
+}
+
+/**
+ * 单文件操作数的**本名判据**（所有被豁免的命令共用这一处）：无扩展名/目录/通配一律保守不豁免。
+ * 纯函数、零 IO（不 stat 盘）。
+ */
+function isSingleFileOperand(target: string): boolean {
   if (!target || target.endsWith('/') || /[*?\[\]]/.test(target)) return false;
   const base = target.split('/').pop() ?? '';
   if (!base || base === '.' || base === '..') return false;
   return base.includes('.');
+}
+
+/**
+ * zx_20261218_1 S4（M-01）：**单文件只读 `sed -n '<行号范围>[p]' <单个文件>`** 的窄判据
+ * （`isExplicitSingleFileRead` 的一支；零 IO 纯函数）。
+ *
+ * 只认：`-n` + 一个纯行号范围脚本（`N`、`N,M`、`N,$`，可在范围后带 `p`，如 `1,60p`/`181,260p`/`120p`）
+ *       + 恰好一个文件操作数（复用 `isSingleFileOperand` 的本名规则）。
+ * 其余一律 `false` ⇒ 仍计探索配额：`-i`（写回）、`-e`/`-f`（外部/多脚本）、`s///`/`w`/`r`/`e` 等命令、
+ * 多文件、通配、引号外管道/重定向/分号（后者已在调用方 `maskQuotedSegments` 处挡掉）。
+ */
+const SED_RANGE_PRINT_RE = /^\d+(?:,(?:\d+|\$))?p?$/;
+
+function isReadonlySedRangePrint(args: readonly string[]): boolean {
+  let sawN = false;
+  let script: string | undefined;
+  const operands: string[] = [];
+  for (const w of args) {
+    if (w.startsWith('-') && w !== '-') {
+      if (w === '-n') { sawN = true; continue; }
+      return false; // -i / -e / -f / 任何其它选项：不豁免（宁可多计）
+    }
+    if (script === undefined) { script = w; continue; }
+    operands.push(w);
+  }
+  if (!sawN || script === undefined || !SED_RANGE_PRINT_RE.test(script)) return false;
+  if (operands.length !== 1) return false;
+  return isSingleFileOperand(operands[0]!);
 }
 
 /** 把引号内内容替换成空格，只留下引号外的字符——用于判"是不是真的管道/重定向"。 */
@@ -190,7 +294,10 @@ export function countsTowardToolQuota(
   opts?: { fileReadsExempt?: boolean },
 ): boolean {
   if (toolName === 'bash' || toolName === 'execute_command') {
-    if (!isReadOnlyProbeCommand(args)) return false;
+    // zx_20261218_3 S2（M-02）：只读内联解释器探针（`python3 -c` / `node -e`）与同类只读探索**同计**——
+    //   与 `isExplorationCall` 的 shell 两支引的是**同一份**判据 `isReadOnlyInlineInterpreterProbe`，
+    //   不在这里另写第二处判断；`python3 <file>` / `node <file>` 测试构建脚本仍不计。
+    if (!isReadOnlyProbeCommand(args) && !isProbeScriptCommand(args) && !isReadOnlyInlineInterpreterProbe(args)) return false;
     // zx_20261125_3 B5：明确单文件只读不计配额；目录枚举/递归仍计。
     if (opts?.fileReadsExempt && isExplicitSingleFileRead(args)) return false;
     return true;
@@ -305,8 +412,13 @@ export function advanceLoopRun(stepFps: readonly string[], prev: LoopRun): LoopR
  */
 export const MIXED_SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'execute_command']);
 
-/** D3 的**处置范围**（唯一一处列举）：原本是 `killKeys` 里的行内字面量。含混合类，故**不能**由纯探索集推出 */
-export const D3_GATE_TOOLS: readonly string[] = ['search_content', 'search_web', 'execute_command', 'bash'];
+/**
+ * D3 的**处置范围**（唯一一处列举）：原本是 `killKeys` 里的行内字面量。含混合类，故**不能**由纯探索集推出。
+ * zx_20261217_5 B2（M-02/M-20）：`search_content` **不在**此列——它不占探索配额，是配额文案明示的
+ *   免费替代（`tool-registry` 的 hardMsg「替代出路：read_file / search_content 不占本配额」）；旧实现把它
+ *   放进收敛处置范围 ⇒ 收敛时把替代出路一并禁用（文案与行为自相矛盾）。收敛只禁 `search_web` + 窄化两把 shell。
+ */
+export const D3_GATE_TOOLS: readonly string[] = ['search_web', 'execute_command', 'bash'];
 
 /**
  * 该工具的**每一次**调用是否都是探索——`true` ⇒ 整工具禁用与逐调用判**同义**；`false` ⇒ 只能逐调用判。
@@ -402,6 +514,14 @@ export function budgetBandOf(ratio: number): number {
  */
 export const BUDGET_HARD_STOP_TOOLS = [
   'write_file', 'create_deliverable', 'register_deliverable', 'finalize_task', 'update_task_status', 'ask_user', 'escalate_to_human',
+  // zx_20261216_1 B2（M-15）：98% 档仍保留 edit_file——实施中途被预算闸禁掉 edit_file 会让 4 处补丁落不了盘
+  //   （真库标本 S1：94 行调查完、正要 apply 时被拒「工具 edit_file 已禁用」，只能交 partial 底稿）。
+  //   read_file/bash 仍禁（防继续读大输出膨胀 context），只留「把当前原子改动写完」。
+  // zx_20261217_1 B2（修 M-19）：`execute_command` 逐步放回硬限白名单，但由 exec-step 包一层
+  //   「仅放行 git add / git commit 收尾提交」的窄口（`isHardCapGitClosingCommand`）；
+  //   其余命令在 98% 档仍被拒——不放任大输出回传，也不让「已完成改动」因无法提交而卡死收口。
+  'edit_file',
+  'execute_command',
 ] as const;
 
 export const BUDGET_WARN_TOOLS = [

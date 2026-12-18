@@ -251,8 +251,8 @@ function main(): void {
       },
     });
     ok(v1.ok, 'C-4h v1 旧包仍可解析（无角色位）');
-    const v3 = validateBundle({ format: BUNDLE_FORMAT, formatVersion: 3 });
-    eq(!v3.ok && v3.code, 'BAD_VERSION', 'C-4i 不认识的格式版本 ⇒ 拒');
+    const v4 = validateBundle({ format: BUNDLE_FORMAT, formatVersion: 4 });
+    eq(!v4.ok && v4.code, 'BAD_VERSION', 'C-4i 不认识的格式版本 ⇒ 拒');
     d.close();
   }
 

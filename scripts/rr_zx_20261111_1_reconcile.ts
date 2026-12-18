@@ -9,7 +9,9 @@
  *   R-2 未声明且**有 taskId**：59s ⇒ 不重排；61s ⇒ 重排（旧行为保留）。
  *   R-3 未声明且**无 taskId**：5 分钟 ⇒ 不重排；11 分钟 ⇒ 重排（保守缺省 10 分钟）。
  *   R-4 有真实 run（`hasTaskRun`）⇒ 任何年龄都不重排；注销后同一把键立刻可对账。
- *   R-5 `processPending` 守卫与对账**同一把尺**：声明 200s 时新作业 100s 不抢跑、201s 才接手。
+ *   R-5 `processPending` 守卫：声明 200s 时新作业 100s 不抢跑；201s 若旧 handler 仍在 await 活体
+ *       （zx_20261218_2 B1 起）仍不抢跑（超声明上界只告警，不重排复制）；活体收尾后新作业才接手；
+ *       另侧：无 awaiting token 的非活体陈旧条目超声明宽限仍释放并接手（旧兜底不回退）。
  *   R-6 静态接线：`register` 收 `orphanGraceMs`、两处守卫都走 `orphanMsOf`、
  *       `project-init-brief` 登记 200s（作业自身超时 + 30s）。
  *
@@ -196,8 +198,8 @@ async function main(): Promise<void> {
     sch.stop();
   }
 
-  // ═══ R-5｜processPending 守卫与对账同一把尺 ═════════════════════════════
-  console.log('\n【R-5】新作业不得在声明宽限内抢跑');
+  // ═══ R-5｜processPending 守卫：活体无条件让位；非活体陈旧条目超界仍接手 ═════
+  console.log('\n【R-5】活体（含超声明上界）新作业不抢跑；非活体陈旧条目超界仍释放并接手');
   {
     const db = mkdb();
     const sch = new TaskScheduler(db as never);
@@ -225,17 +227,55 @@ async function main(): Promise<void> {
     ok(inside.inflight.has('brief:q'), 'R-5c 键仍在册');
     eq(jobRow(db, 'q2').status, 'pending', 'R-5d 新作业老实等在队里');
 
-    now += 101_000; // 总计 201s
+    now += 101_000; // 总计 201s（> 声明 200s）
+    await inside.processPending();
+    await tick();
+    eq(calls, 1, 'R-5e ★超声明宽限但 handler 仍在 await（活体）⇒ 仍不让位/不并发复制');
+    eq(jobRow(db, 'q1').status, 'running', 'R-5f 活体旧作业行仍 running（不被释放收尾）');
+    eq(jobRow(db, 'q2').status, 'pending', 'R-5g 新作业仍老实等在队里');
+    ok(inside.inflight.has('brief:q'), 'R-5h 原在途键仍由旧活体持有');
+
+    // 旧活体正常收尾释放键后，新作业才被接手
+    gates[0]!(); await pA; await tick();
+    ok(!inside.inflight.has('brief:q'), 'R-5i 旧活体收尾后键已释放');
+    eq(jobRow(db, 'q1').status, 'done', 'R-5j 旧作业正常收尾记 done');
     const pB = inside.processPending();
     await tick();
-    eq(calls, 2, 'R-5e ★超声明宽限且无真实 run ⇒ 释放并接手');
-    eq(jobRow(db, 'q1').error, 'inflight_orphan_released', 'R-5f 死作业如实收尾并留因由');
-    eq(jobRow(db, 'q2').status, 'running', 'R-5g 新作业接手在跑');
-
-    gates[0]!(); await pA; await tick();
-    ok(inside.inflight.has('brief:q'), 'R-5h 旧 run 收尾后新 run 的键仍在（token 隔离未回退）');
+    eq(calls, 2, 'R-5k ★旧活体收尾后新作业才接手（0→1 反面：此前不抢跑）');
+    eq(jobRow(db, 'q2').status, 'running', 'R-5l 新作业接手在跑');
     gates[1]!(); await pB; await tick();
-    ok(!inside.inflight.has('brief:q'), 'R-5i 全部收尾后键清空');
+    ok(!inside.inflight.has('brief:q'), 'R-5m 新作业收尾后键清空');
+    sch.stop();
+  }
+  {
+    // 非活体（无 awaiting token）陈旧条目：超声明宽限仍释放旧键并接手新作业（既有兜底不回退）
+    const db = mkdb();
+    const sch = new TaskScheduler(db as never);
+    const inside = sch as unknown as SchedInternals;
+    let now = 7_500_000;
+    sch.setClock(() => now);
+    const gates: Array<() => void> = [];
+    let calls = 0;
+    sch.register('project-init-brief', async () => { calls++; await new Promise<void>((r) => gates.push(r)); },
+      { orphanGraceMs: 200_000 });
+
+    const payload = { projectId: 'proj', trigger: 'manual' };
+    addRunning(db, 'q1', 'project-init-brief', payload);
+    addPending(db, 'q2', 'project-init-brief', payload);
+    inside.inflight.set('brief:q', {
+      taskId: '', jobId: 'q1', type: 'project-init-brief', payload,
+      startedAt: now, runToken: 'stale-tk', requeues: 0,
+    });
+    inside.pending.set('brief:q', { type: 'project-init-brief', payload, jobId: 'q2' });
+
+    now += 201_000;
+    const pB = inside.processPending();
+    await tick();
+    eq(calls, 1, 'R-5n ★非活体超声明宽限 ⇒ 释放旧键并接手（调用 0→1）');
+    eq(jobRow(db, 'q1').error, 'inflight_orphan_released', 'R-5o 死作业如实收尾并留因由');
+    eq(jobRow(db, 'q2').status, 'running', 'R-5p 新作业接手在跑');
+    gates[0]!(); await pB; await tick();
+    ok(!inside.inflight.has('brief:q'), 'R-5q 收尾后键清空');
     sch.stop();
   }
 

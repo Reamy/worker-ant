@@ -129,11 +129,11 @@ let iTestDone: Promise<void> = Promise.resolve();
     const pos = (db.prepare('SELECT id FROM wa_positions ORDER BY id LIMIT 1').get() as { id: string }).id;
     const ins = db.prepare("INSERT INTO wa_tasks (id, project_id, position_id, title, status, updated_at) VALUES (?, 'p', ?, ?, 'completed', datetime('now'))");
     for (let i = 0; i < 4; i++) ins.run(crypto.randomUUID(), pos, `审核销售部第 ${i + 1} 周报销单`);
-    const before = (db.prepare('SELECT COUNT(*) AS c FROM wa_position_routines').get() as { c: number }).c;
+    const before = (db.prepare("SELECT COUNT(*) AS c FROM wa_schedules WHERE owner_kind = 'routine'").get() as { c: number }).c;
     const s = suggestRoutineCandidates(db, { projectId: 'p', positionId: pos });
     eq(s.length, 1, 'A3 同形 4 次 → 1 条建议');
     eq(s[0]?.runs, 4, 'A3 建议计数 = 4');
-    eq((db.prepare('SELECT COUNT(*) AS c FROM wa_position_routines').get() as { c: number }).c, before, 'A3 建议零写入（行数不变）');
+    eq((db.prepare("SELECT COUNT(*) AS c FROM wa_schedules WHERE owner_kind = 'routine'").get() as { c: number }).c, before, 'A3 建议零写入（行数不变）');
     const ins2 = db.prepare("INSERT INTO wa_tasks (id, project_id, position_id, title, status, updated_at) VALUES (?, 'p', ?, ?, 'completed', datetime('now'))");
     ins2.run(crypto.randomUUID(), pos, '处理税务申报');
     ins2.run(crypto.randomUUID(), pos, '整理合同台账');
@@ -174,7 +174,7 @@ let iTestDone: Promise<void> = Promise.resolve();
     eq(ctx.routine_name, '每周报销审核', 'B1 context.routine_name');
     ok(typeof ctx.period_key === 'string' && ctx.period_key.length > 0, 'B1 context.period_key 非空');
     eq(ctx.cron_triggered, true, 'B1 context.cron_triggered');
-    eq((db.prepare('SELECT COUNT(*) AS c FROM wa_position_routine_runs WHERE routine_id = ?').get(routineId) as { c: number }).c, 1, 'B1 run 行 0→1');
+    eq((db.prepare('SELECT COUNT(*) AS c FROM wa_schedule_runs WHERE routine_id = ?').get(routineId) as { c: number }).c, 1, 'B1 run 行 0→1');
 
     // B2 上一单未终态时，同期第二次先报「在跑」（顺序即优先级）；结单后再报「同期重复」
     let enq2 = 0;
@@ -187,7 +187,7 @@ let iTestDone: Promise<void> = Promise.resolve();
     eq(r2b.skipped, 'period_duplicate', 'B2 同期待重 → period_duplicate');
     eq(enq2, 0, 'B2 同期重复不再入队');
     eq((db.prepare('SELECT COUNT(*) AS c FROM wa_tasks WHERE source = ?').get('routine') as { c: number }).c, 1, 'B2 任务仍 1 条');
-    eq((db.prepare('SELECT COUNT(*) AS c FROM wa_position_routine_runs WHERE routine_id = ?').get(routineId) as { c: number }).c, 1, 'B2 run 行仍 1 条（跳过不写第二行）');
+    eq((db.prepare('SELECT COUNT(*) AS c FROM wa_schedule_runs WHERE routine_id = ?').get(routineId) as { c: number }).c, 1, 'B2 run 行仍 1 条（跳过不写第二行）');
     db.close();
   }
 
@@ -198,11 +198,11 @@ let iTestDone: Promise<void> = Promise.resolve();
     ok(r1.ok, 'B3 首单放行');
     const r2 = runRoutine(db, routineId, { trigger: 'schedule', fireAt: new Date('2026-11-30T09:00:00Z'), enqueue: () => {} });
     eq(r2.skipped, 'previous_run_open', 'B3 上一单未终态 → previous_run_open');
-    const skipped = db.prepare("SELECT * FROM wa_position_routine_runs WHERE routine_id = ? AND status = 'skipped'").get(routineId) as { reason?: string } | undefined;
+    const skipped = db.prepare("SELECT * FROM wa_schedule_runs WHERE routine_id = ? AND status = 'skipped'").get(routineId) as { reason?: string } | undefined;
     eq(skipped?.reason, 'previous_run_open', 'B3 跳过留痕带原因');
     db.prepare("UPDATE wa_tasks SET status = 'completed' WHERE id = ?").run(r1.taskId);
     eq(backfillRoutineRunForTask(db, r1.taskId, 'completed'), 1, 'B4 终态回填 0→1');
-    eq((db.prepare('SELECT status FROM wa_position_routine_runs WHERE task_id = ?').get(r1.taskId) as { status: string }).status, 'completed', 'B4 run 行已结');
+    eq((db.prepare('SELECT status FROM wa_schedule_runs WHERE task_id = ?').get(r1.taskId) as { status: string }).status, 'completed', 'B4 run 行已结');
     eq(backfillRoutineRunForTask(db, r1.taskId, 'failed'), 0, 'B4 重复回填不改已结行');
     const r3 = runRoutine(db, routineId, { trigger: 'schedule', fireAt: new Date('2026-12-07T09:00:00Z'), enqueue: () => {} });
     ok(r3.ok, 'B3 上一单已终态 → 下一期放行', r3.reason);
@@ -220,7 +220,7 @@ let iTestDone: Promise<void> = Promise.resolve();
     const bad = runRoutine(db, routineId, { trigger: 'schedule', fireAt: new Date('2026-11-30T09:00:00Z'), enqueue: () => { throw new Error('queue down'); } });
     ok(!bad.ok && bad.reason.startsWith('enqueue_failed'), 'B4 入队失败不回 ok', bad.reason);
     eq((db.prepare('SELECT COUNT(*) AS c FROM wa_tasks WHERE id = ?').get(bad.taskId) as { c: number }).c, 1, 'B4 入队失败仍留任务账');
-    eq((db.prepare('SELECT status FROM wa_position_routine_runs WHERE task_id = ?').get(bad.taskId) as { status: string }).status, 'created', 'B4 入队失败仍留运行账');
+    eq((db.prepare('SELECT status FROM wa_schedule_runs WHERE task_id = ?').get(bad.taskId) as { status: string }).status, 'created', 'B4 入队失败仍留运行账');
 
     const manual = runRoutine(db, routineId, { trigger: 'manual', fireAt: new Date('2026-12-01T09:00:00Z'), enqueue: () => { throw new Error('x'); } });
     eq(manual.skipped, 'previous_run_open', 'B4 手动跑仍受上一单在跑限制');
@@ -289,7 +289,7 @@ let iTestDone: Promise<void> = Promise.resolve();
     const dbSrc = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/database.ts'), 'utf-8')).join('\n');
     ok(/POSITION_ROUTINES_DDL/.test(dbSrc), 'C2 生产建表引 DDL 真源');
     const idx = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/index.ts'), 'utf-8')).join('\n');
-    ok(/registerRoutineJob/.test(idx) && /backfillRoutineRunForTask/.test(idx), 'C2 启动注册与终态回填已接线');
+    ok(/createScheduleTrigger/.test(idx) && /backfillRoutineRunForTask/.test(idx) && !/registerRoutineJob/.test(idx), 'C2 统一定时扫描与终态回填已接线（旧 node-cron 双注册已撤）');
     ok(/routine_no_success_push/.test(idx), 'C2 例行完成默认不推 IM（跳过留痕）');
   }
 }

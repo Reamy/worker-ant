@@ -8,13 +8,15 @@
  * 边界：只做「接线」——路由判据/落账形状仍在 `step-model-router.ts`（S4 真源），
  *   provider 工厂仍在 `ai-provider.ts`，本模块不另立第二份。
  */
+import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { LanguageModelV1 } from 'ai';
+import { createLogger } from './logger.js';
 import { createSafeProvider } from './ai-provider.js';
 import { auxModelRequest } from './model-request.js';
 import { eventBus } from './event-bus.js';
 import { mergeFinalizeChecks } from './run-trace.js';
-import { appendStepModelRecord, createStepRoutedModel, stepModelCheckLine } from './step-model-router.js';
+import { appendStepModelRecord, createStepRoutedModel, stepModelCheckLine, STREAM_MAX_RETRIES } from './step-model-router.js';
 
 /** flash 档端点（ANS 解析结果的最小子集；价格缺 ⇒ null，不编 0）。 */
 export interface FlashTierEndpoint {
@@ -40,9 +42,37 @@ export function flashCompatibleWithPro(proCapabilities: unknown): boolean {
 }
 
 /**
+ * zx_20261216_4 S4：flash 档不可用的**可读原因**（落 step_model 账 `fallbackReason`，不编原因）。
+ *
+ * 一句可读原因回答「为什么这一步没有走 flash」：
+ *   · flash 档已解析且可用 ⇒ null（无回落）；
+ *   · 主模型能力含 `reasoning` ⇒ 明说「禁 flash 混跑（防 reasoning_content 回放 400）」——这是设计边界，
+ *     不是故障，且**不得**为了省 token 强行混跑（用户裁定「不伪造降档」）；
+ *   · 否则 ⇒ ANS 辅助路选型（`auxModelRequest`: chat + cost-optimal + exclude reasoning + preferRemote）
+ *     零命中或解析失败——如实说缺口，不编一个没拿到的 flash 模型。
+ *
+ * 注：调用方（agent-executor）在 pro 含 reasoning 时已按 C-4b 判据传 `flashTier: null`，
+ *   故本函数只看 `flashTier` 是否为空 + `proCapabilities` 判词；判据本身仍唯一在 `flashCompatibleWithPro`。
+ */
+export function describeFlashUnavailable(
+  proCapabilities: unknown,
+  flashTier: FlashTierEndpoint | null,
+): string | null {
+  if (flashTier) return null;
+  if (!flashCompatibleWithPro(proCapabilities)) {
+    const caps = Array.isArray(proCapabilities) ? proCapabilities.map(String).join(',') : '';
+    return `主模型能力含 reasoning（${caps || 'reasoning'}）：禁 flash 降档以防 reasoning_content 回放 400，全步走 pro`;
+  }
+  return 'ANS 未返回可用的无 reasoning 便宜档（auxModelRequest: chat + cost-optimal + exclude reasoning + preferRemote 零命中或解析失败）';
+}
+
+const stepCallLogger = createLogger('step-model-router');
+
+/**
  * 向 ANS 要一档「便宜、不思考」的辅助模型（与辅助路同一口径 `auxModelRequest`）。
  * 失败/零命中 ⇒ null：flash 档回落 pro 执行，账上 fellBack 如实记。
  * 请求内永不 reject（内部全 catch）——早启无未处理拒绝风险。
+ * zx_20261216_4 S4：取档失败也落一条 warn 日志（「为何取不到 flash 档」可查，不只靠 return null）。
  */
 export async function resolveFlashTier(ansClient: {
   getOptimalModel: (o: { capabilities: string[]; strategy: string; excludeCapabilities?: string[] }) => Promise<{
@@ -52,7 +82,13 @@ export async function resolveFlashTier(ansClient: {
 }): Promise<FlashTierEndpoint | null> {
   try {
     const m = await ansClient.getOptimalModel(auxModelRequest());
-    if (!m?.url || !m?.api_key || !m?.model_name) return null;
+    if (!m?.url || !m?.api_key || !m?.model_name) {
+      stepCallLogger.warn(
+        { hasUrl: !!m?.url, hasApiKey: !!m?.api_key, modelName: m?.model_name ?? null },
+        'flash 档解析为空：ANS 辅助路选型（auxModelRequest，排除 reasoning）未返回可用端点，机械步回落 pro',
+      );
+      return null;
+    }
     const pin = (v: unknown): number | null => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : null; };
     return {
       url: String(m.url),
@@ -60,7 +96,13 @@ export async function resolveFlashTier(ansClient: {
       name: String(m.model_name),
       price: { input: pin(m.input_price_per_1k), output: pin(m.output_price_per_1k) },
     };
-  } catch { return null; }
+  } catch (e) {
+    stepCallLogger.warn(
+      { err: e instanceof Error ? e.message : String(e) },
+      'flash 档解析异常（ANS 辅助路选型失败），机械步回落 pro',
+    );
+    return null;
+  }
 }
 
 export interface WireStepRoutingOpts {
@@ -76,18 +118,45 @@ export interface WireStepRoutingOpts {
   outputPricePer1k: number | null;
   cnyFactorOf: (modelName: string) => number;
   flashTier: FlashTierEndpoint | null;
+  /**
+   * zx_20261216_4 S4：主模型能力清单（执行体已在 C-4b 判据处用同一值决定 flashTier 是否传 null；
+   * 这里再收一份只为把「为何禁 flash」写成可读原因落账 `fallbackReason`）。缺省 ⇒ 按不可知处理（可混）。
+   */
+  proCapabilities?: unknown;
   /** 思考过程上屏（与主链路同一回调）。 */
   onReasoningDelta?: (text: string) => void;
   /** zx_20261210_4 S1：每次模型调用的边界（看门狗首包宽限按次起算）。 */
   onCallStart?: () => void;
   onFirstChunk?: () => void;
   onCallEnd?: () => void;
+  /** zx_20261214_1 B7（M2）：失败尝试的观测回调（接线处落「重试」会话行）。 */
+  onCallError?: (info: { step: number; attempt: number; error: string }) => void;
+  /** zx_20261214_3 B2（M10）：累计步基线（跨 resume 续号；缺省 0）。 */
+  stepOffset?: number;
 }
 
 /**
  * 把主模型包成步级路由模型（原位替换 `provider.chat(modelName)`）。
  * flash provider 与主 provider 同款工厂（CoT 上屏口径一致）；flash 不可得 ⇒ 该步回落 pro。
  */
+
+/**
+ * zx_20261214_1 B7（M2）：失败尝试的观测器（从执行体抽出，守 R-75a 行数棘轮）。
+ *   落日志 + 用户可见的「重试」会话行；不阻断 SDK 的退避重试/升档。
+ */
+export function makeStepCallErrorNotifier(
+  db: Database.Database,
+  taskId: string,
+): (info: { step: number; attempt: number; error: string }) => void {
+  return (info) => {
+    stepCallLogger.warn({ taskId: taskId.slice(0, 8), step: info.step, attempt: info.attempt, err: info.error.slice(0, 200) }, '模型调用失败，SDK 将退避重试/升档');
+    try {
+      db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+        .run(crypto.randomUUID(), taskId, `[重试] 第 ${info.step} 步第 ${info.attempt} 次尝试失败：${info.error.slice(0, 120)}。SDK 将按退避重试（至多 ${STREAM_MAX_RETRIES} 次重试，共至多 ${STREAM_MAX_RETRIES + 1} 次尝试；第 2 次尝试起升档：flash→pro，已是 pro 则原档退避重试）。`);
+    } catch { /* 上屏失败不阻断重试 */ }
+  };
+}
+
 export function wireStepRoutedModel(opts: WireStepRoutingOpts): LanguageModelV1 {
   const flashProvider = opts.flashTier
     ? createSafeProvider({ apiKey: opts.flashTier.apiKey, baseURL: opts.flashTier.url, onReasoningDelta: opts.onReasoningDelta })
@@ -100,11 +169,13 @@ export function wireStepRoutedModel(opts: WireStepRoutingOpts): LanguageModelV1 
     },
     flash: opts.flashTier && flashProvider
       ? { model: flashProvider(opts.flashTier.name), name: opts.flashTier.name, price: opts.flashTier.price }
-      : { model: null, name: null, price: null },
+      : { model: null, name: null, price: null, unavailableReason: describeFlashUnavailable(opts.proCapabilities, opts.flashTier) },
     cnyFactorOf: opts.cnyFactorOf,
     onCallStart: opts.onCallStart,
     onFirstChunk: opts.onFirstChunk,
     onCallEnd: opts.onCallEnd,
+    onCallError: opts.onCallError,
+    stepOffset: opts.stepOffset,
     onDecision: (rec) => {
       const withRun = { ...rec, runId: opts.runId };
       try {

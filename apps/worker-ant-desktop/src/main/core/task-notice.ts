@@ -38,6 +38,14 @@ import { plainTextSnippet, extractKeyPoints } from './im-reply.js';
 import { deliverableScopeSql } from './deliverable-lifecycle.js';
 // zx_20261211_5 S5「一屏可答」: IM 单串的三件套（任务名/阶段/可回复项）唯一拼装处——本处只传事实。
 import { buildOutboundEnvelope } from './im/outbound-envelope.js';
+// zx_20261218_12 S5「IM 通知少而准」: completed/failed 单串的文案形态约束（一行结论 + ≤3 要点 +
+//   一句下一步 + 结尾账；超长按 im-text.ts 同源截断）——纯函数，零 DB、零 electron。
+import { compactTaskNoticeText } from './im/task-notice-format.js';
+// zx_20261217_2 S2：定时任务完成回执的来源行（「来自定时计划《标题》· 下次 HH:mm」）——时间格式化一处真源。
+import { formatWallTime } from './im-schedule-intent.js';
+// zx_20261218_12 S1「任务记忆回执：收口那一刻问一句」：完成通知附一行「本次注入记忆 N 条」——
+//   读口是 `memory-injection-stats.ts` 的 `listTaskInjectedMemories`（只读；readable:false 不写这句）。
+import { listTaskInjectedMemories } from './memory-injection-stats.js';
 
 /**
  * 最小库接口（同 settings-bool 范式：可脱 better-sqlite3 跑真实现）。
@@ -350,6 +358,48 @@ function completionSummaryOf(ctxJson: string | null): string {
   }
 }
 
+/**
+ * zx_20261217_2 S2：定时任务（`context_json.schedule_id`）的完成回执来源行——
+ *   「来自定时计划《标题》· 下次 HH:mm」。
+ *
+ * 只对**来自定时计划**的任务返回一行（普通任务 ⇒ 空串，旧文案逐字不变）；
+ * 计划行已删/读不到/旧库无 `wa_schedules` 表 ⇒ 空串（不编标题、不阻断通知）。
+ */
+function scheduleSourceLine(db: TaskNoticeDb, ctxJson: string | null): string {
+  try {
+    if (!ctxJson) return '';
+    const ctx = JSON.parse(ctxJson) as { schedule_id?: unknown };
+    const sid = typeof ctx.schedule_id === 'string' ? ctx.schedule_id : '';
+    if (!sid) return '';
+    const row = db.prepare('SELECT title, prompt, timezone, next_run_at FROM wa_schedules WHERE id = ?').get(sid) as
+      | { title?: string | null; prompt?: string | null; timezone?: string | null; next_run_at?: string | null }
+      | undefined;
+    if (!row) return '';
+    const name = String(row.title || row.prompt || '').slice(0, 30) || sid.slice(0, 8);
+    const next = row.next_run_at ? ` · 下次 ${formatWallTime(String(row.next_run_at), row.timezone ?? undefined)}` : '';
+    return `来自定时计划《${name}》${next}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * zx_20261218_12 S1：完成通知正文的一行「本次注入记忆 N 条」。
+ *
+ * N 取 `listTaskInjectedMemories` 的 `total`（全量注入条数，**不是**只 Top 5）；
+ * `readable:false`（旧库缺表 / 查询失败）⇒ 空串（**不写这句、不编 0**）。
+ * 只给一句事实，不加按钮（按钮只在桌面任务详情的回执区，走既有 `memory:feedback`）。
+ */
+function injectedMemoryCountLine(db: TaskNoticeDb, taskId: string): string {
+  try {
+    const r = listTaskInjectedMemories(db as never, taskId);
+    if (!r.readable) return '';
+    return `本次注入记忆 ${r.total} 条`;
+  } catch {
+    return '';
+  }
+}
+
 export function buildTaskNotice(
   db: TaskNoticeDb,
   taskId: string,
@@ -415,6 +465,8 @@ export function buildTaskNotice(
       //   收件人只看一条推送就能判断"发生了什么、我该不该动手、去哪看"。
       const truth = completionTruthOf(ctxJson);
       const done = status === 'completed';
+      // zx_20261218_12 S1：收口通知附「本次注入记忆 N 条」（全量 N；readable:false ⇒ 空串不写）。
+      const injectedLine = injectedMemoryCountLine(db, taskId);
       if (truth.goalAchieved === false || truth.premature) {
         level = 'warn';
         titleOverride = `任务未达目标：${name}`;
@@ -428,6 +480,7 @@ export function buildTaskNotice(
           `任务「${name}」已收口，但未达成目标${why}。`,
           produced ? `本轮产出（未达目标）：${produced}` : '本轮产出（未达目标）：详见任务详情收口报告。',
           '下一步：到桌面任务详情查看收口报告，补足后可点「继续」追加要求。',
+          ...(injectedLine ? [injectedLine] : []),
           completionFooter(db, taskId),
         ].join('\n');
       } else {
@@ -451,6 +504,11 @@ export function buildTaskNotice(
           lines.push('做了什么：本轮未附摘要，明细见任务详情。');
         }
         lines.push(done ? '下一步：无需操作，详情见桌面。' : '下一步：到桌面任务详情查看当前情况。');
+        // zx_20261218_12 S1：收口那一刻问一句——正文附「本次注入记忆 N 条」（不加按钮；readable:false 不写）。
+        if (injectedLine) lines.push(injectedLine);
+        // zx_20261217_2 S2：来自定时计划的任务——在回执里加一行来源（普通任务不出现，旧文案不变）。
+        const sourceLine = done ? scheduleSourceLine(db, ctxJson) : '';
+        if (sourceLine) lines.push(sourceLine);
         lines.push(completionFooter(db, taskId));
         body = lines.join('\n');
       }
@@ -510,5 +568,10 @@ export function buildTaskNotice(
     options: extra?.options,
     replyMoreHint: extra?.replyMoreHint,
   })}`;
+  // zx_20261218_12 S5「少而准」：只对 completed/failed 的最终单串收形（结论/状态词/信封三件套语义不变；
+  //   paused/awaiting_input 逐字保持）。正常形态（≤3 要点、未超长）逐字等于原串，旧文案断言零漂移。
+  if (kind === 'completed' || kind === 'failed') {
+    message = compactTaskNoticeText(message).text;
+  }
   return { level, title: titleOverride ?? `任务${word}：${name}`, body, message, status, stage: word };
 }

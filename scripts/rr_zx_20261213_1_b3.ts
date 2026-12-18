@@ -46,8 +46,11 @@ function main(): void {
   ok(step.includes('可改用 read_file/search_content，或改写命令'), 'B1 级别1 提示');
   ok(step.includes('请改用 read_file/search_content 或改写命令'), 'B2 暂停 note 提示');
 
-  console.log('\n【C】F24 连续只读 ≥20 步提示落笔');
-  ok(step.includes('readOnlySteps === 20') && step.includes('[只读提示]'), 'C1 触发与文案在册');
+  console.log('\n【C】F24 连续只读 ≥20 步提示落笔（zx_20261213_3 S5 起阈值收拢为可配一处）');
+  // S5 把「是否该收口」的判定与文案搬进 `core/step-budget.ts`（可配阈值，缺省 20），
+  //   执行体只在「取值 → 判 → 注一次」处调它；此处钉住**新落点**，不钉旧字面 `=== 20`。
+  ok(step.includes('shouldInjectConcludeHint') && step.includes('buildConcludeHintText'),
+    'C1 触发判定与文案经 step-budget 同一份（缺省阈值 20 由 S5 套件验）');
   const agent = read('apps/worker-ant-desktop/src/main/core/agent-executor.ts');
   ok(agent.includes('readOnlySteps: 0'), 'C2 执行体初始化计数');
 

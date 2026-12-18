@@ -24,8 +24,10 @@ import {
 import { ToolOutputStore } from './tool-output-store.js';
 import { makeRetrieveTool } from './tools/tool-output.js';
 // zx_20261207_1 S6（裁定 A）「入口即折」：live 工具返回进上下文之前的折叠与句柄回取。
-import { wrapToolsWithEntryFold } from './entry-fold-run.js';
+import { entryFoldStatsOf, wrapToolsWithEntryFold } from './entry-fold-run.js';
 import type { ContextPayloadDb } from './context-payloads.js';
+// zx_20261216_4 S3「步级上下文瘦身」：步级归因的折叠快照形状（纯类型，运行期擦除）。
+import type { StepFoldSnapshot } from './injection-bill.js';
 
 export interface ToolFoldRunStats {
   mode: ToolFoldMode;
@@ -147,17 +149,27 @@ export function finalizeToolFace(
   tools: Record<string, Tool>,
   opts: { db: FoldSettingDb & ContextPayloadDb; taskId: string },
 ): Record<string, Tool> {
-  const foldedFace = wrapToolsWithFold(tools, { taskId: opts.taskId, mode: readToolFoldMode(opts.db, opts.taskId) }).tools;
+  const { tools: foldedFace, run } = wrapToolsWithFold(tools, { taskId: opts.taskId, mode: readToolFoldMode(opts.db, opts.taskId) });
   // zx_20261207_1 S6（裁定 A）「入口即折」：**live 工具返回**在进入上下文之前那一刀，接在装配唯一出口。
   //   · 三态闸 `engine.entry_fold`（缺省 `shadow`：只记账、模型输入逐字不变）；
   //   · 折叠器/判据/白名单复用 `exec-context.foldToolResultAtEntry` 与 `context-question-prune`，本处不复制；
   //   · `off` ⇒ 原样返回同一工具面；`on` ⇒ 真替换 + 注册 `retrieve_context_payload`（与本机原文仓同源）；
   //   · 接线失败 ⇒ 返回原工具面（fail-open，折不了不能拖垮任务）。
+  let face: Record<string, Tool> = foldedFace;
   try {
-    return wrapToolsWithEntryFold(foldedFace, { db: opts.db, taskId: opts.taskId });
+    face = wrapToolsWithEntryFold(foldedFace, { db: opts.db, taskId: opts.taskId });
   } catch {
-    return foldedFace;
+    face = foldedFace;
   }
+  // zx_20261216_4 S3「步级上下文瘦身」：**修 tool_fold 账恒报 off**。
+  //   病根：入口折叠返回的是 `Object.entries` 重建的**新对象**，不复制非枚举符号 ⇒ 挂在 `foldedFace` 上的
+  //   `TOOL_FOLD_RUN` 丢了，`toolFoldStatsOf` 只能回退成「off + 全 0」（真库实测 116 条有 entry_fold 的任务
+  //   全报 off，而 22 条无 entry_fold 的老任务正常报 on）。这里把**同一份 run** 补挂回新工具面：
+  //   `off` 时 `run` 为 null 且 `face === foldedFace`，零变化（逐字旧行为）。
+  if (run && face !== foldedFace) {
+    Object.defineProperty(face, TOOL_FOLD_RUN, { value: run, enumerable: false, configurable: false });
+  }
+  return face;
 }
 
 /** 本 run 的折叠计数；未装配 ⇒ 全 0（`off` 也写账，读方不必猜"没记"还是"没折"）。 */
@@ -171,5 +183,25 @@ export function toolFoldStatsOf(tools: unknown): ToolFoldRunStats {
     storeEntries: 0,
     storeBytes: 0,
     evicted: 0,
+  };
+}
+
+/**
+ * zx_20261216_4 S3「步级上下文瘦身」：**本步折叠命中快照**——把工具结果折叠 + 入口折叠两本账
+ * 合成步级归因要的那一行（读方只认这一处，不在调用方各拼一份字段映射）。
+ *
+ * 未装配（`off`）/ 符号丢失 ⇒ 两本账各自回退成全 0（不编）。
+ */
+export function stepFoldSnapshotOf(tools: unknown): StepFoldSnapshot {
+  const t = toolFoldStatsOf(tools);
+  const e = entryFoldStatsOf(tools);
+  return {
+    toolCalls: t.calls,
+    toolFoldedCalls: t.foldedCalls,
+    toolRawChars: t.rawChars,
+    toolFoldedChars: t.foldedChars,
+    entryFolded: e.folded,
+    entryApplied: e.applied,
+    entryFoldedChars: e.foldedChars,
   };
 }

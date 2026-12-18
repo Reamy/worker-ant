@@ -152,6 +152,8 @@ export interface DeviceActionRow {
   actor_ref: string;
   /** 意图计划的来路（zx_20261018_1 批五）；`''` ⇒ 非意图路（点按/工具直调）。 */
   plan_id: string;
+  /** zx_20261217_4 S3：**第几次尝试**（1 = 首次；2 = 有界重试那一次）。缺列/旧行 ⇒ 1。 */
+  attempt: number;
   created_at: string;
 }
 
@@ -696,9 +698,30 @@ export function clearDeviceDesired(db: DeviceDb, id: string): AnsDevice | null {
 }
 
 /**
+ * zx_20261217_4 S3: `wa_device_actions.attempt` 这一列在不在。
+ *
+ * 生产库由 `database.ts` 的幂等迁移补列（`ALTER TABLE ... ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1`）；
+ * 少数既有受控回归夹具自建 DDL 时未必带该列——故按**列存在性**落账 / 投影（缺列 ⇒ 按 `attempt=1`
+ * 的旧形状写，不去改别人的夹具，也不因缺列把既有 rr 弄红）。按 db 对象缓存一次（WeakMap）。
+ */
+const attemptColumnKnown = new WeakMap<object, boolean>();
+function hasAttemptColumn(db: DeviceDb): boolean {
+  const hit = attemptColumnKnown.get(db as object);
+  if (hit !== undefined) return hit;
+  let has = false;
+  try {
+    const cols = db.prepare('PRAGMA table_info(wa_device_actions)').all() as Array<{ name?: unknown }>;
+    has = cols.some((c) => String(c?.name ?? '') === 'attempt');
+  } catch { has = false; }
+  attemptColumnKnown.set(db as object, has);
+  return has;
+}
+
+/**
  * 落一条**控制审计**，返回其 id。`result` 记 `ok`/`denied`/`error`——**被拒同样留痕**。
  * `actor` 记**发起者**（zx_20261016_2）：`task` 时顺带把 `ref` 也写进 `task_id`（既有列语义不变，
  * `taskRefsOf` 照旧可用）；`panel`/`external` 只写 `actor_kind`/`actor_ref`，`task_id` 留空。
+ * zx_20261217_4 S3：`attempt` 记**第几次尝试**——每次尝试各留一行（重试那一行 `attempt=2`）。
  */
 export function recordDeviceAction(
   db: DeviceDb,
@@ -711,20 +734,29 @@ export function recordDeviceAction(
     actor?: { kind: DeviceActionActorKind; ref?: string };
     /** 意图计划 id（zx_20261018_1 批五）——审计行与计划一一对得上。 */
     planId?: string;
+    /** zx_20261217_4 S3：第几次尝试（缺省 1 ⇒ 首次 / 未重试）。 */
+    attempt?: number;
   },
   now?: string,
 ): string {
   const id = randomUUID();
   const kind = entry.actor?.kind ?? '';
   const ref = entry.actor?.ref ?? '';
-  db.prepare('INSERT INTO wa_device_actions (id, device_id, action, args_json, result, task_id, actor_kind, actor_ref, plan_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, entry.deviceId, entry.action, JSON.stringify(entry.args ?? {}), entry.result, entry.taskId ?? '', kind, ref, entry.planId ?? '', now ?? dbNowUtc());
+  const attempt = Math.max(1, Math.trunc(Number(entry.attempt ?? 1)) || 1);
+  if (hasAttemptColumn(db)) {
+    db.prepare('INSERT INTO wa_device_actions (id, device_id, action, args_json, result, task_id, actor_kind, actor_ref, plan_id, attempt, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, entry.deviceId, entry.action, JSON.stringify(entry.args ?? {}), entry.result, entry.taskId ?? '', kind, ref, entry.planId ?? '', attempt, now ?? dbNowUtc());
+  } else {
+    db.prepare('INSERT INTO wa_device_actions (id, device_id, action, args_json, result, task_id, actor_kind, actor_ref, plan_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, entry.deviceId, entry.action, JSON.stringify(entry.args ?? {}), entry.result, entry.taskId ?? '', kind, ref, entry.planId ?? '', now ?? dbNowUtc());
+  }
   return id;
 }
 
 /** 控制审计（可选按设备过滤），最近在前。 */
 export function listDeviceActions(db: DeviceDb, deviceId?: string, limit = 50): DeviceActionRow[] {
-  const cols = 'id, device_id, action, args_json, result, task_id, actor_kind, actor_ref, plan_id, created_at';
+  const withAttempt = hasAttemptColumn(db);
+  const cols = `id, device_id, action, args_json, result, task_id, actor_kind, actor_ref, plan_id, ${withAttempt ? 'attempt, ' : ''}created_at`;
   const rows = (deviceId
     ? db.prepare(`SELECT ${cols} FROM wa_device_actions WHERE device_id = ? ORDER BY created_at DESC LIMIT ?`).all(deviceId, limit)
     : db.prepare(`SELECT ${cols} FROM wa_device_actions ORDER BY created_at DESC LIMIT ?`).all(limit)
@@ -739,6 +771,7 @@ export function listDeviceActions(db: DeviceDb, deviceId?: string, limit = 50): 
     actor_kind: String(r.actor_kind ?? ''),
     actor_ref: String(r.actor_ref ?? ''),
     plan_id: String(r.plan_id ?? ''),
+    attempt: withAttempt ? Math.max(1, Number(r.attempt) || 1) : 1,
     created_at: String(r.created_at ?? ''),
   }));
 }
@@ -802,9 +835,25 @@ export type DeviceControlVerdict =
  * 一次控制的**结果形状**（工具返回体 / 面板返回体**同形**；编排在 `tools/device.ts` 的 `runDeviceControl`）。
  * 被拒时不是"光秃秃的 false"：`reason` 是机器可读的判据档位，`how_to_authorize` 是可行动的下一步。
  * 定义在此（零依赖的语义模块）——renderer 侧 `import type` 取它不牵入 main 运行时依赖。
+ *
+ * zx_20261217_4 S3：非拒绝支追加**可选** `retried` / `reason` / `next` / `failure_kind` / `attempts`
+ * （失败收口：是否重试过、失败判据与下一步来自唯一话术真源 `device-retry.controlFailureView`）。
+ * 全部可选 ⇒ 既有调用方（只读 `ok`/`result`）零改动。
  */
 export type DeviceControlOutcome =
-  | { ok: boolean; deviceId: string; action: string; result: string }
+  | {
+      ok: boolean; deviceId: string; action: string; result: string;
+      /** 是否发生过有界重试（缺省 ⇒ 没重试过）。 */
+      retried?: boolean;
+      /** 失败时「是什么」（来自 `controlFailureView`，唯一话术真源）；成功时不带。 */
+      reason?: string;
+      /** 失败时「下一步能做什么」（同上）。 */
+      next?: string;
+      /** 失败三档之一：`transient` / `permanent` / `unknown`。 */
+      failure_kind?: string;
+      /** 实际尝试次数（1 = 只发了一次；2 = 重试过一次）。 */
+      attempts?: number;
+    }
   | { ok: false; denied: true; reason: string; deviceId: string; action: string; error: string; how_to_authorize: string };
 
 /**

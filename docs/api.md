@@ -1,6 +1,6 @@
 # API 文档
 
-> **现行形态（2026-12-13，v0.12.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
+> **现行形态（2026-12-18，v0.13.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
 > 桌面端**不暴露 HTTP API**；桌面与 ANS 之间是进程内的 `ans-client` 调用。
 > 本文只描述 ANS 的 HTTP 接口。旧的 `worker-ant-server`（`:9411`）已于 2026-08-08 归档到
 > `apps/_archive/`，其接口不再提供，本文不再列出。
@@ -125,7 +125,17 @@ GET    /api/v1/entitlements
 GET    /api/v1/team/items
 POST   /api/v1/team/items
 DELETE /api/v1/team/items/:id
+
+# 广告源（HMAC；v0.13.0）——写入口不做成 HTTP API，投放用本地 scripts/ans-ads.mjs
+GET    /api/v1/ads/feed?surface=<id>   # → { data: { enabled, campaigns[], invalid } }（仅启用、窗口内、位匹配）
+POST   /api/v1/ads/events              # { events: [{ event_id, campaign_id, surface, kind, occurred_at }] } ≤50/批
+                                       # kind ∈ impression|click|dismiss；幂等；→ { data: { accepted, ignored, invalid } }
 ```
+
+> v0.13.0 起 `GET /api/v1/nodes` 的节点行可含 `reach_addr`（`node.reachability_share` 开启时上送的私网 host:port；缺省
+> `null`）。普通下载用户（未配置 ANS 凭据）默认改为拉官网静态源 `https://workerant.cn/ads.json`（GitHub raw 备）并
+> `POST https://workerant.cn/api/ads/events`（Cloudflare Pages `_worker.js` + D1 `ADS_DB`，五字段同名白名单，
+> 不读 IP/UA/Cookie）；ANS 以上两条路由保留兼容。
 
 具体字段以 `http://localhost:27183/docs` 的 Swagger 为准，或以源码
 `apps/ans-server/src/routes/` 为准。

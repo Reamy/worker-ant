@@ -14,6 +14,8 @@ import { backfillPlanMilestones } from '../core/plan-milestone-backfill.js';
 import { setMilestoneStatus } from '../core/milestone-set.js';
 // zx_20261202_7 S1：方案里程碑 → 实施任务简报（只读抽取；渲染层「新建实施任务」用）。
 import { buildPlanMilestoneBrief, buildPlanMilestoneFallback, pickBestMilestoneBrief, type PlanMilestoneBrief } from '../core/plan-milestone-brief.js';
+// zx_20261214_1 B10（M13）：实施建单前幂等补齐方案文档的「里程碑编号」声明（纯函数，见 plan-doc-lint）。
+import { ensureMilestoneDeclaration } from '../core/plan-doc-lint.js';
 import { filterPickerRows } from '../core/task-picker.js';
 import { imChannelEnabledSql } from '../core/im/im-channel-status.js';
 // zx_20260914 M2-3①(罗尔斯·同一把尺): doc 探针判据的**唯一实现**（方案原文称之为"第三份手抄"，
@@ -38,7 +40,7 @@ import {
 // zx_20261012_1 批一（M29）: 记忆子系统失败计数快照上屏（如实排障口径；**不新增 GUI 卡片**）。
 import { memoryFailureSnapshot } from '../core/memory-failure.js';
 // zx_20261018_3 批一: 记忆注入账的读者（`source='memory'` 的明细行 + 主动引用分账）。
-import { injectionRoi, memoryInjectionStats } from '../core/memory-injection-stats.js';
+import { injectionRoi, memoryInjectionStats, listTaskInjectedMemories, memoryFeedbackEffect } from '../core/memory-injection-stats.js';
 // zx_20261206_1 S15「回执（shadow）」：只记录不生效——写独立表 + 只读计数，本文件只做 IPC 转发。
 import { recordMemoryFeedback, memoryFeedbackStats } from '../core/memory-feedback.js';
 // zx_20261108_1 B4「忆」: 记忆列表服务端筛选 / 单条详情 / 人工写口 / 容量，**实现全在 core**
@@ -93,6 +95,8 @@ import { isSecretMaskValue, isSecretSettingKey, redactedSettingValue, SECRET_SET
 import { writeSecret } from '../core/device-secrets.js';
 // zx_20261121_1 M3「属·见」：项目技能提升为全局（显式动作；冲突即拒）。
 import { promoteProjectSkillToGlobal } from '../core/project-skills.js';
+import { queryLocalSkills } from '../core/local-skills-query.js';
+import { querySkillUsageStats } from '../core/skill-usage-stats.js';
 import { recordAudit } from '../core/audit-log.js';
 // zx_20261104_3 M5「联」: 渠道配置写入闸——归属哪档就在哪档写，清空永远允许。
 import { channelSettingRefusal, channelSettingTier } from '../core/device-channel.js';
@@ -614,6 +618,12 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
         // F6：判据可用者优先；同档内**顶层终稿**优先于子目录中间稿（如 zx_YYYYMMDD_N/ 草稿），
         //   避免把草稿里的“若定稿裁定…亦可”这类未决表述喂给实施任务。
         const picked = pickBestMilestoneBrief(candidates, { isPreferred: (c) => isTopLevelPlanDocPath(c.docPath) })!;
+        // zx_20261214_1 B10（M13）：建单前一次性补齐声明行——实施任务不再在 finalize 时回改方案文档。
+        try {
+          const raw = fs.readFileSync(picked.docPath, 'utf-8');
+          const ensured = ensureMilestoneDeclaration(raw);
+          if (ensured.changed) fs.writeFileSync(picked.docPath, ensured.text, 'utf-8');
+        } catch { /* 补声明失败不阻断建单；finalize 仍会如实提示 */ }
         // 诊断字段随回包给渲染层：取的是哪份文档、候选几份、判据来源、是否缺判据。
         //   失败时用户能直接看到“为什么这条建不出来”，不再只剩一句空判据。
         return {
@@ -1119,6 +1129,14 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
+  ipcMain.handle('admin:skillStats', async () => {
+    try {
+      // zx_20261218_10：总览「技能使用 Top 10」（近 7 天，与 admin:toolStats 同口径取 role='tool' 的 [skill] 结果行）。
+      const data = querySkillUsageStats(db, { days: 7, limit: 10 });
+      return { data };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
   ipcMain.handle('admin:events', async () => {
     try {
       const data = db.prepare('SELECT event_type, aggregate_type, occurred_at, payload FROM wa_event_log ORDER BY occurred_at DESC LIMIT 50').all();
@@ -1588,16 +1606,11 @@ export function initSkillIpc(db: Database.Database, memory: MemoryManager): void
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
-  ipcMain.handle('skills:list', async () => {
+  ipcMain.handle('skills:list', async (_event, input?: { limit?: unknown; offset?: unknown }) => {
     try {
       // zx_20261121_1 M3：全局 + 项目两张表并列，scope/project 字段如实上屏。
-      const globals = db.prepare(
-        "SELECT id, name, description, category, status, created_at, '' AS project_id, '' AS project_name, 'global' AS scope FROM wa_skills WHERE status != 'draft' AND (project_id IS NULL OR TRIM(project_id) = '') ORDER BY created_at DESC LIMIT 100",
-      ).all() as Array<Record<string, unknown>>;
-      const projects = db.prepare(
-        "SELECT s.id, s.name, s.description, s.category, s.status, s.created_at, s.project_id, COALESCE(p.name,'') AS project_name, 'project' AS scope FROM wa_project_skills s LEFT JOIN wa_projects p ON p.id = s.project_id WHERE s.status != 'draft' ORDER BY s.created_at DESC LIMIT 200",
-      ).all() as Array<Record<string, unknown>>;
-      return { data: { skills: [...projects, ...globals] } };
+      // zx_20261218_9：改为 queryLocalSkills 统一 UNION 排序 + limit/offset/total/has_more（去掉旧 100/200 硬上限）；无参仍全量。
+      return { data: queryLocalSkills(db as never, input) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -1707,6 +1720,18 @@ export function initMemoryIpc(db: Database.Database, memory: MemoryManager): voi
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
+  // zx_20261218_12 S1「任务记忆回执：收口那一刻问一句」：本任务注入过的记忆 Top N（只读）。
+  //   只读 `wa_context_injections`（source='memory'）+ LEFT JOIN `wa_memories`；
+  //   旧库缺表 ⇒ `readable:false`（不抛、不把读不到当 0 条）。卡片回执区消费这一读口。
+  ipcMain.handle('memory:taskInjectedMemories', async (_event, input?: { taskId?: unknown; limit?: unknown }) => {
+    try {
+      const taskId = typeof input?.taskId === 'string' ? input.taskId.trim() : '';
+      if (!taskId) return { error: { code: 'BAD_REQUEST', message: '缺少 taskId' } };
+      const limit = typeof input?.limit === 'number' ? input.limit : undefined;
+      return { data: listTaskInjectedMemories(db, taskId, limit) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
   // zx_20261206_1 S15「回执（shadow，只记录不生效）」：写一条「帮上了 / 误导了」。
   //   本轮不参与强度/排序；写入失败如实回错，不静默吞。
   ipcMain.handle('memory:feedback', async (_event, input?: { memoryId?: unknown; taskId?: unknown; verdict?: unknown }) => {
@@ -1724,6 +1749,14 @@ export function initMemoryIpc(db: Database.Database, memory: MemoryManager): voi
       const taskId = typeof input?.taskId === 'string' ? input.taskId : undefined;
       const projectId = typeof input?.projectId === 'string' ? input.projectId : undefined;
       return { data: memoryFeedbackStats(db, { memoryId, taskId, projectId }) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261218_12 S2「记忆回执效果上屏」：**既有唯一出口** `memoryFeedbackEffect` 的只读 IPC——
+  //   原样返回该函数结果（含 `lastFeedbackAt`），**不在这里重算第二份**；无入参（全库口径）。
+  ipcMain.handle('memory:feedbackEffect', async () => {
+    try {
+      return { data: memoryFeedbackEffect(db) };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 

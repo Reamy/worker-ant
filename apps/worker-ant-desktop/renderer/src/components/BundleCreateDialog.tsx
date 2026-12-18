@@ -16,12 +16,14 @@ import {
 export default function BundleCreateDialog({
   positions,
   templates,
+  skills,
   busy,
   onClose,
   onSubmit,
 }: {
   positions: LocalTeamItem[];
   templates: LocalTeamItem[];
+  skills: LocalTeamItem[];
   busy: boolean;
   onClose: () => void;
   onSubmit: (input: ShareBundleInput) => Promise<void>;
@@ -32,6 +34,8 @@ export default function BundleCreateDialog({
   const [minAppVersion, setMinAppVersion] = useState('');
   const [selectedPositions, setSelectedPositions] = useState<Set<string>>(new Set());
   const [selectedTemplates, setSelectedTemplates] = useState<Set<string>>(new Set());
+  // zx_20261218_10：团队包可包含本机技能（导入落目标项目待审批草案）。
+  const [selectedSkills, setSelectedSkills] = useState<Set<string>>(new Set());
   // zx_20261203_3：所选模板的步骤 + 逐步角色（模板 id → 每步岗位名；null = 显式继承/自动）。
   const [templateSteps, setTemplateSteps] = useState<BundleTemplateSteps[]>([]);
   const [roles, setRoles] = useState<Record<string, Array<string | null>>>({});
@@ -139,7 +143,7 @@ export default function BundleCreateDialog({
     });
   }
 
-  const canSubmit = name.trim() !== '' && selectedPositions.size + selectedTemplates.size > 0 && !busy;
+  const canSubmit = name.trim() !== '' && selectedPositions.size + selectedTemplates.size + selectedSkills.size > 0 && !busy;
 
   async function submit(): Promise<void> {
     setError(null);
@@ -157,6 +161,7 @@ export default function BundleCreateDialog({
         requiresMcpServers: mcpServers,
         positionIds: [...selectedPositions],
         templateIds: [...selectedTemplates],
+        skillIds: [...selectedSkills],
         templateRoles,
       });
       onClose();
@@ -173,7 +178,7 @@ export default function BundleCreateDialog({
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-ink">新建团队包</h3>
             <p className="text-micro text-ink-mute mt-0.5">
-              把一组本机岗位/模板打成一个可安装单元；装的人得到的是资产，启用/派活仍由他显式做。
+              把一组本机岗位/模板/技能打成一个可安装单元；装的人得到的是资产，启用/派活/技能审批仍由他显式做。
             </p>
           </div>
           <button aria-label="关闭" onClick={onClose} className="p-1 rounded hover:bg-paper shrink-0" title="关闭">
@@ -217,7 +222,7 @@ export default function BundleCreateDialog({
             />
           </label>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <div className="text-xs font-medium text-ink-soft mb-1">
                 岗位（{selectedPositions.size}/{positions.length}）
@@ -266,6 +271,34 @@ export default function BundleCreateDialog({
                         <span className="min-w-0">
                           <span className="block truncate" title={t.title}>{t.title}</span>
                           {t.subtitle && <span className="block text-micro text-ink-mute truncate">{t.subtitle}</span>}
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-ink-soft mb-1">
+                技能（{selectedSkills.size}/{skills.length}）
+              </div>
+              {skills.length === 0 ? (
+                <p className="text-mini text-ink-mute">本机还没有已批准的技能。</p>
+              ) : (
+                <ul className="max-h-40 overflow-y-auto rounded border border-line divide-y divide-line">
+                  {skills.map((sk) => (
+                    <li key={sk.localId}>
+                      <label className="flex items-start gap-2 px-2 py-1.5 text-xs text-ink-soft cursor-pointer hover:bg-paper">
+                        <input
+                          type="checkbox"
+                          checked={selectedSkills.has(sk.localId)}
+                          onChange={() => setSelectedSkills((s) => toggle(s, sk.localId))}
+                          className="mt-0.5"
+                        />
+                        <span className="min-w-0">
+                          <span className="block truncate" title={sk.title}>{sk.title}</span>
+                          {sk.subtitle && <span className="block text-micro text-ink-mute truncate">{sk.subtitle}</span>}
                         </span>
                       </label>
                     </li>

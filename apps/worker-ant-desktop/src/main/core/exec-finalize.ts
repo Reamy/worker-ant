@@ -17,6 +17,7 @@
  */
 import type Database from 'better-sqlite3';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { eventBus } from './event-bus.js';
 import { pauseTask } from './pause-task.js';
@@ -26,7 +27,7 @@ import { isTerminalStatus } from './task-jobs.js';
 import { readBoolSetting } from './settings-bool.js';
 import { promoteTaskFileDeliverables, selectProbeDeliverables, disposeProbeDeliverables } from './deliverable-lifecycle.js';
 // zx_20261115_3 M1「归」：按写作账有界补登记（归属不夺、非探针、盘上仍在），先于成果提升。
-import { registerClaimedArtifacts } from './task-artifacts.js';
+import { registerClaimedArtifacts, claimedArtifactReceipt } from './task-artifacts.js';
 import { unfinishedChildren } from './children-gate.js';
 // zx_20261124_3 批4「收」：已完成但验收未达的子任务闸（判据在 children-gate，动作在独立模块）。
 import { blockUnmetChildrenCompletion } from './unmet-children-gate.js';
@@ -52,7 +53,10 @@ import {
 // zx_20261113_2 M4「通」：用户侧动作请求的识别（零依赖纯模块）。
 import { looksLikeUserSideRequest } from './user-side-request.js';
 import type { AgentContext } from './agent-executor.js';
-import { writeMilestoneDone, backfillBoardRemainderToSelf, type MilestoneChangedEvent } from './task-accounting.js';
+import { resolvePlanDocRows, writeMilestoneDone, backfillBoardRemainderToSelf, type MilestoneChangedEvent } from './task-accounting.js';
+// zx_20261218_12 S7（M-04）：run_close 收口路也自动登板方案里程碑——与 finalize_task 路同一实现（不另写第二份）。
+import { autoBoardPlanMilestones } from './plan-milestone-backfill.js';
+import { isPlanDocFilename, isPlanDocTaskText } from './plan-doc-lint.js';
 import { writeSubagentResult } from './subagent-result.js';
 
 const logger = createLogger('exec-finalize');
@@ -69,7 +73,7 @@ export interface RunCloseFinalizeResult {
  * 三个早退口都返回 `executeTask` 该给调用方的 `{ content, steps }`——形状与搬迁前逐字一致
  * （搬迁前它们就是 `executeTask` 里的 `return { content: '…', steps: stepCount }`）。
  */
-export function finalizeRunClose(o: {
+export async function finalizeRunClose(o: {
   db: Database.Database;
   ctx: AgentContext;
   taskId: string;
@@ -95,7 +99,7 @@ export function finalizeRunClose(o: {
   rawCost: number;
   /** zx_20261104_1 M1：被迫收尾但**已有本轮产出**时的会话注记——只在真的标完成后写（早退口各有自己的告知）。 */
   prematureNote?: string;
-}): RunCloseFinalizeResult {
+}): Promise<RunCloseFinalizeResult> {
   const {
     db, ctx, taskId, projectId, workingDir, archetype, adaptiveStrategy, fileMutationCount, finalContent,
     stepCount, qualityScore, closeVerdict, closeTotal, closeFailedN, closeAcceptance,
@@ -258,6 +262,30 @@ export function finalizeRunClose(o: {
     writeMilestoneDone(db, taskId, msCtx, emitMs);
     backfillBoardRemainderToSelf(db, taskId, msCtx, emitMs);
   } catch { /* 里程碑回写 best-effort（与 finalize/update_task_status 同口径） */ }
+  // zx_20261218_12 S7（M-04）：run_close 收口路也**自动登板**方案里程碑 —— 与 finalize_task 路同一实现
+  //   （`autoBoardPlanMilestones` 一处承载 gate + 回填 + 文案；两路都只调它，不各自拼判据）。
+  //   病根：自动登板此前只在 finalize_task 路；撞步数/预算上限按完成收口（run_close）从不登板
+  //   ⇒ 本轮规划任务 wa_plan_milestones 0 行。
+  //   条件与 finalize_task 段同尺：方案任务（题面点名 plans/improve 等）且名下有可读的方案正稿；
+  //   非根 / reference 不登并如实给原因；重复调用靠 INSERT OR IGNORE 幂等；失败不阻断收口。
+  try {
+    const planRow = db.prepare('SELECT description FROM wa_tasks WHERE id = ?').get(taskId) as { description?: string | null } | undefined;
+    if (isPlanDocTaskText(String(planRow?.description ?? ''))) {
+      const hasPlanDoc = resolvePlanDocRows(
+        db as unknown as Parameters<typeof resolvePlanDocRows>[0], taskId, { topLevelOnly: true },
+      ).some((r) => {
+        if (!r.file_path || !isPlanDocFilename(r.file_path)) return false;
+        try { const st = fs.statSync(r.file_path); return st.isFile() && st.size <= 2 * 1024 * 1024; } catch { return false; }
+      });
+      if (hasPlanDoc) {
+        const ab = autoBoardPlanMilestones(db as unknown as Parameters<typeof autoBoardPlanMilestones>[0], taskId);
+        const cRow = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
+        const c = JSON.parse(cRow?.context_json || '{}') as Record<string, unknown>;
+        c.finalize_checks = mergeFinalizeChecks(c.finalize_checks, [ab.infoLine], ctx.runId);
+        db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(c), taskId);
+      }
+    }
+  } catch { /* 自动登板 best-effort，不阻断收口 */ }
   // zx_20260916_3 M2（O-E · 同一把尺·两个出口同一处置 / 毛选「抓而不紧等于不抓」）: 探针处置此前**只在 finalize 工具内**
   //   （见 `finalize_task` 内 :1466 那段），走 run_close 收口的任务**完全没有**处置——同一批产出物因"走哪条收口路"
   //   而命运不同：finalize 收口的会把文件移走，run_close 收口的原样留在用户工作树里。这正是 zx_20260915 P0-2(b)
@@ -289,16 +317,17 @@ export function finalizeRunClose(o: {
   //   下游只能各自去猜（或干脆不猜）。`criteria_total/passed_total` 取自落库载荷，不另算一份。
   // zx_20261109_1 B5：同一 run 只发一次（本路与 finalize_task 路共用 `ctx.completedRuns`）；载荷带 `run_id`。
   // zx_20261119_1 M1「迹」：与 finalize 出口同一实现（判已发过/发射失败都不再静默）。
-  emitCompletionEvent({ db, ctx, taskId, projectId, fileMutationCount, acceptance: closeAcceptance ?? undefined, tag: 'run_close' });
+  await emitCompletionEvent({ db, ctx, taskId, projectId, fileMutationCount, acceptance: closeAcceptance ?? undefined, tag: 'run_close' });
   // zx_20261115_3 M1「归」：产出对账——写作账里有、工程内尚无登记行的文件，先补登记再提升。
   //   （有界 20、非探针、盘上仍在；**不夺归属**：已有登记行的文件一律跳过。）
   //   ⚠ 必须排在 `promoteTaskFileDeliverables` 之前：新建行此刻是 draft，紧接着被提升为 completed，
   //     否则"补登记的成果"会永久停在草稿（与 zx_20261110_2 B8 的归位纪律同形）。
   try {
-    const bf = registerClaimedArtifacts(db, { taskId, projectId, via: 'run_close' });
-    if (bf.created > 0) {
+    const bf = registerClaimedArtifacts(db, { taskId, projectId, via: 'run_close', dataDir: ctx.dataDir });
+    const rcpt = claimedArtifactReceipt(bf);
+    if (rcpt) {
       db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
-        .run(crypto.randomUUID(), taskId, `[产出对账] 按本任务文件账补登记 ${bf.created} 件产出物（文件已落盘、工程内无登记行）。`);
+        .run(crypto.randomUUID(), taskId, rcpt);
     }
     if (bf.skipped.length > 0) logger.info({ taskId: taskId.slice(0, 8), skipped: bf.skipped.length }, '产出对账：部分写作账文件未补登记（探针/已删/已有归属/超上限）');
   } catch { /* 补登记 best-effort，不阻断收口 */ }

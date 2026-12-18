@@ -59,7 +59,7 @@ import { BOOL_SETTING_KEYS } from '../../../src/main/core/settings-bool.js';
 // zx_20260924 M6-c: 成本上限的**键名**同样不手抄——读端（`readMaxCostPer1k`）在哪，键就在哪
 import { MAX_COST_PER_1K_KEY } from '../../../src/main/core/model-request.js';
 // zx_20261018_3 批四「度」: 机器并发上限设置键（零依赖真源；引擎读口 `task-accounting` 引同一份）。
-import { MACHINE_CONCURRENCY_SETTING_KEY, RUN_TIMEOUT_DEFAULT_MS, RUN_TIMEOUT_SETTING_KEY, BUDGET_HARD_PAUSE_RATIO_KEY, BUDGET_HARD_PAUSE_RATIO_DEFAULT, BUDGET_HARD_PAUSE_RATIO_MAX } from '../../../src/main/core/settings-keys.js';
+import { MACHINE_CONCURRENCY_SETTING_KEY, RUN_TIMEOUT_DEFAULT_MS, RUN_TIMEOUT_SETTING_KEY, BUDGET_HARD_PAUSE_RATIO_KEY, BUDGET_HARD_PAUSE_RATIO_DEFAULT, BUDGET_HARD_PAUSE_RATIO_MAX, ACCEPTANCE_TIMEOUT_SETTING_KEY, ACCEPTANCE_TIMEOUT_DEFAULT_MS, ACCEPTANCE_TIMEOUT_MIN_MS, ACCEPTANCE_TIMEOUT_MAX_MS } from '../../../src/main/core/settings-keys.js';
 // zx_20261012_2 批一（策略可配）: 五个 policy.* 数值键的**名单**与主进程共用同一份零依赖模块
 //   （`policy-config` 经 `policy-engine → logger(pino)` 带 node 依赖，渲染层不可引；故键名独立成 `policy-keys`）。
 import { POLICY_OVERRIDES } from '../../../src/main/core/policy-keys.js';
@@ -264,7 +264,7 @@ export default function SettingsPage() {
     'policy.cascade_fail_window': { label: '熔断：统计窗口（最近 N 个任务）', desc: '只数最近 N 个任务的失败数。此前该窗口写了却从不生效（数的是全时段），历史失败会误触熔断致新任务开跑即停。', min: 1, max: 9999 },
     'policy.notify_fail_threshold': { label: '通知：近期失败数阈值', desc: '项目近期失败数达到此值 ⇒ 记一条策略通知（不暂停任务）。', min: 1, max: 9999 },
     'policy.notify_fail_window': { label: '通知：统计窗口（最近 N 个任务）', desc: '只数最近 N 个任务的失败数。', min: 1, max: 9999 },
-    'policy.budget_tokens': { label: 'Token 预算上限', desc: '任务 Token 消耗上限：执行中逐拍累计评估，达到上限即暂停任务并告知。留空 = 用内置缺省（3,000,000）。', min: 0, max: 999999999 },
+    'policy.budget_tokens': { label: 'Token 预算上限（全局策略硬停阈值）', desc: '单任务累计真实 Token 达到此值即暂停（policy_paused）。⚠ 这是**全局策略闸**，与「项目设置→Token 预算」「任务详情→上下文/预算」分别生效：任务/项目预算管 95%/98% 档与生效水位，策略闸每步另判；要避免「设置里是 40M 却按 20M 停」，请让本值 ≥ 项目/任务 Token 预算。留空 = 用内置缺省（3,000,000）。', min: 0, max: 999999999 },
   };
   const [policyCheck, setPolicyCheck] = useState(true);
   // zx_20261023_5 批一：就绪排序「关键路径优先」（缺省即开；关 ⇒ 回 priority DESC, created_at ASC 旧序）
@@ -283,6 +283,8 @@ export default function SettingsPage() {
   const [capGate, setCapGate] = useState(true);
   // zx_20261022_3 批六：严格备用（缺省关——保持「可用性优先」裁定；见 settings-bool.ts 该键注释）。
   const [strictFallback, setStrictFallback] = useState(false);
+  const [qualityRubric, setQualityRubric] = useState(false); // zx_20261217_2 S4：标准卡硬闸（缺省关 ⇔ 影子模式）
+  const [reachabilityShare, setReachabilityShare] = useState(false); // zx_20261217_4 S1「可达」：节点私网可达地址共享（缺省关）
   // zx_20261028_2 M4：计划自动拆解（`engine.plan_auto_decompose`，**缺省即开**）。
   //   关 ⇒ `autoDecomposeForTask` 直接 null，逐字回"模型不主动进计划模式就不拆"的旧行为。
   const [planAutoDecompose, setPlanAutoDecompose] = useState(true);
@@ -320,6 +322,8 @@ export default function SettingsPage() {
   const [machineMaxConcurrency, setMachineMaxConcurrency] = useState('');
   // zx_20261125_2 B1「时」：单轮执行时限（分钟，落库为毫秒；code 形态引擎侧 ×3）
   const [runTimeoutMin, setRunTimeoutMin] = useState('10');
+  // zx_20261216_1 B2（M-10）：验收核对超时（秒，落库为毫秒）——此前有键无 GUI 口，用户只能直接改 DB。
+  const [acceptanceTimeoutSec, setAcceptanceTimeoutSec] = useState(String(ACCEPTANCE_TIMEOUT_DEFAULT_MS / 1000));
   // zx_20261210_2 S5：预算硬闸倍数（0=关；缺省 2）。
   const [budgetHardRatio, setBudgetHardRatio] = useState(String(BUDGET_HARD_PAUSE_RATIO_DEFAULT));
   // zx_20261005 M8: 许可状态 / 输入 / 结果提示 + 应用版本（版本取 `app.getVersion()`，不再手写字面量）。
@@ -486,6 +490,11 @@ export default function SettingsPage() {
         // ⚠ 本键**缺省关**，不能用 `boolSetting`（它「只有明确说关才算关」⇒ 缺省为真）；
         //   引擎侧消费 `readBoolSettingDefaultOff`（同一把尺：「只有明确说开才算开」），面板侧用同一份三写法解析。
         setStrictFallback(parseTriState(all['engine.capability_strict_fallback']) === 'true');
+        // zx_20261217_2 S4：评价标准卡接入执行链（**缺省关**：库里没这行 = 关 ⇒ 影子模式只落账；
+        //   引擎侧读口 `readBoolSettingDefaultOff` 同一把尺——不能用"缺省即开"的 boolSetting 直接读）。
+        setQualityRubric(all['engine.quality_rubric'] === undefined ? false : boolSetting(all['engine.quality_rubric']));
+        // zx_20261217_4 S1「可达」：节点可达地址共享（缺省关；读口 `readBoolSettingDefaultOff` 同尺）。
+        setReachabilityShare(all['node.reachability_share'] === undefined ? false : boolSetting(all['node.reachability_share']));
         // zx_20261028_2 M4：计划自动拆解（同一把 `boolSetting` 尺；缺省即开）
         setPlanAutoDecompose(boolSetting(all['engine.plan_auto_decompose']));
         // zx_20261029_3 M5：多段命令逐段校验（同一把 `boolSetting` 尺；缺省即开）
@@ -526,6 +535,12 @@ export default function SettingsPage() {
           setRunTimeoutMin(Number.isFinite(rt) && rt > 0
             ? String(Math.max(1, Math.round(rt / 60_000)))
             : String(RUN_TIMEOUT_DEFAULT_MS / 60_000));
+        }
+        // zx_20261216_1 B2（M-10）：验收核对超时（库里毫秒；空/非法/越界显示缺省秒数）
+        {
+          const at = Number(all[ACCEPTANCE_TIMEOUT_SETTING_KEY]);
+          const okAt = Number.isFinite(at) && at >= ACCEPTANCE_TIMEOUT_MIN_MS && at <= ACCEPTANCE_TIMEOUT_MAX_MS;
+          setAcceptanceTimeoutSec(okAt ? String(Math.round(at / 1000)) : String(ACCEPTANCE_TIMEOUT_DEFAULT_MS / 1000));
         }
         // zx_20261210_2 S5：预算硬闸（空/非法显示缺省；0 合法=关闭）。
         {
@@ -611,6 +626,14 @@ export default function SettingsPage() {
     setStrictFallback(on);
     await saveSetting('严格备用', 'engine.capability_strict_fallback', on ? 'true' : 'false', () => setStrictFallback(!on));
   };
+  // zx_20261217_2 S4：评价标准卡硬闸开关（**缺省关**；写 'true'/'false' 与 `readBoolSettingDefaultOff` 同口径）。
+  //   关 ⇒ 影子模式（只落账 `context_json.quality_rubric`，分数与 CAP 压降逐字不变，一键可回滚）。
+  const toggleQualityRubric = async (on: boolean) => {
+    setQualityRubric(on);
+    await saveSetting('评价标准卡硬闸', 'engine.quality_rubric', on ? 'true' : 'false', () => setQualityRubric(!on));
+  };
+  // zx_20261217_4 S1「可达」：节点可达地址共享开关（缺省关；关 ⇒ 心跳不带 `reachable`，ANS 台账 reach_addr 清 NULL）。
+  const toggleReachabilityShare = async (on: boolean) => { setReachabilityShare(on); await saveSetting('共享私网可达地址', 'node.reachability_share', on ? 'true' : 'false', () => setReachabilityShare(!on)); };
   // zx_20261028_2 M4：计划自动拆解（缺省即开；写 'true'/'false' 与 `readBoolSetting` 同口径）
   const togglePlanAutoDecompose = async (on: boolean) => {
     setPlanAutoDecompose(on);
@@ -723,6 +746,18 @@ export default function SettingsPage() {
       : String(RUN_TIMEOUT_DEFAULT_MS / 60_000);
     setRunTimeoutMin(v);
     await saveSetting('单轮执行时限', RUN_TIMEOUT_SETTING_KEY, String(Number(v) * 60_000), () => setRunTimeoutMin(prev));
+  };
+  /** zx_20261216_1 B2（M-10）：验收核对超时提交口（秒 UI、毫秒落库；30–1800 秒钳位，空/非法回缺省 600）。 */
+  const commitAcceptanceTimeoutSec = async (raw: string) => {
+    const prev = acceptanceTimeoutSec;
+    const n = Number(raw);
+    const minS = ACCEPTANCE_TIMEOUT_MIN_MS / 1000;
+    const maxS = ACCEPTANCE_TIMEOUT_MAX_MS / 1000;
+    const v = Number.isFinite(n) && n > 0
+      ? String(Math.max(minS, Math.min(maxS, Math.floor(n))))
+      : String(ACCEPTANCE_TIMEOUT_DEFAULT_MS / 1000);
+    setAcceptanceTimeoutSec(v);
+    await saveSetting('验收核对超时', ACCEPTANCE_TIMEOUT_SETTING_KEY, String(Number(v) * 1000), () => setAcceptanceTimeoutSec(prev));
   };
   /** zx_20261210_2 S5：预算硬闸提交口（0=关；0–10 倍，允许 0.5 步进；空/非法回缺省 2）。 */
   const commitBudgetHardRatio = async (raw: string) => {
@@ -960,6 +995,9 @@ export default function SettingsPage() {
     runTimeoutMin,
     setRunTimeoutMin,
     commitRunTimeoutMin,
+    acceptanceTimeoutSec,
+    setAcceptanceTimeoutSec,
+    commitAcceptanceTimeoutSec,
     budgetHardRatio,
     setBudgetHardRatio,
     commitBudgetHardRatio,
@@ -967,6 +1005,9 @@ export default function SettingsPage() {
     toggleCapGate,
     strictFallback,
     toggleStrictFallback,
+    qualityRubric,
+    toggleQualityRubric,
+    reachabilityShare, toggleReachabilityShare,
   };
 
   const notifyProps: NotifySectionProps = {

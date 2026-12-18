@@ -176,7 +176,8 @@ function main(): void {
     //   zx_20261030_1 M3 再 +1（request-cancel，叫停是协同动作，同属 multi_node——此前漏登，本套件首跑即红）。
     // zx_20261115_1 M4：新增 `nodes:participateOut` 写口（本机「允许派给他人」）。
     // zx_20261204_3 S8：新增组队计划（只读但同样过 Team 闸）与采纳写口。
-    const NODE_GATED = ['nodes:update', 'nodes:enroll', 'nodes:request-token', 'nodes:dispatch', 'nodes:answer-question', 'nodes:delete', 'nodes:confirm-auto-dispatch', 'nodes:request-cancel', 'nodes:participateOut', 'nodes:teamPlan', 'nodes:teamApply'];
+    // zx_20261218_14 S5：新增 `nodes:relayDecide`（跨机接单判定写口）与 `nodes:setRelayConfirm`（确认模式写口）——同经 Team 闸。
+    const NODE_GATED = ['nodes:update', 'nodes:enroll', 'nodes:request-token', 'nodes:dispatch', 'nodes:answer-question', 'nodes:delete', 'nodes:confirm-auto-dispatch', 'nodes:request-cancel', 'nodes:participateOut', 'nodes:teamPlan', 'nodes:teamApply', 'nodes:relayDecide', 'nodes:setRelayConfirm'];
     const nodeBodyOf = (h: string): string => {
       const i = NIPC.indexOf(`ipcMain.handle('${h}'`);
       if (i < 0) return '';

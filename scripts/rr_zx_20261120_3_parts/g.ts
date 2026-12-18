@@ -39,9 +39,12 @@ export function runG(h: RrHarness): void {
        VALUES ('pc1', '自建一', 'tech', '', '[]', '[]', '[]', 0, 0, 1)`,
     ).run();
     h.eq(countCustomPositions(db), 1, 'G2 停用自建仍占位（1）');
+    // zx_20261215_4 S2（M-06）：岗位例行已统一落 wa_schedules（owner_kind='routine'）。
     db.prepare(
-      `INSERT INTO wa_position_routines (id, position_id, project_id, name, cron, title, enabled)
-       VALUES ('r1', 'pc1', 'p', '例行一', '0 9 * * *', '标题', 0)`,
+      `INSERT INTO wa_schedules (id, project_id, cron, interval_seconds, kind, prompt, acceptance, enabled,
+         owner_kind, owner_id, routine_id, action_kind, name, title, position_id, timezone, created_by, dedupe_key)
+       VALUES ('r1', 'p', '0 9 * * *', NULL, 'cron', '标题', '', 0,
+         'routine', 'pc1', 'r1', 'routine', '例行一', '标题', 'pc1', 'Asia/Shanghai', '', 'routine:r1:0')`,
     ).run();
     h.eq(countPositionRoutines(db), 1, 'G2 停用例行仍占位（1）');
   }
@@ -72,8 +75,10 @@ export function runG(h: RrHarness): void {
        VALUES ('pc_u', '用量岗', 'tech', '', '[]', '[]', '[]', 1, 0, 1)`,
     ).run();
     db.prepare(
-      `INSERT INTO wa_position_routines (id, position_id, project_id, name, cron, title)
-       VALUES ('r_u', 'pc_u', 'p', '用量例行', '0 9 * * *', '标题')`,
+      `INSERT INTO wa_schedules (id, project_id, cron, interval_seconds, kind, prompt, acceptance, enabled,
+         owner_kind, owner_id, routine_id, action_kind, name, title, position_id, timezone, created_by, dedupe_key)
+       VALUES ('r_u', 'p', '0 9 * * *', NULL, 'cron', '标题', '', 1,
+         'routine', 'pc_u', 'r_u', 'routine', '用量例行', '标题', 'pc_u', 'Asia/Shanghai', '', 'routine:r_u:0')`,
     ).run();
     const counts = tierUsageCounts(db);
     h.eq(counts.customPositions.used, 1, 'G4 用量：自建岗位 1');

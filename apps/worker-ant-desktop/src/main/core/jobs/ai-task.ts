@@ -7,10 +7,10 @@ import { eventBus } from '../event-bus.js';
 // zx_20261208_6 S3-3：有活后台作业时不得按"幽灵"接管/重排（任务只是在等长作业退出）。
 import { blockingBackgroundJobs } from '../background-jobs.js';
 import { executeTask, detectArchetypeDeviation, persistAwaitingInput, taskFailedPayload } from '../agent-executor.js';
-import { goalDeviationCapReached, GOAL_DEVIATION_MAX_RESTARTS, MAX_CHILD_BREADTH, resolveProjectConcurrency, decomposedBefore, warnDepsUnresolved, resolveMachineConcurrencyLimit, countMachineRunning } from '../task-accounting.js';
+import { goalDeviationCapReached, GOAL_DEVIATION_MAX_RESTARTS, MAX_CHILD_BREADTH, resolveProjectConcurrency, decomposedBefore, warnDepsUnresolved, resolveMachineConcurrencyLimit, countMachineRunning, revertMilestoneDoingForTask } from '../task-accounting.js';
 // zx_20261002 M5: 启动路「到点即拆」——门+拆+落行+留痕用**一处实现** `autoDecomposeForTask`（与引擎路共用）；
 //   "复杂档"判据取**一处真源** `isComplexOrPlanish`（与执行前那条软建议同问一把尺）。
-import { AGGREGATE_CHILD_RE, autoDecomposeForTask, claimAutoDecompose, releaseAutoDecomposeClaim, createDeferredSubtasks, loadDecompositionPatterns, makeAnsDecomposeDeps, recordInferredDeps, type OptimalModelClient } from '../task-decompose.js';
+import { AGGREGATE_CHILD_RE, autoDecomposeForTask, claimAutoDecompose, releaseAutoDecomposeClaim, createDeferredSubtasks, loadDecompositionPatterns, makeAnsDecomposeDeps, recordInferredDeps, DECOMPOSE_CHAT_TIMEOUT_MS, DECOMPOSE_RETRY_TIMEOUT_MS, type OptimalModelClient } from '../task-decompose.js';
 import { assessComplexity, isComplexOrPlanish } from '../task-archetype.js';
 import { describeExecutionError } from '../exec-error.js';
 // zx_20260915 P0-3(c): 「有失败子」这一问只在 children-gate.ts 一处回答（含回退开关），五处闸同取
@@ -335,6 +335,8 @@ export function recordExecutionFailure(
   //   判据是**终局状态**（见上 `hooks.memory` 的注）：状态已 `failed` 即写，不论这一笔是不是本次落的。
   //   异常照旧吞掉：记忆写失败不得阻断失败落账，也不得把这一笔失败变回"没记上"。
   if (status === 'failed') {
+    // zx_20261217_1 B1（修 M-22）：失败任务关联的 doing 里程碑复位 pending（否则看板卡「进行中」、后继收口起不来）
+    try { revertMilestoneDoingForTask(db, taskId); } catch { /* 复位 best-effort，不阻断失败落账 */ }
     try { writeFailureKnowledge(db, hooks?.memory, taskId, projectId, err); } catch { /* 断言在 rr，不在生产日志 */ }
   }
   // 批五 M5: 原此处 `hooks.notify(...)` 已删——失败通知现由 `markTaskFailed` 一处发（带同一个 `msg`）。
@@ -827,8 +829,30 @@ function scheduleConcurrencyRetry(
   console.log(`[ai-task] ${detail.scope === 'machine' ? '机器' : '项目'}并发已满(${detail.runningCount}/${detail.limit})，退避${backoffMs}ms后重试(第${retryCount}次)`);
 }
 
+/**
+ * zx_20261216_4 S2（B · 修 M-02/M-03）：**`ai-task` 的在途宽限 = 拆解预算 + 余量**。
+ *
+ * 病根（M-02）：`ai-task` 处理器在 `executeTask` **之前**先走 `tryAutoDecomposeAtStart`
+ *   （拆解 LLM 的 await），这段里任务还没有真实 run（`hasTaskRun=false`）⇒ 调度器的
+ *   `reconcileInflight` 拿「无真实执行体 + 超 60s 全局宽限」这把尺，会在拆解还在等的时候
+ *   把在途键**释放并重排**（`inflight_orphan_reconcile`）⇒ 原派发继续单任务执行的同时
+ *   又排起一条同任务作业 = **同任务双派发**（M-03 的「释放/重排 1s」即此）。
+ *
+ * 判据（与「`reconcileInflight` 识别新鲜 `context_json.auto_decompose_claim`」二者择一，取**本**）：
+ *   `orphanGraceMs` 已有声明机制（zx_20261111_1 B3），超龄尺仍只由 `orphanMsOf` 一处裁决，
+ *   不另加第二把「新鲜」尺；而 `auto_decompose_claim` 的 TTL 是 15 分钟，用它判活会把
+ *   崩溃残留时的孤儿收尸也拖到 15 分钟。声明值由作业自身超时**派生**（不拍脑袋）：
+ *   首试 30s + 一次有界重试 40s（zx_20261216_1 B3 已放宽，**不下调**）+ 30s 余量
+ *   （取模型 / 预检 / 落行的零头）；与全局 60s 取较大者 ⇒ 100s。
+ *
+ * 失败即续跑：拆解超时/失败后 `tryAutoDecomposeAtStart` 返回 false，**同一条派发**接着
+ *   `executeTask`（不重排、不等宽限），`finally` 已释放 `auto_decompose_claim` ⇒ 无重复派发。
+ */
+export const AI_TASK_ORPHAN_GRACE_MS =
+  DECOMPOSE_CHAT_TIMEOUT_MS + DECOMPOSE_RETRY_TIMEOUT_MS + 30_000;
+
 export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
-  register: (type: string, handler: (payload: Record<string, unknown>) => Promise<void>) => void;
+  register: (type: string, handler: (payload: Record<string, unknown>) => Promise<void>, opts?: { orphanGraceMs?: number }) => void;
   enqueue: (type: string, payload: Record<string, unknown>) => Promise<string>;
 }): void {
   const { db, memory } = ctx;
@@ -1198,7 +1222,7 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
       //   失败要点的轻量沉淀（`reinforceMemories(false)` + `promoteWorkingMemory`）**照旧保留**：
       //   它们写的是既有记忆的强化/工作记忆，与复盘**提炼新记忆**是两件事，不是替代关系。
     }
-  });
+  }, { orphanGraceMs: AI_TASK_ORPHAN_GRACE_MS });
 
   /** resume-ai-task: 恢复暂停/失败任务 */
   scheduler.register('resume-ai-task', async (payload) => {

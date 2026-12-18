@@ -1,6 +1,9 @@
 /**
- * zx_20261128_1 片 12：完成态「交付报告」卡（目标达成 / 四宫格 / 达成凭据）。
- * **整块原样搬出**——JSX 与注释逐字未改；"何时算完成"的条件闸留在页面调用点（组件内不做状态判断）。
+ * zx_20261128_1 片 12：完成态「交付明细」卡（复盘 / 待关注 / 达成凭据）。
+ *
+ * zx_20261214_1 B0（M25）：**目标达成 / 完成质量 / 产出物已并入首屏 `StateCoreInfo`**——
+ *   本卡不再重复这三项（用户可见两个“已完成”块的根因）；只保留复盘教训、待关注项与达成凭据。
+ *   "何时算完成"的条件闸仍留在页面调用点（组件内不做状态判断）。
  */
 import type { ReactNode } from 'react';
 import { Check } from 'lucide-react';
@@ -18,21 +21,12 @@ export interface TaskCompletionReportProps {
 }
 
 export function TaskCompletionReport(props: TaskCompletionReportProps): ReactNode {
-  const { completionNotAchieved, completionQuality, goalInfo, delivTotal, outputValidations, retrospective, finalizeChecks } = props.report;
+  const { completionNotAchieved, completionQuality, retrospective, finalizeChecks } = props.report;
   return (
     <>
                 <div className={`rounded-control border p-4 ${completionNotAchieved ? 'bg-warn-soft/50 border-warn/30' : 'bg-surface border-ok/30'}`}>
-                  <h4 className="font-medium mb-3 text-sm flex items-center gap-1"><Check className={`w-4 h-4 ${completionNotAchieved ? 'text-warn' : 'text-ok'}`}/>{completionNotAchieved ? '收口报告（未达目标）' : '交付报告'}</h4>
-                  {goalInfo?.goal && <p className="text-sm text-ink-soft mb-2"><span className="text-xs text-ink-mute">目标达成：</span>{goalInfo.goal}</p>}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-center">
-                    <div className="bg-ok-soft rounded-control p-2">
-                      <p className={`text-lg font-bold ${(completionQuality?.score ?? 0)>=60?'text-ok':'text-warn'}`}>{completionQuality?.score ?? '-'}</p>
-                      <p className="text-micro text-ok">完成质量分</p>
-                    </div>
-                    <div className="bg-accent-soft rounded-control p-2">
-                      <p className="text-lg font-bold text-accent">{delivTotal}</p>
-                      <p className="text-micro text-accent" title="本任务及子任务产出（task:get 子树聚合）">本任务（含子任务）{outputValidations ? ` · ${outputValidations.filter(v=>v.sufficient).length}/${outputValidations.length}通过` : ''}</p>
-                    </div>
+                  <h4 className="font-medium mb-3 text-sm flex items-center gap-1"><Check className={`w-4 h-4 ${completionNotAchieved ? 'text-warn' : 'text-ok'}`}/>{completionNotAchieved ? '交付明细（未达目标）' : '交付明细'}</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-center">
                     <div className="bg-accent-soft rounded-control p-2">
                       <p className="text-lg font-bold text-accent">{retrospective.length}</p>
                       <p className="text-micro text-accent">复盘教训</p>

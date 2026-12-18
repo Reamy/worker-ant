@@ -1,6 +1,10 @@
 /**
  * zx_20261204_8 S5「确定性压缩层（三类 + fail-open）」——**纯函数，零 IO，永不抛**。
  *
+ * zx_20261218_1 S2「上下文压缩扩容：三类 → 六类」：在既有三类（terminal / diff / log）**之后**增补
+ *   `search` / `listing` / `json` 三类高频结构（判定序 diff > log > terminal > search > listing > json，
+ *   既有三类原序不动，新三类不抢既有样例）；四条硬纪律原样沿用，阈值仍**只在** `COMPRESS_LIMITS` 一处。
+ *
  * 方案出处：`plans/improve/zx_20261204_8.md` §1.2（B1 新增模块 / 2.2 三类压缩规则 / 三条硬不变量 /
  *   2.6 判据与反例）；§三 S5 行（改动面 = 本文件，回退 = 删本文件即无影响）。
  *
@@ -34,8 +38,13 @@
 
 // ── 类型 ────────────────────────────────────────────────────────────────
 
-/** 本轮固定三类（裁定 Q4）：现场最高频、结构最确定、可确定性单测。其余类型留作下一轮候选。 */
-export const COMPRESS_KINDS = ['terminal', 'diff', 'log'] as const;
+/**
+ * 可识别的确定性压缩类型（**唯一名单**，全仓不另立第二份）。
+ *   · 首轮三类（zx_20261204_8 S5，裁定 Q4）：terminal / diff / log —— 原序不动；
+ *   · 扩三类（zx_20261218_1 S2）：search / listing / json —— 排在既有三类之后，
+ *     `detectKind` 的判定序与名单同向（diff > log > terminal > search > listing > json）。
+ */
+export const COMPRESS_KINDS = ['terminal', 'diff', 'log', 'search', 'listing', 'json'] as const;
 export type CompressKind = (typeof COMPRESS_KINDS)[number];
 
 /** 单次压缩的结果（`compress` 的返回体，对应方案 §1.2 的接口契约）。 */
@@ -102,8 +111,35 @@ export const COMPRESS_LIMITS = {
   logMinLines: 5,
   /** 日志：上述行数占全文行数的最小占比（低于则不算日志，交给终端/diff 或原样）。 */
   logMinRatio: 0.6,
+  // ↑ zx_20261218_1 S2 裁定：`search` / `listing` 的「同模板行占比」**复用这同一把尺**（0.6，不另立数值）。
   /** 日志：单个 error 模板组最多完整保留多少条记录（超过则只留首末 + 计数）。 */
   logMaxErrorRecords: 20,
+
+  // ── zx_20261218_1 S2：新三类（search / listing / json）───────────────
+  /**
+   * search：判定为搜索命中输出所需的**最少同模板行数**（`path:line: text` 形状的命中行；
+   * 裁定 N=5，与 `logMinLines` 同尺）。占比门槛复用 `logMinRatio`（0.6）。
+   */
+  searchMinLines: 5,
+  /** search：同文件同模板命中行达到此条数才折中段（2 条不折，太常见）。 */
+  searchFoldMinGroup: 3,
+  /** search：同模板组折叠后保留的**首**条数（证据不丢）。 */
+  searchKeepHead: 1,
+  /** search：同模板组折叠后保留的**尾**条数（证据不丢）。 */
+  searchKeepTail: 1,
+  /**
+   * listing：判定为清单输出所需的**最少同模板行数**（树形连线行 / `ls -l` 行 / 等宽缩进路径行；
+   * 裁定 N=5）。占比门槛复用 `logMinRatio`（0.6）。
+   */
+  listingMinLines: 5,
+  /** listing：同一层（同形状 key）连续行**超过**此条数才折，且每组保留前这么多条（同层/同目录聚合）。 */
+  listingKeepHead: 5,
+  /** json：数组元素达到此条数才折中段（项太少折了不划算）。 */
+  jsonMinItems: 12,
+  /** json：折叠后保留的**首**项数（「前 n 项」）。 */
+  jsonKeepHead: 5,
+  /** json：折叠后保留的**尾**项数（「后 n 项」）。 */
+  jsonKeepTail: 5,
 } as const;
 
 // ── ANSI 转义（终端压缩的第 0 步：颜色码不是内容） ──────────────────────
@@ -582,6 +618,408 @@ export function compressLog(text: string): CompressResult {
   };
 }
 
+// ── ④ search（zx_20261218_1 S2）────────────────────────────────────────
+
+/** 一条搜索命中行（`grep -n` / `ripgrep` 的 `path:line:text` 形状）。 */
+export interface SearchHit {
+  /** 文件路径（不含空白与冒号，且须含 `/` 或 `.`——否则 `10:00:00` 这种时刻行也会被当成 `path:line:`）。 */
+  path: string;
+  /** 行号。 */
+  line: number;
+  /** 列号（`rg --column` 才有；没有则 `null`）。 */
+  column: number | null;
+  /** 命中文本（行号之后的内容）。 */
+  text: string;
+}
+
+/** `path:line: text` / `path:line:col: text`（路径不含空白与冒号；行号后的空白可有可无、可多个）。 */
+const SEARCH_HIT_RE = /^([^\s:]+):(\d+)(?::(\d+))?:[ \t]*(\S.*)$/;
+
+/** 解析一行搜索命中；不是这个形状 ⇒ `null`（认不出就不当命中，绝不猜）。 */
+export function parseSearchHit(line: string): SearchHit | null {
+  const m = line.match(SEARCH_HIT_RE);
+  if (!m) return null;
+  const path = m[1] ?? '';
+  if (!path.includes('/') && !path.includes('.')) return null;
+  return { path, line: Number(m[2] ?? '0'), column: m[3] ? Number(m[3]) : null, text: m[4] ?? '' };
+}
+
+/** 同文件同模板的聚合 key：路径 + 命中文本模板（数字 / 引号内值等易变部分抹平）。 */
+function searchGroupKey(hit: SearchHit): string {
+  return `${hit.path}\u0000${templateOf(hit.text)}`;
+}
+
+/**
+ * search 面貌（S2）：**同模板行**（`path:line: text` 形状的命中行）≥ `searchMinLines`
+ * 且占全文行数 ≥ `logMinRatio`（与 log 同一把尺）。两个门槛都过才算，防普通叙述被认成搜索输出。
+ */
+function looksLikeSearch(lines: readonly string[]): boolean {
+  if (lines.length < COMPRESS_LIMITS.searchMinLines) return false;
+  let hits = 0;
+  for (const line of lines) if (parseSearchHit(line)) hits += 1;
+  return hits >= COMPRESS_LIMITS.searchMinLines && hits / lines.length >= COMPRESS_LIMITS.logMinRatio;
+}
+
+/**
+ * 搜索命中压缩（S2 规则）：
+ *   · 同文件 + 同模板的命中行 ≥ `searchFoldMinGroup` 条才折中段（2 条不折，太常见）；
+ *   · 每组留首 `searchKeepHead` 条与末 `searchKeepTail` 条（证据不丢），中段折为一行 `… （同模板 ×N）`；
+ *   · 其它行（不同模板的命中、非命中行）一律原样保留；被折行原样进 `dropped`（`dropped ⊆ 原文`）。
+ */
+export function compressSearch(text: string): CompressResult {
+  const sourceLines = text.split('\n');
+  // ① 分组统计（同文件同模板）。
+  const counts = new Map<string, number>();
+  const keys: Array<string | null> = sourceLines.map((line) => {
+    const hit = parseSearchHit(line);
+    if (!hit) return null;
+    const key = searchGroupKey(hit);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    return key;
+  });
+
+  // ② 输出：够大的组留首尾、中段折为计数（留首处紧跟一行可读注解）。
+  const out: string[] = [];
+  const dropped: string[] = [];
+  const seen = new Map<string, number>();
+  let foldedGroups = 0;
+  for (let i = 0; i < sourceLines.length; i += 1) {
+    const line = sourceLines[i] ?? '';
+    const key = keys[i] ?? null;
+    if (key === null) {
+      out.push(line);
+      continue;
+    }
+    const count = counts.get(key) ?? 0;
+    const ordinal = (seen.get(key) ?? 0) + 1;
+    seen.set(key, ordinal);
+    if (count < COMPRESS_LIMITS.searchFoldMinGroup) {
+      out.push(line);
+      continue;
+    }
+    const head = COMPRESS_LIMITS.searchKeepHead;
+    const tail = COMPRESS_LIMITS.searchKeepTail;
+    if (ordinal <= head) {
+      out.push(line);
+      if (ordinal === head) {
+        out.push(`… （同模板 ×${count}）`);
+        foldedGroups += 1;
+      }
+      continue;
+    }
+    if (ordinal > count - tail) {
+      out.push(line);
+      continue;
+    }
+    dropped.push(line);
+  }
+
+  const folded = dropped.length;
+  if (folded === 0) return noop(text);
+
+  const parts = [`同文件同模板 ${foldedGroups} 组`, `折叠 ${folded} 行`];
+  const outText = withAnnotation(parts, out);
+  return {
+    text: outText,
+    folded,
+    savedChars: text.length - outText.length,
+    annotations: parts,
+    dropped: dropped.join('\n'),
+  };
+}
+
+// ── ⑤ listing（zx_20261218_1 S2）───────────────────────────────────────
+
+/** 树形连线行：`├── x` / `└── x`（前缀可带 `│` 与空格表示层级）。 */
+const LISTING_TREE_RE = /^([│| ]*)(?:├──|└──|├─|└─)[ \t]*(\S.*)$/;
+/** `ls -l` 长格式行：10 位权限串 + 链接数 + 属主 + 属组。 */
+const LISTING_LS_RE = /^[-dlcbps][rwxstST-]{9}[.+@]?\s+\d+\s+\S+\s+\S+\s+\d+\s+/;
+/** 等宽缩进（或无缩进）的裸路径行：只含路径字符、不含空白。 */
+const LISTING_PATH_RE = /^([ \t]*)([A-Za-z0-9_.@+\-/]+)\/?\s*$/;
+
+/** 一条清单行的解析结果。 */
+export interface ListingLine {
+  /** 判定用的行模板类别（tree / ls / path）。 */
+  template: 'tree' | 'ls' | 'path';
+  /** 折叠用的同层 key：tree = 缩进前缀；path = 缩进 + 所在目录；ls = 常量。 */
+  levelKey: string;
+}
+
+/** 解析一行清单（树形连线 / `ls -l` / 裸路径）；不是这个形状 ⇒ `null`。 */
+export function parseListingLine(line: string): ListingLine | null {
+  const tree = line.match(LISTING_TREE_RE);
+  if (tree) {
+    if ((tree[2] ?? '').trim() === '') return null;
+    return { template: 'tree', levelKey: `tree:${tree[1] ?? ''}` };
+  }
+  if (LISTING_LS_RE.test(line)) return { template: 'ls', levelKey: 'ls' };
+  const p = line.match(LISTING_PATH_RE);
+  if (p) {
+    const raw = p[2] ?? '';
+    // 全由 `-` / `.` 之类的符号组成的行（如 `---`）不是路径：至少要有一个字母或数字。
+    if (!/[A-Za-z0-9]/.test(raw)) return null;
+    const slash = raw.lastIndexOf('/');
+    const dir = slash >= 0 ? raw.slice(0, slash) : '.';
+    return { template: 'path', levelKey: `path:${p[1] ?? ''}|${dir}` };
+  }
+  return null;
+}
+
+/**
+ * listing 面貌（S2）：**同模板行**（清单行：树形连线 / `ls -l` / 等宽缩进路径行）≥ `listingMinLines`
+ * 且占全文行数 ≥ `logMinRatio`（与 log 同一把尺）。
+ */
+function looksLikeListing(lines: readonly string[]): boolean {
+  if (lines.length < COMPRESS_LIMITS.listingMinLines) return false;
+  let items = 0;
+  for (const line of lines) if (parseListingLine(line)) items += 1;
+  return items >= COMPRESS_LIMITS.listingMinLines && items / lines.length >= COMPRESS_LIMITS.logMinRatio;
+}
+
+/**
+ * 清单压缩（S2 规则）：
+ *   · 连续的同层行（tree 同缩进前缀 / 同目录路径 / ls 行）超过 `listingKeepHead` 条才折；
+ *   · 每组留前 `listingKeepHead` 条 + 一行计数 `… （同层折叠 N 项）`（同目录/同层聚合）；
+ *   · 被折行原样进 `dropped`；其它行（目录标题、说明文字等）一律原样保留。
+ */
+export function compressListing(text: string): CompressResult {
+  const sourceLines = text.split('\n');
+  const out: string[] = [];
+  const dropped: string[] = [];
+  let foldedGroups = 0;
+  let i = 0;
+  while (i < sourceLines.length) {
+    const head = parseListingLine(sourceLines[i] ?? '');
+    if (!head) {
+      out.push(sourceLines[i] ?? '');
+      i += 1;
+      continue;
+    }
+    let end = i + 1;
+    while (end < sourceLines.length) {
+      const next = parseListingLine(sourceLines[end] ?? '');
+      if (!next || next.levelKey !== head.levelKey) break;
+      end += 1;
+    }
+    const run = sourceLines.slice(i, end);
+    if (run.length > COMPRESS_LIMITS.listingKeepHead) {
+      out.push(...run.slice(0, COMPRESS_LIMITS.listingKeepHead));
+      const foldedRun = run.slice(COMPRESS_LIMITS.listingKeepHead);
+      dropped.push(...foldedRun);
+      out.push(`… （同层折叠 ${foldedRun.length} 项）`);
+      foldedGroups += 1;
+    } else {
+      out.push(...run);
+    }
+    i = end;
+  }
+
+  const folded = dropped.length;
+  if (folded === 0) return noop(text);
+
+  const parts = [`同层聚合 ${foldedGroups} 组`, `折叠 ${folded} 行`];
+  const outText = withAnnotation(parts, out);
+  return {
+    text: outText,
+    folded,
+    savedChars: text.length - outText.length,
+    annotations: parts,
+    dropped: dropped.join('\n'),
+  };
+}
+
+// ── ⑥ json（zx_20261218_1 S2）──────────────────────────────────────────
+
+/**
+ * json 面貌（S2）：整段是**合法 JSON** 且顶层为对象/数组（`{…}` / `[…]` 括号成对闭合）。
+ * 注：压缩产物首行是 `[folded: …]` 注解 ⇒ 再跑一次时 JSON.parse 失败 ⇒ 认不出（天然幂等）。
+ */
+function looksLikeJson(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 2) return false;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  if (first === '{' && last !== '}') return false;
+  if (first === '[' && last !== ']') return false;
+  if (first !== '{' && first !== '[') return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return typeof parsed === 'object' && parsed !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 找出「根容器直接包含」的数组的 `[` 下标：
+ *   · 顶层数组 ⇒ 文档自身的 `[`；
+ *   · 顶层对象 ⇒ 它的一级数组值（键序原样，不重排）。
+ * 只做括号/字符串状态机；认不出就返回空（调用方 fail-open）。
+ */
+function rootArrayOpenIndexes(text: string): number[] {
+  const opens: number[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let rootSeen = false;
+  let rootIsArray = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      if (!rootSeen) {
+        rootSeen = true;
+        rootIsArray = ch === '[';
+        depth = 1;
+        if (rootIsArray) opens.push(i);
+        continue;
+      }
+      if (!rootIsArray && depth === 1 && ch === '[') opens.push(i);
+      depth += 1;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      if (rootSeen && depth > 0) depth -= 1;
+      continue;
+    }
+  }
+  return opens;
+}
+
+/** 一个数组元素在原文里的字符区间（`[start, end)`，不含分隔逗号）。 */
+export interface JsonSpan {
+  start: number;
+  end: number;
+}
+
+/** 解析 `[` 起的一个数组的元素区间（字符串/转义/嵌套括号都正确跳过）。认不出 ⇒ 空。 */
+function arrayItemSpans(text: string, openIndex: number): JsonSpan[] {
+  const spans: JsonSpan[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+  const close = (end: number): void => {
+    if (start >= 0 && end > start) spans.push({ start, end });
+    start = -1;
+  };
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      if (depth === 1 && start < 0) start = i;
+      inString = true;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      if (depth === 1 && start < 0) start = i;
+      depth += 1;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      depth -= 1;
+      if (depth <= 0) {
+        close(i); // 该数组闭合：收尾最后一个元素（不含 `]`）
+        break;
+      }
+      if (depth === 1) close(i + 1); // 一个对象/数组元素闭合
+      continue;
+    }
+    if (ch === ',' && depth === 1) {
+      close(i);
+      continue;
+    }
+    if (depth === 1 && start < 0 && ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') start = i;
+  }
+  return spans;
+}
+
+/**
+ * JSON 压缩（S2 规则）：
+ *   · 顶层数组（或顶层对象的一级数组值）项数 ≥ `jsonMinItems` 才折中段；
+ *   · 折为「首 `jsonKeepHead` 项 + `… （省略 N 项）` + 末 `jsonKeepTail` 项」，**只切片不重排**（键序原样）；
+ *   · 被折掉的原文片段原样进 `dropped`；其余字符逐字保留。
+ */
+export function compressJson(text: string): CompressResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.trim());
+  } catch {
+    return noop(text);
+  }
+  if (parsed === null || typeof parsed !== 'object') return noop(text);
+
+  interface JsonEdit {
+    start: number;
+    end: number;
+    replacement: string;
+    dropped: string;
+    omitted: number;
+  }
+  const edits: JsonEdit[] = [];
+  for (const open of rootArrayOpenIndexes(text)) {
+    const spans = arrayItemSpans(text, open);
+    const head = COMPRESS_LIMITS.jsonKeepHead;
+    const tail = COMPRESS_LIMITS.jsonKeepTail;
+    if (spans.length < COMPRESS_LIMITS.jsonMinItems) continue;
+    const omitted = spans.length - head - tail;
+    if (omitted <= 0) continue;
+    const headEnd = spans[head - 1]?.end ?? -1;
+    const tailStart = spans[spans.length - tail]?.start ?? -1;
+    if (headEnd < 0 || tailStart < 0 || tailStart <= headEnd) continue;
+    const lineStart = text.lastIndexOf('\n', tailStart - 1) + 1;
+    const indent = (text.slice(lineStart, tailStart).match(/^[ \t]*/) ?? [''])[0] ?? '';
+    edits.push({
+      start: headEnd,
+      end: tailStart,
+      // 保留首项后的那个逗号（丢弃区里含它），再插一行可读省略计数。
+      replacement: `,\n${indent}… （省略 ${omitted} 项）\n${indent}`,
+      dropped: text.slice(headEnd, tailStart).trim(),
+      omitted,
+    });
+  }
+  if (edits.length === 0) return noop(text);
+
+  let body = '';
+  let cursor = 0;
+  let omittedTotal = 0;
+  const droppedParts: string[] = [];
+  for (const edit of edits) {
+    body += text.slice(cursor, edit.start) + edit.replacement;
+    cursor = edit.end;
+    omittedTotal += edit.omitted;
+    if (edit.dropped.length > 0) droppedParts.push(edit.dropped);
+  }
+  body += text.slice(cursor);
+
+  const dropped = droppedParts.join('\n');
+  const folded = dropped.split('\n').filter((l) => l.trim() !== '').length;
+  const parts = [`省略 ${omittedTotal} 项`, `折叠 ${folded} 行`];
+  // 这里 body 是**整段字符串**（不是行数组），故直接拼注解行，不套 `withAnnotation`。
+  const outText = `[folded: ${parts.join(' / ')}]\n${body}`;
+  return {
+    text: outText,
+    folded,
+    savedChars: text.length - outText.length,
+    annotations: parts,
+    dropped,
+  };
+}
+
 // ── 类型识别 ───────────────────────────────────────────────────────────
 
 /** diff 面貌：至少 1 个 hunk 头 **且** 有文件级标记（避免把普通文本里的 `@@` 当 diff）。 */
@@ -617,10 +1055,12 @@ function looksLikeTerminal(text: string): boolean {
 /**
  * 判定文本类型（方案 §1.2 契约：`detectKind(text): CompressKind | null`）。
  *
- * 优先级 **diff > log > terminal**：
+ * 优先级 **diff > log > terminal > search > listing > json**：
  *   · diff 结构最死（hunk 头 + 文件头），误判代价最高（折错会破坏补丁语义），故最先判；
  *   · 日志次之（时间戳 + 级别 + 占比阈值）；
- *   · 终端最宽（只要出现一个勾叉就算），放最后兜底。
+ *   · 终端最宽（只要出现一个勾叉就算），排第三兜底；
+ *   · zx_20261218_1 S2 新三类**一律排在其后**（search > listing > json），
+ *     既有三类样例的判定结果不变（不抢既有样例）。
  * 都认不出 ⇒ `null`（调用方据此原样返回，绝不猜）。
  */
 export function detectKind(text: string): CompressKind | null {
@@ -629,6 +1069,9 @@ export function detectKind(text: string): CompressKind | null {
   if (looksLikeDiff(lines)) return 'diff';
   if (looksLikeLog(lines)) return 'log';
   if (looksLikeTerminal(text)) return 'terminal';
+  if (looksLikeSearch(lines)) return 'search';
+  if (looksLikeListing(lines)) return 'listing';
+  if (looksLikeJson(text)) return 'json';
   return null;
 }
 
@@ -646,6 +1089,12 @@ export function compress(kind: CompressKind, text: string): CompressResult {
       return compressDiff(text);
     case 'log':
       return compressLog(text);
+    case 'search':
+      return compressSearch(text);
+    case 'listing':
+      return compressListing(text);
+    case 'json':
+      return compressJson(text);
     default:
       return noop(text);
   }
@@ -686,7 +1135,7 @@ export function safeCompress(text: string, options: SafeCompressOptions = {}): S
       return passthrough(`低于最小压缩阈值（${text.length} < ${minChars} 字符）`);
     }
     const kind = options.kind ?? detectKind(text);
-    if (!kind) return passthrough('认不出类型（terminal / diff / log 均不匹配）');
+    if (!kind) return passthrough('认不出类型（terminal / diff / log / search / listing / json 均不匹配）');
 
     const result = compress(kind, text);
     if (!(result.text.length < text.length)) return passthrough('压完不比原文小', kind);

@@ -312,7 +312,7 @@ async function m1(): Promise<void> {
     // zx_20261112_1 B3: IM 内「继续」是第 7 个恢复入口——逐成员在册，不是把计数放宽。
     const quotaSites: Array<[string, string]> = [
       ['resumeWithQuota(ctx.db, taskId);', 'IM「暂停/继续」（B3 新增）'],
-      ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm' } });", '审批确认'],
+      ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm', ...(isOptionMatch ? { value: msgText } : {}) } });", '审批确认'],
       ['resumeWithQuota(ctx.db, r.taskId, { answer:', '回退路径选项/确认'],
       ['resumeWithQuota(db, task.id);', '编号启动'],
       ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'reply' } });", '直接回复'],

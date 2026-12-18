@@ -224,7 +224,9 @@ async function main(): Promise<void> {
     }
 
     // A-6 反证：不得靠"放宽聚并/关掉聚并"来让标本变绿。
-    eq(IM_AGG_KINDS, ['task_failed'], 'A-6 ★反证：`IM_AGG_KINDS` 仍**恰** `["task_failed"]`（未把 `pause_needed` 也纳入聚并来"制造"通过）');
+    // zx_20261214_4 S3：聚并类目扩为 task_failed + model_degrade + admin_notify；本反证改为
+    //   仍**不**含 pause_needed（未靠把暂停通知也纳入聚并来"制造"通过）。
+    eq(IM_AGG_KINDS, ['task_failed', 'model_degrade', 'admin_notify'], 'A-6 ★反证：`IM_AGG_KINDS` 恰 `["task_failed","model_degrade","admin_notify"]`（未把 `pause_needed` 也纳入聚并来"制造"通过）');
 
     // A-7 聚并与落痕**各答各的问**：窗内第二条失败被聚并 ⇒ 仍入账、但**不再真发/不再落补发账**。
     // zx_20261106_1 M1 订正：窗口基线由「尝试过」改为「真发出去过」（`skipped`/`error` 不占窗），
@@ -331,9 +333,21 @@ async function main(): Promise<void> {
       ok(!fin.includes("status NOT IN ('completed','failed','archived')"),
         'B-3c ★反证：exec-finalize 里那处**内联 SQL 已退场**（谓词只此一处；否则两处各判一遍必然分家——正是本轮病根）');
 
-      const forbidden = ['read_file', 'execute_command', 'bash', 'edit_file', 'create_task'];
+      // zx_20261216_1 B2（M-15）：edit_file 已进 band 5 保留名单（实施中仍能把当前原子改动落盘）；
+      //   仍禁 read_file/execute_command/bash/create_task（防到顶后继续探索/开新摊子）。
+      // zx_20261217_1 B2（修 M-19）：band 5 放回 execute_command，但仅限 git add/commit 收尾窄口
+      //   （exec-step 硬限包装 `isHardCapGitClosingCommand`）；read_file/bash/create_task 仍禁。
+      const forbidden = ['read_file', 'bash', 'create_task'];
       ok(forbidden.every((t) => !BUDGET_HARD_STOP_TOOLS.includes(t)),
         'B-3d ★反证：band 5 名单未放进 ' + forbidden.join('/') + '（"到顶还能开新摊子/探索"即失守）',
+        `HARD = ${BUDGET_HARD_STOP_TOOLS.join(',')}`);
+      const stepSrc = CODE(`${A}/src/main/core/exec-step.ts`);
+      ok(BUDGET_HARD_STOP_TOOLS.includes('execute_command')
+        && stepSrc.includes('isHardCapGitClosingCommand(cmd)')
+        && stepSrc.includes("deny_kind: 'budget_hard_cap'"),
+        'B-3d3 execute_command 在 band 5 仅保留 git add/commit 收尾窄口（修 M-19），其它命令仍拒');
+      ok(BUDGET_HARD_STOP_TOOLS.includes('edit_file'),
+        'B-3d2 zx_20261216_1 B2（M-15）：band 5 保留 edit_file（只许完成当前原子改动，不许再读/执行）',
         `HARD = ${BUDGET_HARD_STOP_TOOLS.join(',')}`);
       const closure = ['finalize_task', 'update_task_status', 'escalate_to_human', 'ask_user'];
       ok(closure.every((t) => BUDGET_HARD_STOP_TOOLS.includes(t)),

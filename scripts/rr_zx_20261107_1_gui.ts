@@ -224,8 +224,11 @@ function sectionD(): void {
     'D-依赖面板：折叠后「＋ 添加前置」入口仍在面板内（常驻，否则改不了空任务）');
   ok(!R('components/task/TaskGoalCard.tsx').includes('<details'),
     'D-展开 任务目标：组件自身无折叠壳（默认展开）');
-  ok(src.includes('本任务（含子任务）'),
-    'D-产出物分母说明仍在（交付报告一格）');
+  // zx_20261214_1 B0（M25）：产出物已并入首屏 StateCoreInfo，交付报告不再重复该格。
+  ok(!R('components/task/TaskCompletionReport.tsx').includes('本任务（含子任务）'),
+    'D-交付报告不再重复产出物分母说明（已并入首屏）');
+  ok(R('lib/state-core-info.ts').includes("label: '产出物'"),
+    'D-首屏 completed 清单仍含产出物');
 }
 
 function sectionE(): void {

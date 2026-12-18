@@ -212,8 +212,10 @@ const fnEnd = acceptSrc.length;
 const fnBody = acceptSrc.slice(fnStart, fnEnd > fnStart ? fnEnd : undefined);
 ok(fnStart > -1 && fnEnd > fnStart, '切片定位成功（函数体边界以内，不越界到相邻函数）');
 ok(fnBody.includes('recordAcceptanceOutcome(db, taskId, decided)'), 'checkAcceptanceCriteria 经 recordAcceptanceOutcome 落账（四出口归一）');
-// A_20261205_5 C：落账带 errorDetail（仅 reason==='error' 时落）；仍须无条件、2 空格缩进。
-ok(/^\s{2}const payload = recordAcceptanceOutcome\(db, taskId, decided, \{ errorDetail: errDetail \}\);/m.test(fnBody), '落账调用**无条件**（缩进 2 空格、前面无 if——四出口共用一笔）');
+// A_20261205_5 C：落账带 errorDetail（仅 reason==='error' 时落）+ zx_20261215_1 B4：非 own 判据路径解析来源随账落库；
+//   仍须无条件、2 空格缩进（钉更强形状：两键同在，调用仍无条件）。
+// zx_20261218_2 B2（M-22）改钉：调用仍无条件、2 空格缩进；新增 `declaredCriteriaTotal` 键（更强形状：三键同在）。
+ok(/^\s{2}const payload = recordAcceptanceOutcome\(db, taskId, decided, \{ errorDetail: errDetail, criteriaPathResolved: pathResolved, declaredCriteriaTotal: splitCriteriaLines\(criteria\)\.length \}\);/m.test(fnBody), '落账调用**无条件**（缩进 2 空格、前面无 if——四出口共用一笔）');
 ok(!/if\s*\([^)]*\)\s*\{?\s*\n?\s*recordAcceptanceOutcome/.test(fnBody), '落账未被任何 if 包住（防"只有真通过才落库"复发）');
 ok(fnBody.includes("kind = 'no_model';") && fnBody.includes("kind = 'exception';"), '四出口成因在取数段被显式标名（不再吞成一个 null）');
 ok(exe.includes('} = await checkAcceptanceCriteria('), '调用方解构 { outcome, block }（不再只有一个裸 block）');

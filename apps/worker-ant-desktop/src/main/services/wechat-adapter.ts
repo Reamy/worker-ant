@@ -330,12 +330,15 @@ export class WechatAdapter {
     // 第十一轮 Phase 5: 主动推送（无 contextToken）且剩余配额≤阈值时，追加刷新配额提示。
     // 2026-09-04 修复: 原实现低配额下每一条主动推送都追加 → 突发多推送时每条重复同一句(用户收到3-4条相同提示)。
     // 改为"同一配额窗口内仅提醒一次"(warned)，直到用户发消息刷新(inbound 已重置 warned)才可再次提醒。
+    // zx_20261218_13 B8（M-29）：warned 必须**实际发送成功后再置位**——旧实现在 apiPost 前置位，
+    //   带提醒那条若发送失败（网络/ret=-2/配额耗尽），提醒没送达却记「已提醒」，本窗口后续不再带。
     let finalText = text;
+    let warnQuotaThisSend = false;
     if (!contextToken) {
       const quota = this.pushQuota.get(toUser);
       if (quota && !quota.warned && quota.limit - quota.used <= WechatAdapter.QUOTA_WARN_THRESHOLD) {
         finalText = `${text}\n\n⚠️ 主动推送配额即将用完，请回复工蚁任意一条消息刷新配额，以免错过后续推送`;
-        quota.warned = true;
+        warnQuotaThisSend = true;
       }
     }
     // zx20260930 M2-d: 发落归**一处真源**（`fitOutboundText`）。本家**没有**登记上限
@@ -374,6 +377,8 @@ export class WechatAdapter {
     // 第十一轮 Phase 5: 主动推送后更新配额计数（解析 iLink 配额字段，无则本地统计兜底）
     if (!contextToken) {
       const quota = this.pushQuota.get(toUser) || { used: 0, limit: WechatAdapter.QUOTA_LIMIT_DEFAULT, lastUserMsgAt: Date.now(), warned: false };
+      // zx_20261218_13 B8（M-29）：仅在本次发送成功后（ret 缺失或 0，已走完上方错误 throw）置 warned。
+      if (warnQuotaThisSend) quota.warned = true;
       const remain = this._parseQuotaRemain(resp);
       if (typeof remain === 'number') {
         quota.limit = quota.used + 1 + remain;

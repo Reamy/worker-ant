@@ -130,7 +130,8 @@ async function main(): Promise<void> {
     eq([statusOf(db, 'd1'), statusOf(db, 'd2'), statusOf(db, 'd4')], ['draft', 'draft', 'draft'],
       'C-0 前置：三件非探针成果都在草稿（0→N 的起点）');
     const before = { d1: statusOf(db, 'd1'), d2: statusOf(db, 'd2'), d3: statusOf(db, 'd3'), d4: statusOf(db, 'd4') };
-    const r1 = finalizeRunClose(closeArgs(db, 'T1'));
+    // zx_20261214_1 B3（M15）：run_close 现在 await 完成事件发射后再自检，故须 await。
+    const r1 = await finalizeRunClose(closeArgs(db, 'T1'));
     ok(typeof r1.content === 'string' && r1.content.includes('completed'), 'C-1 终态早退口照旧生效（状态不被改写）', r1.content);
     eq([statusOf(db, 'd1'), statusOf(db, 'd2'), statusOf(db, 'd4')], ['completed', 'completed', 'completed'],
       'C-2 终态=`completed` ⇒ 三件草稿成果**真被提升**（正面断言，不是"不抛"）',
@@ -142,7 +143,7 @@ async function main(): Promise<void> {
       addTask(db, tid, st);
       addDeliverable(db, `${tid}-d1`, tid, 'reports/交付说明', `/w/${tid}/reports/交付说明.md`);
       const before2 = statusOf(db, `${tid}-d1`);
-      const r = finalizeRunClose(closeArgs(db, tid));
+      const r = await finalizeRunClose(closeArgs(db, tid));
       eq(statusOf(db, `${tid}-d1`), before2, `C-4 终态=\`${st}\` ⇒ 草稿成果**一件不动**（不把"归档/失败"当交付）`);
       ok(r.content.includes(st), `C-5 终态=\`${st}\` 的早退回话照旧点名该终态`, r.content);
     }

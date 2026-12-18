@@ -62,9 +62,8 @@ console.log('S3 GUI 六处费用展示仍为 ¥（防反向漂移）');
   const td = stripComments(rd('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx'));
   // zx_20261107_1 B9：费用卡由 TaskDetailPage 按关节抽进 `TaskCost`——本组的「任务详情」落点
   //   随之重定向到该组件（钉的仍是"同几个 ¥ 标记在位"，只是跟着代码走，不是放宽）。
-  const tc = stripComments(rd('apps/worker-ant-desktop/renderer/src/components/task/TaskCost.tsx'));
-  // zx_20261211_5 S3：费用/Token 预算**编辑表单**从 TaskCost 搬到首屏 `TaskBudgetSeat`（只搬不改）——
-  //   预算标签的落点随之重定向到该组件（钉的仍是"编辑器上写着 ¥ 人民币/任务"，不是放宽）。
+  // zx_20261217_1 B3（修 M-25）：TaskCost 折叠卡并入首屏统一 `TaskBudgetSeat`（Token/费用/运行参数一席）——
+  //   费用读数、费用水位与费用预算标签的落点随之重定向到该组件（钉的仍是「¥ 人民币」币种标记，不是放宽）。
   const seat = stripComments(rd('apps/worker-ant-desktop/renderer/src/components/task/TaskBudgetSeat.tsx'));
 
   ok(pd.includes('费用上限(¥)/任务'), '项目详情·展示行标签为 (¥)/任务');
@@ -73,14 +72,14 @@ console.log('S3 GUI 六处费用展示仍为 ¥（防反向漂移）');
   ok(pp.includes('单任务费用上限¥(如3.6)'), '项目列表·编辑占位符标 ¥');
   // zx_20260910_5 订正：断言改为钉「币种标记」而非逐字文案——zx_20260910_5 把成本卡改名为
   // 「费用（¥ 人民币）· 已用/上限」（新增费用水位），逐字断言会「每轮必误报」。护栏意图（必须是 ¥，不许漂 $）不变。
-  ok(/（¥ 人民币）/.test(tc), '任务详情·费用明标（¥ 人民币）');
+  ok(/（¥ 人民币）/.test(seat), '任务详情·费用明标（¥ 人民币；B3 后并入 TaskBudgetSeat）');
   ok(seat.includes('费用预算（¥ 人民币/任务'), '任务详情·费用预算明标（¥ 人民币/任务；S3 后编辑器在 TaskBudgetSeat）');
-  ok(/¥\$\{ctxForm\.max_cost_usd_per_task\}/.test(tc), '任务详情·上限行以 ¥ 呈现');
+  ok(/¥\$\{props\.ctxForm\.max_cost_usd_per_task\}/.test(seat), '任务详情·上限行以 ¥ 呈现（草稿费用上限随账位）');
 
   // 反向漂移护栏：两处渲染色必须紧随 ¥ 之后。
   // 项目详情是 JSX（`¥{…}`，$ 若被写进 JSX 文本会变成 `${…}`）；任务详情是模板串（`¥${…}`，漂移形态为 `$${…}`）。
   ok(!/\$\{ctx\.budget\.max_cost_usd_per_task/.test(pd), '项目详情·未把该字段改标 $（反向漂移护栏）');
-  ok(!/\$\$\{ctxForm\.max_cost_usd_per_task/.test(tc), '任务详情·未把该字段改标 $（反向漂移护栏）');
+  ok(!/\$\$\{props\.ctxForm\.max_cost_usd_per_task/.test(seat), '任务详情·未把该字段改标 $（反向漂移护栏）');
 }
 
 console.log('S4 历史误名约束注释在位（防"照名字修回去"）');

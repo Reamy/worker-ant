@@ -285,8 +285,13 @@ function sectionE(): void {
   ok(close.includes('PAUSE_REASON_QUALITY_BELOW_BAR'), 'E-11 无产出出口落既有暂停因由（不新造枚举值）');
   ok(readText(`${MAIN}/exec-close.ts`).includes('[未达交付·被迫收尾]'),
     'E-12 暂停时如实写「未达交付·被迫收尾」（不把"分数够"写成"目标达成"）');
-  ok(readText(`${MAIN}/exec-close.ts`).includes('[已完成·未经验收]'),
-    'E-13 被迫收尾但有产出时如实写「已完成·未经验收」');
+  // zx_20261218_12 S7（M-12）改钉（更强）：两标签同源在 step-budget 的 buildPrematureCloseNote——
+  //   验收 passed ⇒「已完成·验收通过·被迫收尾」；未判/无验收/未通过 ⇒ 保留「已完成·未经验收」；
+  //   exec-close 只经该纯函数派生（不自己拼字面量）。
+  ok(readText(`${MAIN}/exec-close.ts`).includes('buildPrematureCloseNote({ verdict: closeVerdict, passedN: closeTotal - closeFailedN, total: closeTotal })')
+    && readText(`${MAIN}/step-budget.ts`).includes('[已完成·未经验收]')
+    && readText(`${MAIN}/step-budget.ts`).includes('[已完成·验收通过·被迫收尾]'),
+    'E-13 被迫收尾但有产出时如实写「已完成·未经验收」（S7 改钉：验收 passed 走「已完成·验收通过·被迫收尾」；两标签同源 buildPrematureCloseNote）');
   ok(close.includes('runStartedAtMs: number;') && readCode(`${MAIN}/agent-executor.ts`).includes('runStartedAtMs'),
     'E-14 本 run 起始时刻一路传到收口段（接口声明 + 调用点同形）');
   ok(close.includes('prematureNote,'), 'E-15 被迫收尾的会话注记交给收口函数，在"真标完成"之后才写');
@@ -561,9 +566,9 @@ async function sectionJ(): Promise<void> {
     promoted.conv.filter((l) => l.startsWith('[选型·沿用]')).join(' | '));
 
   const ghost = await jpick('t-j3', 'ghost-model', jPayload());
-  eq(ghost.model, 'qwen3.5:9b', 'J-3 上次模型不在本次可用端点中 ⇒ 不硬塞，照常选型');
-  ok(ghost.conv.includes('[选型·沿用] 上次模型 ghost-model 不在本次可用端点中，已重新选型为 qwen3.5:9b'),
-    'J-3② 且如实说清"为什么没沿用 + 换成了谁"（不是静默换掉）');
+  eq(ghost.model, 'qwen3.5:9b', 'J-3 上次模型未出现在本次选型返回的端点池中 ⇒ 不硬塞，照常选型');
+  ok(ghost.conv.includes('[选型·沿用] 上次模型 ghost-model 未出现在本次 ANS 选型返回的端点池中，已重新选型为 qwen3.5:9b'),
+    'J-3② 且如实说清"为什么没沿用 + 换成了谁"（不是静默换掉；zx_20261216_1 B2/M-13 措辞）');
 
   const firstRun = await jpick('t-j4', undefined, jPayload());
   ok(!firstRun.conv.some((l) => l.startsWith('[选型·沿用]')),
@@ -618,7 +623,8 @@ function sectionK(): void {
   const td = readCode(`${A}/renderer/src/pages/TaskDetailPage.tsx`);
   // zx_20261107_1 B9: 费用区按关节抽成 `TaskCost`——判据按符号重定向到渲染真源（只移动位置，不放宽）：
   //   页面仍须把 `cost_gate_reason` 读出来并做三态派生；三态比较与文案在组件里。
-  const tdCost = readCode(`${A}/renderer/src/components/task/TaskCost.tsx`);
+  // zx_20261217_1 B3（修 M-25）：TaskCost 并入首屏统一 `TaskBudgetSeat`——费用三态提示随落点重定向。
+  const tdCost = readCode(`${A}/renderer/src/components/task/TaskBudgetSeat.tsx`);
   ok(td.includes('cost_gate_reason') && tdCost.includes("costGateReason === 'no_price'"),
     'K-8 任务详情按三态显示（不是只看布尔）');
   ok(tdCost.includes('费用闸未生效') && tdCost.includes('模型管理'),

@@ -61,6 +61,52 @@ function usageNumber(v: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+// ── zx_20261215_1 B3：空模型响应（无文本、无工具调用、usage 0）的显式识别与重试口径 ─────────────
+//   病根（zx_20261214_4 M-10）：S1 第二轮第 117 步模型返回空响应（0/0 tokens、text 空、无工具调用），
+//   旧实现把它当正常最终答复收口 → 走 run_close → 验收判 0 改动 → 判「验收未通过」暂停。
+//   判定/重试策略的纯函数放这里（零 SDK 依赖，rr 可直跑）；接线在 run-stream-sdk 的 runStep。
+export const EMPTY_MODEL_RESPONSE_MAX_RETRIES = 1;
+export const EMPTY_MODEL_RESPONSE_RETRY_DELAY_MS = 500;
+
+/** 本步新增消息里工具调用的个数（assistant 的 tool-call part 或 tool 结果消息）。 */
+export function countToolCallsInMessages(messages: readonly unknown[] | undefined | null): number {
+  let n = 0;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || typeof m !== 'object') continue;
+    const o = m as { role?: unknown; content?: unknown };
+    if (o.role === 'tool') { n += 1; continue; }
+    if (Array.isArray(o.content)) {
+      for (const p of o.content) {
+        if (p && typeof p === 'object' && (p as { type?: unknown }).type === 'tool-call') n += 1;
+      }
+    }
+  }
+  return n;
+}
+
+/**
+ * 本步是否是「空模型响应」：未中止、无文本、无工具调用、且 provider 上报 usage 0/0。
+ * 三者缺一即不算空（有文本的最终答复、有工具调用的步、aborted 都按正常处理——两侧标本不误伤）。
+ */
+export function isEmptyModelStep(input: {
+  text?: unknown;
+  toolCallCount?: unknown;
+  promptTokens?: unknown;
+  completionTokens?: unknown;
+  aborted?: unknown;
+}): boolean {
+  if (input.aborted === true) return false;
+  if (String(input.text ?? '').trim().length > 0) return false;
+  if ((Number(input.toolCallCount) || 0) > 0) return false;
+  return (Number(input.promptTokens) || 0) === 0 && (Number(input.completionTokens) || 0) === 0;
+}
+
+export function emptyModelResponseError(retries: number): Error {
+  return new Error(
+    `empty_model_response: 模型返回空响应（无文本、无工具调用、usage=0），已重试 ${retries} 次仍为空——可能是端点/上游瞬时异常，请稍后「恢复继续」。`,
+  );
+}
+
 /**
  * 逐步运行。顺序不可换：先追加本步消息、累计文本/usage，再判断停，最后压缩给下一步。
  */

@@ -15,7 +15,7 @@ import { startBackgroundCommand, waitBackgroundJob, getBackgroundJob, resolveBac
 // zx_20261113_2 M3「通」：网络失败分类与「责任应用」提示（一处真源，零依赖）。
 import { networkNoteFor } from '../network-diagnosis.js';
 
-import { validateReadonlyBashCommand, sanitizeLoneSurrogates, searchPathForPattern, paginateReadFile, shellRejectPayload, shellRejectPayloadForChar, buildToolConstraintBrief, evaluateMultiSegment } from '../tool-guards.js';
+import { validateReadonlyBashCommand, sanitizeLoneSurrogates, searchPathForPattern, paginateReadFile, shellRejectPayload, shellRejectPayloadForChar, buildToolConstraintBrief, evaluateMultiSegment, SHELL_UNSUPPORTED_FORMS_HINT } from '../tool-guards.js';
 // zx_20261119_2 M6「序」：同仓全仓构建/清理的互斥锁（只锁会"翻锅"的命令）。
 import { isRepoWideBuildCommand, buildLockRoot, acquireBuildLock, releaseBuildLock } from '../repo-build-lock.js';
 // zx_20261029_3 M3：四个工具在**唯一执行口** `runShellCommand` 前后登记后台进程（账不是闸，失败不阻断）。
@@ -31,10 +31,13 @@ import { gitWriteRefusal } from '../git-write-policy.js';
 // zx_20261208_6 S3-5：退宿主桌面的命令不得由任务自己执行，交用户外部 Terminal。
 import { externalActionRequired } from '../external-action.js';
 // zx_20261204_9 S8「界」：任务级写作用域——先影子（scope_shadow）、用户显式开 `engine.task_scope_enforce` 后才拒。
-import { parseTaskScope, isWriteShapedCommand } from '../task-scope.js';
+import { parseTaskScope, isWriteShapedCommand, writeScopeKindOf } from '../task-scope.js';
 
 export function shellTools(deps: ToolDeps) {
   const { ctx, db, taskId, projectId, workingDir, pauseForDecision, commandWriteQueue, requestBackgroundYield, permissionScope } = deps;
+  // zx_20261218_3 S2（M-01）：**拒绝建议按任务写范围说话**——能取到权限边界就传给 `shellReject*`（可选参），
+  //   取不到（permissionScope 缺省/未写）⇒ `parseTaskScope` 归 unrestricted ⇒ `read-write` ⇒ 文案与改造前一致。
+  const shellWriteScope = writeScopeKindOf(parseTaskScope(permissionScope));
   // zx_20261210_1 S4（I9）：同一后台作业连续 wait 的计数。达到阈值自动让出本轮，
   //   不再“每 25 秒一轮模型调用”空转烧 token（真标本：一次回归等出 9.45M tokens）。
   const bgWaitCounts = new Map<string, number>();
@@ -110,7 +113,7 @@ export function shellTools(deps: ToolDeps) {
   };
   return {
     execute_command: {
-      description: '执行通用shell命令（超时默认30s，可用 `timeoutSeconds` 5–300；配额20次；**可 `cd`、可多步写操作**）。开启 `engine.shell_multi_segment` 时可用 `;`/`&&`/`||` 分段（**每一段都逐段检查**）；**不支持 `|` 管道与后台 `&`**——要管道请用 `bash` 工具；`2>/dev/null` 与 `2>&1` 可用（写文件仍用 `write_file`）。⚠ 工作目录**已经是本任务的项目目录**，一般**无需 `cd`**。`background=true` 时把命令交给后台并立即返回 jobId（用于长测试/长构建；用 `wait_background_job` 看结果，长作业用 `yield_to_background` 让出本轮；需先开 `engine.background_wait_on`）。',
+      description: '执行通用shell命令（超时默认30s，可用 `timeoutSeconds` 5–300；配额20次；**可 `cd`、可多步写操作**）。开启 `engine.shell_multi_segment` 时可用 `;`/`&&`/`||` 分段（**每一段都逐段检查**）；**不支持 `|` 管道与后台 `&`**——要管道请用 `bash` 工具；`2>/dev/null` 与 `2>&1` 可用（写文件仍用 `write_file`）。⚠ 工作目录**已经是本任务的项目目录**，一般**无需 `cd`**。提交类命令分两条单独执行：先 `git add -- <你的文件...>`，再 `git commit -m "<说明>" -- <你的文件...>`（不要用 `&&`/`;` 组合这两步）。`background=true` 时把命令交给后台并立即返回 jobId（用于长测试/长构建；用 `wait_background_job` 看结果，长作业用 `yield_to_background` 让出本轮；需先开 `engine.background_wait_on`）。 ' + SHELL_UNSUPPORTED_FORMS_HINT,
       parameters: jsonSchema({
         type: 'object' as const,
         properties: {
@@ -131,7 +134,7 @@ export function shellTools(deps: ToolDeps) {
         const DESTROY = ['rm -rf', 'mkfs', 'dd if=', 'chmod 777', ':(){', 'fork bomb'];
         if (DESTROY.some(p => args.command.includes(p))) {
           noteDeny('execute_command', args.command, { error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive' });
-          return JSON.stringify({ error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive' });
+          return JSON.stringify({ error: '破坏性命令被拦截，禁止执行', deny_kind: 'destructive', hint: '临时文件请创建在 /tmp；沙箱不放行 rm，勿用 rm 清理仓库内临时件（收尾时写回执说明即可）。' });
         }
         // 沙箱意图分类：拦截 Destructive/SystemAdmin 命令（sandbox.ts）
         try {
@@ -139,7 +142,7 @@ export function shellTools(deps: ToolDeps) {
           const intent = classifyBashCommand(args.command);
           if (intent === 'Destructive') {
             noteDeny('execute_command', args.command, { error: '破坏性命令被沙箱拦截（rm/mkfs/dd 等）', deny_kind: 'destructive' });
-            return JSON.stringify({ error: '破坏性命令被沙箱拦截（rm/mkfs/dd 等）', deny_kind: 'destructive' });
+            return JSON.stringify({ error: '破坏性命令被沙箱拦截（rm/mkfs/dd 等）', deny_kind: 'destructive', hint: '临时文件请创建在 /tmp；沙箱不放行 rm，勿用 rm 清理仓库内临时件（收尾时写回执说明即可）。' });
           }
           if (intent === 'SystemAdmin') {
             noteDeny('execute_command', args.command, '系统管理命令被沙箱拦截（sudo/apt/docker 等）');
@@ -158,13 +161,13 @@ export function shellTools(deps: ToolDeps) {
         // zx_20261029_3 M5：开关开 ⇒ 逐段判定（语法与权限分开看）；关 ⇒ 逐字回字符层的旧行为。
         //   整串原检查（上面 DESTROY / 整串 classify / 解释器首 token）仍先跑；本层是**加一道**。
         if (readBoolSetting(db, 'engine.shell_multi_segment')) {
-          const mv = evaluateMultiSegment(args.command, 'execute_command', workingDir);
+          const mv = evaluateMultiSegment(args.command, 'execute_command', workingDir, { writeScope: shellWriteScope });
           if (!mv.ok) {
             noteDeny('execute_command', args.command, mv.payload);
             return JSON.stringify(mv.payload);
           }
         } else {
-          const cmdReject = shellRejectPayload(args.command, 'execute_command', workingDir, readBoolSetting(db, 'engine.shell_advice_honest'));
+          const cmdReject = shellRejectPayload(args.command, 'execute_command', workingDir, readBoolSetting(db, 'engine.shell_advice_honest'), { writeScope: shellWriteScope });
           if (cmdReject) {
             noteDeny('execute_command', args.command, cmdReject);
             return JSON.stringify(cmdReject);
@@ -369,7 +372,7 @@ export function shellTools(deps: ToolDeps) {
       },
     },
     bash: {
-      description: '执行**只读**白名单命令（cat/head/tail/wc/ls/find/tree/pwd/grep/awk/sed/sort/uniq/diff/git/python3/node…）。**支持 `|` 管道**；开关 `engine.shell_multi_segment` 开启时**支持只读多段** `;`/`&&`/`||`（每段都按同一白名单逐段检查）。**不支持**单段内 `&`/`cd`/重定向/命令替换。写文件用 write_file，特权命令用 ask_user→run_privileged。',
+      description: '执行**只读**白名单命令（cat/head/tail/wc/ls/find/tree/pwd/grep/awk/sed/sort/uniq/diff/git/python3/node/cut/ps…）。**支持 `|` 管道**；开关 `engine.shell_multi_segment` 开启时**支持只读多段** `;`/`&&`/`||`（每段都按同一白名单逐段检查；以 `cd <当前工作目录>` 开头的等价前缀会被安全剥离，异目录 `cd` 仍拒）。**不支持**单段内 `&`/`cd`/重定向/命令替换。写文件用 write_file，特权命令用 ask_user→run_privileged。 ' + SHELL_UNSUPPORTED_FORMS_HINT,
       parameters: jsonSchema({
         type: 'object' as const,
         properties: { command: { type: 'string', description: '只读命令' } },
@@ -386,14 +389,14 @@ export function shellTools(deps: ToolDeps) {
         // E2 (2026-09-03) 语义模式白名单；zx_20260911_3 M3-4 切分改引号感知（`|` 在 shell 是管道、在 regex 是交替，
         // 此前 split('|') 把 `grep -n "a\|b" f` 切成碎片 → 段首 token 不在白名单 → 只读命令被误拒）。
         // zx_20261119_2 M5：与 `execute_command` 的多段开关同一把尺——开则只读多段放行，关则旧行为。
-        const verdict = validateReadonlyBashCommand(command, { allowMultiSegment: readBoolSetting(db, 'engine.shell_multi_segment') });
+        const verdict = validateReadonlyBashCommand(command, { allowMultiSegment: readBoolSetting(db, 'engine.shell_multi_segment'), workingDir });
         if (!verdict.ok) {
           // zx_20260915 M5/P0-7：**只**接管字符级那一支——`char` 是 `validateReadonlyBashCommand` 落下的界桩，
           // 有它才换文案；其余七支（破坏性/解释器/$()/sed -i/find -exec/重定向/白名单）原样返回（§7.3 红线）。
           const rejChar = (verdict.payload as { char?: string }).char;
           noteDeny('bash', command, verdict.payload);
           if (rejChar && readBoolSetting(db, 'engine.shell_advice_honest')) {
-            return JSON.stringify({ ...verdict.payload, ...shellRejectPayloadForChar(rejChar, 'bash', workingDir) });
+            return JSON.stringify({ ...verdict.payload, ...shellRejectPayloadForChar(rejChar, 'bash', workingDir, { writeScope: shellWriteScope }) });
           }
           return JSON.stringify(verdict.payload);
         }

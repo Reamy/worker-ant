@@ -14,6 +14,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MODEL_CAPABILITY_META } from '@worker-ant/shared-types';
 import { initDatabase } from '../db/schema.js';
 import {
   syncRecommendedCatalog,
@@ -172,19 +173,9 @@ describe('recommended-models.json 真实目录', () => {
   });
 
   it('能力值都在共享词表内', () => {
-    const allowed = new Set([
-      'chat',
-      'function-calling',
-      'structured_output',
-      'vision',
-      'embedding',
-      'reasoning',
-      'streaming',
-      'code',
-      'image-generation',
-      'audio',
-      'translation',
-    ]);
+    // zx_20261215_3 B2（M-01）：从共享真源派生，不再手抄一份能力 allowlist——
+    // 闭集扩值时词表只改 `MODEL_CAPABILITY_META` 一处，本断言自动跟随。
+    const allowed = new Set(Object.keys(MODEL_CAPABILITY_META));
     for (const m of config.models) {
       for (const cap of m.capabilities ?? []) {
         expect(allowed.has(cap), `${m.id} 含未知能力 ${cap}`).toBe(true);
@@ -239,6 +230,42 @@ describe('recommended-models.json 真实目录', () => {
       expect(m, `缺新模型 ${id}`).toBeTruthy();
       expect(m!.highlight, `${id} 应标记 highlight`).toBe(true);
       expect(/^\d{4}-\d{2}-\d{2}$/.test(String(m!.released_at)), `${id} released_at 形状`).toBe(true);
+    }
+  });
+
+  it('zx_20261215_4 S1：2026-12 最新模型在场、能力含 ui/design、各供应商端点获取指引齐全', () => {
+    const latest = [
+      'gpt-6.3-astra',
+      'qwen4-max',
+      'glm-5.4',
+      'minimax-m4',
+      'step-5',
+      'hy4-flash',
+      'doubao-seed-evolving',
+    ];
+    for (const id of latest) {
+      const m = config.models.find((x) => x.id === id);
+      expect(m, `缺 2026-12 新模型 ${id}`).toBeTruthy();
+      expect(/^\d{4}-\d{2}-\d{2}$/.test(String(m!.released_at)), `${id} released_at 形状`).toBe(true);
+      expect((m!.description ?? '').length, `${id} 描述应含特点与价格说明`).toBeGreaterThan(40);
+    }
+    // ui/design 只标有依据的旗舰/多模态新模型
+    for (const id of ['gpt-6.3-astra', 'qwen4-max', 'glm-5.4', 'minimax-m4']) {
+      const m = config.models.find((x) => x.id === id)!;
+      expect(m.capabilities, `${id} 应带 ui/design`).toEqual(expect.arrayContaining(['ui', 'design']));
+    }
+    // 各供应商都有端点获取方式（base_url + api_key_guide.title/steps/docs_url）
+    for (const p of config.providers) {
+      const pRaw = p as unknown as {
+        base_url?: string;
+        api_key_guide?: { title?: string; steps?: string[]; docs_url?: string };
+      };
+      expect(String(pRaw.base_url ?? '').trim().length, `${p.id} 缺 base_url`).toBeGreaterThan(0);
+      expect(String(pRaw.api_key_guide?.title ?? '').trim().length, `${p.id} 缺 api_key_guide.title`).toBeGreaterThan(
+        0,
+      );
+      expect((pRaw.api_key_guide?.steps ?? []).length, `${p.id} 缺 api_key_guide.steps`).toBeGreaterThanOrEqual(3);
+      expect(String(pRaw.api_key_guide?.docs_url ?? '').trim().length, `${p.id} 缺 docs_url`).toBeGreaterThan(0);
     }
   });
 

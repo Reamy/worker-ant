@@ -80,25 +80,34 @@ export function isDuplicatePauseResponse(
   return !!cur && cur === askedAt;
 }
 
-/** 仅需 prepare().run()/.get() 的最小库接口——使本模块可脱 electron，在受控回归里用内存库跑真逻辑 */
+/** 仅需 prepare().run()/.get()/.all() 的最小库接口——使本模块可脱 electron，在受控回归里用内存库跑真逻辑 */
 export interface PauseDb {
-  prepare(sql: string): { run(...args: unknown[]): unknown; get(...args: unknown[]): unknown };
+  prepare(sql: string): { run(...args: unknown[]): unknown; get(...args: unknown[]): unknown; all(...args: unknown[]): unknown };
 }
 
 /**
  * zx_20260910_1 M4: 本轮 user 消息单写（执行器收口处调用）。
  * 1) 先清该任务全部历史 [系统恢复] 行——恢复上下文单份化，多次 resume 不累积整段项目上下文（zx_20260904_3 D2）。
- * 2) 再判「最新一行已是同一句用户消息」则不重写：用户回复的权威写入点在用户输入边界
+ * 2) 再判「最新一行（跳过尾部 system 提示行）已是同一句用户消息」则不重写：用户回复的权威写入点在用户输入边界
  *    （project.ipc 的 task:resume/task:respond），执行器只负责合成消息（[系统恢复]/默认「请执行任务：…」/
  *    forceFinalize 整合指令）。此前 IPC + jobs/ai-task + 此处三处各写一遍，同句回复落库 3 行、对话流现重复气泡。
+ *    zx_20261214_3 M7：IPC 写入与这里之间，`selectModelForTask` 会插入 `role='system'` 的
+ *    `[选型]`/`[降级通知]`/`[选型·指定]` 行；旧实现只看最末一行 ⇒ 看不到用户那一行而重复插入。
+ *    现取最近 20 行、自新向旧跳过 system 行，在**首个非 system 行**处裁决（user 同句 ⇒ 不写；
+ *    其它 role 或不同内容 ⇒ 写）。**只跳过 system 行**，不越过 assistant/tool/user 行——
+ *    隔了 assistant 的同句仍是一次新的用户消息，必须追加。
  * rowid 才是真实插入序（created_at 仅秒级，分辨不了同秒多行）。
  */
 export function persistTurnMessage(db: PauseDb, taskId: string, taskMessage: string): void {
   db.prepare("DELETE FROM wa_task_conversations WHERE task_id = ? AND content LIKE '[系统恢复]%'").run(taskId);
-  const last = db.prepare(
-    'SELECT role, content FROM wa_task_conversations WHERE task_id = ? ORDER BY rowid DESC LIMIT 1',
-  ).get(taskId) as { role: string; content: string } | undefined;
-  if (last && last.role === 'user' && last.content === taskMessage) return;
+  const recent = db.prepare(
+    'SELECT role, content FROM wa_task_conversations WHERE task_id = ? ORDER BY rowid DESC LIMIT 20',
+  ).all(taskId) as Array<{ role: string; content: string }>;
+  for (const row of recent) {
+    if (row.role === 'system') continue;
+    if (row.role === 'user' && row.content === taskMessage) return;
+    break;
+  }
   db.prepare(
     "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))",
   ).run(globalThis.crypto.randomUUID(), taskId, taskMessage);

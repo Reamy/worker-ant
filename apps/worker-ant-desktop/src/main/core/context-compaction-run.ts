@@ -29,7 +29,8 @@ const logger = createLogger('compaction');
  * doc 目标文件与状态**确定性生成**，并**始终追加**到 `history_summary`——不依赖模型是否照做。
  */
 const TASK_INVARIANT_MARKER = '[任务不变量]';
-const TASK_INVARIANT_MAX_CHARS = 1400;
+const TASK_INVARIANT_MAX_CHARS = 2000;
+const LATEST_ASK_ROUND_MAX_CHARS = 700;
 const LATEST_DECISION_MAX_CHARS = 220;
 const LATEST_DECISION_LIMIT = 5;
 
@@ -44,6 +45,12 @@ export function buildTaskInvariantBlock(input: {
    * “S0–S5 六段式”（用户 07:08 才确认）静默改回题面的“S1–S4”（真标本 `899a8e67`）。
    */
   latestDecisions?: string[] | null;
+  /**
+   * zx_20261217_1 B4（修 M-06）：最近一轮 `ask_user` 的**题干 + 选项原文 + 用户裁定**。
+   * 病根（真标本 e50f27f6）：压缩只留「用户最新裁定：A + B + E」而把选项定义压丢，
+   * 模型不知 A/B/E 各指什么（靠回头翻监控台账才补回语义）。选项语义必须随摘要保留。
+   */
+  latestAskRound?: string | null;
 }): string {
   const lines: string[] = [];
   const goal = String(input.goal ?? '').trim();
@@ -60,6 +67,8 @@ export function buildTaskInvariantBlock(input: {
     lines.push('用户最新裁定（优先于原始题面）：');
     for (const d of decisions) lines.push(`- ${d.slice(0, LATEST_DECISION_MAX_CHARS)}`);
   }
+  const askRound = String(input.latestAskRound ?? '').trim();
+  if (askRound) lines.push(askRound.slice(0, LATEST_ASK_ROUND_MAX_CHARS));
   if (targetFile) lines.push(`目标文件：${targetFile}`);
   if (status) lines.push(`当前状态：${status}`);
   if (lines.length === 0) return '';
@@ -101,6 +110,49 @@ export function readLatestUserDecisions(db: Database.Database, taskId: string, l
   }
 }
 
+/**
+ * zx_20261217_1 B4（修 M-06）：读最近一轮 `ask_user` 问答（题干 + 选项原文 + 用户裁定）。
+ * 题面/选项取最近一条 `task.awaiting_input` 事件（payload 原样）；答复优先取最近 `task.answer_recorded.value`，
+ * 空值（历史 IM 作答）时回落后一条 user 会话行（如 `[用户选择: A]`）。读不到如实返回空串，不编。
+ */
+export function readLatestAskRound(db: Database.Database, taskId: string): string {
+  try {
+    const qRow = db.prepare(
+      "SELECT payload FROM wa_event_log WHERE aggregate_id = ? AND event_type = 'task.awaiting_input' AND json_valid(payload) ORDER BY id DESC LIMIT 1",
+    ).get(taskId) as { payload?: string | null } | undefined;
+    if (!qRow?.payload) return '';
+    const qp = JSON.parse(qRow.payload) as { question?: unknown; options?: unknown; decision_type?: unknown };
+    const question = String(qp.question ?? '').trim();
+    const optionList = Array.isArray(qp.options) ? qp.options.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
+    if (!question && optionList.length === 0) return '';
+    let answer = '';
+    try {
+      const aRow = db.prepare(
+        "SELECT payload FROM wa_event_log WHERE aggregate_id = ? AND event_type = 'task.answer_recorded' AND json_valid(payload) ORDER BY id DESC LIMIT 1",
+      ).get(taskId) as { payload?: string | null } | undefined;
+      if (aRow?.payload) {
+        const ap = JSON.parse(aRow.payload) as { value?: unknown };
+        answer = String(ap.value ?? '').trim();
+      }
+    } catch { /* 答复事件读不到 → 回落后一条 user 会话行 */ }
+    if (!answer) {
+      try {
+        const cRow = db.prepare(
+          "SELECT content FROM wa_task_conversations WHERE task_id = ? AND role = 'user' ORDER BY rowid DESC LIMIT 1",
+        ).get(taskId) as { content?: string | null } | undefined;
+        answer = String(cRow?.content ?? '').trim();
+      } catch { /* 无会话行 → 只保留题干/选项 */ }
+    }
+    const lines = ['最近一轮 ask_user 问答（题干+选项原文；解读用户裁定以此为准）：'];
+    if (question) lines.push(`问：${question}`);
+    if (optionList.length > 0) lines.push(`选项：${optionList.join(' / ')}`);
+    if (answer) lines.push(`答：${answer}`);
+    return lines.join('\n').slice(0, LATEST_ASK_ROUND_MAX_CHARS);
+  } catch {
+    return '';
+  }
+}
+
 /** 追加不变量块；先剥掉旧块，保证多次压缩不重复。 */
 export function appendTaskInvariant(summary: string, block: string): string {
   if (!block) return String(summary ?? '');
@@ -126,6 +178,7 @@ export function readTaskInvariantBlock(db: Database.Database, taskId: string): s
       targetFile: doc?.file_path ?? '',
       status: row.status ?? '',
       latestDecisions: readLatestUserDecisions(db, taskId),
+      latestAskRound: readLatestAskRound(db, taskId),
     });
   } catch {
     return '';

@@ -31,6 +31,7 @@ import { authRoutes } from './routes/auth.js';
 import { nodeEnrollRoute, nodesRoutes } from './routes/nodes.js';
 import { teamRoutes } from './routes/team.js';
 import { entitlementsRoutes } from './routes/entitlements.js';
+import { adsRoutes } from './routes/ads.js';
 import {
   pluginMarketplaceRoutes,
   refreshAllMarketplaces,
@@ -153,6 +154,8 @@ const hmacApi = new Elysia()
   .use(teamRoutes(db))
   // zx_20261023_5 批五：云端权益（HMAC，只读）——桌面启动5s有界拉取，失败 fail-open。
   .use(entitlementsRoutes(db))
+  // zx_20261218_14 S1：自营广告源（HMAC）——`GET /api/v1/ads/feed` 只读、`POST /api/v1/ads/events` 匿名入账。
+  .use(adsRoutes(db))
   // AS2: /models/optimal需要HMAC认证（返回解密后的API密钥）
   // zx_20260924 M6-b: 此处只留**薄壳**——取资源组（要 `request`，故只能在这层做）+ 挂 HMAC，
   //   选型与回包全在 `routes/optimal-model.ts` 的 `resolveOptimalModel` 一处。

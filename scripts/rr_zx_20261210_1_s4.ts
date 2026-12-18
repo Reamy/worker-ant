@@ -38,7 +38,11 @@ function main(): void {
     '判孤儿后调用暂停入口（执行体接线在册）');
   ok(/export function pauseForWatchdogOrphan/.test(pauseTaskSrc) && /PAUSE_REASON_AI_SDK_UNAVAILABLE/.test(pauseTaskSrc),
     '孤儿暂停入口在 pause-task.ts（真实因由 ai_sdk_unavailable）');
-  ok(/中止发出后 30s 未被观测/.test(pauseTaskSrc), '暂停附注如实说明“中止未被观测”');
+  // zx_20261214_3 B2（M17）：附注秒数派生自 DEFAULT_WATCHDOG.orphanMs（60s），不再硬编码旧的 30s。
+  ok(/中止发出后 \$\{Math\.round\(DEFAULT_WATCHDOG\.orphanMs \/ 1000\)\}s 未被观测/.test(pauseTaskSrc)
+    && /from '\.\/exec-watchdog\.js'/.test(pauseTaskSrc)
+    && !/中止发出后 30s 未被观测/.test(pauseTaskSrc),
+    '暂停附注如实说明“中止未被观测”，秒数派生自 DEFAULT_WATCHDOG.orphanMs');
 
   console.log(`\n汇总：${pass} 通过 / ${fail} 失败`);
   if (fail > 0) process.exit(1);

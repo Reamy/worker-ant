@@ -495,7 +495,7 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
     ok(brief.includes('只读多段'), 'E5 能力简报说明只读多段');
     const shellSrc = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/tools/shell.ts'), 'utf-8')).join('\n');
     ok(shellSrc.includes('只读多段'), 'E5 bash 工具描述说明只读多段');
-    ok(/validateReadonlyBashCommand\(command, \{ allowMultiSegment: readBoolSetting\(db, 'engine.shell_multi_segment'\) \}\)/.test(shellSrc), 'E6 开关接线（缺省开、可关）');
+    ok(/validateReadonlyBashCommand\(command, \{ allowMultiSegment: readBoolSetting\(db, 'engine\.shell_multi_segment'\), workingDir \}\)/.test(shellSrc), 'E6 开关与工作目录接线（缺省开、可关；zx_20261215_1 B1 补传 workingDir）');
   }
 }
 

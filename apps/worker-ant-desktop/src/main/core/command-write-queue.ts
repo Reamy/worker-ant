@@ -71,7 +71,11 @@ export function shouldRegisterCommandWrite(absPath: string, filter: RepoChangeFi
   for (const r of filter.repos) {
     if (abs === r.root || abs.startsWith(r.root + path.sep)) {
       if (!r.queried || r.truncated) return true;
-      return r.paths.has(abs);
+      if (r.paths.has(abs)) return true;
+      // zx_20261218_4 B6（M-21）：git status 对未跟踪目录默认折叠为一条 `?? src/`（paths 里是 `root/src`）；
+      //   目录下的新文件（`root/src/a.ts`）必须认作真实改动，否则 shell 写出的新目录文件会被丢掉。
+      for (const p of r.paths) if (abs.startsWith(p + path.sep)) return true;
+      return false;
     }
   }
   return true;

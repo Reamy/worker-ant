@@ -26,6 +26,12 @@ import {
 // S14：新鲜度/冲突文案的真源（纯函数）+ 记忆句柄前缀的真源（不在此手抄 `memory:` 字面量）。
 import { freshnessText, mergeConflictNotes, type ConflictNote } from '../../lib/memory-freshness';
 import { memoryIdOfHint } from '../../../../src/main/core/injection-vocab.js';
+// zx_20261218_12 S1「任务记忆回执：收口那一刻问一句」：回执姿态的**唯一**纯判据与返回形状
+//   （零依赖模块，main 侧 `listTaskInjectedMemories` 与 task-notice 共用同一份判据/截断尺）。
+import {
+  isTaskMemoryReceiptStatus,
+  type TaskInjectedMemories,
+} from '../../../../src/main/core/memory-receipt.js';
 
 /** 单条原文副本句柄：按钮 → 取回 → 三态文案（状态在本组件内，别的句柄不受影响）。 */
 function CtxHandleCell({ hint, chars, tokens }: { hint: string; chars?: number; tokens?: number }) {
@@ -93,7 +99,7 @@ function CtxHandleCell({ hint, chars, tokens }: { hint: string; chars?: number; 
  * 两枚小按钮：写入一条回执；成功后如实说明**它现在会改什么**（缺省 `on`：净负降权 + 连续 3 次
  * 误导 7 天不注入；`memory_feedback_mode='shadow'` 时可一键回到"只观察"）。失败如实说，不假装记下了。
  */
-function MemoryFeedbackCell({ memoryId, taskId }: { memoryId: string; taskId: string }) {
+export function MemoryFeedbackCell({ memoryId, taskId, onRecorded }: { memoryId: string; taskId: string; onRecorded?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState('');
@@ -103,7 +109,7 @@ function MemoryFeedbackCell({ memoryId, taskId }: { memoryId: string; taskId: st
     setBusy(true);
     setError('');
     invoke<{ ok?: boolean; id?: string }>('memory:feedback', { memoryId, taskId, verdict })
-      .then(() => setDone(true))
+      .then(() => { setDone(true); onRecorded?.(); })
       .catch((e) => setError((e as Error)?.message || String(e)))
       .finally(() => setBusy(false));
   };
@@ -140,6 +146,94 @@ function MemoryFeedbackCell({ memoryId, taskId }: { memoryId: string; taskId: st
 }
 
 /**
+ * zx_20261218_12 S1：本任务注入过的记忆 Top 5（只读；`memory:taskInjectedMemories`）。
+ * `enabled=false` ⇒ 不请求（非终态不打扰：判据只有 `isTaskMemoryReceiptStatus` 一处）。
+ */
+export function useTaskInjectedMemories(
+  taskId: string,
+  enabled: boolean,
+): { data: TaskInjectedMemories | null; error: string } {
+  const [data, setData] = useState<TaskInjectedMemories | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let alive = true;
+    if (!enabled || !taskId) { setData(null); setError(''); return; }
+    invoke<TaskInjectedMemories>('memory:taskInjectedMemories', { taskId })
+      .then((r) => { if (alive) { setData(r ?? null); setError(''); } })
+      .catch((e) => { if (alive) { setData(null); setError((e as Error)?.message || String(e)); } });
+    return () => { alive = false; };
+  }, [taskId, enabled]);
+  return { data, error };
+}
+
+/**
+ * zx_20261218_12 S1「任务记忆回执：收口那一刻问一句」的卡片回执区。
+ *
+ * 只有任务 `status ∈ {completed, failed}` 才呈回执姿态（纯判据 `isTaskMemoryReceiptStatus`；
+ * `run_in_progress` / `paused` 等态返回 null，不打扰）。内容：
+ *   · 本任务注入过的记忆 Top 5（按 `est_tokens` 降序，正文截 60 字）—— 读口 `memory:taskInjectedMemories`；
+ *   · 每条给**既有两键**「帮上了 / 误导了」（复用 `MemoryFeedbackCell`，走既有 `memory:feedback`，
+ *     不另写一套按钮/词表；不新增第三键）；
+ *   · 成功后就地置「已回执」（计数读 `memory:feedbackStats` 同源，不另算 map）；
+ *   · 无注入记录 ⇒ 显示「本任务未注入记忆」（不编数）；`readable:false` ⇒ 显示「读不到」，**不当作 0 条**。
+ */
+export function MemoryReceiptSection({ taskId, status }: { taskId: string; status?: string | null }) {
+  const active = isTaskMemoryReceiptStatus(status);
+  const { data, error } = useTaskInjectedMemories(taskId, active);
+  const [feedbackTick, setFeedbackTick] = useState(0);
+  const [feedbackCount, setFeedbackCount] = useState<number | null>(null);
+  // 成功回执后刷新计数：与既有 `memory:feedbackStats` 同源（不另算一份 map）。
+  useEffect(() => {
+    if (!active || !taskId) { setFeedbackCount(null); return; }
+    let alive = true;
+    invoke<{ total?: number }>('memory:feedbackStats', { taskId })
+      .then((r) => { if (alive) setFeedbackCount(Number(r?.total) || 0); })
+      .catch(() => { if (alive) setFeedbackCount(null); });
+    return () => { alive = false; };
+  }, [taskId, active, feedbackTick]);
+  if (!active) return null;
+  return (
+    <div className="rounded border border-line bg-paper px-2 py-1.5 space-y-1" data-memory-receipt="open">
+      <p className="text-micro text-ink-mute">
+        <span className="font-medium text-ink-soft">已注入记忆 · 回执</span>
+        <span className="ml-1">（任务已收口：哪条帮上了、哪条误导了，说一句就行）</span>
+        {feedbackCount != null && feedbackCount > 0 && (
+          <span className="ml-1">已回执 {feedbackCount} 条</span>
+        )}
+      </p>
+      {error && <p className="text-micro text-bad">读取失败：{error}（不把“读不到”当成 0 条）</p>}
+      {!error && !data && <p className="text-micro text-ink-mute">读取中…</p>}
+      {!error && data && !data.readable && (
+        <p className="text-micro text-ink-mute">注入记忆读不到（旧库缺表或查询失败）——不当作 0 条。</p>
+      )}
+      {!error && data && data.readable && data.items.length === 0 && (
+        <p className="text-micro text-ink-mute">本任务未注入记忆</p>
+      )}
+      {!error && data && data.readable && data.items.length > 0 && (
+        <ul className="space-y-1">
+          {data.items.map((m) => (
+            <li key={m.memoryId} className="flex items-start gap-2 text-mini">
+              <span className="flex-1 min-w-0 text-ink-soft" title={m.excerpt}>{m.excerpt || '（正文空）'}</span>
+              <span className="tnum text-micro text-ink-mute shrink-0">{formatTokens(m.estTokens)} token</span>
+              <MemoryFeedbackCell
+                memoryId={m.memoryId}
+                taskId={taskId}
+                onRecorded={() => setFeedbackTick((v) => v + 1)}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+      {!error && data && data.readable && data.total > data.items.length && (
+        <p className="text-micro text-ink-mute">
+          共 {data.total} 条，仅列 est_tokens 最高的 {data.items.length} 条。
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
  * zx_20261206_2 §5 S5：账单读取的**唯一出口**（`tasks:injectionBill`）。
  * 抬成 hook 后，「总账合计」可在 `TaskContextLedger` 里与七源分账合算，而明细仍由本文件渲染——
  * 一次请求、一处口径，不再两卡各取一次、各说各话。
@@ -162,7 +256,7 @@ export function useInjectionBill(taskId: string): { bill: Record<string, unknown
  * 明细体（无外框）：四组 + 丢弃区。S5 起由总账卡内嵌（同一张卡上下两段）；
  * `TaskInjectionBillCard` 仍保留导出（行为与旧版一致），供其它入口单独挂载。
  */
-export function InjectionBillBody({ taskId, bill, error }: { taskId: string; bill: Record<string, unknown> | null; error: string }) {
+export function InjectionBillBody({ taskId, bill, error, taskStatus }: { taskId: string; bill: Record<string, unknown> | null; error: string; taskStatus?: string | null }) {
   const navigate = useNavigate();
 
   const slots = Array.isArray(bill?.slots) ? bill!.slots as Array<Record<string, unknown>> : [];
@@ -218,6 +312,8 @@ export function InjectionBillBody({ taskId, bill, error }: { taskId: string; bil
 
   return (
     <div className="space-y-2 text-xs">
+      {/* zx_20261218_12 S1：收口那一刻问一句——终态才呈回执姿态（默认展开，无折叠门）；非终态返回 null 不打扰。 */}
+      <MemoryReceiptSection taskId={taskId} status={taskStatus} />
       <p className="text-micro text-ink-mute">
         本次注入账单（明细 · 本任务最近一次执行）
         <span className="ml-1">
@@ -292,11 +388,11 @@ export function InjectionBillBody({ taskId, bill, error }: { taskId: string; bil
 }
 
 /** 独立卡形态（保留导出；详情页 S5 起改为由总账卡内嵌，避免两卡分居）。 */
-export function TaskInjectionBillCard({ taskId }: { taskId: string }) {
+export function TaskInjectionBillCard({ taskId, taskStatus }: { taskId: string; taskStatus?: string | null }) {
   const { bill, error } = useInjectionBill(taskId);
   return (
     <div className="rounded-control border border-line bg-surface px-3 py-2">
-      <InjectionBillBody taskId={taskId} bill={bill} error={error} />
+      <InjectionBillBody taskId={taskId} bill={bill} error={error} taskStatus={taskStatus} />
     </div>
   );
 }

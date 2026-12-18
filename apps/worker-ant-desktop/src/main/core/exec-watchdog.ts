@@ -37,13 +37,16 @@ export interface WatchdogConfig {
    * 首 token 到达后立即回落到 `idleMs`，真卡死的判定强度不变。
    */
   firstTokenMs: number;
-  /** abort 发出后多久没被观测到就判孤儿（缺省 30s）。 */
+  /** abort 发出后多久没被观测到就判孤儿（缺省 60s，见 `DEFAULT_WATCHDOG`）。 */
   orphanMs: number;
   /** `setInterval` 取 verdict 的周期（缺省 15s）。 */
   pollMs: number;
 }
 
-export const DEFAULT_WATCHDOG: WatchdogConfig = { idleMs: 180_000, firstTokenMs: 360_000, orphanMs: 30_000, pollMs: 15_000 };
+// zx_20261214_1 B7（M12）：abort 后的收尾观察窗 30s → 60s——S2 真标本在 30s 就被判
+//   `ai_sdk_unavailable`（“看门狗中止发出后 30s 未被观测”），而执行体随后仍能收尾/恢复；
+//   60s 仍是有界（不会无限等），但给长调用退避重试留出正常的收尾时间。
+export const DEFAULT_WATCHDOG: WatchdogConfig = { idleMs: 180_000, firstTokenMs: 360_000, orphanMs: 60_000, pollMs: 15_000 };
 
 /**
  * zx_20261213_1 F28：大上下文任务按体量放大 idle/首包阈值（有界 3×，≤540s/1080s）。

@@ -622,6 +622,26 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
   const [participateOutBusy, setParticipateOutBusy] = useState(local);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
+  // zx_20261218_14 S5：跨机派来的任务确认模式（本机设置 `node.relay_confirm_mode`，内部值 off/accept/full）。
+  const [relayMode, setRelayMode] = useState<'off' | 'accept' | 'full'>('off');
+  const [relayBusy, setRelayBusy] = useState(false);
+  useEffect(() => {
+    if (!local) return;
+    let alive = true;
+    nodesApi.getRelayConfirm()
+      .then((r) => { if (alive) setRelayMode(r.mode); })
+      .catch(() => { /* 读不到保持 off 占位（保存前不会写） */ });
+    return () => { alive = false; };
+  }, [local]);
+  async function changeRelayMode(mode: 'off' | 'accept' | 'full') {
+    setRelayMode(mode); setRelayBusy(true); setSaveErr(null);
+    try {
+      await nodesApi.setRelayConfirm(mode);
+    } catch (e) {
+      setSaveErr((e as Error)?.message || '保存失败');
+      try { const r = await nodesApi.getRelayConfirm(); setRelayMode(r.mode); } catch { /* 回读失败保持原值 */ }
+    } finally { setRelayBusy(false); }
+  }
 
   // zx_20261108_1 B2：四源余力 + 瓶颈 + 可靠性画像 ⇒ 角色建议（纯函数，只建议）。
   const advice = suggestNodeRole({
@@ -766,6 +786,21 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
                 )}
               </span>
             )
+          )}
+          {local && (
+            <label className="text-mini text-ink-mute inline-flex items-center gap-1" title="跨机派来的任务是否先由本机管理员确认（本地设置，缺省不拦截）">
+              跨机派来的任务
+              <select
+                value={relayMode}
+                disabled={relayBusy}
+                onChange={(e) => void changeRelayMode(e.target.value as 'off' | 'accept' | 'full')}
+                className="px-1.5 py-0.5 border rounded text-xs bg-surface"
+              >
+                <option value="off">不拦截（默认）</option>
+                <option value="accept">接单前问我</option>
+                <option value="full">接单/提问/完成都问我</option>
+              </select>
+            </label>
           )}
           <button onClick={save} disabled={saving} className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
             <Check className="w-3 h-3" />{saving ? '保存中…' : '保存'}
@@ -1162,6 +1197,8 @@ function DoorCard() {
 
   // zx_20261130_2 S7（M3）「问一下」：对同一地址做**一次**只读拉卡（main 侧 5 分钟缓存，不轮询）。
   //   失败如实显示 reason（不显示空壳卡）；结果**不是授权**，不改变配对状态。
+  // zx_20261217_4 S2「免手填」：台账里有 `reach_addr` 的节点走集群卡逐节点行的「按需拉卡」（免手填）；
+  //   这里的手填输入框**保留作兜底**（台账查不到地址的节点仍可手填一次）。
   async function askCapability() {
     const a = probeAddr.trim();
     if (!a) return;
@@ -1582,9 +1619,24 @@ function ClusterStat({ label, value, tone }: { label: string; value: number; ton
   );
 }
 
+/**
+ * zx_20261217_4 S2「免手填」：无台账地址时「按需拉卡」按钮禁用的**原因**（禁用也要说清为什么 + 下一步）。
+ * 开关名照抄设置页（『共享私网可达地址』），不另起一个说法。
+ */
+const NO_PROBE_ADDR_REASON = '该节点未共享地址——在设置里开启『共享私网可达地址』或在对方桌面端开启';
+
 /** 逐节点一行（集群卡展开后）——只放上屏用得到的数，不知道的一律 `—`。 */
-function ClusterNodeRow({ n }: { n: ClusterNode }) {
+function ClusterNodeRow({ n, probeBusy, probeResult, onProbe }: {
+  n: ClusterNode;
+  /** zx_20261217_4 S2「免手填」：本行按需拉卡的忙碌态 / 最近结果（由 ClusterCard 持状态——谁问的显示在谁那一行）。 */
+  probeBusy: boolean;
+  probeResult: NodeProbeResult | null;
+  onProbe: () => void;
+}) {
   const caps = n.capabilities.map(c => NODE_CARD_CATEGORY_LABEL[c]).join(' / ') || '未上报能力';
+  // zx_20261217_4 S2「免手填」：按需拉卡只对**在线且有 reach_addr 的他机**可点（地址取自台账同一份载荷；
+  //   本机不探测自己）。无地址 ⇒ 按钮禁用并写明原因（不猜地址、不试默认端口）。
+  const canProbe = !n.local && n.online && !!n.reachAddr;
   return (
     <div className={`text-xs px-2 py-1.5 rounded ${n.local ? 'bg-accent-soft/60' : 'bg-paper'}`}>
       <div className="flex items-center gap-2 flex-wrap">
@@ -1602,6 +1654,41 @@ function ClusterNodeRow({ n }: { n: ClusterNode }) {
         <span title="按最近 200 条派单样本计算">成功率 {pct(n.successRate)}（最近 200 条）· 延迟 {latencyText(n.latency)}</span>
         <span className="text-ink-mute">能力：{caps}</span>
       </div>
+      {/* zx_20261217_4 S2「免手填」：台账地址直接上屏 + 一键按需拉卡（免手填；手填输入框仍留作兜底）。 */}
+      <div className="mt-1 flex items-center gap-2 flex-wrap text-mini">
+        <span className="text-ink-mute">
+          可达地址：{n.reachAddr ? <span className="font-mono text-ink-soft">{n.reachAddr}</span> : '未共享'}
+        </span>
+        {!n.local && (
+          <>
+            <button type="button" disabled={!canProbe || probeBusy} onClick={onProbe}
+              title={canProbe ? '按台账地址问一次该节点此刻的能力卡（只读；5 分钟内复用结果，不轮询）' : NO_PROBE_ADDR_REASON}
+              className="text-mini px-2 py-0.5 border border-accent/40 text-accent rounded hover:bg-accent-soft disabled:opacity-50">
+              {probeBusy ? '拉卡中…' : '按需拉卡'}
+            </button>
+            {!n.online && <span className="text-ink-mute">离线——不在线不拉卡</span>}
+            {n.online && !n.reachAddr && <span className="text-ink-mute">{NO_PROBE_ADDR_REASON}</span>}
+          </>
+        )}
+      </div>
+      {/* 结果：回卡说「能干什么」，失败如实说原因（不含空壳卡）；只读——不等于已授权。 */}
+      {probeResult && (probeResult.ok && probeResult.card ? (
+        <div className="mt-1 rounded bg-accent-soft/50 px-2 py-1 text-mini">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="font-medium text-ink">{probeResult.card.name}</span>
+            {probeResult.card.version && <span className="text-micro text-ink-mute">v{probeResult.card.version}</span>}
+            {probeResult.fromCache && <span className="text-micro text-ink-mute">（5 分钟内问过，复用结果）</span>}
+            <span className="text-micro text-ink-mute ml-auto font-mono">{probeResult.endpoint}</span>
+          </div>
+          <div className="mt-0.5 text-micro text-ink-mute">
+            技能：{probeResult.card.skills.length ? probeResult.card.skills.map(s => s.name).join(' / ') : '（未自述）'}
+            {probeResult.card.intents.length ? ` · 意图：${probeResult.card.intents.join(' / ')}` : ''}
+          </div>
+          <div className="mt-0.5 text-micro text-ink-mute">这只是「能干什么」的回答，<b>不等于</b>已授权——要接入仍走下方配对。</div>
+        </div>
+      ) : (
+        <p className="mt-1 text-mini text-bad">问不到能力卡：{probeResult.reason ?? '原因未知'}</p>
+      ))}
     </div>
   );
 }
@@ -1613,6 +1700,19 @@ function ClusterNodeRow({ n }: { n: ClusterNode }) {
  */
 function ClusterCard({ view }: { view: NodesClusterPayload }) {
   const [open, setOpen] = useState(false);
+  // zx_20261217_4 S2「免手填」：按需拉卡——传 `nodeId`（`address` 留空），取址由 main 从**同一份**集群台账的
+  //   `reach_addr` 做（`nodes:probeCapability`）；结果按 nodeId 记在发起点那一行。
+  const [probeBusyId, setProbeBusyId] = useState<string | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, NodeProbeResult>>({});
+  async function probeNode(n: ClusterNode) {
+    setProbeBusyId(n.id);
+    try {
+      const r = await nodesApi.probeCapability('', n.id);
+      setProbeResults(prev => ({ ...prev, [n.id]: r }));
+    } catch (e) {
+      setProbeResults(prev => ({ ...prev, [n.id]: { ok: false, reason: (e as Error)?.message || String(e) } }));
+    } finally { setProbeBusyId(null); }
+  }
   const t = view.totals;
   return (
     <Section padded={false} className="mb-4 border-line px-4 py-3">
@@ -1638,7 +1738,10 @@ function ClusterCard({ view }: { view: NodesClusterPayload }) {
         <div className="mt-3 space-y-1.5 border-t border-line pt-2">
           {view.nodes.length === 0
             ? <p className="text-xs text-ink-mute py-2">还没有任何节点。</p>
-            : view.nodes.map(n => <ClusterNodeRow key={n.id} n={n} />)}
+            : view.nodes.map(n => (
+              <ClusterNodeRow key={n.id} n={n} probeBusy={probeBusyId === n.id}
+                probeResult={probeResults[n.id] ?? null} onProbe={() => void probeNode(n)} />
+            ))}
         </div>
       )}
     </Section>

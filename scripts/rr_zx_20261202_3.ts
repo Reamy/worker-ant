@@ -144,9 +144,13 @@ function groupO3(): void {
   }
   eq(isPlanProfileTask('生成方案文档，覆盖全部要求', 'document'), true,
     'O3-4 规划+文档意图（document 形态）⇒ plan_profile 生效');
-  eq(resolveExplorationQuota(90, 'plan_profile').hard, 36, 'O3-5 规划子档探索硬线 36（比 code 宽 6）');
+  // zx_20261218_12 S7（M-03）改钉（更强）：plan_profile 硬线 36 → 48（60 步派生 48 不再被上限压住）。
+  //   90 步按 ratio=0.8 派生 72，被硬线 48 夹住；仍比 code 的 40 宽 8，且有界（不是无限配额）。
+  eq(resolveExplorationQuota(90, 'plan_profile').hard, 48, 'O3-5 规划子档探索硬线 48（比 code 宽 8；S7/M-03 改钉）');
+  eq(resolveExplorationQuota(60, 'plan_profile').hard, 48, 'O3-5b 60 步规划子档恰好用满 ratio 派生 48（上限不再压比例）');
+  eq(resolveExplorationQuota(40, 'plan_profile').hard, 32, 'O3-5c 40 步规划子档仍 32（小步数边界不变）');
   // zx_20261203_6 S2-B：code 档探索硬线 30→40。90 步按 ratio=0.5 派生 45，被硬线 40 夹住。
-  eq(resolveExplorationQuota(90, 'code').hard, 40, 'O3-6 code 探索硬线 40（zx_20261203_6 起）');
+  eq(resolveExplorationQuota(90, 'code').hard, 45, 'O3-6 code 90 步按比例 45（B6 改钉：cap 48 不压 45；旧 cap 40 压住）');
 
   if (planDocCoverageMissing) {
     eq(planDocCoverageMissing('## 交付要求逐条覆盖\n| 要求 | 落章 |\n## 明确不做'), false, 'O3-7 方案含覆盖痕迹 ⇒ 不告警');

@@ -28,7 +28,7 @@
 import { createHash } from 'node:crypto';
 import { readBoolSetting, type BoolSettingDb } from './settings-bool.js';
 // 句柄形状 / 前缀的真源（零依赖模块）：本文件**本地也要用**，故再 `import` 一份（`export {}` 不带入作用域）。
-import { CONTEXT_PAYLOAD_HANDLE_PREFIX, CONTEXT_PAYLOAD_HANDLE_RE } from './context-handle-view.js';
+import { CONTEXT_PAYLOAD_HANDLE_PREFIX, CONTEXT_PAYLOAD_HANDLE_RE, normalizeContextPayloadHandle } from './context-handle-view.js';
 
 /** 表名（单一真源；`database.ts` 与回归都引用它，不各写一份字面量）。 */
 export const CONTEXT_PAYLOAD_TABLE = 'wa_context_payloads';
@@ -51,7 +51,7 @@ export const CONTEXT_PAYLOAD_CAP_MAX_BYTES = 512 * 1024 * 1024;
  * 句柄形状 / `ctx:` 前缀的真源在 `./context-handle-view.ts`（零依赖，renderer 也能读），
  * 此处**import 后原样 re-export**——不另写字面量（一个形状只能有一个值）。
  */
-export { CONTEXT_PAYLOAD_HANDLE_PREFIX, CONTEXT_PAYLOAD_HANDLE_RE, describeHandleRetrieval } from './context-handle-view.js';
+export { CONTEXT_PAYLOAD_HANDLE_PREFIX, CONTEXT_PAYLOAD_HANDLE_RE, describeHandleRetrieval, normalizeContextPayloadHandle } from './context-handle-view.js';
 
 /**
  * 建表 DDL（**幂等**：旧库由 `CREATE TABLE IF NOT EXISTS` 自动补，无数据迁移——§2.3「升级」）。
@@ -142,13 +142,9 @@ export interface ContextPayloadUsage {
   capBytes: number;
 }
 
-/** 归一化句柄输入：允许调用方带 `ctx:` 前缀或前后空白。 */
-export function normalizeContextPayloadHandle(raw: unknown): string {
-  let s = typeof raw === 'string' ? raw : String((raw as { handle?: unknown } | null)?.handle ?? '');
-  s = s.trim();
-  if (s.toLowerCase().startsWith(CONTEXT_PAYLOAD_HANDLE_PREFIX)) s = s.slice(CONTEXT_PAYLOAD_HANDLE_PREFIX.length).trim();
-  return s;
-}
+// zx_20261216_4 S6（修 M-24）：`normalizeContextPayloadHandle` 已移到零依赖 `context-handle-view.ts`
+//   （`injection-bill.ts` 运行时要用它，不能把本文件的 `node:crypto` 带进 renderer 链）；
+//   上面 `export { ... } from './context-handle-view.js'` 已原样重导出，既有 import 路径不变。
 
 /** 把可配置的容量值夹进 `[MIN, MAX]`；非法值（NaN/0/负数）回落 `CONTEXT_PAYLOAD_CAP_BYTES`。 */
 export function clampContextPayloadCap(value: unknown): number {

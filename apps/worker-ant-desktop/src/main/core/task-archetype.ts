@@ -10,14 +10,35 @@ export { stripPlanBoilerplate };
 
 const logger = createLogger('archetype');
 
-/** 6种任务原型 */
+/**
+ * 任务原型（形态）——**枚举即能力需求档**。
+ *
+ * zx_20261213_3 S3（《管子》「因能而任」/ 柏拉图「各司其职」）：原六档缺「界面交互类 / 设计类」
+ *   两个口径，题面点名的「交互强 / 设计强」在**能力需求**这一层无从表达（只能用 `code` 顶替，
+ *   于是"能写代码"就等于"会做界面"，选型决策链在第一步就断了）。S3 当时**只扩形态、未扩能力值**
+ *   （`ui → ['code','vision']`、`design → ['reasoning','vision']` 为临时顶替）。
+ *
+ * zx_20261215_2 S4（同批原子变更）已补做完另一半：`ModelCapability` 闭集扩到 13 值
+ *   （`packages/shared-types/src/models.ts` 的 `MODEL_CAPABILITY_META`，+`ui`/`design`），
+ *   `ARCHETYPE_EXTRA_CAPABILITIES` 换真标 `ui → ['ui','vision']`、`design → ['design','vision']`，
+ *   ANS 推荐目录（`recommended-models.json`）同步打 `ui/design` 标、匹配器同源跟随；
+ *   S5 再把所有读闭集的谓词（rr 派生校验 / ANS 取值域 / renderer 能力标签）逐一对齐并钉死，
+ *   旧顶替（`ui: ['code']` / `design: ['reasoning']`）已清除。
+ *
+ * ⚠ 新增枚举值须**穷举全部读取谓词**（本文件内 `ARCHETYPE_BUDGETS` / `ADAPTIVE_STRATEGIES` /
+ *   `ARCHETYPE_TOOL_CATEGORIES` / `FAMILY_REPRESENTATIVES` / 关键词规则，文件外
+ *   `ARCHETYPE_EXTRA_CAPABILITIES` / `ARCHETYPE_NODE_CATEGORY` / 渲染层形态标签）：缺一处即"新形态半落地"。
+ *   `Record<TaskArchetype, …>` 那几处由编译期钉住，字符串键表（判型标签、记忆权重等）由 rr 钉住。
+ */
 export type TaskArchetype =
   | 'code'           // 编码实现：写代码、改bug、重构
   | 'research'       // 调查研究：分析代码库、技术调研
   | 'document'       // 文档生成：报告、方案文档
   | 'analysis'       // 数据分析：数据统计、趋势分析
   | 'configuration'  // 配置管理：环境搭建、依赖配置
-  | 'conversation';  // 对话交互：问答、讨论、建议
+  | 'conversation'   // 对话交互：问答、讨论、建议
+  | 'ui'             // 界面交互：页面/组件交互、表单与状态反馈、动效与可用性（zx_20261213_3 S3 新增）
+  | 'design';        // 视觉设计：配色/版式/视觉层级与设计规范（zx_20261213_3 S3 新增）
 
 /**
  * 每类原型的默认 Token 预算（项目 context_json.budget 可覆盖）—— Phase E (2026-08-28 zx_3) 依据实测 token 分布校准。
@@ -35,6 +56,10 @@ export const ARCHETYPE_BUDGETS: Record<TaskArchetype, { tokens: number }> = {
   analysis:       { tokens: 2_000_000 },
   configuration:  { tokens: 3_000_000 },
   conversation:   { tokens: 100_000 },
+  // zx_20261213_3 S3：界面交互 = 读代码 + 改代码 + 看图 + 跑构建验证，体量介于 code 与 analysis 之间。
+  ui:             { tokens: 2_500_000 },
+  // zx_20261213_3 S3：视觉设计 = 看图 + 出规范/设计稿说明（散文为主，体量同 document 档）。
+  design:         { tokens: 1_000_000 },
 };
 
 /** 自适应策略配置 */
@@ -89,6 +114,25 @@ export const ADAPTIVE_STRATEGIES: Record<TaskArchetype, AdaptiveStrategy> = {
     temperature: 0.7,
     priorityTools: ['finalize_task'],
     label: '对话交互',
+  },
+  // zx_20261213_3 S3：界面交互——**capability-best**（不是 balanced）：`balanced` 是加权随机
+  //   （见 `NON_DETERMINISTIC_STRATEGIES` 注），"选得对"的任务不许抽签。工具种子按"改界面"的真实动作给：
+  //   先读再写，看截图/设计稿要 `view_image`，改完要能跑构建自检。
+  ui: {
+    modelStrategy: 'capability-best',
+    maxSteps: 30,
+    temperature: 0.4,
+    priorityTools: ['read_file', 'write_file', 'view_image', 'execute_command', 'register_deliverable'],
+    label: '界面交互',
+  },
+  // zx_20261213_3 S3：视觉设计——同样 **capability-best**（设计推理 + 看图，弱模型给不出可用结论）。
+  //   温度略高（视觉方案要有多个候选而不是复读一条），工具种子以"看 → 写规范"为主。
+  design: {
+    modelStrategy: 'capability-best',
+    maxSteps: 24,
+    temperature: 0.6,
+    priorityTools: ['view_image', 'read_file', 'write_file', 'search_web', 'register_deliverable'],
+    label: '视觉设计',
   },
 };
 
@@ -148,6 +192,12 @@ export const ARCHETYPE_TOOL_CATEGORIES: Record<TaskArchetype, ToolCategory[]> = 
   //   zx_20261014_2：`device` 同为后加（原"设备三件只给 code/configuration"）——实机那句"把客厅台灯
   //   打开"落的本档，此前连 `list_devices` 都看不见（详见上方底线条 zx_20261014_2 注）。
   conversation: ['readonly', 'control', 'resource', 'device'],
+  // zx_20261213_3 S3：界面交互 ≈ 编码档——要读、要写、要跑构建/测试自检（`shell`）、要看截图（`media`）、
+  //   要翻项目记忆（`memory`）。四类底线（readonly/control/resource/device）照旧全含。
+  ui: ['readonly', 'write', 'shell', 'shellReadonly', 'control', 'memory', 'resource', 'media', 'device'],
+  // zx_20261213_3 S3：视觉设计 ≈ 文档档 + `media`（看设计稿/截图是本职），不跑 `shell`
+  //   （执行 execute_command 的题面会被 `maybeCapabilityUpgrade` 按显式命令升 `code`）。
+  design: ['readonly', 'write', 'shellReadonly', 'control', 'memory', 'resource', 'media', 'device'],
 };
 
 /** 本档可用工具名（**派生**：由类目过滤在册工具，序 = `TOOL_METAS` 序，稳定可比） */
@@ -312,6 +362,28 @@ export function buildUnavailableNotice(
 
 /** 任务类型关键词规则：匹配即返回。更具体的模式放在前面。 */
 const ARCHETYPE_KEYWORD_RULES: Array<{ pattern: RegExp; archetype: TaskArchetype; reason: string }> = [
+  // zx_20261213_3 S3（维特根斯坦·意义即用法）：**形态专属词先认**——`ui` / `design` 的词面此前会被
+  //   下面「动作+页面/组件=编码实现」「撰写+文档=document」吞掉，于是"交互强 / 设计强"永远只能表达成 `code`。
+  //   两条都要求**领域词本身在场**（不是"动作+泛产物"），且都排在所有 code/document 规则之前：
+  //   · `design` 只认视觉/配色/版式/设计规范这一簇——**「方案设计」「架构设计」不命中**（那是规划/编码，不是视觉）；
+  //   · `ui` 只认交互/动效/可用性这一簇——"界面/页面"单独出现仍归 `code`（改页面代码就是编码实现），
+  //     两者靠"是不是在谈**交互行为与观感**"分开。
+  {
+    pattern: /(视觉|配色|色板|调色|版式|排版|设计稿|设计规范|视觉规范|视觉一致性|视觉层级|留白|审美|设计语言|图标设计|插画|界面风格|design\s*system)/i,
+    archetype: 'design',
+    reason: '视觉/配色/版式/设计规范=视觉设计',
+  },
+  {
+    // zx_20261217_1 B1（修 M-22）：裸词「交互」过宽——代码任务描述里的「不造新交互框架」「交互逻辑」会把
+    //   纯代码修复误判成 ui（随后又因 ui 要 `ui/vision` 能力在无视觉模型机器上 0 步 failed）。
+    //   收窄为**界面行为语境**：交互必须带界面反馈/体验/设计等限定，或直接点悬停/键盘/表单/可用性等专属词。
+    // zx_20261217_3 B4（M-18）：裸「可用性」再收窄为界面可用性语境——S6 方案里的「可用性排序」（工程词
+    //   availability）把纯编码任务误判为 ui（需求带 ui 能力，机器无带标模型 ⇒ partial 降级）。
+    //   正向仍认：可用性测试/问题/缺陷/体验/设计/改进/优化、界面可用性。
+    pattern: /(交互设计|交互体验|交互反馈|表单交互|界面交互|键盘交互|交互行为|动效|过渡动画|悬停|点击反馈|操作反馈|可用性(?:测试|问题|缺陷|体验|设计|改进|优化)|界面可用性|无障碍|a11y|键盘操作|状态反馈)/i,
+    archetype: 'ui',
+    reason: '交互/动效/可用性=界面交互',
+  },
   // P0: MCP/服务部署类——必须最优先，避免被code规则的"PR"/"build"等误匹配
   // P0.6: 扩展类——"扩展...工具/模块/MCP"需写代码，最高优先级（避免被MCP部署规则误匹配为配置）
   { pattern: /扩展.*(工具|模块|组件|功能|服务|Server|MCP|接口|API|引擎)/i, archetype: 'code', reason: '扩展工具/模块=编码实现' },
@@ -357,7 +429,10 @@ const ARCHETYPE_KEYWORD_RULES: Array<{ pattern: RegExp; archetype: TaskArchetype
   // 配置类
   { pattern: /(安装|部署|搭建|配置|初始化|启动).*(环境|Docker|Nginx|Redis|数据库|服务|CI|CD|k8s|kubernetes|proxy|MCP|Server|注册)/i, archetype: 'configuration', reason: '基础设施配置部署' },
   { pattern: /(setup|install|config|start).*(server|service|docker|nginx|mcp|环境)/i, archetype: 'configuration', reason: '英文配置关键词' },
-  { pattern: /(启动|注册).*(MCP|服务|Server|ANS)/i, archetype: 'configuration', reason: '服务启动注册' },
+  // zx_20261218_2 B5（M-09）：旧 `.*` 跨句跨整行，S1 实施题面因方案正文
+  //   「注册未传 `orphanGraceMs`…服务会话提示」被误判 configuration。收窄为**同句近距**（不跨行/句号/分号，
+  //   动词与宾语 ≤12 字）；真「启动 ANS 服务」「注册 MCP Server」仍在距内命中。
+  { pattern: /(启动|注册)[^\n。；;]{0,12}(MCP|服务|Server|ANS)/i, archetype: 'configuration', reason: '服务启动注册' },
   // 简单交付物注册
   { pattern: /(注册|创建).*(UI|doc|文档)\s*产出物/i, archetype: 'document', reason: '简单交付物注册' },
   // 编码类
@@ -388,6 +463,10 @@ export const FAMILY_REPRESENTATIVES: Record<TaskArchetype, string> = {
   analysis: '统计分析数据，计算指标趋势，制作图表可视化，分析日志数据，生成数据报告',
   configuration: '安装配置环境，部署服务，搭建开发环境，配置依赖，启动MCP服务，配置系统参数',
   conversation: '回答技术问题，提供建议，交流讨论，解释概念，帮助理解技术知识',
+  // zx_20261213_3 S3：这两个"家族代表"是**判型的家族相似性基线**，不是文案——词要落在
+  //   "界面/交互/组件/动效"与"视觉/配色/版式/规范"这两簇上，否则兜底路径永远判不出新形态。
+  ui: '实现界面交互，编写前端页面与组件，调整表单与状态反馈，打磨动效与可用性，修复界面交互缺陷',
+  design: '视觉设计，制定配色方案与版式规范，评估视觉层级与留白，输出设计稿说明，统一界面视觉风格',
 };
 
 /** 词袋模型相似度（Jaccard变体：TF权重） */
@@ -655,12 +734,20 @@ function maybeCapabilityUpgrade(d: ArchetypeDecision, text: string): ArchetypeDe
   return d;
 }
 
-/** 任务类型分类（关键词 → 家族相似性 → 长度兜底），带来源与理由。 */
+/**
+ * 任务类型分类（关键词 → 家族相似性 → 长度兜底），带来源与理由。
+ *
+ * zx_20261216_4 S1（修 M-01）：本函数只是**初判**——返回值还会被 `resolvePlanningDocCorrection`
+ * 与 `alignArchetypeToDocumentDeliverable` 纠偏（例：规划文档标题时 raw=`code` ⇒ 最终 `document`）。
+ * 故这里**不再打 info 级「任务类型」日志**（真标本 `e50f27f6`：纠偏前先打两行 `archetype=code` 噪声）；
+ * 最终形态由执行体在 `resolveArchetypeStage` 之后统一记录（`agent-executor.ts` 的「任务类型(最终形态)」，
+ * 带 rawArchetype / decision 溯源）。初判细节降为 debug 级留痕，供排查。
+ */
 export function classifyArchetypeDetailed(text: string): ArchetypeDecision {
   const kw = classifyArchetypeKeywordDetailed(text);
   if (kw) {
     const d = maybeCapabilityUpgrade({ archetype: kw.archetype, source: 'keyword', reason: kw.reason }, text);
-    logger.info({ archetype: d.archetype, source: d.source, text: text.slice(0, 60) }, '任务类型(关键词/能力升级)');
+    logger.debug({ archetype: d.archetype, source: d.source, text: text.slice(0, 60) }, '任务类型(初判·关键词/能力升级)');
     return d;
   }
   const family = classifyByFamilyResemblance(text);
@@ -670,11 +757,11 @@ export function classifyArchetypeDetailed(text: string): ArchetypeDecision {
       { archetype: best.archetype, source: 'family', reason: `与「${best.archetype}」家族相似度 ${best.score.toFixed(3)}` },
       text,
     );
-    logger.info({ archetype: d.archetype, source: d.source, score: best.score.toFixed(3), text: text.slice(0, 60) }, '任务类型(家族相似性/能力升级)');
+    logger.debug({ archetype: d.archetype, source: d.source, score: best.score.toFixed(3), text: text.slice(0, 60) }, '任务类型(初判·家族相似性/能力升级)');
     return d;
   }
   const fb = maybeCapabilityUpgrade(fallbackArchetypeDetailed(text), text);
-  logger.info({ archetype: fb.archetype, source: fb.source, text: text.slice(0, 60) }, '任务类型(长度兜底/能力升级)');
+  logger.debug({ archetype: fb.archetype, source: fb.source, text: text.slice(0, 60) }, '任务类型(初判·长度兜底/能力升级)');
   return fb;
 }
 
@@ -693,8 +780,14 @@ export function getAdaptiveStrategy(archetype: TaskArchetype): AdaptiveStrategy 
 /**
  * zx_20261012_3 批四（「重活不被随机挑中」）: **重活形态**——写码 / 调研 / 分析。
  * 这三类是最怕"选到弱模型"的：结果不是"差一点"，而是根本做不成（改错代码、调研跑偏、算错数）。
+ *
+ * zx_20261213_3 S3：新形态 `ui` / `design` **一并算重活**——理由与上句同族：界面交互写成半截、
+ *   视觉方案由弱模型复读一条，产物不是"差一点"而是不可用；而两档自带策略均为 `capability-best`
+ *   （确定性），满足本闸的"回落到自带策略"前提（不变式由 rr 静态钉住）。
  */
-export const HEAVY_ARCHETYPES: readonly TaskArchetype[] = ['code', 'research', 'analysis'];
+export const HEAVY_ARCHETYPES: readonly TaskArchetype[] = [
+  'code', 'research', 'analysis', 'ui', 'design',
+];
 
 /**
  * zx_20261012_3 批四: **非确定性**选型策略。
@@ -862,6 +955,15 @@ export function isComplexOrPlanish(complexity: ComplexityLevel, title: string, d
   return complexity === 'complex' || /(规划|排期|方案|优化升级|功能优化)/.test(`${title} ${description}`);
 }
 
+/**
+ * zx_20261218_4 B4（M-20）：standard→complex 的累计 Token 阈值。
+ *
+ * 实证（2026-12-18）：评估每 5 步才跑一次（`exec-step.ts:1158`），旧阈值 200K 在 step 5 被
+ *   S2（226,383）/S3（258,952）必然越过（每步 27–65K）⇒ 常规 5 步任务首报即升级，属噪声。
+ *   1,000,000 ≈ 20 步 × 50K（超过 standard 的 15 步建议上限），只对真正超支的标准任务提示升级。
+ */
+export const STANDARD_TOKEN_ESCALATION_THRESHOLD = 1_000_000;
+
 /** 合抱之木：执行中动态重评估复杂度，任务变难时升级 */
 export function reassessComplexityDuringExecution(context: {
   originalLevel: ComplexityLevel;
@@ -881,8 +983,12 @@ export function reassessComplexityDuringExecution(context: {
   }
 
   if (context.originalLevel === 'standard') {
-    if (context.cumulativeTokens > 200_000) {
-      return { newLevel: 'complex', suggestedMaxSteps: 25, reason: `Token超标准任务预期(${context.cumulativeTokens}>200K)` };
+    if (context.cumulativeTokens > STANDARD_TOKEN_ESCALATION_THRESHOLD) {
+      return {
+        newLevel: 'complex',
+        suggestedMaxSteps: 25,
+        reason: `Token超标准任务预期(${context.cumulativeTokens}>${Math.floor(STANDARD_TOKEN_ESCALATION_THRESHOLD / 1000)}K)`,
+      };
     }
     if (context.envErrors >= 2) {
       return { newLevel: 'complex', suggestedMaxSteps: 25, reason: `环境错误${context.envErrors}次` };

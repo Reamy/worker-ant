@@ -28,6 +28,8 @@ import { createLogger } from './logger.js';
 import { readBoolSetting } from './settings-bool.js';
 import type { EventBus, AppEvent } from './event-bus.js';
 import { buildTaskNotice, type TaskNotice, type TaskNoticeKind } from './task-notice.js';
+// zx_20261217_4 S3「设备控制失败收口」: 失败通知的**同设备 5 分钟冷却**判据（纯函数在 device-retry，零 IO）。
+import { shouldNotifyControlFailure } from './device-retry.js';
 
 const logger = createLogger('notification-core');
 
@@ -405,5 +407,51 @@ export function subscribeTaskNotifications(opts: {
     const name = resolveName(d);
     const n = noticeOf('goal_deviation', d, typeof d.reason === 'string' ? d.reason : '');
     handleTaskEvent('task.goal_deviation', e, { type: 'task.goal_deviation', title: n?.title ?? name, body: n?.body ?? name });
+  });
+}
+
+// ───────────────────────── 设备类通知订阅（zx_20261217_4 S3） ─────────────────────────
+
+/**
+ * zx_20261217_4 S3「设备控制失败收口」: **设备类通知**的订阅装配（此前只有 `subscribeTaskNotifications`）。
+ *
+ * 只订阅 `device.control_failed`：一次控制（有界重试 / 降级之后）仍失败，由 `runDeviceControl` 落事件，
+ * 此处把它落成一条**用户可见通知**（`wa_notifications` + 原生横幅）。
+ *
+ * 三条纪律：
+ *   ① **同设备 5 分钟至多一条**（冷却判据在 `device-retry.shouldNotifyControlFailure`，纯函数可直测）——
+ *      设备反复失败不刷屏；
+ *   ② **没有 `deviceId` 的事件不落**（挂不到设备，不造空壳）；
+ *   ③ `now` 可注入（缺省 `Date.now`）——回归不以真墙钟为判据（同 `recordNotification` 的 `opts.now`）。
+ */
+export function subscribeDeviceNotifications(opts: {
+  db: Database.Database;
+  eventBus: EventBus;
+  /** 时钟注入口（缺省 `Date.now`）——冷却窗口 5 分钟，回归不能真等 5 分钟。 */
+  now?: () => number;
+}): void {
+  const { db, eventBus } = opts;
+  ensureNotificationsTable(db);
+  const now = opts.now ?? (() => Date.now());
+  /** deviceId → 上次落通知的时刻（ms）。本次装配内自持 —— 冷却是「防刷屏」，不是账。 */
+  const lastNotified = new Map<string, number>();
+
+  eventBus.on('device.control_failed', (e: AppEvent) => {
+    const d = (e?.data ?? {}) as Record<string, unknown>;
+    const deviceId = String(d.deviceId ?? '').trim();
+    if (!deviceId) return;
+    const t = now();
+    if (!shouldNotifyControlFailure(lastNotified.get(deviceId), t)) return;
+    lastNotified.set(deviceId, t);
+    const name = String(d.deviceName ?? '').trim() || deviceId.slice(0, 8);
+    const action = String(d.action ?? '').trim();
+    const reason = String(d.reason ?? '').trim();
+    const next = String(d.next ?? '').trim();
+    const title = `设备控制失败：${name}`;
+    const body = [action ? `${action} 未成功` : '控制未成功', reason, next ? `下一步：${next}` : '']
+      .filter(Boolean).join('；');
+    // 落行 + 按需弹原生：`recordNotification` 返回 true ⇒ 被去重（不再弹）。去重时钟走注入的那个。
+    const deduped = recordNotification(db, { type: 'device.control_failed', title, body }, { now: t });
+    if (!deduped) _popup?.({ type: 'device.control_failed', title, body });
   });
 }

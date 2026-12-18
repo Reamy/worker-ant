@@ -1,4 +1,6 @@
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+// zx_20261217_5 B3（M-14）：开库改走驱动解耦入口（WA_DB_DRIVER=node-sqlite / ABI 不符自动退 node:sqlite）。
+import { openAnsDatabase } from './driver.js';
 import path from 'node:path';
 import fs from 'node:fs';
 // zx_20261112_2 B4：历史用量账回填（名字 → 唯一 id；幂等）。
@@ -15,9 +17,10 @@ export function initDatabase(dbPath?: string): Database.Database {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const db = new Database(target);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
+  const db = openAnsDatabase(target);
+  // zx_20261217_5 B3：`.pragma()` 是 better-sqlite3 专有方法；`exec('PRAGMA …')` 两驱动通吃（语义不变）。
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA foreign_keys = ON');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS ans_ai_providers (
@@ -78,7 +81,8 @@ export function initDatabase(dbPath?: string): Database.Database {
       health_check_at TEXT,
       cached_tools TEXT DEFAULT '[]',
       cached_server_info TEXT DEFAULT '{}',
-      created_at TEXT DEFAULT (datetime('now'))
+      created_at TEXT DEFAULT (datetime('now')),
+      user_disabled INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS ans_a2a_servers (
@@ -221,7 +225,10 @@ export function initDatabase(dbPath?: string): Database.Database {
       status_json TEXT DEFAULT '{}',
       enrolled_at TEXT DEFAULT (datetime('now')),
       last_seen_at TEXT,
-      status TEXT DEFAULT 'active'
+      status TEXT DEFAULT 'active',
+      -- zx_20261217_4 S1「可达」：节点自报的私网可达地址快照（host:port）；未共享/未上送为 NULL
+      --   （**不补空串、不编默认**）。仅经 GET /api/v1/nodes 的节点行返回，不进能力卡/门牌/日志。
+      reach_addr TEXT DEFAULT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ans_nodes_status ON ans_nodes(status);
     CREATE INDEX IF NOT EXISTS idx_ans_nodes_last_seen ON ans_nodes(last_seen_at);
@@ -310,6 +317,42 @@ export function initDatabase(dbPath?: string): Database.Database {
       updated_at TEXT DEFAULT (datetime('now'))
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_ans_entitlements_key ON ans_entitlements(key_prefix);
+
+    -- zx_20261218_14 S1：**自营广告源**（社区版赞助位）。写入口不做成 HTTP API——运维用本地
+    --   scripts/ans-ads.mjs 增删启停；桌面经 HMAC 只读拉取 GET /api/v1/ads/feed 并回传匿名事件。
+    CREATE TABLE IF NOT EXISTS ans_ad_campaigns (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      cta_label TEXT NOT NULL DEFAULT '了解',
+      target_url TEXT NOT NULL,
+      weight INTEGER NOT NULL DEFAULT 1,
+      surfaces TEXT NOT NULL DEFAULT '',
+      starts_at TEXT,
+      ends_at TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS ans_ad_events (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL UNIQUE,
+      campaign_id TEXT NOT NULL,
+      key_prefix TEXT NOT NULL DEFAULT '',
+      surface TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,
+      received_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ans_ad_events_campaign ON ans_ad_events(campaign_id, kind);
+    CREATE INDEX IF NOT EXISTS idx_ans_ad_events_received ON ans_ad_events(received_at);
+    -- 全局总开关等（ads.enabled 缺省 '1'）——只由运维脚本写。
+    CREATE TABLE IF NOT EXISTS ans_ads_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   // 迁移：已有数据库补加列（忽略已存在错误）
@@ -318,6 +361,24 @@ export function initDatabase(dbPath?: string): Database.Database {
       db.exec(`ALTER TABLE ans_mcp_servers ADD COLUMN ${col} TEXT DEFAULT '${col === 'cached_tools' ? '[]' : '{}'}'`);
     } catch {
       /* column already exists */
+    }
+  }
+  // zx_20261217_3 B3（M-23）：用户手动「禁用」与健康检查失败/自动禁用分家——
+  //   禁用由用户显式执行，健康检查调度器/健康检查路由不得把用户禁用的服务重新激活。
+  try {
+    db.exec('ALTER TABLE ans_mcp_servers ADD COLUMN user_disabled INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    /* column already exists */
+  }
+  // zx_20261217_4 S1「可达」：节点台账增列 `reach_addr`（私网可达地址快照）。
+  //   旧库补列走 `try{ALTER}catch{}` 幂等范式（二次启动不报错）；旧行读出为 NULL（= 不知道，不补空串）。
+  //   先 `PRAGMA table_info` 判列存在再 ALTER，免得把真实错误也吞进 catch。
+  {
+    const hasReachAddr = (db.prepare('PRAGMA table_info(ans_nodes)').all() as Array<{ name?: string }>).some(
+      (c) => c.name === 'reach_addr',
+    );
+    if (!hasReachAddr) {
+      db.exec('ALTER TABLE ans_nodes ADD COLUMN reach_addr TEXT DEFAULT NULL');
     }
   }
   // 8.1: 资源隔离字段

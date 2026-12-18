@@ -61,6 +61,37 @@ interface NodeRow {
   enrolled_at: string;
   last_seen_at: string | null;
   status: string;
+  /** zx_20261217_4 S1「可达」：私网可达地址快照（`host:port`）；未共享/未上送为 NULL。 */
+  reach_addr: string | null;
+}
+
+/**
+ * zx_20261217_4 S1「可达」（康德·自由以他人自由为界 / 罗尔斯·无知之幕）：**ANS 侧的地址围栏**。
+ *
+ * 把心跳/注册上送的 `reachable` 快照归一为台账列 `reach_addr`：
+ *   - 合法 `{ host, port }` 且 host 是**私网 IPv4**、port 在 1..65535 ⇒ `"host:port"`；
+ *   - `null` / 缺键 / 畸形 / 公网 / **回环 127/8** ⇒ `null`（**不补空串、不编默认地址**）。
+ *
+ * 私网口径与桌面端 `isPrivateAddress` 同尺（10/8 · 172.16/12 · 192.168/16 · 169.254/16），
+ * 但**回环一律拒收**——回环地址对别人不可达，不是「可达快照」该有的值。
+ * 桌面端已先判一次；这里是**纵深防御**（不信网络入参，台账只存合法私网地址）。
+ */
+export function normalizeReachAddr(input: unknown): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const { host, port } = input as { host?: unknown; port?: unknown };
+  if (typeof host !== 'string') return null;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  const h = host.trim();
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return null;
+  const priv = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  if (!priv) return null;
+  return `${h}:${port}`;
 }
 
 /** 落库 JSON 列 → 对上面（**收窄**：`role` 非法值回落缺省，不让脏值上屏）。 */
@@ -79,6 +110,8 @@ function toNode(row: NodeRow & { assigned_count?: number | null; oldest_assigned
     status: jsonObject(row.status_json),
     enrolled_at: row.enrolled_at,
     last_seen_at: row.last_seen_at,
+    // zx_20261217_4 S1「可达」：`null` 如实保留（= 不知道/未共享），不补空串。
+    reach_addr: row.reach_addr ?? null,
     // zx_20261129_3 A5：只有列表查询带出这两列；单行读取（心跳/改档回包）不伪造 0。
     ...(typeof row.assigned_count === 'number' ? { assigned_count: row.assigned_count } : {}),
     ...(row.oldest_assigned_sec === undefined
@@ -541,8 +574,8 @@ export function nodeEnrollRoute(db: Database.Database) {
 
         db.prepare(
           `INSERT INTO ans_nodes
-             (id, node_id, name, api_key_prefix, resource_group, platform, role, weight, participate, capabilities_json, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, node_id, name, api_key_prefix, resource_group, platform, role, weight, participate, capabilities_json, status, reach_addr)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           randomUUID(),
           body.node_id,
@@ -555,6 +588,9 @@ export function nodeEnrollRoute(db: Database.Database) {
           body.participate === false ? 0 : 1,
           JSON.stringify(body.capabilities ?? []),
           'active',
+          // zx_20261217_4 S1：注册可带可达快照（开关缺省关 ⇒ 客户端不带 ⇒ 落 NULL）；
+          //   只收合法私网 IPv4，公网/回环/畸形一律 NULL（纵深防御）。
+          normalizeReachAddr(body.reachable),
         );
         db.prepare('UPDATE ans_enrollment_tokens SET used_count = used_count + 1 WHERE token = ?').run(
           body.enrollment_token,
@@ -576,6 +612,8 @@ export function nodeEnrollRoute(db: Database.Database) {
         capabilities: t.Optional(t.Array(t.String())),
         // zx_20261011_1 M1：缺省 `true`（老客户端不带 ⇒ 落 1，向后兼容；见 shared-types 注释）。
         participate: t.Optional(t.Boolean()),
+        // zx_20261217_4 S1：可达地址快照（开关缺省关 ⇒ 不带）；ANS 侧按私网口径归一后落 `reach_addr`。
+        reachable: t.Optional(t.Any()),
       }),
     },
   );
@@ -592,10 +630,27 @@ export function nodesRoutes(db: Database.Database) {
         '/heartbeat',
         ({ body }) => {
           const sets = ["last_seen_at = datetime('now')"];
-          const args: Array<string | number> = [];
+          const args: Array<string | number | null> = [];
           if (body.status !== undefined) {
+            // zx_20261217_4 S1「可达」：`status.reachable` 是**唯一**地址入口——
+            //   摘出来落 `ans_nodes.reach_addr` 这一列，status_json 里**不留第二份**
+            //   （地址单一落点；开关关 ⇒ 心跳不带该键 ⇒ reach_addr 清回 NULL，旧地址不残留）。
+            //   status 仍**整份原样**存（只在有 `reachable` 时摘掉这枚键）——
+            //   其余字段字段无关地透传（rr_zx_20261007 M4-B④ 不变）。
+            let reachableRaw: unknown = null;
+            if (
+              body.status !== null &&
+              typeof body.status === 'object' &&
+              !Array.isArray(body.status) &&
+              Object.prototype.hasOwnProperty.call(body.status, 'reachable')
+            ) {
+              reachableRaw = (body.status as Record<string, unknown>).reachable;
+              delete (body.status as Record<string, unknown>).reachable;
+            }
             sets.push('status_json = ?');
             args.push(JSON.stringify(body.status));
+            sets.push('reach_addr = ?');
+            args.push(normalizeReachAddr(reachableRaw));
           }
           if (body.card !== undefined) {
             sets.push('card_json = ?');
@@ -616,6 +671,8 @@ export function nodesRoutes(db: Database.Database) {
         {
           body: t.Object({
             node_id: t.String(),
+            // zx_20261217_4 S1：`status.reachable` 可选（开关缺省关 ⇒ 键不出现）；
+            //   它随 status 一起进（落到 `ans_nodes.reach_addr`，不在 status_json 留副本）。
             status: t.Optional(t.Any()),
             card: t.Optional(t.Any()),
             participate: t.Optional(t.Boolean()),

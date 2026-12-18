@@ -32,6 +32,18 @@ export const ARCHETYPE_EXTRA_CAPABILITIES: Record<TaskArchetype, string[]> = {
   document: [],
   configuration: [],
   conversation: [],
+  // zx_20261215_2 S4（三处同源同批）：闭集已扩 `ui`/`design`、ANS 目录已对确切具备的在册模型打标，
+  //   桌面映射换**真标**：`ui` 直接请求 `ui`（不再借 `code`）、`design` 直接请求 `design`（不再借 `reasoning`）。
+  // zx_20261217_1 B1（修 M-22）：`vision` **不再由形态无条件附加**——它是 `CAPABILITY_DEMAND` 的**硬需**，
+  //   而纯文本的界面/设计代码任务根本看不到图（真标本：S6「多选 ask_user 全链路修复」因描述里的「交互」被判 ui
+  //   ⇒ 需求带 vision ⇒ ANS 无视觉模型 ⇒ 0 步 failed）。需要看图的唯一合法来路是 `hasMedia`（附件含图片族），
+  //   由 `deriveModelCapabilities` 的 `opts.hasMedia` 追加 vision——有图才硬，无图不凭空要。
+  //   ⚠ 三处（闭集 `packages/shared-types/src/models.ts` + 目录
+  //     `apps/ans-server/src/data/recommended-models.json` + 本映射）必须同批落地：任一单飞
+  //     都会让 ui/design 任务全中池空、只能 partial 回落。该约束由 rr 直跑
+  //     `deriveModelCapabilities` + 闭集比对 + 目录标签计数钉住。
+  ui: ['ui'],
+  design: ['design'],
 };
 
 /**

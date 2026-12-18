@@ -82,11 +82,13 @@ async function main(): Promise<void> {
   // ═══ T｜在手（批一：设备三件升底线——短祈使句也够得着）══════════════════════════════
   console.log('\n【T】在手 —— 设备三件落在每个形态的手边（毛选·反对本本主义 / 罗尔斯·同一把尺）');
   {
-    // ── T-1 ★★六档**逐档**含 `device`（由构造派生枚举，非点名几档）────────────────────
+    // ── T-1 ★★逐档**全含** `device`（由构造派生枚举，非点名几档）────────────────────
     const missing = SIX.filter((a) => !cats(a).includes('device'));
-    ok(SIX.length === 6 && missing.length === 0,
-      'T-1 ★★六档逐档全含 `\'device\'`（`device` 升第四类底线：短祈使句落任一档都够得着设备三件）',
-      missing.length ? `缺档：${missing.join(' · ')}` : `六档齐备（${SIX.join(' · ')}）`);
+    // zx_20261213_3 S3：形态六扩八（`ui`/`design`）⇒ 档数由 6 改 8；语义不变且更强：
+    //   "由构造派生枚举、逐档全含"，新形态也必须够得着设备三件（面只增不减）。
+    ok(SIX.length === 8 && missing.length === 0,
+      'T-1 ★★八档逐档全含 `\'device\'`（`device` 升第四类底线：短祈使句落任一档都够得着设备三件）',
+      missing.length ? `缺档：${missing.join(' · ')}` : `八档齐备（${SIX.join(' · ')}）`);
     ok(cats('conversation').includes('device') && ARCHETYPE_TOOL_CATEGORIES.conversation.length === 4,
       'T-1b ★病根档 `conversation` 恰四类底线 `readonly`/`control`/`resource`/`device`（全档最窄但够得着设备）',
       cats('conversation').join(' · '));

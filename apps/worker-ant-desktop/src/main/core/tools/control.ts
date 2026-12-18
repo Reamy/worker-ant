@@ -52,6 +52,8 @@ import { parseDepIds } from '../dep-graph.js';
 import { cleanTaskTitle } from '../task-title.js';
 // zx_20261209_2 S5「址」：抄错一位的 id 给出可自纠候选（只建议、不改写；不跨项目猜）。
 import { resolveTaskId, type TaskIdDb } from '../task-id-suggest.js';
+// zx_20261214_3 M6：工具入参 options 的统一解析（数组/字符串 + 全角｜/分号/换行/逗号）。
+import { parseToolOptionsInput } from '../im/options.js';
 
 import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, readAcceptanceCheck, docNotProbe } from '../deliverable-lifecycle.js';
 // zx_20261116_2 M2「证」：完成/覆盖时写下本任务的贡献声明（供验收取证按归属判卷）。
@@ -105,7 +107,10 @@ export function controlTools(deps: ToolDeps) {
         type: 'object' as const,
         properties: {
           question: { type: 'string', description: '要询问的问题' },
-          options: { type: 'string', description: '可选项，逗号分隔（可选）' },
+          options: {
+            anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+            description: '可选项；传字符串数组，或单个字符串（支持换行、分号 ;/；、全角｜、逗号分隔，如 "A｜B｜C"）（可选）',
+          },
           // zx_20261208_1 D7：待答必须带「推荐哪一项 + 一句理由」——只抛问题与选项，用户无从判断该选哪个。
           recommendation: { type: 'string', description: '推荐选项及一句理由（如「选 A：改动面最小、可回滚」）。强烈建议填写；实施子任务同样适用' },
           header: { type: 'string', description: '决策类型短标签（可选，如"费率确认"/"目标口径"）' },
@@ -113,10 +118,11 @@ export function controlTools(deps: ToolDeps) {
         },
         required: ['question'],
       }),
-      execute: async (args: { question: string; options?: string; recommendation?: string; header?: string; multiSelect?: boolean }) => {
+      execute: async (args: { question: string; options?: string | string[]; recommendation?: string; header?: string; multiSelect?: boolean }) => {
         const ctxJson = (db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined)?.context_json;
         // Phase 2: 结构化选项数组下发（原逗号分隔字符串→数组），复用统一暂停助手
-        const opts = args.options ? args.options.split(',').map(s => s.trim()).filter(Boolean) : null;
+        // zx_20261214_3 M6：字符串/数组共用解析（全角｜、分号、换行、逗号与带标号行内分隔）。
+        const opts = parseToolOptionsInput(args.options);
         // M4（双向澄清，**叠在 M11 之上**）: 若这是派来的活（`context_json` 有 `node_request_id`）且已注入提问器
         //   ⇒ **先问上游（派活方）**，有界等待作答。答到即回给模型；答不到（超时/失败/无 asker）**照旧退回 M11 自决**。
         //   ⚠ 次序即判据：**先问能答的人，再退到自决**——把"无人可答"与"有答者却不问"分开（承庄子·知止）。
@@ -162,11 +168,14 @@ export function controlTools(deps: ToolDeps) {
         type: 'object' as const,
         properties: {
           issue: { type: 'string', description: '遇到的问题描述' },
-          options: { type: 'string', description: '建议的解决方案选项，逗号分隔（可选）' },
+          options: {
+            anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+            description: '建议的解决方案选项；传字符串数组，或单个字符串（支持换行、分号 ;/；、全角｜、逗号分隔）（可选）',
+          },
         },
         required: ['issue'],
       }),
-      execute: async (args: { issue: string; options?: string }) => {
+      execute: async (args: { issue: string; options?: string | string[] }) => {
         logger.warn({ taskId, issue: args.issue }, 'Agent请求人类介入');
         // zx_20261014_2 批二（王阳明·知行合一 / 罗尔斯·同一把尺）: "请求人类介入"这一件事**只准一个咽喉**。
         //   原实现只回一句 `{status:'escalated'}` 而**不置停** ⇒ 模型对用户说"任务暂停等待你的答复"，
@@ -174,7 +183,7 @@ export function controlTools(deps: ToolDeps) {
         //   ⇒ 80 分"完成"，灯一次没动）。与 `ask_user` 同走 `pauseForDecision`（唯一咽喉：写系统行 →
         //   落 `awaiting_input` → 置 paused → 发事件 → IM 补通知）。`no_interaction` 中继任务由咽喉内
         //   `noInteractionPauseRefusal` **照旧短路**（返 `cannot_pause`，不置停）——M11 语义不变。
-        const opts = args.options ? args.options.split(',').map((s) => s.trim()).filter(Boolean) : null;
+        const opts = parseToolOptionsInput(args.options);
         return pauseForDecision('escalation', args.issue, opts, {});
       },
     },

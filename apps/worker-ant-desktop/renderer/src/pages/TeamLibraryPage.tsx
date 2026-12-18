@@ -46,6 +46,8 @@ function localCandidatesOf(payload: TeamItemsPayload, kind: TeamItemKind): Local
   if (kind === 'project_profile') return payload.local.profiles;
   // zx_20261115_4 M7「墙」：岗位是团队资产——四段 + 已采纳经验可共享，导入落待审候选。
   if (kind === 'position') return payload.local.positions;
+  // zx_20261218_10：技能列——本机已批准技能（项目/全局）。
+  if (kind === 'skill') return payload.local.skills;
   // zx_20261202_8：团队包走专用栏（新建入口），本机候选槽 v1 恒空——不落到成果兜底。
   if (kind === 'bundle') return payload.local.bundles;
   return payload.local.deliverables;
@@ -378,11 +380,19 @@ export default function TeamLibraryPage() {
   function handleImport(item: TeamItem): void {
     if (item.kind === 'project_profile' && !targetProjectId) {
       setActionNote(null);
-      setActionError('导入项目画像前，请先在「项目画像」栏选择目标项目。');
+      setActionError('导入项目画像前，请先在页面上方选择目标项目。');
+      return;
+    }
+    if (item.kind === 'skill' && !targetProjectId) {
+      setActionNote(null);
+      setActionError('导入技能前，请先在页面上方选择目标项目（技能会落为该项目的待审批草案）。');
       return;
     }
     void run(`import:${item.id}`, async () => {
-      const result = await teamApi.importItem(item, item.kind === 'project_profile' ? targetProjectId : null);
+      const result = await teamApi.importItem(
+        item,
+        item.kind === 'project_profile' || item.kind === 'skill' ? targetProjectId : null,
+      );
       if (result.kind === 'domain_pack') {
         // 导入≠启用：不点明这一点，用户会以为"导入完就在用了"。
         return `已导入领域包（尚未启用）：${item.title || '(无标题)'}——到项目详情「领域包」页签启用后才会注入上下文。`;
@@ -391,6 +401,10 @@ export default function TeamLibraryPage() {
         // 同上：导入画像默认不启用，且**不覆盖**目标项目已有画像（同名即跳过/冲突）。
         const target = projectOptions.find((o) => o.id === result.id)?.name || result.id;
         return `已导入项目画像到「${target}」（默认未启用）：${item.title || '(无标题)'}——到该项目「项目知识包」卡启用后才会注入。`;
+      }
+      if (result.kind === 'skill') {
+        const target = projectOptions.find((o) => o.id === targetProjectId)?.name || targetProjectId;
+        return `已导入技能到「${target}」待审批草案（未批准不可调用）：${item.title || '(无标题)'}——到「技能」页批准后生效。`;
       }
       return `已导入到本地（${result.target}）：${item.title || '(无标题)'}`;
     });
@@ -406,7 +420,7 @@ export default function TeamLibraryPage() {
 
   function handleInstallBundle(item: TeamItem): void {
     void run(`install:${item.id}`, async () => {
-      const r = await teamApi.installBundle(item);
+      const r = await teamApi.installBundle(item, targetProjectId || null);
       await installedQ.reload();
       const warn = r.warnings.length > 0 ? `；${r.warnings.join('；')}` : '';
       return `已安装：${item.title || '(无标题)'}（${r.components.length} 个组件${warn}）`;
@@ -497,9 +511,9 @@ export default function TeamLibraryPage() {
     <div>
       <div className="flex items-center justify-between mb-4">
         <div>
-          <PageHeader eyebrow="协同" title={<><BookOpen className="w-5 h-5" />团队共享库</>} claim="多台工蚁共享的那一层：模板、记忆、成果元数据按节点同步，别处也能用。" />
+          <PageHeader eyebrow="协同" title={<><BookOpen className="w-5 h-5" />团队共享库</>} claim="多台工蚁共享的那一层：模板、记忆、成果元数据、岗位、技能按节点同步，别处也能用。" />
           <p className="text-mini text-ink-mute mt-0.5">
-            跨节点共享模板、记忆、成果元数据、领域包与项目画像——成果只元数据、不传文件；每一项都由你显式点击才上传。
+            跨节点共享模板、记忆、成果元数据、领域包、项目画像、岗位与技能——成果只元数据、不传文件；每一项都由你显式点击才上传。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -549,7 +563,7 @@ export default function TeamLibraryPage() {
           {payload && (
             <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
               <UserRound className="w-3.5 h-3.5 text-accent" />
-              <span>项目画像导入到：</span>
+              <span>项目画像/技能导入到：</span>
               <select
                 value={targetProjectId}
                 onChange={(e) => setTargetProjectId(e.target.value)}
@@ -562,7 +576,7 @@ export default function TeamLibraryPage() {
                 ))}
               </select>
               <span className="text-micro text-ink-mute">
-                导入的画像默认不启用；目标项目已有画像时不覆盖（同名跳过或记冲突，原样上屏）。
+                导入的画像默认不启用、技能落待审批草案；目标项目已有画像时不覆盖（同名跳过或记冲突，原样上屏）。
               </span>
             </div>
           )}
@@ -619,6 +633,7 @@ export default function TeamLibraryPage() {
         <BundleCreateDialog
           positions={payload.local.positions}
           templates={payload.local.templates}
+          skills={payload.local.skills}
           busy={busy !== null}
           onClose={() => setCreateOpen(false)}
           onSubmit={handleCreateBundle}

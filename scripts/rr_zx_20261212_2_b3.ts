@@ -57,8 +57,9 @@ function groupWiring(): void {
   const finalize = fs.readFileSync('apps/worker-ant-desktop/src/main/core/tools/control-finalize.ts', 'utf8');
   ok(finalize.includes('acceptance_unjudged_stale'), 'C1 本轮未判成+旧失败账被显式拦下');
   ok(finalize.includes('acceptanceUnjudged: currentAccUnjudged'), 'C2 旧账不参与质量封顶');
-  ok(finalize.includes("currentAccUnjudged && args.confirm_unjudged === true") && finalize.includes("'unjudged' as const"),
-    'C3 用户确认接受未判完成时，凭据如实记 unjudged');
+  ok(finalize.includes('currentAccUnjudged && effectiveConfirmUnjudged') && finalize.includes("'unjudged' as const")
+    && finalize.includes('effectiveConfirmUnjudged = args.confirm_unjudged === true || !!priorUnjudgedAccept'),
+    'C3 用户确认接受未判完成时，凭据如实记 unjudged（含应答持久化裁定）');
 
   const agent = fs.readFileSync('apps/worker-ant-desktop/src/main/core/agent-executor.ts', 'utf8');
   ok(agent.includes("if (!o.acceptanceUnjudged && (accVerdict === 'failed' || accVerdict === 'unjudged'))"),

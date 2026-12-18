@@ -10,6 +10,16 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# zx_20261214_1 B12（M24）：桌面运行中重建会把共享 better-sqlite3 切到 Node ABI。
+#   运行中的桌面因模块已在内存暂不受影响；**桌面下次启动必须用 desktop:dev（会重新 electron-rebuild 切回
+#   Electron ABI）**，否则会 ERR_DLOPEN_FAILED。这里只提示，不阻断（rr/CI 场景仍需重建）。
+if pgrep -f "Electron.*--dev" >/dev/null 2>&1 || pgrep -f "worker-ant-desktop.*--dev" >/dev/null 2>&1; then
+  echo ""
+  echo "⚠ 检测到 dev 桌面正在运行：本脚本会把共享 better-sqlite3 重编为 Node ABI。"
+  echo "  桌面下次启动请用 pnpm desktop:dev（会重新 electron-rebuild 切回 Electron ABI）。"
+  echo ""
+fi
+
 # ── 凭据通道自检（zx_20261009 M4）────────────────────────────────────────────
 # dev 下桌面**不可能**代起本机 ANS（ABI 互斥，见 CLAUDE.md「为什么 dev 下不能只跑桌面」）
 #   ⇒ 本机 ANS 的凭据**只能来自 `.env`**：`ANS_API_KEYS=dev-key:dev-secret` 经 env 回退被

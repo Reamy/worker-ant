@@ -131,13 +131,19 @@ export function recordRuntimeEvidence(db: RuntimeEvidenceDb, input: RecordRuntim
   }
 }
 
-/** 本任务的运行证据，按时间倒序；读失败返回空集（不抛）。 */
+/**
+ * 本任务的运行证据，按时间倒序；读失败返回空集（不抛）。
+ *
+ * zx_20261214_1 B1（M3）：`limit <= 0` ⇒ **全量**（不拼 LIMIT）。验收索引必须与判卷提示词
+ * 同一集合——旧实现固定只取最近 20 条，提示词里的会话行却带着更早的 `[run:<id>]`，判卷模型
+ * 引用了库里真实存在、但落在 20 条窗口外的 run，就被判「不在本任务账上」。展示口仍显式传 50/20。
+ */
 export function listRuntimeEvidence(db: Database.Database, taskId: string, limit = 20): RuntimeEvidenceRow[] {
   try {
     // `rowid` 显式带出：本表列里没有它，但展示折叠需要它做同键同刻的稳定取舍。
-    return db.prepare(
-      'SELECT rowid AS rowid, * FROM wa_task_runtime_evidence WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
-    ).all(taskId, Math.max(1, limit)) as RuntimeEvidenceRow[];
+    const sql = 'SELECT rowid AS rowid, * FROM wa_task_runtime_evidence WHERE task_id = ? ORDER BY created_at DESC, rowid DESC';
+    if (limit <= 0) return db.prepare(sql).all(taskId) as RuntimeEvidenceRow[];
+    return db.prepare(`${sql} LIMIT ?`).all(taskId, Math.max(1, limit)) as RuntimeEvidenceRow[];
   } catch {
     return [];
   }

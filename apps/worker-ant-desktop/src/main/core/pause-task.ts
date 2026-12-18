@@ -19,10 +19,12 @@
  * 调用方转述与账各说各话正是本仓反复治过的病（同 `buildTaskNotice` 的"**不信任调用方的转述**"）。
  */
 import type Database from 'better-sqlite3';
+import crypto from 'node:crypto';
+import { DEFAULT_WATCHDOG } from './exec-watchdog.js';
 import { eventBus } from './event-bus.js';
 import { markPauseNeeded } from './im/im-notify.js';
 import type { PauseReason } from './pause-reason.js';
-import { PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_POLICY_PAUSED, PAUSE_REASON_AI_SDK_UNAVAILABLE, pauseReasonLabel, pauseSettlesParent } from './pause-reason.js';
+import { PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_POLICY_PAUSED, PAUSE_REASON_AI_SDK_UNAVAILABLE, PAUSE_REASON_RUN_TIMEOUT, pauseReasonLabel, pauseSettlesParent } from './pause-reason.js';
 import { isTerminalStatus } from './task-jobs.js';
 import { markGoalNotAchieved } from './task-outcome.js';
 
@@ -43,12 +45,19 @@ import { markGoalNotAchieved } from './task-outcome.js';
 export function persistAwaitingInput(
   db: Database.Database,
   taskId: string,
-  payload: { question: string; options: string[]; decision_type: string; recommendation?: string },
+  /*
+   * zx_20261216_4 S6（修 M-05）：`multiSelect?: boolean` —— 多选 ask_user 的标记随载荷一起落库
+   *   （`context_json.awaiting_input.multiSelect`），渲染层据此渲染复选而非单选按钮。
+   *   统一规范成布尔：未传 ⇒ false（单选默认 false，与 `control.ts` 的 `args.multiSelect ?? false` 同口径）。
+   */
+  input: { question: string; options: string[]; decision_type: string; recommendation?: string; multiSelect?: boolean },
 ): string | null {
   try {
     const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string } | undefined;
     const actx = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
     const askedAt = new Date().toISOString();
+    // zx_20261216_4 S6（修 M-05）：多选标记先归一成布尔（未传 ⇒ false = 单选），再随载荷整体覆盖落库。
+    const payload = { ...input, multiSelect: input.multiSelect === true };
     actx.awaiting_input = { ...payload, asked_at: askedAt };
     db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(actx), taskId);
     return askedAt;
@@ -80,13 +89,40 @@ export function pauseForWatchdogOrphan(db: Database.Database, taskId: string, id
   try {
     const st = db.prepare('SELECT status FROM wa_tasks WHERE id = ?').get(taskId) as { status?: string } | undefined;
     if (st?.status && ['executing', 'running', 'preparing'].includes(String(st.status))) {
+      // zx_20261214_3 B2（M17）：秒数派生自 DEFAULT_WATCHDOG.orphanMs（60s），不再硬编码 30s。
       pauseTask(db, {
         taskId,
         reason: PAUSE_REASON_AI_SDK_UNAVAILABLE,
-        note: `AI 引擎无响应：看门狗中止发出后 30s 未被观测（idle ${Math.round(Number(idleMs) || 0) / 1000}s）；已按超时暂停，可恢复续跑。`,
+        note: `AI 引擎无响应：看门狗中止发出后 ${Math.round(DEFAULT_WATCHDOG.orphanMs / 1000)}s 未被观测（idle ${Math.round(Number(idleMs) || 0) / 1000}s）；已按超时暂停，可恢复续跑。`,
       });
     }
   } catch { /* 落暂停失败不阻断调用方 */ }
+}
+
+/**
+ * zx_20261214_3 B2（M17）：看门狗空闲超时 abort 的**显式受控暂停**。
+ *
+ * 病根：watchdog 发出 `controller.abort(new Error('watchdog_idle_timeout'))` 后，执行体 catch 没有专门分支，
+ *   落进 SDK 失败路径 → 记 `sdk_failed` 并按「AI SDK 失败」自动重试（实际 SDK 没失败，是长时间无进展）。
+ * 处置：不再记 SDK 失败/不自动重试；落 `run_timeout` 暂停（引擎自置、保留进度、恢复即继续）并写系统说明。
+ * 选因理由：`run_timeout` 的词表语义就是「本地单轮执行超时（引擎自置，不是 AI SDK 故障）」，
+ *   与 `ai_sdk_unavailable`（模型端点连续失败）分家；`no_progress` 有「连续 N 步」的步级含义，此处是墙钟空闲判据。
+ */
+export function finishWatchdogIdleAbort(
+  db: Database.Database,
+  taskId: string,
+  stepCount: number,
+  logger?: { warn(obj: Record<string, unknown>, msg: string): void },
+): { content: ''; steps: number; runTimedOut: true } {
+  const note = '看门狗判定长时间无进展（watchdog_idle_timeout），已中止本轮并暂停（不是 AI SDK 报错、不消耗 SDK 重试）；进度与已记步数已保留，恢复后接着执行。';
+  try {
+    pauseTask(db, { taskId, reason: PAUSE_REASON_RUN_TIMEOUT, note });
+    db.prepare(
+      "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))",
+    ).run(crypto.randomUUID(), taskId, `[看门狗中止] ${note}`);
+    logger?.warn({ taskId: taskId.slice(0, 8), steps: stepCount }, note);
+  } catch { /* 落暂停/会话失败不阻断执行体收尾 */ }
+  return { content: '', steps: stepCount, runTimedOut: true };
 }
 
 export interface PauseTaskOptions {

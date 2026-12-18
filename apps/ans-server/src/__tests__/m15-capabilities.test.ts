@@ -35,7 +35,10 @@ describe('M15-⑦ validateCapabilities（纯函数：两侧标本）', () => {
     // 正面断言：活库在册的第 11 值也在（此前 shared-types 只有 10 值，`qwen3.5:9b` 的
     //   `translation` 在库里"说得通"、在表里"查不到" ⇒ 一旦用 GUI 编辑它就会被误拒）
     expect(MODEL_CAPABILITIES).toContain('translation');
-    expect(MODEL_CAPABILITIES.length).toBe(11);
+    // zx_20261215_2 S4：闭集扩 `ui`/`design`（11 → 13 值；META 是派生源，校验表自动跟随）
+    expect(MODEL_CAPABILITIES).toContain('ui');
+    expect(MODEL_CAPABILITIES).toContain('design');
+    expect(MODEL_CAPABILITIES.length).toBe(13);
   });
 
   it('合法值收下（含 translation）', () => {

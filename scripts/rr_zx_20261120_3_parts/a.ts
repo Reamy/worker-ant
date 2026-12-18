@@ -132,8 +132,13 @@ export function runA(h: RrHarness): void {
       'A4 验收修复任务继承来源任务岗位');
 
     const main = read('apps/worker-ant-desktop/src/main/index.ts');
-    h.ok(main.includes('resolveDispatchPosition(db, {') && main.includes('positionContextFields(derivedPosition)'),
-      'A4 项目 cron 走同一派生');
+    const trigger = read('apps/worker-ant-desktop/src/main/core/schedule-trigger.ts');
+    // zx_20261215_4 S2（M-06）：项目 cron 建任务动作迁入 schedule-trigger（project_task），
+    //   main 通过 resolveProjectPosition 依赖注入同一派生（resolveDispatchPosition + positionContextFields）。
+    h.ok(/resolveDispatchPosition\(db!?,\s*\{/.test(main) && /positionContextFields\(derived/.test(main)
+      && main.includes('resolveProjectPosition') && trigger.includes('deps.resolveProjectPosition?.(')
+      && trigger.includes('deps.resolveProjectPosition?.(projectId)'),
+      'A4 项目 cron 走同一派生（统一调度 resolveProjectPosition 注入）');
 
     const im = read('apps/worker-ant-desktop/src/main/services/im-router.ts');
     h.ok((im.match(/position_source/g) ?? []).length >= 3, 'A4 IM 三处建单都写来源', `实测 ${(im.match(/position_source/g) ?? []).length} 处`);

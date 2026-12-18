@@ -20,6 +20,11 @@ import { listNodeDispatchRecords } from '../node-dispatch-log.js';
 // zx_20261104_3 M3「联」: 待接入终端并入授权台——桌面 /inbox 与 IM「授权待办」读**同一份**三本账。
 import type { PendingTerminalPublic } from '../external-terminals.js';
 import { listPendingTerminals } from '../external-terminals.js';
+// zx_20261217_2 S2：高危定时计划转授权台——「哪句到点执行的话算高危」仍只认 S1 `schedule-risk.ts` 一处判据，
+//   本处只搬判定结果、不另写第二份词表。
+import { assessScheduleRisk } from '../schedule-risk.js';
+// zx_20261218_14 S5：跨机派单接收端管理员确认第五段——读口与短码解析复用 `node-relay-approval.ts` 唯一真源。
+import { listPendingRelayApprovals, type PendingRelayApproval } from '../node-relay-approval.js';
 
 /** 读库的最小接口（与 `DeviceDb` / `DispatchLogDb` 结构兼容）。 */
 export interface ApprovalInboxDb {
@@ -44,7 +49,14 @@ export type ApprovalCommand =
   | { kind: 'answer'; code: string; answer: string }
   | { kind: 'list_devices' }
   | { kind: 'list_questions' }
-  | { kind: 'list_all' };
+  | { kind: 'list_all' }
+  // zx_20261218_14 S5：跨机派单接收端管理员确认（接单/拒单/回单/交单/退回/待接单）。
+  | { kind: 'accept_relay'; code: string; supplement: string }
+  | { kind: 'reject_relay'; code: string; reason: string }
+  | { kind: 'answer_relay'; code: string; answer: string }
+  | { kind: 'complete_relay'; code: string }
+  | { kind: 'return_relay'; code: string; reason: string }
+  | { kind: 'list_relays' };
 
 const ALLOW_DEVICE = /^允许设备(?:[:：\s]+)(\S+)$/;
 const DENY_DEVICE = /^拒绝设备(?:[:：\s]+)(\S+)$/;
@@ -54,6 +66,13 @@ const LIST_QUESTIONS = /^(待答问题|待回答|待回答问题)$/;
 const LIST_ALL = /^(授权待办|审批待办|授权待办事项)$/;
 const ALLOW_BARE = /^允许设备[:：]?$/;
 const DENY_BARE = /^拒绝设备[:：]?$/;
+// zx_20261218_14 S5：跨机接单命令（短码 + 可选补充/理由/答复）。
+const ACCEPT_RELAY = /^接单(?:[:：\s]+)(\S+)(?:[ \t]+([\s\S]+))?$/;
+const REJECT_RELAY = /^拒单(?:[:：\s]+)(\S+)(?:[ \t]+([\s\S]+))?$/;
+const ANSWER_RELAY = /^回单(?:[:：\s]+)(\S+)[ \t]+([\s\S]+)$/;
+const COMPLETE_RELAY = /^交单(?:[:：\s]+)(\S+)$/;
+const RETURN_RELAY = /^退回(?:[:：\s]+)(\S+)(?:[ \t]+([\s\S]+))?$/;
+const LIST_RELAYS = /^待接单$/;
 
 /** 归一输入：全角空格转半角，trim（含行尾换行），再去首部 @提及。trim 须**先于**剥 @。 */
 function normalizeInput(text: string): string {
@@ -104,6 +123,35 @@ export function parseApprovalCommand(text: string): ApprovalCommand | null {
   if (LIST_DEVICES.test(s)) return { kind: 'list_devices' };
   if (LIST_QUESTIONS.test(s)) return { kind: 'list_questions' };
   if (LIST_ALL.test(s)) return { kind: 'list_all' };
+
+  // zx_20261218_14 S5：跨机接单命令（campus：短码剥离末尾标点；补充/理由/答复去首尾空白）。
+  if (LIST_RELAYS.test(s)) return { kind: 'list_relays' };
+  const acceptRelay = ACCEPT_RELAY.exec(s);
+  if (acceptRelay) {
+    const code = stripTrailingPunctuation(acceptRelay[1] ?? '');
+    if (code) return { kind: 'accept_relay', code, supplement: (acceptRelay[2] ?? '').trim() };
+  }
+  const rejectRelay = REJECT_RELAY.exec(s);
+  if (rejectRelay) {
+    const code = stripTrailingPunctuation(rejectRelay[1] ?? '');
+    if (code) return { kind: 'reject_relay', code, reason: (rejectRelay[2] ?? '').trim() };
+  }
+  const answerRelay = ANSWER_RELAY.exec(s);
+  if (answerRelay) {
+    const code = stripTrailingPunctuation(answerRelay[1] ?? '');
+    const answer = (answerRelay[2] ?? '').trim();
+    if (code && answer) return { kind: 'answer_relay', code, answer };
+  }
+  const completeRelay = COMPLETE_RELAY.exec(s);
+  if (completeRelay) {
+    const code = stripTrailingPunctuation(completeRelay[1] ?? '');
+    if (code) return { kind: 'complete_relay', code };
+  }
+  const returnRelay = RETURN_RELAY.exec(s);
+  if (returnRelay) {
+    const code = stripTrailingPunctuation(returnRelay[1] ?? '');
+    if (code) return { kind: 'return_relay', code, reason: (returnRelay[2] ?? '').trim() };
+  }
   return null;
 }
 
@@ -160,10 +208,57 @@ export function pendingDevices(db: ApprovalInboxDb): AnsDevice[] {
   return listDevices(db).filter((d) => !d.authorized && d.controllable && !isHighRiskKind(d.kind));
 }
 
+/**
+ * zx_20261217_2 S2：待确认的**高危定时计划**（授权台第四本账）。
+ *
+ * 真源就在 `wa_schedules`：IM 一句话建出的高危计划落 `enabled=0` 草稿（改不改都不启用），
+ *   授权台据此「看得见有件高危计划等我点头」。判据只调 `assessScheduleRisk`（S1 一处真源）。
+ */
+export interface PendingScheduleApproval {
+  id: string;
+  prompt: string;
+  kind: string;
+  timezone: string;
+  next_run_at: string;
+  /** 命中的高危险类别标签（人话）。 */
+  risk_labels: string[];
+}
+
+/** 待确认的高危定时计划：停用中（`enabled=0`）且 prompt 命中高危词表。旧库无 `wa_schedules` 表 ⇒ 空数组（不阻断授权台）。 */
+export function pendingHighRiskSchedules(db: ApprovalInboxDb): PendingScheduleApproval[] {
+  let rows: Array<Record<string, unknown>> = [];
+  try {
+    rows = db
+      .prepare('SELECT id, prompt, kind, timezone, next_run_at FROM wa_schedules WHERE enabled = 0 ORDER BY created_at DESC, rowid DESC')
+      .all() as Array<Record<string, unknown>>;
+  } catch {
+    return [];
+  }
+  const out: PendingScheduleApproval[] = [];
+  for (const r of rows) {
+    const prompt = String(r.prompt ?? '');
+    const verdict = assessScheduleRisk(prompt);
+    if (!verdict.highRisk) continue;
+    out.push({
+      id: String(r.id ?? ''),
+      prompt,
+      kind: String(r.kind ?? 'cron'),
+      timezone: String(r.timezone ?? ''),
+      next_run_at: String(r.next_run_at ?? ''),
+      risk_labels: verdict.hits.map((h) => h.label),
+    });
+  }
+  return out;
+}
+
 export interface ApprovalInbox {
   terminals: PendingTerminalPublic[];
   devices: AnsDevice[];
   questions: NodeDispatchRecord[];
+  /** zx_20261217_2 S2：待确认的高危定时计划（IM 一句话建出、enabled=0 的草稿）。 */
+  schedules: PendingScheduleApproval[];
+  /** zx_20261218_14 S5：跨机派单接收端管理员确认（第五段；无表时为空数组）。 */
+  relays: PendingRelayApproval[];
 }
 
 export function buildApprovalInbox(db: ApprovalInboxDb): ApprovalInbox {
@@ -171,6 +266,8 @@ export function buildApprovalInbox(db: ApprovalInboxDb): ApprovalInbox {
     terminals: listPendingTerminals(db),
     devices: pendingDevices(db),
     questions: pendingQuestions(db),
+    schedules: pendingHighRiskSchedules(db),
+    relays: listPendingRelayApprovals(db),
   };
 }
 
@@ -227,18 +324,74 @@ export function formatQuestionList(records: NodeDispatchRecord[], limit = MAX_IN
   return lines.join('\n');
 }
 
+/** zx_20261217_2 S2：授权台第四段——待确认的高危定时计划（只读；启用动作在桌面端「定时任务」页）。 */
+export function formatScheduleApprovalList(schedules: PendingScheduleApproval[], limit = MAX_INBOX_ITEMS): string {
+  if (schedules.length === 0) return '待确认的高危定时计划：无。';
+  const lines = [`待确认的高危定时计划（${schedules.length}）`];
+  for (const s of schedules.slice(0, limit)) {
+    const risk = s.risk_labels.length > 0 ? s.risk_labels.join('、') : '—';
+    lines.push(`· 「${s.prompt.slice(0, 40)}」 编号 ${shortCode(s.id)} · 风险：${risk}`);
+  }
+  if (schedules.length > limit) lines.push(`…还有 ${schedules.length - limit} 条。`);
+  lines.push('请在桌面端「定时任务」页二次确认后启用（IM 里回复「确认」不会启用高危计划）。');
+  return lines.join('\n');
+}
+
+export const RELAY_STAGE_LABEL: Record<string, string> = {
+  accept: '待确认接单',
+  clarify: '执行中提问',
+  complete: '待确认完成',
+};
+
+/** 跨机派单待确认一行（短码 + 阶段 + 派活方 + 标题/摘要/问题）。 */
+export function formatRelayCandidate(r: PendingRelayApproval): string {
+  const stage = RELAY_STAGE_LABEL[r.stage] ?? r.stage;
+  const from = r.requesterKeyPrefix ? ` · 来自 ${r.requesterKeyPrefix}` : '';
+  const cat = r.category ? ` · ${r.category}` : '';
+  const head = `码 ${r.shortCode} · ${stage}${cat}${from}`;
+  const body = r.stage === 'clarify'
+    ? (r.question || '（未附问题）')
+    : r.stage === 'complete'
+      ? (r.outcomeSummary || r.title || '（无摘要）')
+      : `${r.title || '（无标题）'}${r.summary ? ` — ${r.summary}` : ''}`;
+  return `${head}\n  ${body}`;
+}
+
+export function formatRelayList(relays: PendingRelayApproval[], limit = MAX_INBOX_ITEMS): string {
+  if (relays.length === 0) return '待确认的跨机派单：无。';
+  const lines = [`待确认的跨机派单（${relays.length}）`];
+  for (const r of relays.slice(0, limit)) lines.push(`· ${formatRelayCandidate(r)}`);
+  if (relays.length > limit) lines.push(`…还有 ${relays.length - limit} 条，回复「待接单」查看全部。`);
+  return lines.join('\n');
+}
+
+export function formatRelayCandidates(rows: PendingRelayApproval[], limit = MAX_INBOX_ITEMS): string {
+  const shown = rows.slice(0, limit).map((r) => `· ${formatRelayCandidate(r)}`).join('\n');
+  const more = rows.length > limit ? `\n…还有 ${rows.length - limit} 条。` : '';
+  return `匹配到 ${rows.length} 条待确认派单，请用更长的码：\n${shown}${more}`;
+}
+
 export function formatApprovalInbox(inbox: ApprovalInbox, limit = MAX_INBOX_ITEMS): string {
-  // zx_20261104_3 M3：三段同列（终端 / 设备 / 问题）——**只有三类皆空**才说"没有待办"，
+  // zx_20261104_3 M3：三段同列（终端 / 设备 / 问题）——**只有各类皆空**才说"没有待办"，
   //   不把"终端 0 件"说成"没有待办"（名实）。
-  if (inbox.terminals.length === 0 && inbox.devices.length === 0 && inbox.questions.length === 0) {
+  // zx_20261217_2 S2：增第四段「待确认的高危定时计划」——为空时输出与旧版**逐字不变**（旧回归不打折）。
+  // zx_20261218_14 S5：增第五段「待确认的跨机派单」——为空时旧输出逐字不变（含首行空态与帮助句）。
+  const schedules = inbox.schedules ?? [];
+  const relays = inbox.relays ?? [];
+  if (inbox.terminals.length === 0 && inbox.devices.length === 0 && inbox.questions.length === 0 && schedules.length === 0 && relays.length === 0) {
     return '当前没有待接入的终端、待授权的设备，也没有待答的跨机问题。';
   }
   const parts = [
     formatTerminalList(inbox.terminals, limit),
     formatDeviceList(inbox.devices, limit),
     formatQuestionList(inbox.questions, limit),
-    '回复「同意接入 <核对码>」/「拒绝接入 <核对码>」/「允许设备 <码>」/「拒绝设备 <码>」/「回答 <码> <答案>」。',
   ];
+  if (schedules.length > 0) parts.push(formatScheduleApprovalList(schedules, limit));
+  if (relays.length > 0) parts.push(formatRelayList(relays, limit));
+  const help = relays.length > 0
+    ? '回复「同意接入 <核对码>」/「拒绝接入 <核对码>」/「允许设备 <码>」/「拒绝设备 <码>」/「回答 <码> <答案>」/「接单 <码> [补充]」/「拒单 <码>」/「回单 <码> <答复>」/「交单 <码>」/「退回 <码> [理由]」。'
+    : '回复「同意接入 <核对码>」/「拒绝接入 <核对码>」/「允许设备 <码>」/「拒绝设备 <码>」/「回答 <码> <答案>」。';
+  parts.push(help);
   return parts.join('\n');
 }
 

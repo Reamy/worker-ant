@@ -819,6 +819,23 @@ export function collectMilestones(text: string | null | undefined): Set<string> 
   if (prefix === 'S' && /^(?:#{1,6}\s+|\|\s*)S_(?:final|F)\b/im.test(t)) out.add('S_final');
   return out;
 }
+
+/**
+ * zx_20261216_1 B1（M-23/M-27）：**实施任务取号只认方案板上既有里程碑**。
+ *
+ * 真标本：S4/S5 实施报告正文写了「M7 回退面测试」「S6」，被 `collectMilestones` 扫中，
+ * `finalize_task` 的登记段就在本方案板上凭空长出 `M7`/`S6` 两行 pending。实施任务不是方案的
+ * 声明者——它最多把**板上已有**的同名行回写成 done；声明新号只归规划任务自身（ownerIsSelf=true）。
+ */
+export function filterImplMilestones(
+  found: Iterable<string>,
+  boardKnown: ReadonlySet<string>,
+  ownerIsSelf: boolean,
+): { kept: string[]; dropped: string[] } {
+  const all = [...found].sort();
+  if (ownerIsSelf) return { kept: all, dropped: [] };
+  return { kept: all.filter((ms) => boardKnown.has(ms)), dropped: all.filter((ms) => !boardKnown.has(ms)) };
+}
 /**
  * zx_20261130_3 M1「读得到」：方案里程碑回填的**唯一取文档口**。
  *
@@ -1512,6 +1529,42 @@ export function writeMilestoneDone(
     return link;
   } catch {
     return null;
+  }
+}
+
+/**
+ * zx_20261217_1 B1（修 M-22）：里程碑任务**起跑即失败**（execution_error / 选型失败）时，把其关联里程碑
+ *   由 `doing` 复位为 `pending`，避免看板长期停在「进行中」（真标本：S6 因 ui+vision 硬需 0 步 failed，
+ *   里程碑行卡 doing，S_final 无法起跑）。只动 `implemented_by_task_id = 该任务` 且 `status='doing'` 的行，
+ *   幂等；不碰 done/pending 他人行。与 `writeMilestoneDone` 只前进、`revertMilestoneDoneForTask` 撤 done 互补。
+ */
+export function revertMilestoneDoingForTask(
+  db: AccountingDb,
+  taskId: string,
+  emit?: (e: MilestoneChangedEvent) => void,
+): string[] {
+  try {
+    const rows = db.prepare(
+      "SELECT plan_task_id, milestone FROM wa_plan_milestones WHERE implemented_by_task_id = ? AND status = 'doing'",
+    ).all(taskId) as Array<{ plan_task_id: string; milestone: string }>;
+    if (rows.length === 0) return [];
+    const upd = db.prepare(
+      "UPDATE wa_plan_milestones SET status = 'pending', updated_at = datetime('now') WHERE plan_task_id = ? AND milestone = ? AND implemented_by_task_id = ? AND status = 'doing'",
+    );
+    const reverted: string[] = [];
+    for (const r of rows) {
+      const up = upd.run(r.plan_task_id, r.milestone, taskId);
+      if ((up?.changes ?? 0) === 0) continue;
+      reverted.push(r.milestone);
+      try {
+        const pl = db.prepare('SELECT project_id FROM wa_plan_milestones WHERE plan_task_id = ? AND milestone = ?')
+          .get(r.plan_task_id, r.milestone) as { project_id?: string } | undefined;
+        if (pl?.project_id) emit?.({ projectId: pl.project_id, planTaskId: r.plan_task_id, milestone: r.milestone, status: 'pending' });
+      } catch { /* emit 失败不阻断 */ }
+    }
+    return reverted;
+  } catch {
+    return [];
   }
 }
 

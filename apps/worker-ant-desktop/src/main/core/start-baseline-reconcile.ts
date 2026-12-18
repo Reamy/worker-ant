@@ -61,21 +61,34 @@ export interface ReconcileCheckOptions {
 }
 
 /** 纯渲染：返回要并入 `finalize_checks` 的行（无内容则空数组）。 */
+/** zx_20261218_4 B5（M-11②③）：监控台账（`*_monitor_findings.md`）是监控者会话写的非任务改动，单列不计数。 */
+const MONITOR_LEDGER_RE = /(?:^|\/)[^/]*_monitor_findings\.md$/i;
+export function isMonitorFindingsPath(p: string): boolean {
+  return MONITOR_LEDGER_RE.test(String(p ?? '').replace(/\\/g, '/'));
+}
+
 export function buildBaselineReconcileChecks(groups: BaselineReconcile, opts: ReconcileCheckOptions = {}): string[] {
   const limit = Math.max(1, opts.limit ?? 10);
   const out: string[] = [];
-  if (groups.preexisting.length > 0) {
-    out.push(`[INFO] 开局既有改动 ${groups.preexisting.length} 项（非本轮产生，提交时须单列说明）：${shown(groups.preexisting, limit)}`);
+  const monPreexisting = groups.preexisting.filter(isMonitorFindingsPath);
+  const preexisting = groups.preexisting.filter((p) => !isMonitorFindingsPath(p));
+  const monAdded = groups.added.filter(isMonitorFindingsPath);
+  const added = groups.added.filter((p) => !isMonitorFindingsPath(p));
+  if (monPreexisting.length + monAdded.length > 0) {
+    out.push(`[INFO] 监控台账（非任务改动，不计入开局既有/本轮新增）：${shown([...monPreexisting, ...monAdded], limit)}`);
   }
-  if (groups.added.length > 0) {
-    out.push(`[WARN] 本轮新增改动 ${groups.added.length} 项：${shown(groups.added, limit)}`);
+  if (preexisting.length > 0) {
+    out.push(`[INFO] 开局既有改动 ${preexisting.length} 项（非本轮产生，提交时须单列说明）：${shown(preexisting, limit)}`);
+  }
+  if (added.length > 0) {
+    out.push(`[WARN] 本轮新增改动 ${added.length} 项：${shown(added, limit)}`);
   }
   if (groups.vanished.length > 0) {
     out.push(`[INFO] 开局既有改动中有 ${groups.vanished.length} 项在本轮已消失：${shown(groups.vanished, limit)}`);
   }
   const reportText = String(opts.reportText ?? '');
-  if (reportText && groups.preexisting.length > 0 && isCommitLikeTask(opts.title ?? '', opts.description ?? '')) {
-    const silent = groups.preexisting.filter((p) => {
+  if (reportText && preexisting.length > 0 && isCommitLikeTask(opts.title ?? '', opts.description ?? '')) {
+    const silent = preexisting.filter((p) => {
       const base = p.split(/[\\/]/).pop() || p;
       return !reportText.includes(p) && !reportText.includes(base);
     });

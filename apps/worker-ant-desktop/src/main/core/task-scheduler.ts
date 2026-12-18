@@ -26,7 +26,7 @@ import { isTerminalTask } from './task-jobs.js';
 import { withJobSource } from './job-enqueuer.js';
 import { shouldAutoResumeOnStepCap, stepCapContinuationOf } from './step-budget.js';
 import { chainBlockReason } from './task-chain.js';
-import { backgroundWaitVerdict, probeLeftovers, blockingBackgroundJobs } from './background-jobs.js';
+import { backgroundWaitVerdict, probeLeftovers, blockingBackgroundJobs, leftoverWaitNotice } from './background-jobs.js';
 // zx_20260929 M5-d（管子·度量衡）：项目并发口径取既有真源（`task-accounting.resolveProjectConcurrency`），
 // 与硬闸 `jobs/ai-task.ts` 读**同一函数、同一数**——此前本处写 `rhythm.maxConcurrency ?? 2` 且只数 executing。
 // zx_20260930 M11-7: 「该不该扫这个项目」同取真源（`projectScanVerdict`：项目状态 + 活跃时段窗口两条件合一）。
@@ -132,8 +132,26 @@ export class TaskScheduler {
    */
   private inflight = new Map<string, InflightEntry>();
   /**
-   * zx_20261111_1 B3：**按作业类型登记的运行上界**（ms）。只影响"无真实执行体"的超龄判据，
-   * 不改变作业自身超时，也不改变 `hasTaskRun` 判活。未登记的类型回落全局宽限。
+   * zx_20261218_1 S1（活体判定）：**本进程仍在 await 的 handler** 的 `runToken` 集合。
+   *
+   * 病根：无 taskId 的作业没有 `hasTaskRun` 可对账（对它恒 false），旧判据只看龄 ⇒ 10 分钟一到
+   * 把仍在跑的长 handler 误判「无真实执行体」并重排（同 key 并发重跑，到顶置 failed 又被覆写 done）。
+   * 记账口径：`processPending` 在 `await handler` 前加入、`finally` 移除；在册 ⇒ 活体，
+   * **任何年龄都不按龄释放/重排**（zx_20261218_2 B1 / M-17：重排不能终止已启 Promise，只会并发复制）。
+   * 声明 `orphanGraceMs` 只作超预算告警上界（见 `_staleWarned`），不再作为释放判据。
+   */
+  private awaitingRuns = new Set<string>();
+  /**
+   * zx_20261218_2 B1（M-17）：**已经报过「超声明上限但仍在运行」告警的 runToken**。
+   *
+   * 活体永不按龄释放；超声明预算只让 `reconcileInflight` 告警一次（同一 runToken 不重复刷屏），
+   * 不改行状态、不重排。真挂死且**无 await 活体**的条目仍走既有 `orphanMsOf` + 重排到顶兜底。
+   */
+  private _staleWarned = new Set<string>();
+  /**
+   * zx_20261111_1 B3：**按作业类型登记的运行上界**（ms）。对无真实执行体的条目仍是超龄宽限，
+   * 对活体（在 await）仅作超预算告警上界；不改变作业自身超时，也不改变 `hasTaskRun` 判活。
+   * 未登记的类型回落全局宽限。
    */
   private orphanGrace = new Map<string, number>();
   /** 时钟注入（rr 用假时钟；生产缺省真实墙钟）——对账判据不得依赖真实墙钟。 */
@@ -299,6 +317,30 @@ export class TaskScheduler {
     if (declared > 0) return Math.max(global, declared);
     if (!hasTaskId) return Math.max(global, DEFAULT_NO_TASK_ORPHAN_MS);
     return global;
+  }
+
+  /**
+   * zx_20261218_1 S1：该在途条目是否由**本进程仍在 await** 的 handler 持有（Promise 未 settle）。
+   * 只看 `awaitingRuns`（`processPending` 在 await 前登记、`finally` 移除）——既不凭龄、也不读库。
+   * zx_20261218_2 B1：活体是**无条件**豁免（不按龄释放/重排），不再看声明上界。
+   */
+  private isAwaitingLive(e: { runToken?: string }): boolean {
+    return !!e.runToken && this.awaitingRuns.has(e.runToken);
+  }
+
+  /**
+   * zx_20261218_1 S1 引入，zx_20261218_2 B1（M-17）改作**超声明预算告警判据**：
+   * 该作业类型**声明的**运行上界（`register` 第三参 `orphanGraceMs`）是否已被超过。
+   *
+   * 未声明 ⇒ false（不让无 taskId 的 10 分钟缺省去翻面仍在跑的 handler）；
+   * 已声明且超限 ⇒ true ⇒ `reconcileInflight` 对活体告警一次（同一 runToken，见 `_staleWarned`），
+   *   **不重排、不改行状态**（重排不能终止已启 Promise，只会并发复制第二份）。
+   * 与 `orphanMsOf` 同一把尺（取 max(全局宽限, 声明值)）——**不**另写第三处 `this.orphanMsOf(`。
+   */
+  private declaredGraceExceeded(type: string, ageMs: number): boolean {
+    const declared = this.orphanGrace.get(type) ?? 0;
+    if (declared <= 0) return false;
+    return ageMs >= Math.max(inflightOrphanMs(), declared);
   }
 
   /**
@@ -652,11 +694,11 @@ export class TaskScheduler {
           ctx.background_leftover_notified = r.job_id;
           ctx.background_wait = { ...(wait ?? {}), jobId: r.job_id, lastStatus: r.status };
           this.db.prepare('UPDATE wa_tasks SET context_json = ?, updated_at = datetime(\'now\') WHERE id = ?').run(JSON.stringify(ctx), r.task_id);
-          const cmd = String(r.command ?? '').slice(0, 180);
-          const msg = `[后台作业仍在运行] ${r.job_id} 状态=${r.status}（命令已返回、进程组仍活）${cmd ? `：${cmd}` : ''}。任务保持暂停；请到「活动 → 后台进程」停止它，或继续等它退出。`;
+          // zx_20261217_5 B5（M-22）：正常长作业等待态不清成“保持暂停”；统一话术见 `leftoverWaitNotice`。
+          const msg = leftoverWaitNotice(r.job_id, r.status, r.command);
           this.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))").run(randomUUID(), r.task_id, msg);
           eventBus.emit('task.execution_signal', { taskId: r.task_id, task_id: r.task_id, projectId: r.project_id, signalType: 'background_job_leftover', message: msg }).catch(() => {});
-          logger.warn({ taskId: r.task_id.slice(0, 8), jobId: r.job_id, status: r.status }, '后台作业进程组仍活，保持暂停并通知');
+          logger.info({ taskId: r.task_id.slice(0, 8), jobId: r.job_id, status: r.status }, '后台作业进程组仍活，等待退出后自动恢复');
         }
         continue;
       }
@@ -987,12 +1029,16 @@ export class TaskScheduler {
       if (!handler) return;
       // zx_20261028_1 M1：同键已在跑 ⇒ 本轮不动，条目**留在 `pending`**（下一跳再看），不并发两份。
       // zx_20261110_2 B2（功遂身退）：**"键在"不再等于"在跑"**——必须有一个真实执行体兑现它。
-      //   三者任一为真即让位：① 该任务有在途 run（`hasTaskRun`，真在跑）；② 键龄未超宽限（刚起跑）。
+      //   三者任一为真即让位：① 该任务有在途 run（`hasTaskRun`，真在跑）；② 键龄未超宽限（刚起跑）；
+      //   ③（zx_20261218_2 B1 / M-17）无 taskId 且本进程仍在 await 的活体——**无条件**让位，
+      //     声明的 `orphanGraceMs` 上界只用于告警，不再允许释放活体键并发复制第二份。
       //   否则（键在、run 早没了、还超了宽限）⇒ **释放该键并继续处理当前作业**，不再静默 return。
       //   这一条正是事故 339ef167 那 55 分钟的直接成因：三条恢复作业排在同一把"死钥匙"后面。
       const taskIdOfJob = (job.payload as { taskId?: string } | null | undefined)?.taskId;
       const existing = this.inflight.get(key);
       if (existing) {
+        // zx_20261218_2 B1（活体永不按龄释放）：无 taskId 且仍在 await ⇒ 无条件让位（不看龄、不看声明上界）。
+        if (!existing.taskId && this.isAwaitingLive(existing)) return;
         const stillLive = !!taskIdOfJob && hasTaskRun(taskIdOfJob);
         const age = this._now() - existing.startedAt;
         const graceMs = this.orphanMsOf(existing.type, !!taskIdOfJob);
@@ -1037,10 +1083,18 @@ export class TaskScheduler {
         requeues: Math.max(existing?.requeues ?? 0, this._requeues.get(key) ?? 0),
       });
       this.pending.delete(key);
+      // zx_20261218_1 S1：在 `await handler` 之前登记「本进程仍在 await」——活体判据的唯一凭据。
+      this.awaitingRuns.add(runToken);
       if (jobId) this.db.prepare("UPDATE wa_jobs SET status = ?, started_at = datetime('now') WHERE id = ?").run('running', jobId);
       try {
         await handler(job.payload);
-        if (jobId) this.db.prepare("UPDATE wa_jobs SET status = ?, completed_at = datetime('now') WHERE id = ?").run('done', jobId);
+        // zx_20261218_1 S1（守终态）：完成写带状态守卫——晚到的 handler 收尾不得把已置
+        //   `failed`（如 `stalled_after_requeue`）/已被收尾的行覆写成 `done`；
+        //   且只有「本次 run 仍是该键的持有者、或该键已释放」（等价 CAS：按 runToken 比对）
+        //   才认这笔完成——被重排后晚到的旧 handler 不得替新 run 认账。
+        if (jobId && this.ownsInflight(key, runToken)) {
+          this.db.prepare("UPDATE wa_jobs SET status = ?, completed_at = datetime('now') WHERE id = ? AND status = 'running'").run('done', jobId);
+        }
       } catch (err) {
         const rows = jobId
           ? this.db.prepare('SELECT retry_count, max_retries FROM wa_jobs WHERE id = ?').get(jobId) as { retry_count: number; max_retries: number } | undefined
@@ -1053,14 +1107,22 @@ export class TaskScheduler {
         if (retries < maxRetries) {
           setTimeout(() => {
             if (this._disposed) return;
-            if (jobId) this.db.prepare('UPDATE wa_jobs SET status = ?, retry_count = ?, error = ? WHERE id = ?').run('pending', retries, String(err), jobId);
-            this.pending.set(key, job);
+            // zx_20261218_1 S1（守终态）：重试写同样带状态守卫——行已被对账置 `failed`/`done` 时
+            //   不得被晚到的失败回写复活成 `pending`（也不再塞回内存队列重跑）。
+            let revived = true;
+            if (jobId) {
+              const r = this.db.prepare("UPDATE wa_jobs SET status = ?, retry_count = ?, error = ? WHERE id = ? AND status = 'running'").run('pending', retries, String(err), jobId);
+              revived = Number(r.changes ?? 0) > 0 && this.ownsInflight(key, runToken);
+            }
+            if (revived) this.pending.set(key, job);
           }, backoffMs);
         } else if (jobId) {
-          this.db.prepare('UPDATE wa_jobs SET status = ?, error = ? WHERE id = ?').run('failed', String(err), jobId);
+          this.db.prepare("UPDATE wa_jobs SET status = ?, error = ? WHERE id = ? AND status = 'running'").run('failed', String(err), jobId);
         }
         logger.error({ id: jobId, key, type: job.type, retries, backoffMs, error: String(err) }, '作业执行失败');
       } finally {
+        // zx_20261218_1 S1：handler 已 settle（成功/失败/重试）⇒ 不再是「本进程仍在 await」。
+        this.awaitingRuns.delete(runToken);
         // 无论成败/重试，键在本次处理结束时归零——重试条目已由 catch 里的 setTimeout 重新入 `pending`。
         // zx_20261110_2 B2：**只删自己的那一把**（按 runToken 比对）——
         //   旧 run 收尾时新 run 可能已占住同一个键（resume/重试交叠），无脑 delete 会把新键删掉。
@@ -1068,6 +1130,16 @@ export class TaskScheduler {
       }
     });
     await Promise.all(promises);
+  }
+
+  /**
+   * zx_20261218_1 S1：本次 run 还是否有权替该键的作业行认账（等价 CAS，按 runToken）。
+   * 键已释放（无条目）⇒ true（行上另有 `AND status='running'` 守卫兜底）；
+   * 键已被另一份 run 接手 ⇒ false（晚到的旧 handler 不得把新 run 的行改成 done/pending）。
+   */
+  private ownsInflight(key: string, runToken: string): boolean {
+    const cur = this.inflight.get(key);
+    return !cur || cur.runToken === runToken;
   }
 
   /** zx_20261110_2 B2: 仅在**仍是自己**时移除该键（按 runToken 比对）。 */
@@ -1094,19 +1166,35 @@ export class TaskScheduler {
     if (!jobId) { logger.info({ key, reason, taskId: entry.taskId ? entry.taskId.slice(0, 8) : '' }, '在途键已释放（无作业行）'); return; }
     if (opts.requeue) {
       const next = entry.requeues + 1;
+      // zx_20261218_1 S1（守终态 · 同一 key 只报一次）：两笔下账都带状态守卫——行已不在
+      //   `running`/`pending`（已被置 `failed`/`done`）⇒ 不改行、不重排、不再报第二次到顶。
       if (next > INFLIGHT_MAX_REQUEUES) {
+        const human = '后台作业超过声明上限仍未结束，已如实置失败（不再重排）；下次定时触发会新建一条作业';
+        let changed = 0;
         try {
-          this.db.prepare("UPDATE wa_jobs SET status = 'failed', completed_at = datetime('now'), error = ? WHERE id = ?")
+          const r = this.db.prepare("UPDATE wa_jobs SET status = 'failed', completed_at = datetime('now'), error = ? WHERE id = ? AND status IN ('running','pending')")
             .run('stalled_after_requeue', jobId);
+          changed = Number(r.changes ?? 0);
         } catch { /* best-effort */ }
-        logger.error({ key, jobId, requeues: entry.requeues, reason }, '在途作业重排次数到顶，如实置为失败（不再重排）');
-        eventBus.emit('job.requeue_exhausted', { jobId, taskId: entry.taskId, type: entry.type, requeues: entry.requeues }).catch(() => {});
+        logger.error({ key, jobId, requeues: entry.requeues, reason, message: human }, '在途作业重排次数到顶，如实置为失败（不再重排）');
+        if (changed > 0) {
+          // 可读原因与下一步随既有事件链走（`wa_jobs.error` 仍留机器码 `stalled_after_requeue`）。
+          eventBus.emit('job.requeue_exhausted', {
+            jobId, taskId: entry.taskId, type: entry.type, requeues: entry.requeues,
+            error: 'stalled_after_requeue', message: human,
+            next: '无需手动清理：下次定时触发会新建一条作业；如需立刻重跑，可重新触发该作业',
+          }).catch(() => {});
+        }
         return;
       }
+      let requeued = false;
       try {
-        this.db.prepare("UPDATE wa_jobs SET status = 'pending', completed_at = NULL, error = ? WHERE id = ?").run(reason, jobId);
-        this.pending.set(key, { type: entry.type, payload: entry.payload, jobId });
+        const r = this.db.prepare("UPDATE wa_jobs SET status = 'pending', completed_at = NULL, error = ? WHERE id = ? AND status IN ('running','pending')")
+          .run(reason, jobId);
+        requeued = Number(r.changes ?? 0) > 0;
+        if (requeued) this.pending.set(key, { type: entry.type, payload: entry.payload, jobId });
       } catch { /* best-effort */ }
+      if (!requeued) return; // 行已被收尾（failed/done）⇒ 不再重排（守终态）
       // 计数挂在**新条目**上（键已被删，故不能读旧值）——下次释放仍从这里继续累加。
       this._requeues.set(key, next);
       logger.warn({ key, jobId, requeues: next, reason }, '在途作业无真实执行体，已释放并重排');
@@ -1136,6 +1224,21 @@ export class TaskScheduler {
       // zx_20261208_6 S3-3：有**活后台作业**（命令已返回但进程组仍活）时不得重排——
       //   重排会再起一份同名长作业（rr:all 并发），且任务只是在等它退出。
       if (e.taskId && blockingBackgroundJobs(this.db, e.taskId).length > 0) continue;
+      // zx_20261218_1 S1（活体判定·靶心）：**无 taskId** 且本进程仍在 await 的 handler 是活体——
+      //   不是「无真实执行体」（`hasTaskRun` 对无 taskId 恒 false，旧判据只看龄必误杀长跑）。
+      // zx_20261218_2 B1（M-17）：活体**无条件**豁免——不按龄释放/重排（重排不能终止已启 Promise，
+      //   只会并发复制第二份）；声明 `orphanGraceMs` 的上界仅作告警判据，超限只告警一次（同 runToken），
+      //   不重排、不改行状态。真挂死且无 await 活体的条目仍走下方既有 `orphanMsOf` + 重排到顶兜底。
+      if (!e.taskId && this.isAwaitingLive(e)) {
+        const age = now - e.startedAt;
+        if (this.declaredGraceExceeded(e.type, age) && !this._staleWarned.has(e.runToken)) {
+          this._staleWarned.add(e.runToken);
+          const declaredMs = Math.max(inflightOrphanMs(), this.orphanGrace.get(e.type) ?? 0);
+          logger.warn({ key, jobId: e.jobId, type: e.type, ageMs: age, declaredMs },
+            '后台作业运行时长超过声明上限，但 handler 仍在运行（不重排，避免并发复制）');
+        }
+        continue;
+      }
       if (now - e.startedAt < this.orphanMsOf(e.type, !!e.taskId)) continue;
       // zx_20261210_5 S1「知止不殆」：任务已被**暂停/终态**（典型：看门狗判孤儿后落
       //   `ai_sdk_unavailable` 暂停，或用户 `user_interrupt` 暂停）时**绝不重排**——
