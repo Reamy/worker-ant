@@ -26,9 +26,10 @@ import { APPLICABILITY_CANDIDATE_WHERE, countConsolidationWork, hasLlmWork } fro
 // zx_20261204_1 S4「账」: 向量作业的 token 真记账（与 `_embedText` 同一上报口）。
 import { embeddingTokensFromResponse, reportEmbeddingUsage } from '../embedding-usage.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult } from '../aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal, buildAuxUsageRecord } from '../aux-llm-usage.js';
+import { createLlmCallBudget, tryConsumeLlmCall, recordLlmBudgetUsage, budgetSummary, readMemoryConsolidationMaxCalls, DEFAULT_BACKGROUND_REVIEW_MAX_CALLS, BACKGROUND_REVIEW_EXTRACT_MAX_TOKENS, type LlmCallBudget } from '../memory-llm-budget.js';
 // zx_20261205_2 A3：后台复盘用量并入 usage_breakdown（估算，标 estimated）。
-import { buildUsageBreakdown, priceUsage } from '../usage-accounting.js';
+import { buildUsageBreakdown, rollupAllInCost } from '../usage-accounting.js';
 // zx_20261014_4 批四: 项目域知识册（**零 LLM** 派生）——与 panorama 并跑，注入侧由它取代 panorama（见 memory-context §K）。
 import { deriveProjectKnowledge, upsertProjectKnowledge } from '../project-knowledge.js';
 import { distillKnowledgeCards } from '../knowledge-cards.js';
@@ -57,13 +58,23 @@ import { runSelfEvolvePropose } from '../self-evolve-propose-job.js';
 // zx_20261113_1 B2「积」: 复盘落库后精炼岗位 pending 候选（只动 pending，人工结论不改写）。
 import { refinePositionLessonFromRetrospective } from '../positions.js';
 import { pruneEndReceipts } from '../end-receipts.js';
-import { reapEndActions, type EndActionKind } from '../end-dispatch.js';
+import { pruneBackgroundJobs } from '../background-jobs.js';
+import { pruneReasoningProbes, pruneBackgroundJobLogs, pruneOrphanWorldSnapshots } from '../runtime-artifacts.js';
+import { TERMINAL_STATUSES } from '../status-terms.js';
+import { reapEndActions, hasDueEndActions, type EndActionKind } from '../end-dispatch.js';
+import { learnPreferenceCandidates, PREFERENCE_AUTO_LEARN_SETTING_KEY } from '../preference-learn.js';
+import { resolveOwnerUserId } from '../user-identity.js';
 
 interface JobDeps {
   db: Database.Database;
   ansClient: AnsClient;
   scheduler: TaskScheduler;
   memory: MemoryManager;
+  /**
+   * zx_20261220_5 S3：数据目录（每日作业清理 `reasoning-probe` / `background_jobs` 日志用）。
+   * 未装配（旧夹具/最小引导）⇒ 跳过文件清理，不假装跑过；DB 清理（快照孤儿等）照跑。
+   */
+  dataDir?: string;
   /**
    * zx_20261201_3 C3：感知原始件保留期清理（生产＝`sensePort.cleanup`，只清 `data/sense/`）。
    * 未装配（旧夹具/未开门）⇒ 不注册该 job，不假装跑过。
@@ -171,6 +182,8 @@ export function registerAllJobs(deps: JobDeps): void {
     if (!taskId || !projectId) return;
     if (bgReviewLocks.has(taskId)) return; // 已有同任务 review 在跑，跳过重复
     bgReviewLocks.add(taskId);
+    // zx_20261220_3 S2：单任务后台复盘子调用共享预算（默认 8 次；耗尽即停，不无界串行烧 token）。
+    const bgBudget: LlmCallBudget = createLlmCallBudget(DEFAULT_BACKGROUND_REVIEW_MAX_CALLS);
 
     try {
       // zx_20260906 批2(终核补强): 持久化幂等——已完成过 background-review(background_reviewed_at) 的任务整批不再重提
@@ -199,7 +212,7 @@ export function registerAllJobs(deps: JobDeps): void {
       const convText = convs.map(c => `[${c.role}] ${(c.content || '').slice(0, 300)}`).join('\n');
 
       // Phase 1.2: 知识图谱三元组提取（接线此前未调用的死代码）
-      try { await memory.extractTriplesWithLLM(convText, projectId, taskId); } catch (err) {
+      try { await memory.extractTriplesWithLLM(convText, projectId, taskId, bgBudget); } catch (err) {
         logger.warn({ taskId: taskId.slice(0, 8), errMsg: (err as Error).message }, 'background-review: 三元组提取失败');
       }
 
@@ -215,6 +228,10 @@ export function registerAllJobs(deps: JobDeps): void {
       // zx_20260930 M5: 提取的**问法**按终态分叉——失败任务要的是"教训与阻塞条件"
       //   （失败因 / 卡在什么条件上 / 下次怎么做），而不是泛泛的"关键记忆"。
       //   输出 JSON 形状两路**同形**，下方解析/落库一字未改。
+      if (!tryConsumeLlmCall(bgBudget)) {
+        logger.warn({ taskId: taskId.slice(0, 8), ...budgetSummary(bgBudget) }, 'background-review: LLM 预算耗尽，跳过关键记忆提取');
+        return;
+      }
       const extractAsk = focus === 'lessons'
         ? '从以下任务对话中提取最多3条**失败教训**。每条<=200字。要点：① 失败/中止的**直接原因**（现象背后到底是什么）；② 卡在什么**条件**上（缺什么才能继续）；③ 下次遇到同类任务该**怎么做**（一句可行动的指引，不要复述已发生的事）。'
         : '从以下任务对话中提取最多3条关键记忆。每条记忆<=200字。';
@@ -224,10 +241,12 @@ export function registerAllJobs(deps: JobDeps): void {
           role: 'user',
           content: `${extractAsk}\n\n对话:\n${convText.slice(0, 3000)}\n\n输出JSON: {"memories": [{"content": "...", "type": "episodic|semantic|procedural", "importance": 0.0-1.0, "valence": "positive|negative|neutral"}]}\n\nvalence 语义：positive=正面经验/成功做法（方案有效、做法成功）、negative=负面教训/失败做法（试过失败、踩坑）、neutral=中性事实。${focus === 'lessons' ? '（本任务未成功，教训取 negative、客观事实取 neutral。）' : ''}`,
         }],
-        maxTokens: 4000,
+        maxTokens: BACKGROUND_REVIEW_EXTRACT_MAX_TOKENS,
         temperature: 0.1,
       });
-      reportAuxLlmResult(ansClient, reviewModel.model_name, result, projectId);
+      const reviewPricing = auxPricingFromOptimal(reviewModel);
+      reportAuxLlmResult(ansClient, reviewModel.model_name, result, projectId, reviewPricing);
+      recordLlmBudgetUsage(bgBudget, result.usage, reviewPricing, reviewModel.model_name);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) {
@@ -253,13 +272,13 @@ export function registerAllJobs(deps: JobDeps): void {
 
       // Phase A (2026-08-27 zx_2): 评估新提取记忆的加工深度（加工水平理论+格物致知——深加工记忆更可靠）
       for (const id of newMemIds) {
-        try { await memory.assessProcessingDepth(id, projectId); } catch (err) {
+        try { await memory.assessProcessingDepth(id, projectId, bgBudget); } catch (err) {
           logger.warn({ memId: id.slice(0, 8), errMsg: (err as Error).message }, 'background-review: 加工深度评估失败');
         }
       }
 
       // Phase A (2026-08-26): 任务复盘（实践论「再认识」——对比计划 vs 实际产出教训）
-      try { await memory.generateTaskRetrospective(taskId, projectId); } catch (err) {
+      try { await memory.generateTaskRetrospective(taskId, projectId, bgBudget); } catch (err) {
         logger.warn({ taskId: taskId.slice(0, 8), errMsg: (err as Error).message }, 'background-review: 任务复盘生成失败');
       }
 
@@ -270,7 +289,7 @@ export function registerAllJobs(deps: JobDeps): void {
       }
 
       // Phase B (2026-08-27): 记忆行动转化（王阳明知行合一——判定注入记忆是否真正被应用）
-      try { await memory.assessMemoryApplication(taskId, projectId); } catch (err) {
+      try { await memory.assessMemoryApplication(taskId, projectId, bgBudget); } catch (err) {
         logger.warn({ taskId: taskId.slice(0, 8), errMsg: (err as Error).message }, 'background-review: 记忆行动转化判定失败');
       }
 
@@ -281,23 +300,43 @@ export function registerAllJobs(deps: JobDeps): void {
         // zx_20260930 M5: 幂等键带**终态**（见文件上方守卫）——同一结局只复盘一次，结局变了才再复盘。
         rctx.background_reviewed_status = reviewStatus;
         const bgEst = Math.max(1, Math.round(convText.length / 4));
-        rctx.bg_review_usage = { estTokens: bgEst, via: 'background-review:cost-optimal', note: `三元组+记忆提取+加工深度+复盘(${focus === 'lessons' ? '失败教训' : '成功配方'})+行动转化` };
-        // zx_20261205_2 A3：复盘用量并入 usage_breakdown.bg_review（估算，不冒充真值）。
+        // zx_20261220_3 S1：主提取真实 usage/model/cost 入账（缺 usage 才回落字符估算并标 estimated）；不再按主模型价重算全口径。
+        const bgRecord = buildAuxUsageRecord(result.usage, { fallbackIn: 0, fallbackOut: bgEst, model: reviewModel.model_name, pricing: auxPricingFromOptimal(reviewModel) });
+        rctx.bg_review_usage = {
+          ...bgRecord,
+          via: 'background-review:cost-optimal',
+          note: `三元组+记忆提取+加工深度+复盘(${focus === 'lessons' ? '失败教训' : '成功配方'})+行动转化`,
+        };
+        // zx_20261205_2 A3：复盘用量并入 usage_breakdown.bg_review；S1 起有真实 usage 用真值。
         const prevBd = rctx.usage_breakdown as Parameters<typeof buildUsageBreakdown>[0] | undefined;
         const bd = buildUsageBreakdown({
           main: prevBd?.main,
           side: prevBd?.side,
           prelude: prevBd?.prelude,
-          bg_review: { input: 0, output: bgEst, estimated: true },
+          bg_review: {
+            input: bgRecord.tokens_in,
+            output: bgRecord.tokens_out,
+            ...(bgRecord.estimated ? { estimated: true } : {}),
+          },
         });
         rctx.usage_breakdown = bd;
-        const ce = rctx.cost_estimate as { inputPricePer1k?: number; outputPricePer1k?: number; cny_rate?: number; all_in_tokens?: number; all_in_cost?: number } | undefined;
+        const ce = rctx.cost_estimate as { cost?: number; inputPricePer1k?: number; outputPricePer1k?: number; cny_rate?: number; all_in_tokens?: number; all_in_cost?: number; cost_breakdown?: unknown; cost_breakdown_estimated?: boolean } | undefined;
         if (ce) {
+          const rollup = rollupAllInCost({
+            mainCostCny: Number(ce.cost) || 0,
+            mainPricing: { inputPricePer1k: ce.inputPricePer1k || 0, outputPricePer1k: ce.outputPricePer1k || 0, cnyRate: ce.cny_rate || 1 },
+            breakdown: bd,
+            preludeRaw: rctx.prelude_usage,
+            bgReviewRaw: rctx.bg_review_usage,
+          });
           ce.all_in_tokens = bd.total.input + bd.total.output;
-          ce.all_in_cost = priceUsage(bd.total, ce.inputPricePer1k || 0, ce.outputPricePer1k || 0, ce.cny_rate || 1);
+          ce.all_in_cost = rollup.allInCostCny;
+          ce.cost_breakdown = rollup;
+          ce.cost_breakdown_estimated = rollup.anyEstimated;
         }
         db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(rctx), taskId);
       } catch { /* 记账 best-effort */ }
+      logger.info({ taskId: taskId.slice(0, 8), ...budgetSummary(bgBudget) }, 'background-review: LLM 预算使用');
     } catch (err) {
       logger.error({ taskId: taskId.slice(0, 8), projectId: projectId.slice(0, 8), errMsg: (err as Error).message }, 'background-review: 关键记忆提取失败');
     } finally {
@@ -308,6 +347,8 @@ export function registerAllJobs(deps: JobDeps): void {
   // ===== consolidate-memories: 每小时记忆巩固（去重+冲突解决+Ebbinghaus衰减+忘却归档） =====
   scheduler.register('consolidate-memories', async () => {
     try {
+      // zx_20261220_3 S2：本轮巩固 LLM 调用硬上限（默认 12；0=纯规则不调 LLM；wa_settings 可配）。
+      const llmBudget = createLlmCallBudget(readMemoryConsolidationMaxCalls(db));
       // zx_20260930 M8: 两处读取谓词改引**同一份** `MEM_LIVE_SQL`——手抄 `!= 'archived'` 者必漏 `'deleted'`，
       //   而漏项在这里的后果是「只剩下墓碑的僵尸项目」也被拉进来做一整轮 LLM 巩固。
       const projects = db.prepare(`SELECT DISTINCT project_id FROM wa_memories WHERE ${MEM_LIVE_SQL}`).all() as Array<{ project_id: string }>;
@@ -370,7 +411,7 @@ export function registerAllJobs(deps: JobDeps): void {
       let totalSublated = 0;
       if (llmWork) {
         for (const { project_id } of recentProjects) {
-          try { totalSublated += await memory.dialecticalSublateMemories(project_id); } catch (err) {
+          try { totalSublated += await memory.dialecticalSublateMemories(project_id, llmBudget); } catch (err) {
             logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 辩证扬弃失败');
           }
         }
@@ -387,7 +428,7 @@ export function registerAllJobs(deps: JobDeps): void {
       // Phase 3.1: 间隔重复——高价值记忆按递增间隔重放强化（LLM 校验，成本低）
       let totalSpaced = 0;
       for (const { project_id } of recentProjects) {
-        try { totalSpaced += await memory.spacedRepetition(project_id); } catch (err) {
+        try { totalSpaced += await memory.spacedRepetition(project_id, llmBudget); } catch (err) {
           logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 间隔重复失败');
         }
       }
@@ -419,7 +460,7 @@ export function registerAllJobs(deps: JobDeps): void {
       let totalAbstracted = 0;
       if (llmWork) {
         for (const { project_id } of recentProjects) {
-          try { totalAbstracted += await memory.abstractSemanticKnowledge(project_id); } catch (err) {
+          try { totalAbstracted += await memory.abstractSemanticKnowledge(project_id, llmBudget); } catch (err) {
             logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 情景→语义抽象失败');
           }
         }
@@ -445,7 +486,7 @@ export function registerAllJobs(deps: JobDeps): void {
       let totalSkills = 0;
       if (llmWork) {
         for (const { project_id } of recentProjects) {
-          try { totalSkills += await memory.extractProceduralSkills(project_id); } catch (err) {
+          try { totalSkills += await memory.extractProceduralSkills(project_id, llmBudget); } catch (err) {
             logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 程序性记忆→技能提取失败');
           }
         }
@@ -457,7 +498,7 @@ export function registerAllJobs(deps: JobDeps): void {
       // Phase C (2026-08-26): 记忆再巩固（新证据修订旧记忆，相似非冲突对）
       let totalReconsolidated = 0;
       for (const { project_id } of recentProjects) {
-        try { totalReconsolidated += await memory.reconsolidateMemories(project_id); } catch (err) {
+        try { totalReconsolidated += await memory.reconsolidateMemories(project_id, llmBudget); } catch (err) {
           logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 记忆再巩固失败');
         }
       }
@@ -546,7 +587,7 @@ export function registerAllJobs(deps: JobDeps): void {
               `SELECT id FROM wa_memories WHERE project_id = ? AND ${APPLICABILITY_CANDIDATE_WHERE} ORDER BY importance DESC LIMIT 10`,
             ).all(project_id) as Array<{ id: string }>;
             for (const c of candidates) {
-              if (await memory.extractApplicabilityConditions(c.id, project_id)) totalApplicability++;
+              if (await memory.extractApplicabilityConditions(c.id, project_id, llmBudget)) totalApplicability++;
             }
           } catch (err) {
             logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 记忆缘起条件提取失败');
@@ -561,7 +602,7 @@ export function registerAllJobs(deps: JobDeps): void {
       let totalBeliefs = 0;
       if (llmWork) {
         for (const { project_id } of recentProjects) {
-          try { totalBeliefs += await memory.extractLimitingBeliefs(project_id); } catch (err) {
+          try { totalBeliefs += await memory.extractLimitingBeliefs(project_id, llmBudget); } catch (err) {
             logger.warn({ projectId: project_id.slice(0, 8), errMsg: (err as Error).message }, 'consolidate: 自我设限信念提取失败');
           }
         }
@@ -573,6 +614,9 @@ export function registerAllJobs(deps: JobDeps): void {
       if (total.deduped + total.conflicts + total.forgotten + total.challenged + total.pruned > 0) {
         logger.info({ ...total, projects: projects.length }, '记忆巩固完成');
       }
+      const llmSum = budgetSummary(llmBudget);
+      logger.info({ ...llmSum, projects: recentProjects.length }, 'consolidate: LLM 预算使用');
+      if (llmSum.skippedByBudget > 0) logger.warn({ ...llmSum }, 'consolidate: LLM 调用预算耗尽，部分 Phase 已跳过');
     } catch (err) {
       logger.error({ errMsg: (err as Error).message }, 'consolidate: 记忆巩固作业失败');
     }
@@ -923,6 +967,31 @@ export function registerAllJobs(deps: JobDeps): void {
     setInterval(() => { scheduler.enqueue('sense-retention', {}).catch(() => {}); }, 3_600_000);
   }
 
+  // ===== zx_20261220_2 S5：用户偏好/习惯持续学习（每日；只产 pending 候选）=====
+  //   与 IPC `preferences:autoExtract` 同一实现；开关 `preferences.auto_learn`（缺省开；显式 false 跳过）。
+  let _preferenceLearnRunning = false;
+  scheduler.register('preferences-learn', async () => {
+    if (_preferenceLearnRunning) return;
+    if (!readBoolSetting(db, PREFERENCE_AUTO_LEARN_SETTING_KEY)) return;
+    const userId = resolveOwnerUserId(db as never);
+    if (!userId) return;
+    _preferenceLearnRunning = true;
+    try {
+      const r = learnPreferenceCandidates(db as never, { userId });
+      if (r.created > 0) {
+        emitKnowledgeChanged('preferences.learn', { created: r.created, conflicts: r.conflicts });
+        logger.info({ created: r.created, skipped: r.skipped, conflicts: r.conflicts }, '偏好候选学习：已产 pending（待用户采纳）');
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '偏好候选学习作业失败（不影响主流程）');
+    } finally {
+      _preferenceLearnRunning = false;
+    }
+  });
+  // 启动后 5 分钟首跑，此后每 24h。
+  setTimeout(() => { scheduler.enqueue('preferences-learn', {}).catch(() => {}); }, 5 * 60_000);
+  setInterval(() => { scheduler.enqueue('preferences-learn', {}).catch(() => {}); }, 24 * 3_600_000);
+
   // ===== end-receipt-retention: 端回执清理（zx_20261201_3 C4-b）=====
   // 只删**已 ack 且超 30 天**的回执；未 ack 的永不自动删（端断网回来仍取得到）。每天一次。
   scheduler.register('end-receipt-retention', async () => {
@@ -931,6 +1000,45 @@ export function registerAllJobs(deps: JobDeps): void {
       if (removed > 0) logger.info({ removed }, '端回执清理完成');
     } catch (err) {
       logger.warn({ errMsg: (err as Error).message }, '端回执清理失败（不影响主流程）');
+    }
+    // zx_20261220_4 S2：顺带清理旧的空转端动作收割作业账（仅 end-action-reaper/done/≥7 天）。
+    try {
+      const prunedReaper = pruneNoopReaperRows(db, 7);
+      if (prunedReaper > 0) logger.info({ pruned: prunedReaper }, '端动作空转作业账清理完成');
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '端动作空转作业账清理异常（不影响主流程）');
+    }
+    // zx_20261220_5 S3：运行副产物有界留存——后台作业终态行/日志、推理探针、无主世界快照。
+    //   各自 try/catch 互不阻断；只动可再生的副产物（不碰 task_outputs/attachments/event_log/版本历史）。
+    try {
+      const prunedBg = pruneBackgroundJobs(db, 7);
+      if (prunedBg > 0) logger.info({ pruned: prunedBg }, '后台作业旧行清理完成');
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '后台作业旧行清理异常（不影响主流程）');
+    }
+    if (deps.dataDir) {
+      try {
+        const logs = pruneBackgroundJobLogs(db, deps.dataDir, 7);
+        if (logs.files > 0) logger.info(logs, '后台作业旧日志清理完成');
+      } catch (err) {
+        logger.warn({ errMsg: (err as Error).message }, '后台作业旧日志清理异常（不影响主流程）');
+      }
+      try {
+        // 活跃任务（非终态）的探针文件永不删；查不到活跃集就不清（不盲删）。
+        const placeholders = TERMINAL_STATUSES.map(() => '?').join(',');
+        const activeRows = db.prepare(`SELECT id FROM wa_tasks WHERE status NOT IN (${placeholders})`).all(...TERMINAL_STATUSES) as Array<{ id: string }>;
+        const activeTaskIds = new Set(activeRows.map((r) => r.id));
+        const probes = pruneReasoningProbes(deps.dataDir, { keepDays: 7, activeTaskIds });
+        if (probes.files > 0) logger.info(probes, '推理探针旧文件清理完成');
+      } catch (err) {
+        logger.warn({ errMsg: (err as Error).message }, '推理探针旧文件清理异常（不影响主流程）');
+      }
+    }
+    try {
+      const orphanSnaps = pruneOrphanWorldSnapshots(db);
+      if (orphanSnaps > 0) logger.info({ pruned: orphanSnaps }, '无主世界快照清理完成');
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '无主世界快照清理异常（不影响主流程）');
     }
   });
   setTimeout(() => { scheduler.enqueue('end-receipt-retention', {}).catch(() => {}); }, 180_000);
@@ -953,5 +1061,26 @@ export function registerAllJobs(deps: JobDeps): void {
       logger.warn({ errMsg: (err as Error).message }, '端动作收割失败（不影响主流程）');
     }
   });
-  setInterval(() => { scheduler.enqueue('end-action-reaper', {}).catch(() => {}); }, 30_000);
+  // zx_20261220_4 S2：空转闸——无到期端动作不入队、不落 `wa_jobs` 行（此前每 30s 无条件写一行）。
+  setInterval(() => {
+    if (!hasDueEndActions(db)) return;
+    scheduler.enqueue('end-action-reaper', {}).catch(() => {});
+  }, 30_000);
+}
+
+/**
+ * zx_20261220_4 S2：清理历史空转端动作收割账（仅 `type='end-action-reaper' AND status='done'`
+ * 且早于 `keepDays` 天前的行）。其它作业类型、近窗行、failed 行一律不碰。表/删除异常返回 0。
+ */
+export function pruneNoopReaperRows(db: Database.Database, keepDays = 7): number {
+  try {
+    const raw = Number(keepDays);
+    const days = Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 7;
+    const r = db.prepare(
+      "DELETE FROM wa_jobs WHERE type = 'end-action-reaper' AND status = 'done' AND created_at < datetime('now', ?)",
+    ).run(`-${days} days`);
+    return Number(r.changes) || 0;
+  } catch {
+    return 0;
+  }
 }

@@ -368,8 +368,14 @@ async function main(): Promise<void> {
     // zx_20261208_4 S1 重定向：状态徽标的着色不再由 `taskStatusPill(task.status)` 现算，而是读状态呈现唯一真源
     //   `presentTaskStatus`（`statusView.tone` / `statusView.label`）。改钉状态徽标自身稳定的 data 锚点
     //   `data-first-screen-badge="status"`（全页恰 1 处），「徽标在此且位于提示之前」的判据不变、更强（不依赖词表名）。
-    const statusIdx = tdpSrc.indexOf('data-first-screen-badge="status"');
-    ok(statusIdx > 0 && statusIdx < badgeIdx, '静态：提示**紧邻状态徽标之后**（同一行、同一 flex 容器）');
+    // zx_20261220_1 S6：状态徽标唯一真源迁到 TaskHeadlineCard（单卡唯一 `data-task-headline-badge`），
+    //   页面把 statusView 的 label/tone 传入；「徽标先、验收未达提示后」按页面 DOM 顺序仍成立（卡片在结论段之前）。
+    const headCard = strip(RD(`${A}/renderer/src/components/task/TaskHeadlineCard.tsx`));
+    const cardCount = (headCard.match(/data-task-headline-badge/g) || []).length;
+    const cardIdx = tdpSrc.indexOf('<TaskHeadlineCard');
+    ok(cardCount === 1 && cardIdx > 0 && cardIdx < badgeIdx, '静态：状态徽标在 TaskHeadlineCard 恰一处且先于验收未达提示（卡片 → 结论段提示）');
+    ok(tdpSrc.includes('badgeLabel={statusView.label}') && tdpSrc.includes('badgeToneClass={statusView.tone}'), '静态：首屏卡徽标词/色仍取状态呈现唯一真源 statusView');
+    ok(!tdpSrc.includes('data-first-screen-badge="status"'), '静态：结论头不再重复状态徽标');
     ok(/acceptanceFailed &&/.test(tdpSrc), '静态：提示由**同一个判据**派生（`acceptanceFailed`，非本处另判一遍）');
     // zx_20261118_2 M5「豁」：判据随 main 侧一起前移——"有未达项"现在专指**未被用户豁免**的未达项
     //   （`waived:true` 的不再计入红字徽标），与 `acceptanceVerdictOf` 的 `passed + waived < total` 同界。
@@ -763,9 +769,13 @@ async function main(): Promise<void> {
       'M4-1 接线：`estSteps` 取 `task_estimate.steps`——该键自 `:3014` 起只被写过、**从无消费者**（"估了不用"），本轮起被消费');
     // zx_20261104_1 M4 重定向：末步预留在 zx_20260916_1 时是写死的 3 步；本轮改为按上限派生。
     //   判据随之钉到**更强**的形状——不只"文案在场"，还要求预留公式与四个实际数字（剩余/预留/上限/已用）同源。
-    ok(/const reserveSteps = Math\.max\(3, Math\.ceil\(maxSteps \* 0\.1\)\);/.test(aeSrc)
+    // zx_20261219_4 S5 改钉（更强）：公式抽到 `step-pace.ts::stepReserveStepsOf`（唯一真源），
+    //   exec-step 必须调用该函数（不再各写一份 `Math.max(3, ...)`），文案四数同源判据保持。
+    const paceSrc016 = fs.readFileSync(path.join(root, A, 'src/main/core/step-pace.ts'), 'utf-8');
+    ok(/export function stepReserveStepsOf\(maxSteps: number\): number \{[\s\S]*?return Math\.max\(3, Math\.ceil\(m \* 0\.1\)\);/.test(paceSrc016)
+      && /const reserveSteps = stepReserveStepsOf\((?:d\.)?maxSteps\);/.test(aeSrc)
       && /\[末步强制产出\] 已进入末步预留（剩余 \$\{maxSteps - stepCount\} 步 ≤ 预留 \$\{reserveSteps\} 步；步数上限 \$\{maxSteps\}，已用 \$\{stepCount\}）/.test(aeSrc),
-      'M4-3② 接线：末步预留按上限派生 `max(3, ceil(maxSteps*0.1))`，文案如实点名剩余/预留/上限/已用四个数（原文案只说"不足3步"，不说后果）');
+      'M4-3② 接线：末步预留公式唯一真源在 step-pace::stepReserveStepsOf（max(3, ceil(maxSteps*0.1))），exec-step 调用之且文案如实点名剩余/预留/上限/已用四个数');
     ok(/若目标未能全部完成，本次执行即是被上限所截/.test(aeSrc),
       '★ M4-3② 措辞为**条件式**：该块触发时尚未被截（可能还剩 1–3 步就完成），写死"已被截"即预言');
     ok(!aeSrc.includes('已暂存产出'),

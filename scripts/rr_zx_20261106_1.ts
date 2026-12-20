@@ -230,7 +230,7 @@ function sectionB(): void {
   const reg = rd(`${A}/src/main/core/im/im-adapter-registry.ts`);
   ok(idx.includes("import { pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables, resolveImNotifyTargets } from './core/im/im-notify.js'")
     && idx.includes("import { sendImText } from './core/im/im-send.js'")
-    && idx.includes("import { enqueueImOutbox, outboxStats, retryImOutbox } from './core/im/im-outbox.js'"),
+    && /import \{[^}]*\benqueueImOutbox\b[^}]*\boutboxStats\b[^}]*\bretryImOutbox\b[^}]*\} from '\.\/core\/im\/im-outbox\.js'/.test(idx),
     'B1 index 静态引入通知/发送/补发账三处');
   ok(!idx.includes("import('./core/im/im-notify.js')") && !idx.includes("import('./core/im/im-outbox.js')")
     && !idx.includes("import('./ipc/im.ipc.js')"),

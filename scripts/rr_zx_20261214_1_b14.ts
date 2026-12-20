@@ -32,7 +32,7 @@ function readCode(rel: string): string {
 function main(): void {
   console.log('\n【S-1】completed 不渲染 StateCoreInfo（唯一“已完成”块）');
   const page = readCode('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
-  ok(/<StateCoreInfo stateKey=\{coreStateKey === 'completed' \? null : coreStateKey\}/.test(page), 'S-1a completed ⇒ stateKey=null');
+  ok(page.includes("onlyKeys={statusView.flags.isCompleted ? ['what', 'where'] : undefined}") && !/<StateCoreInfo\b/.test(page), 'S-1a completed 首屏卡只留 what/where（摘要由结论段 digest 唯一承担）');
   ok(/statusView\.flags\.isCompleted && \(\s*<TaskCompletionDigest/.test(page), 'S-1b digest 仍是完成态唯一首屏块');
 
   console.log('\n【S-2】digest 承接 结论 / 目标达成');

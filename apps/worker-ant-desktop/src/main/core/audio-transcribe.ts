@@ -30,6 +30,7 @@ import { buildModelRequest, describeModelSelectionFailure } from './model-reques
 import { probeMediaDurationSec } from './media-probe.js';
 // zx_20260930 M12: 音轨闸的两把尺都**由真源派生**（族上限那张表），不在这里另写 25MB / 13 分钟。
 import { FAMILY_MAX_BYTES } from './attachment-kinds.js';
+import { reportAuxLlmUsage, type AuxPricing, type BillingPostClient } from './aux-llm-usage.js';
 
 /** ffmpeg 可执行文件；env 覆盖口是给 rr 注入假件用的（真路径不进码） */
 export const FFMPEG_BIN: string = process.env.WA_FFMPEG_BIN?.trim() || 'ffmpeg';
@@ -380,6 +381,20 @@ export interface AudioEndpoint {
   api_key: string;
   model_name: string;
   max_output_tokens?: number;
+  /** zx_20261220_3 S1：回包价格（每 1k tokens）；缺省不编价。 */
+  input_price_per_1k?: number;
+  output_price_per_1k?: number;
+  cache_read_price_per_1k?: number | null;
+}
+
+/** 端点价格 → 统一 AuxPricing（缺 in/out 价 ⇒ undefined）。 */
+export function auxPricingOfAudioEndpoint(ep: AudioEndpoint): AuxPricing | undefined {
+  const input = Number(ep.input_price_per_1k);
+  const output = Number(ep.output_price_per_1k);
+  if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) return undefined;
+  const cacheRaw = ep.cache_read_price_per_1k;
+  const cache = cacheRaw !== null && cacheRaw !== undefined && Number.isFinite(Number(cacheRaw)) && Number(cacheRaw) >= 0 ? Number(cacheRaw) : null;
+  return { inputPricePer1k: input, outputPricePer1k: output, cacheReadPricePer1k: cache, modelName: ep.model_name };
 }
 
 /**
@@ -405,7 +420,9 @@ export interface TranscribeDeps {
     endpoint: AudioEndpoint,
     body: Record<string, unknown>,
     timeoutMs: number,
-  ): Promise<{ ok: true; text: string } | { ok: false; detail: string }>;
+  ): Promise<{ ok: true; text: string; usage?: unknown } | { ok: false; detail: string }>;
+  /** zx_20261220_3 S1：每次转写成功回包后上报 usage（可选；缺省不报）。 */
+  reportUsage?(endpoint: AudioEndpoint, usage: unknown): void;
   /** 读音频字节；缺省 = `node:fs/promises` */
   readFile?(p: string): Promise<Buffer>;
   timeoutMs?: number;
@@ -515,7 +532,7 @@ async function postChatCompletion(
   endpoint: AudioEndpoint,
   body: Record<string, unknown>,
   timeoutMs: number,
-): Promise<{ ok: true; text: string } | { ok: false; detail: string }> {
+): Promise<{ ok: true; text: string; usage?: unknown } | { ok: false; detail: string }> {
   const url = resolveChatCompletionsUrl(endpoint.url);
   try {
     const res = await fetch(url, {
@@ -532,7 +549,8 @@ async function postChatCompletion(
     try { data = JSON.parse(raw); } catch { return { ok: false, detail: `响应非 JSON: ${raw.slice(0, 200)}` }; }
     const content = (data as { choices?: Array<{ message?: { content?: unknown } }> }).choices?.[0]?.message?.content;
     if (typeof content !== 'string') return { ok: false, detail: `响应无 choices[0].message.content: ${raw.slice(0, 200)}` };
-    return { ok: true, text: content };
+    const usage = (data as { usage?: unknown }).usage;
+    return { ok: true, text: content, ...(usage !== undefined ? { usage } : {}) };
   } catch (e) {
     // 超时（`AbortSignal.timeout` 抛 TimeoutError）也走这里 ⇒ 与其它失败同归 `ok:false`，绝不外抛。
     return { ok: false, detail: (e as Error)?.message || String(e) };
@@ -582,6 +600,7 @@ export async function transcribeAudio(
     const chat = deps.chat ?? postChatCompletion;
     const r = await chat(matched, body, timeoutMs);
     if (!r.ok) return { ok: false, reason: 'transcribe_failed', detail: r.detail };
+    try { deps.reportUsage?.(matched, r.usage); } catch { /* 记账失败不阻断转写 */ }
     const text = r.text.trim();
     // 空文本不是"这段音频没话说"就是"模型拒答"，两者都**没有**可给下游的字；当成成功会把空串混进上下文。
     if (!text) return { ok: false, reason: 'transcribe_failed', detail: '模型返回空文本' };
@@ -594,6 +613,7 @@ export async function transcribeAudio(
 /** 生产传进来的选型口形状（`ansClient.getOptimalModel`）——**只取这一个方法**，不把整个客户端拖进本模块。 */
 export interface OptimalModelClient {
   getOptimalModel(params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  post?(path: string, body: unknown): Promise<unknown>;
 }
 
 /**
@@ -683,7 +703,17 @@ export function makeAudioTranscriber(
         if (!url || !api_key || !model_name) {
           return { error: `ANS 选型回包形状不认识（无 error 键，也缺 url/api_key/model_name；回包键：${Object.keys(m ?? {}).join(', ') || '空'}）` };
         }
-        return { url, api_key, model_name, max_output_tokens: typeof m.max_output_tokens === 'number' ? m.max_output_tokens : undefined };
+        return {
+          url, api_key, model_name,
+          max_output_tokens: typeof m.max_output_tokens === 'number' ? m.max_output_tokens : undefined,
+          input_price_per_1k: typeof m.input_price_per_1k === 'number' ? m.input_price_per_1k : undefined,
+          output_price_per_1k: typeof m.output_price_per_1k === 'number' ? m.output_price_per_1k : undefined,
+          cache_read_price_per_1k: typeof m.cache_read_price_per_1k === 'number' ? m.cache_read_price_per_1k : null,
+        };
+      },
+      reportUsage: (endpoint, usage) => {
+        if (typeof ansClient.post !== 'function') return;
+        reportAuxLlmUsage(ansClient as BillingPostClient, endpoint.model_name, usage, undefined, auxPricingOfAudioEndpoint(endpoint));
       },
       timeoutMs: TRANSCRIBE_TIMEOUT_MS,
     };

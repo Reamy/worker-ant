@@ -20,7 +20,7 @@ interface NotifItem {
 
 // zx_20260915 M4/P0-6：增 `task.goal_deviation`——引擎的偏离提醒此前只进会话流、
 // 从不落通知面，铃自然收不到。漏了它则"偏离到了眼前"这件事要手刷才可见。
-const LIVE_TYPES = new Set(['task.failed', 'task.awaiting_input', 'task.completed', 'task.goal_deviation']);
+const LIVE_TYPES = new Set(['task.failed', 'task.awaiting_input', 'task.completed', 'task.goal_deviation', 'node.relay_pending']);
 
 // C2 (2026-09-04_2): 事件"家族相似"映射（代码推断，不加表列不迁移）——家族：失败/需处理/完成/其它
 type FamilyKey = 'failed' | 'await' | 'done' | 'other';
@@ -31,6 +31,7 @@ const FAMILY_OF_MAP: Record<string, FamilyKey> = {
   'task.awaiting_input': 'await',
   'task.paused': 'await',
   'task.goal_deviation': 'await',
+  'node.relay_pending': 'await',
   'task.completed': 'done',
 };
 const FAMILY_OF = (t: string): FamilyKey => FAMILY_OF_MAP[t] ?? 'other';

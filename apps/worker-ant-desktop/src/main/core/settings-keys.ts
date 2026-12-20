@@ -63,3 +63,27 @@ export const ACCEPTANCE_TIMEOUT_MAX_MS = 30 * 60_000;
 export const STEP_CAP_GRANT_LIMIT_SETTING_KEY = 'engine.step_cap_grant_limit';
 export const STEP_CAP_GRANT_LIMIT_MIN = 0;
 export const STEP_CAP_GRANT_LIMIT_MAX = 9;
+
+
+/**
+ * zx_20261220_3 S2/S_final 补：后台记忆巩固每轮 LLM 调用上限（0 = 纯规则不调 LLM；缺省 12）。
+ * 真源读口 `memory-llm-budget.readMemoryConsolidationMaxCalls`；设置页写口同引本键。
+ */
+export const MEMORY_CONSOLIDATION_MAX_CALLS_KEY = 'memory.consolidation_llm_max_calls';
+export const MEMORY_CONSOLIDATION_MAX_CALLS_DEFAULT = 12;
+export const MEMORY_CONSOLIDATION_MAX_CALLS_MIN = 0;
+export const MEMORY_CONSOLIDATION_MAX_CALLS_MAX = 50;
+
+/**
+ * 记忆巩固 LLM 上限的统一解析/校验（设置页写口与引擎读口同引；纯函数零依赖）：
+ *   空 / 非数字 / 越界（<0 或 >50）⇒ 回落缺省 12；0 合法（纯规则不调 LLM）；小数向下取整。
+ */
+export function parseMemoryConsolidationMaxCallsSetting(raw: unknown): number {
+  const s = typeof raw === 'string' ? raw.trim() : raw == null ? '' : String(raw).trim();
+  if (s === '') return MEMORY_CONSOLIDATION_MAX_CALLS_DEFAULT;
+  const n = Number(s);
+  if (!Number.isFinite(n) || n < MEMORY_CONSOLIDATION_MAX_CALLS_MIN || n > MEMORY_CONSOLIDATION_MAX_CALLS_MAX) {
+    return MEMORY_CONSOLIDATION_MAX_CALLS_DEFAULT;
+  }
+  return Math.floor(n);
+}

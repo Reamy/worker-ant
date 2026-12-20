@@ -37,7 +37,11 @@ import { mergeFinalizeChecks } from '../run-trace.js';
 // zx_20261113_2 M15：收口时只提示 Git 未提交，不自动提交。
 import { gitWorkingTreeAdvice } from '../git-advisory.js';
 import { baselineReconcileChecks } from '../start-baseline-reconcile.js';
-import { recordToolDenialLedger, summarizeCommandFailures, commandFailureCheckLine } from '../tool-denials.js';
+import { buildToolDenialLedger, summarizeCommandFailures, commandFailureCheckLine } from '../tool-denials.js';
+// zx_20261219_4 S4：步级浪费账（拒绝/工具错误/构建测试失败/重复结果——零 LLM 派生，只记账不改评分）。
+import { wasteForTask, wasteCheckLine } from '../step-waste.js';
+// zx_20261219_4 S1：引擎复算进入 finalize 主路径（独立落 engine_quality + quality_rubric，不改自评分）。
+import { recomputeEngineQuality } from '../quality-engine.js';
 import { roiBudgetCheckLine } from '../context-roi.js';
 // zx_20261126_3「承」：收尾承诺「等你 X 后我继续」时必须检查系统里有没有承接。
 import { followUpCommitmentCheckLine } from '../follow-up-commitment.js';
@@ -179,7 +183,7 @@ export async function snapshotDocDeliverablesAtFinalize(db: Database.Database, t
 }
 
 export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; quality?: string; probe_disposition?: string; probe_keep_reason?: string; scheme_ref_mode?: string; confirm_unjudged?: boolean; confirm_reason?: string }): Promise<string> {
-  const { ctx, db, taskId, projectId, workingDir, checkAcceptanceCriteria, syncQualityColumn, archetypeForFile, formatInsufficiencyReasons, fileSig, addSideUsage, checkMCPRegistrationIntegrity, expectedOutputMiss, docValidationTargets, completionCapFloors, truncatedReads, readCoverage } = deps;
+  const { ctx, db, taskId, projectId, workingDir, checkAcceptanceCriteria, syncQualityColumn, archetypeForFile, formatInsufficiencyReasons, fileSig, addSideUsage, checkMCPRegistrationIntegrity, expectedOutputMiss, docValidationTargets, assessCompletionQuality, completionCapFloors, truncatedReads, readCoverage } = deps;
   // 任务完成自检：子任务完成状态 + 产出物注册状态 + AI内容
   const checks: string[] = [];
   // zx_20261203_7 S2：本任务自有文件账只取一次——提交闸与越界核对共用同一份（同一件事一处取数）。
@@ -939,7 +943,7 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
         for (const r of results) {
           const abs = r.file;
           // 省耗账实(1a): 内容校验为旁路子 LLM——usage 记入执行期账本，收口并账（逐条累加）
-          addSideUsage(ctx, usagePairOf({ usage: r.usage as { promptTokens?: number; completionTokens?: number } | undefined }));
+          if ((r as { usagePair?: { input: number; output: number } }).usagePair) addSideUsage(ctx, (r as { usagePair: { input: number; output: number } }).usagePair, (r as { costCny?: number }).costCny); else addSideUsage(ctx, usagePairOf({ usage: r.usage as { promptTokens?: number; completionTokens?: number } | undefined }));
           // zx_20260911_1 M2: issues(快检诊断) 与 missingAspects/suggestion(LLM诊断) 两条来源并存，如实各归其位
           const issues = r.quickCheck?.issues ?? [];
           const missingAspects = r.llmCheck?.missingAspects ?? [];
@@ -1256,6 +1260,14 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
   //   故整段后移到验收之后、收口写库之前；验收失败路径已在上方 `return`，不产生陈旧分。
   //   分**怎么来的**如实写进 `feedback`：本路按收口方自评记账，**不跑**引擎六维评估——自评分不得冒充引擎分。
   const declaredScore = args.quality === 'excellent' ? 95 : args.quality === 'good' ? 80 : args.quality === 'acceptable' ? 60 : args.quality === 'partial' ? 40 : 70;
+  // zx_20261219_4 S1：主路径引擎复算（影子：独立落 engine_quality + quality_rubric，不改自评基线分；
+  //   `engine.quality_rubric` 开启时以标准卡总分作基础分——与 run_close 路径同一开关语义）。
+  const engineEval = recomputeEngineQuality(db, taskId, { workingDir, assess: assessCompletionQuality });
+  if (engineEval) {
+    ctxJson.engine_quality = engineEval.engine;
+    if (engineEval.rubric) ctxJson.quality_rubric = engineEval.rubric;
+  }
+  const baseScore = engineEval?.replacedBaseScore ?? declaredScore;
   const caps = completionCapFloors(db, {
     taskId,
     workingDir,
@@ -1267,7 +1279,7 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
       return c.own + c.shared > 0 || taskOwnTreeDeliverableCount(db, taskId) > 0;
     })(),
   });
-  const baseScoreWithCap = Math.min(declaredScore, caps.cap);
+  const baseScoreWithCap = Math.min(baseScore, caps.cap);
   // zx_20261216_2 B1（M-11）：预算强制收尾且内容/子任务门未过 ⇒ 封顶 45 → 下方 `finScore<60` 走 paused_partial。
   const forcedGate = forcedFinalizeGateCap(forcedByBudget, gateFailures, baseScoreWithCap);
   const scoreWithCap = forcedGate.score;
@@ -1289,8 +1301,9 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     score: scoreWithCap,
     goalAchieved: finGoalAchieved,
     via: 'finalize_task',
-    feedback: `收口方自评 ${args.quality ?? '未附'}（本路按自评分记账，未跑引擎六维评估）`
-      + (scoreWithCap < declaredScore ? `；基线分 ${declaredScore} 经四道封顶记账为 ${scoreWithCap}${caps.registerNote}${caps.typeNote}` : '')
+    feedback: `收口方自评 ${args.quality ?? '未附'}（本路按自评分记账；引擎六维复算另记 engine_quality，不参与本分）`
+      + (baseScore !== declaredScore ? `；标准卡基础分 ${baseScore}（硬闸开启）` : '')
+      + (scoreWithCap < baseScore ? `；基线分 ${baseScore} 经四道封顶记账为 ${scoreWithCap}${caps.registerNote}${caps.typeNote}` : '')
       + forcedGate.note,
     evidence: finEvidence,
     premature: finPremature,
@@ -1432,10 +1445,15 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     for (const line of baselineReconcileChecks(db, taskId, workingDir)) checks.push(line);
   } catch { /* 对账 best-effort */ }
   // zx_20261119_2 M7「度」：工具拒绝 + 步数账（被迫收尾且拒绝多时升级为 WARN）。只记账，不改评分。
+  // zx_20261219_4 S3：合入内存 ctxJson 随最终整列写回（此前 json_set 单独写 DB 后被下方整列写覆写抹掉）。
   try {
     const premature = (ctxJson.completion_quality as { premature?: boolean } | undefined)?.premature === true;
-    const denialLine = recordToolDenialLedger(db, taskId, { premature });
-    if (denialLine) checks.push(denialLine);
+    const denialLedger = buildToolDenialLedger(db, taskId, { premature });
+    if (denialLedger.line) checks.push(denialLedger.line);
+    if (denialLedger.tool_denials) ctxJson.tool_denials = denialLedger.tool_denials;
+    if (denialLedger.steps_ledger) ctxJson.steps_ledger = denialLedger.steps_ledger;
+    const wasteLine = wasteCheckLine(wasteForTask(db, taskId, ctxJson));
+    if (wasteLine) checks.push(wasteLine);
   } catch { /* 记账失败不阻断收口 */ }
   // zx_20261120_2 M5「实」：真实命令失败（测试/构建）只记 INFO，不改分——与 run_close 出口同一行函数。
   try {

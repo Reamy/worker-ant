@@ -56,9 +56,10 @@ function main(): void {
   ok(!/目标达成：/.test(reportSrc), 'K-3b 交付明细不再渲染「目标达成：」行');
   ok(/达成凭据/.test(reportSrc), 'K-3c 交付明细保留达成凭据');
 
-  console.log('\n【K-2】首屏渲染该态清单（页面挂载 StateCoreInfo，非六态不渲染）');
-  ok(/<StateCoreInfo\b/.test(pg), 'K-2a 页面挂载 <StateCoreInfo（首屏渲染该态清单）');
-  ok(/import .*StateCoreInfo.*from ['"]\.\.\/components\/task\/StateCoreInfo['"]/.test(pg), 'K-2b 从 components/task/StateCoreInfo 挂载（非手写第二套）');
+  console.log('\n【K-2】首屏单一状态卡（zx_20261220_1 S6 起由 TaskHeadlineCard 接替旧三卡）');
+  ok(/<TaskHeadlineCard\b/.test(pg), 'K-2a 页面挂载 <TaskHeadlineCard（首屏唯一状态卡）');
+  ok(/import .*TaskHeadlineCard.*from ['"]\.\.\/components\/task\/TaskHeadlineCard['"]/.test(pg), 'K-2b 从 components/task/TaskHeadlineCard 挂载（非手写第二套）');
+  ok(!/<StateCoreInfo\b|<StateMatrixCard\b|<FirstScreenBar\b/.test(pg), 'K-2b2 页面不再挂载旧三卡（反证重复卡回归）');
   ok(resolveCoreStateKey('running') === 'running' && resolveCoreStateKey('stabilizing') === 'paused' && resolveCoreStateKey('executing') === 'running', 'K-2c resolveCoreStateKey 11 态归一六键正确');
   ok(resolveCoreStateKey('bogus') === null && resolveCoreStateKey(undefined) === null, 'K-2d 未知/空状态 ⇒ null（整卡不渲染，不猜）');
 

@@ -484,8 +484,8 @@ async function main(): Promise<void> {
     ok(/appVersion/.test(SET) && !/0\.2\.0/.test(SET),
       'M8-10 ★版本显示**已接 `appVersion`**、且旧硬编码 `0.2.0` 已消失（名实相符：显示的就是真版本）');
     // zx_20261024_1：绑定上限按档位（个人 3 / 团队包 20）——上限由 main 派生，渲染层只透传。
-    eq((LIC_IPC.match(/deviceCap:\s*licenseDeviceCap\(/g) ?? []).length, 2,
-      'M8-11 ★两处返回（status/activate）都带 `deviceCap: licenseDeviceCap(...)`（上限随档位变，壳不写死）');
+    eq((LIC_IPC.match(/deviceCap:\s*licenseDeviceCap\(/g) ?? []).length, 3,
+      'M8-11 ★三处返回（status/activate/自助取件 claim）都带 `deviceCap: licenseDeviceCap(...)`（上限随档位变，壳不写死）');
     ok(/deviceCap/.test(RIPC) && /deviceCap/.test(SET) && !/最多绑 3 台/.test(SET),
       'M8-12 ★反证：设置页绑定说明改显 `deviceCap`，旧写死「最多绑 3 台」已消失（renderer 是词表第二落点）');
   }

@@ -37,9 +37,9 @@ export function runS12(h: RrHarness): void {
   // ── 2. 三问口径接线 ─────────────────────────────────────────────────────
   h.ok(page.includes("from '../../../src/main/core/task-first-screen.js'"), '页面引 task-first-screen（三问唯一真源）');
   h.ok((page.match(/decideFirstScreen\(/g) ?? []).length >= 1, '页面以 decideFirstScreen(...) 计算三问答案');
-  h.ok(page.includes('answer={firstScreen}'), '答案经 firstScreen 传入首屏条');
-  h.ok(page.includes('<FirstScreenBar '), '首屏三问条由 FirstScreenBar 组件挂载（页内不手写第二套）');
-  const iFirstScreen = page.indexOf('<FirstScreenBar');
+  h.ok(page.includes('buildTaskHeadlineView(') && page.includes('firstScreen,'), '答案经 firstScreen 传入单一投影');
+  h.ok(page.includes('<TaskHeadlineCard '), '首屏状态卡由 TaskHeadlineCard 组件挂载（页内不手写第二套）');
+  const iFirstScreen = page.indexOf('<TaskHeadlineCard');
   h.ok(iFirstScreen > 0 && iFirstScreen < iNextBar, '三问条排在动作条之前（其他态 三问条 → 动作条）', `bar=${iFirstScreen} next=${iNextBar}`);
   h.ok(bar.includes('data-first-screen'), '首屏条有稳定锚点 data-first-screen');
   for (const label of ['这是什么', '到哪一步', '要不要你动手']) {

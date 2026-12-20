@@ -172,6 +172,8 @@ export interface StateMatrixInput {
   completion?: {
     /** `context_json.completion_quality`（score/via 喂 `deriveQualityPair`，口径唯一真源）。 */
     quality?: { score?: unknown; via?: unknown } | null;
+    /** zx_20261219_4 S2：`context_json.engine_quality`（引擎复算读数；缺 ⇒ null 走既有「复算未采集」）。 */
+    engine?: { score?: unknown; via?: unknown } | null;
     /** 主要产出物名（is_primary 优先，缺省取第一件）；`null` ⇒ 未采集。 */
     primaryDeliverable?: string | null;
     /** 主要产出物是否已验收（`acceptance_verified`）；`null` = 无印记（不猜）。 */
@@ -390,7 +392,7 @@ export function decideStateMatrix(input: StateMatrixInput): StateMatrixView | nu
 
     // 完成质量（双栏）：自评 / 引擎复算并排——口径与措辞都取 quality-recompute / quality-label 同一份。
     if (completion && completion.quality != null) {
-      push('quality', qualityPairLabel(deriveQualityPair(completion.quality)), true);
+      push('quality', qualityPairLabel(deriveQualityPair(completion.quality, completion.engine ?? null)), true);
     } else {
       push('quality', '', false);
     }

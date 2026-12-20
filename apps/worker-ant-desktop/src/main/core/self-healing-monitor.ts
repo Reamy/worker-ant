@@ -26,7 +26,8 @@ import { outcomeIsSuccess, type HealOutcome } from './healing-outcome.js';
 // zx_20261016_3 批二（M33-a）: 熔断产出的"对策"落到行为——项目级策略熔断（只降不升）取 `feedback-engine` 真源。
 import { setStrategyBreaker, STRATEGY_BREAKER_HOURS } from './feedback-engine.js';
 // zx_20261016_3 批二（M34 半边）: "能改变引擎行为的东西"一律先落 `pending` 提案，经人工闸才生效。
-import { recordProposal, hasPendingProposalFor, ensureSelfEvolveTable, DEFAULT_SELF_EVOLVE_VERIFY_CMDS, type SelfEvolveKind } from './self-evolve.js';
+import { recordProposal, ensureSelfEvolveTable, DEFAULT_SELF_EVOLVE_VERIFY_CMDS, type SelfEvolveKind } from './self-evolve.js';
+import { proposalDedupeVerdict } from './self-evolve-dedupe.js';
 // zx_20261022_2 批二: 两种时刻写法用同一把尺归一后再比。
 import { utcSql } from './sql-time.js';
 // zx_20261110_2 B4「恒」: 回收**必须真断**——只置 paused 不动执行体，是本轮事故的根：
@@ -982,18 +983,39 @@ export function noticeStalledWaitingParents(db: Database.Database): { noticed: s
 export const PENDING_RECHECK_CONFIRM_MS = 5 * 60 * 1000;
 
 /**
- * M12-1 复验的**降级**半边：同一 `anomaly` 又来了一次 ⇒ 上一笔"待复验"的处置**没站住**，
+ * zx_20261220_4 S1：告警冷却窗（同异常 `skipped_alarm` 行在窗内只记一条）。
+ * 熔断的意图是「不再动手 + 让人看见」，不是每 10 分钟再写一行同样的字；冷却窗内仍续期对策，
+ * 超窗后若异常仍在会再落一行（保留"仍在发生"的证据，不谎报已恢复）。
+ */
+export const ALARM_REPEAT_COOLDOWN_MS = 60 * 60 * 1000;
+
+/** 自愈账 `detail` 是否指向某目标实例（`tryHeal` 的 detail 约定以 `target: <id>` 开头）。 */
+export function detailTargetMatches(detail: string | null | undefined, targetId: string): boolean {
+  const t = String(targetId ?? '').trim();
+  if (!t || !detail) return false;
+  const d = String(detail);
+  return d === `target: ${t}` || d.startsWith(`target: ${t} · `);
+}
+
+/**
+ * M12-1 复验的**降级**半边：同一 `anomaly` 的**同一目标**又来了一次 ⇒ 上一笔"待复验"的处置**没站住**，
  * 如实降为 `failed`（"复发 ⇒ failed，非 healed"）。放在熔断计数**之前**：复发本身就是证据，
  * 不该被"已熔断 ⇒ 不再动手"这一支短路掉。
  *
- * 只降**最新那一笔**且只降 `pending_recheck`：`recorded` / `needs_human` 本就没声称"修好了"，
+ * zx_20261220_4 S1：按**目标实例**找最近一笔（`detailTargetMatches`），不按异常类型找最新一行。
+ * 病根：同型不同实例（6 台守护进程）在同一次扫描里依次 `tryHeal`，旧实现只按 anomaly 取最新行
+ * ⇒ D2 把 D1 的成功处置说成「复验复发」，真库 62 条 failed 全是这样来的。熔断计数仍按异常类型
+ * （「同类多实例同时陈旧」是系统性信号），但「复验复发」只对同一目标成立。
+ *
+ * 只降**最近那一笔**且只降 `pending_recheck`：`recorded` / `needs_human` 本就没声称"修好了"，
  * `healed` 已是转正结论（转正前必先经过 pending 期，其间任何复发都已在此降级）。
  */
-function demoteRecurredPending(db: Database.Database, anomaly: string): void {
+function demoteRecurredPending(db: Database.Database, anomaly: string, targetId: string): void {
   try {
-    const last = db.prepare(
-      'SELECT id, outcome, detail FROM wa_self_healing_logs WHERE anomaly = ? ORDER BY rowid DESC LIMIT 1',
-    ).get(anomaly) as { id: string; outcome: string | null; detail: string | null } | undefined;
+    const rows = db.prepare(
+      'SELECT id, outcome, detail FROM wa_self_healing_logs WHERE anomaly = ? ORDER BY rowid DESC',
+    ).all(anomaly) as Array<{ id: string; outcome: string | null; detail: string | null }>;
+    const last = rows.find((r) => detailTargetMatches(r.detail, targetId));
     if (!last || last.outcome !== 'pending_recheck') return;
     db.prepare("UPDATE wa_self_healing_logs SET outcome = 'failed', success = 0, detail = ? WHERE id = ?")
       .run(`${last.detail ?? ''} · 复验复发：同类异常再次出现，上一笔处置未站住`.trim(), last.id);
@@ -1024,9 +1046,10 @@ export function confirmPendingHeals(db: Database.Database, staleMs: number = PEN
 /**
  * 尝试修复，检查24h内同类型异常是否已达上限。
  *
- * ⚠ `anomaly` 必须是**异常类型**（如"守护进程无心跳"），**不得**含具体实例名——它是熔断键
- * （24h 计数）也是复验键（同类复发判定），掺进 `alert_dashboard`/`dsa-service` 这类实例名，
- * 同类不同名就各自计数、**永不触发 24h≥3**（zx_20261002 M12-2 的病根）。实例信息走 `detail` 形参。
+ * ⚠ `anomaly` 必须是**异常类型**（如"守护进程无心跳"），**不得**含具体实例名——它是**熔断键**
+ * （24h 计数），掺进 `alert_dashboard`/`dsa-service` 这类实例名，同类不同名就各自计数、**永不触发
+ * 24h≥3**（zx_20261002 M12-2 的病根）。实例信息走 `detail` 形参（`target: <id>`）；
+ * zx_20261220_4 S1 起**复验键 = (异常类型, 目标实例)**——避免同型不同实例互相降成「复验复发」。
  *
  * zx_20260930 M14-1（维特根斯坦·一个用途一个词）：返回值由 `boolean` 改为**结果态** `HealOutcome`。
  * 病根：`boolean` 把**三件不同的事**挤成一个 `false`——「熔断跳过（什么都没做）」「修复失败（动手了、没成）」
@@ -1043,8 +1066,8 @@ export function confirmPendingHeals(db: Database.Database, staleMs: number = PEN
  * D-5/D-6、现存的渲染）一字不改仍成立。
  */
 export function tryHeal(db: Database.Database, targetId: string, anomaly: string, action: string, healFn: () => HealOutcome, detail?: string): HealOutcome {
-  // M12-1：先复验——同类复发即把上一笔"待复验"降为 failed（在熔断判定之前，复发本身就是证据）
-  demoteRecurredPending(db, anomaly);
+  // M12-1：先复验——同异常【同目标】复发即把上一笔"待复验"降为 failed（在熔断判定之前，复发本身就是证据）
+  demoteRecurredPending(db, anomaly, targetId);
 
   // 检查24h内同异常出现次数
   const count24h = db.prepare(
@@ -1059,6 +1082,20 @@ export function tryHeal(db: Database.Database, targetId: string, anomaly: string
     //   对策是"接下来该动哪里"，与"本次有没有动手"是两件事（一个用途一个词）。
     const cm = proposeCountermeasure({ anomaly, count: count24h.c });
     const landed = applyCountermeasure(db, { countermeasure: cm, targetId, anomaly, count: count24h.c });
+    // zx_20261220_4 S1：冷却窗内同异常已有 ALARM_SKIPPED 行 ⇒ 不再重复 INSERT / 不再 logger.error
+    //   （对策仍续期，熔断语义不变）；超窗后若异常仍在会再记一行。
+    let repeatedInCooldown = false;
+    try {
+      const minutes = Math.max(1, Math.round(ALARM_REPEAT_COOLDOWN_MS / 60_000));
+      const hit = db.prepare(
+        "SELECT 1 AS hit FROM wa_self_healing_logs WHERE anomaly = ? AND action = 'ALARM_SKIPPED' AND created_at > datetime('now', ?) LIMIT 1",
+      ).get(anomaly, `-${minutes} minutes`);
+      repeatedInCooldown = !!hit;
+    } catch { /* 冷却查询失败按无冷却处理（照常记账，不吞报警） */ }
+    if (repeatedInCooldown) {
+      logger.info({ anomaly, count: count24h.c, countermeasure: cm.kind, landed }, '[自愈·报警] 熔断冷却窗内（同异常不重复记行），对策已续期');
+      return 'skipped_alarm';
+    }
     db.prepare(
       "INSERT INTO wa_self_healing_logs (id, anomaly, action, success, outcome, detail) VALUES (?, ?, ?, 0, 'skipped_alarm', ?)"
     ).run(randomUUID(), anomaly, 'ALARM_SKIPPED', `24h内已发生${count24h.c}次，超过阈值3次，需人工排查；对策：${cm.text}（${landed}）`);
@@ -1203,7 +1240,11 @@ export function applyCountermeasure(
   if (cm.kind === 'proposal') {
     const p = cm.proposal;
     if (!p) return '未落到行为：对策缺提案体';
-    if (hasPendingProposalFor(db, p.target)) return '已有同目标待批提案，不重复记账';
+    const dedupe = proposalDedupeVerdict(db, {
+      kind: p.kind, target: p.target, payload: p.payload,
+      ...(typeof p.payload?.text === 'string' ? { text: p.payload.text } : {}),
+    });
+    if (dedupe.skip) return `提案去重跳过（${dedupe.skip}），不重复记账`;
     // S8（方案 §3.2「反例必填闸」）：自愈熔断产出的提案**一律须带反例才可批准**（`requireCounter`）。
     //   反例不在这里替人编——那等于把「什么算无效」从人手里偷走；留空，由人在批准时当场写
     //   （`selfEvolve:decide` 支持补写 `counterEvidence`），补不成就不许批。

@@ -33,6 +33,8 @@ import { PAUSE_REASON_POLICY_PAUSED } from './pause-reason.js';
 // zx_20261012_2 批五 M5: `notify_admin` 策略动作须**真的通知到人**（此前只写会话行，名实不符）。
 import { pushImNotify } from './im/im-notify.js';
 import type { TaskArchetype } from './task-archetype.js';
+import { categoryStrengthOf, normalizeModelKey, TASK_FIT_CATEGORY_LABEL, type TaskFitCategory } from '@worker-ant/shared-types';
+import { taskCategoryOf } from './model-category-fit.js';
 // zx_20261107_1 B6：选型五要素的**结构化载体**（行体由它派生，落 `context_json.model_selection`）。
 import { formatModelSelectionReason, degradeNoticeText, persistModelSelection, type ModelSelection, type ModelSelectionPinned } from './model-selection.js';
 import { resolvePinnedModel } from './model-preference.js';
@@ -192,6 +194,8 @@ interface EndpointHop {
   // zx_20261107_1 B6：降级/沿用换路时，费用与供应商身份必须**随跳走**——否则账上仍按上一跳的价归因。
   input_price_per_1k?: unknown;
   output_price_per_1k?: unknown;
+  /** zx_20261219_3 S3：缓存命中价随跳走（换路后仍按真实缓存价计费）。 */
+  cache_read_price_per_1k?: unknown;
   provider_id?: unknown;
   provider_currency?: unknown;
 }
@@ -285,8 +289,14 @@ export async function selectModelForTask(o: {
    * 只在恢复路传（首跑不传 ⇒ 本段整段不生效，行为零变）；详见下方"沿用"段。
    */
   preferredModel?: string;
+  /** zx_20261219_2 S2：规划子档（true ⇒ 任务类别按 planning 取该类别强模型；缺省 false 行为不变）。 */
+  planProfile?: boolean;
 }): Promise<ModelSelectResult> {
-  const { db, taskId, projectId, taskCtxJson, ansClient, archetype, modelStrategy, strategySource, taskChars, preferredModel } = o;
+  const { db, taskId, projectId, taskCtxJson, ansClient, archetype, modelStrategy, strategySource, taskChars, preferredModel, planProfile } = o;
+  // zx_20261219_2 S2：指定模型必须在向 ANS 请求**之前**就作为偏好进池——否则「pinned 事后只认三跳池」
+  //   会在成本护栏/三跳次序下把用户指定的模型丢掉（真库 56 例 applied=0，其中 51 例 default）。
+  const pinned = resolvePinnedModel(db, projectId, preferredModel, taskId);
+  const taskCategory: TaskFitCategory | null = taskCategoryOf({ archetype, planProfile });
   // P2修③ (2026-09-01): 失败重试不再排除 reasoning——原先的硬排除会误伤智谱 glm-5.2(128K max_output)、deepseek-v4-pro 等
   // 稳定大云模型，导致降级候选只剩本地 Ollama(GPU OOM)；改由 ANS 跨provider备用的云端优先选型 + context 门槛兜底。
   let sdkRetryCtx: Record<string, unknown> = {};
@@ -313,6 +323,8 @@ export async function selectModelForTask(o: {
     hasMedia: needsVision,
     maxCostPer1k,
     taskChars,
+    taskCategory,
+    preferredModels: pinned?.requested ? [pinned.requested] : undefined,
   });
   // zx_20261018_3 批四「度」: 封顶是**诚实的损耗**——任务体量派生的门槛撞到上限时如实留痕，
   //   不假装"这个任务只需 256K"。未给 taskChars ⇒ 不记（没这回事，不是 0）。
@@ -376,28 +388,46 @@ export async function selectModelForTask(o: {
     if (Array.isArray(hop.capabilities)) modelResult.capabilities = hop.capabilities;
     else delete modelResult.capabilities;
     // zx_20261107_1 B6：费用与供应商身份随跳走（旧 ANS 缺席时保持前值——"没有这个数"不改写已有真值）。
-    for (const k of ['input_price_per_1k', 'output_price_per_1k', 'provider_id', 'provider_currency'] as const) {
+    for (const k of ['input_price_per_1k', 'output_price_per_1k', 'cache_read_price_per_1k', 'provider_id', 'provider_currency'] as const) {
       if (hop[k] !== undefined) modelResult[k] = hop[k];
     }
   };
 
   // zx_20261211_2 ③ 同能力成本护栏：主选非 cost-optimal 时，再按「同能力 + 最便宜」问一次；
   //   仅当候选**完全满足**本任务能力（missing=[]）且更便宜才换用。fail-open，绝不降能力（用户原则：正确优先）。
+  // zx_20261219_2 S2：护栏不得越权——① 主选就是用户指定模型 ⇒ 不换（skipped_pinned）；
+  //   ② 四类任务主选有类别强度且候选更弱/未评估 ⇒ 不换（skipped_weaker_category）。其余路径逐字旧行为。
   let costGuardrailSwapped = false;
+  let costGuardrail: 'swapped' | 'skipped_pinned' | 'skipped_weaker_category' | 'not_needed' = 'not_needed';
   if (modelStrategy !== 'cost-optimal') {
     try {
       const cheaper = await ansClient.getOptimalModel({ ...modelReq, strategy: 'cost-optimal' } as Parameters<typeof ansClient.getOptimalModel>[0]) as Record<string, unknown>;
       if (String(cheaper?.model_name) !== String(modelResult.model_name)
         && isCheaperFullMatch({ demandCaps: modelCaps, primaryInputPrice: modelResult.input_price_per_1k as number, candidate: cheaper })) {
-        applySwap({
-          url: String(cheaper.url), model_name: String(cheaper.model_name), api_key: cheaper.api_key as string | undefined,
-          capabilities: cheaper.capabilities, input_price_per_1k: cheaper.input_price_per_1k, output_price_per_1k: cheaper.output_price_per_1k,
-          provider_id: cheaper.provider_id, provider_currency: cheaper.provider_currency,
-        }, 'reuse');
-        // zx_20261212_2 B9（F26）：换到更便宜的模型时，模型行 id 也要跟着换。
-        if (cheaper.model_id) modelResult.model_id = cheaper.model_id;
-        costGuardrailSwapped = true;
-        logger.info({ taskId: taskId.slice(0, 8), from: String(modelResult.model_name), to: String(cheaper.model_name), strategy: modelStrategy }, '选型成本护栏：同能力更便宜的模型被采用');
+        const primaryKey = String(modelResult.model_name ?? '');
+        const cheaperKey = String(cheaper?.model_name ?? '');
+        const pinnedPrimary = !!pinned?.requested && normalizeModelKey(pinned.requested) === normalizeModelKey(primaryKey);
+        const pinnedCheaper = !!pinned?.requested && normalizeModelKey(pinned.requested) === normalizeModelKey(cheaperKey);
+        const primaryStrength = taskCategory ? categoryStrengthOf(primaryKey, taskCategory) : null;
+        const cheaperStrength = taskCategory ? categoryStrengthOf(cheaperKey, taskCategory) : null;
+        if (pinnedPrimary) {
+          costGuardrail = 'skipped_pinned';
+          logger.info({ taskId: taskId.slice(0, 8), from: primaryKey, skipped: cheaperKey, strategy: modelStrategy }, '选型成本护栏：主选为用户指定模型，保持不换');
+        } else if (!pinnedCheaper && taskCategory && primaryStrength !== null && (cheaperStrength === null || cheaperStrength < primaryStrength)) {
+          costGuardrail = 'skipped_weaker_category';
+          logger.info({ taskId: taskId.slice(0, 8), from: primaryKey, skipped: cheaperKey, strength: primaryStrength, candidateStrength: cheaperStrength, category: taskCategory }, '选型成本护栏：更便宜候选的类别强度更低/未评估，保持不换');
+        } else {
+          applySwap({
+            url: String(cheaper.url), model_name: String(cheaper.model_name), api_key: cheaper.api_key as string | undefined,
+            capabilities: cheaper.capabilities, input_price_per_1k: cheaper.input_price_per_1k, output_price_per_1k: cheaper.output_price_per_1k,
+            provider_id: cheaper.provider_id, provider_currency: cheaper.provider_currency,
+          }, 'reuse');
+          // zx_20261212_2 B9（F26）：换到更便宜的模型时，模型行 id 也要跟着换。
+          if (cheaper.model_id) modelResult.model_id = cheaper.model_id;
+          costGuardrailSwapped = true;
+          costGuardrail = 'swapped';
+          logger.info({ taskId: taskId.slice(0, 8), from: String(modelResult.model_name), to: String(cheaper.model_name), strategy: modelStrategy }, '选型成本护栏：同能力更便宜的模型被采用');
+        }
       }
     } catch { /* fail-open：护栏失败不影响主选 */ }
   }
@@ -505,7 +535,6 @@ export async function selectModelForTask(o: {
   // zx_20261107_1 B6：指定（恢复路 > 任务级 > 项目级 > 全局默认）由 `resolvePinnedModel` **一处**裁定。
   //   恢复路仍是第一优先 ⇒ 既有恢复行为逐字不变；zx_20261217_2 S5 起传入 `taskId` 读任务级覆盖
   //   （第三级覆盖：任务 > 项目 > 全局；池外不硬塞，照下方既有回落路径如实回落）。
-  const pinned = resolvePinnedModel(db, projectId, preferredModel, taskId);
   const wantedModel = pinned?.requested ?? '';
   // zx_20261214_1 B8（M1）：降级通知判「同名」的基准是**用户指定/固定**的模型（pinned.requested），
   //   不是 ANS 首跳返回的名字——首跳可能已被换过，拿它比会把「同名换端点」误报成「换了模型」。
@@ -529,7 +558,7 @@ export async function selectModelForTask(o: {
     const hit = pool.find((x) => String(x.ep.model_name ?? '') === wantedModel);
     preferredInPool = !!hit;
     if (hit && hit.ep !== mr) {
-      for (const k of ['model_id', 'model_name', 'url', 'api_key', 'max_output_tokens', 'context_window', 'input_price_per_1k', 'output_price_per_1k', 'provider_id', 'provider_currency', 'capabilities'] as const) {
+      for (const k of ['model_id', 'model_name', 'url', 'api_key', 'max_output_tokens', 'context_window', 'input_price_per_1k', 'output_price_per_1k', 'cache_read_price_per_1k', 'provider_id', 'provider_currency', 'capabilities'] as const) {
         if (hit.ep[k] !== undefined) mr[k] = hit.ep[k];
       }
       if (hit.ep.model_id !== undefined) mr.id = hit.ep.model_id;
@@ -804,6 +833,14 @@ export async function selectModelForTask(o: {
       ? modelResult.provider_currency
       : null,
     pinned: pinnedSelection,
+    ...(taskCategory ? {
+      categoryFit: {
+        category: taskCategory,
+        strength: categoryStrengthOf(String(modelResult.model_name ?? ''), taskCategory),
+        preferred: !!pinned?.requested && normalizeModelKey(pinned.requested) === normalizeModelKey(modelResult.model_name),
+      },
+    } : {}),
+    ...(modelStrategy !== 'cost-optimal' ? { cost_guardrail: costGuardrail } : {}),
   };
   selection.reason = formatModelSelectionReason(selection);
   const selectLine = `[选型] ${selection.reason}`;
@@ -811,6 +848,13 @@ export async function selectModelForTask(o: {
     db.prepare(
       "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
     ).run(crypto.randomUUID(), taskId, selectLine);
+    if (taskCategory && selection.categoryFit) {
+      const cf = selection.categoryFit;
+      const src = cf.preferred ? '指定优先' : cf.strength !== null ? `强度 ${cf.strength}` : '未评估';
+      db.prepare(
+        "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))"
+      ).run(crypto.randomUUID(), taskId, `[类别契合] ${taskCategory}（${TASK_FIT_CATEGORY_LABEL[taskCategory]}）→ ${selection.model}（${src}）`);
+    }
   } catch { /* 记不上不阻断执行 */ }
   // zx_20261107_1 B6：结构化副本落 `context_json.model_selection`——**只 `json_set` 一个键**，
   //   绝不整份覆写（`context_json` 的兄弟键：附件/目标/方案…不能被这一笔抹掉）。

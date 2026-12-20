@@ -12,6 +12,9 @@ export const APPROVAL_LIVE_TYPES = [
   'node.request_answered',     // 跨机：已作答
   'node.request_result',       // 跨机：收口（待答清单可能随之变化）
   'node.request_dispatched',   // 跨机：新派出一单
+  'node.request_pending_admin', // zx_20261220_3 S4：跨机派单待本机管理员确认
+  'task.answer_recorded',       // zx_20261220_3 S5：IM/桌面答复落账
+  'external.intent_decided',    // zx_20261220_3 S5：设备计划审批决定
 ] as const;
 
 /** 兜底轮询间隔（崩溃/漏事件时最迟这么久对齐一次）。 */

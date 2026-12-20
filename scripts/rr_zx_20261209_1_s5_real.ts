@@ -17,6 +17,7 @@
  *     只复现「既有回执长什么样」，零新增交互入口。
  *   · 主体包进 async main（本仓 scripts 无 "type":"module"，顶层 await 需函数包裹——同 s4_real）。
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -28,18 +29,22 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const REAL_DB = process.env.WA_AB_CREDS_DB || path.join(ROOT, 'data', 'worker-ant-server.db');
 
 function readAnsSettings(): { url?: string; apiKey?: string; secretKey?: string } {
+  if (!liveDbAccessAllowed()) {
+    console.log(liveDbSkipLine('真库 settings 读取（可用 ANS_* 环境变量）'));
+    return {};
+  }
   const req = createRequire(import.meta.url);
   // 只读真库 settings。better-sqlite3 ABI 与本进程不符时退 node:sqlite（同 initDatabase 兜底口径）。
   try {
-    const m = req('better-sqlite3') as { default?: new (f: string) => never };
-    const Ctor = (m.default ?? m) as new (f: string) => { prepare(sql: string): { get(...args: unknown[]): unknown } };
-    const db = new Ctor(REAL_DB);
+    const m = req('better-sqlite3') as { default?: new (f: string, o?: { readonly?: boolean }) => never };
+    const Ctor = (m.default ?? m) as new (f: string, o?: { readonly?: boolean }) => { prepare(sql: string): { get(...args: unknown[]): unknown } };
+    const db = new Ctor(REAL_DB, { readonly: true });
     const get = (key: string): string | undefined =>
       (db.prepare(`SELECT value FROM wa_settings WHERE key = '${key}'`).get() as { value?: string } | undefined)?.value;
     return { url: get('ans_server_url'), apiKey: get('ans_api_key'), secretKey: get('ans_secret_key') };
   } catch {
-    const { DatabaseSync } = req('node:sqlite') as { DatabaseSync: new (f: string) => { prepare(sql: string): { get(...args: unknown[]): unknown } } };
-    const db = new DatabaseSync(REAL_DB);
+    const { DatabaseSync } = req('node:sqlite') as { DatabaseSync: new (f: string, o?: { readOnly?: boolean }) => { prepare(sql: string): { get(...args: unknown[]): unknown } } };
+    const db = new DatabaseSync(REAL_DB, { readOnly: true });
     const get = (key: string): string | undefined =>
       (db.prepare(`SELECT value FROM wa_settings WHERE key = '${key}'`).get() as { value?: string } | undefined)?.value;
     return { url: get('ans_server_url'), apiKey: get('ans_api_key'), secretKey: get('ans_secret_key') };
@@ -54,7 +59,7 @@ async function main(): Promise<void> {
     secretKey: creds.secretKey || process.env.ANS_SECRET_KEY || process.env.WA_ANS_SECRET_KEY,
   };
   if (!finalCreds.apiKey || !finalCreds.secretKey) {
-    console.log('[跳过] 真库 settings 没有 ans_api_key/ans_secret_key（也可用 ANS_* 环境变量）——真实模型链路证据跳过；受控回归 rr_zx_20261209_1_s5 覆盖管道逻辑。');
+    console.log('[跳过] 未取得 ans_api_key/ans_secret_key（真库未授权时需先停桌面设 RR_ALLOW_LIVE_DB=1；也可用 ANS_* 环境变量）——真实模型链路证据跳过；受控回归 rr_zx_20261209_1_s5 覆盖管道逻辑。');
     process.exit(0);
   }
 

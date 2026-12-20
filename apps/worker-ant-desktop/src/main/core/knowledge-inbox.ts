@@ -19,6 +19,8 @@
 import { normalizeLessonContent } from './lesson-text.js';
 import { listSuggestedDomainPacks } from './domain-pack.js';
 import { listProposals } from './self-evolve.js';
+// zx_20261220_2 S4：待决提案的证据时效复核（只读；缺表/读不到只影响 health 字段，不拖垮第④组）。
+import { buildPendingHealth } from './self-evolve-pending-health.js';
 // zx_20261122_1 M4「自·见」：已生效规则提案的「批准前后同类拒绝频率」只读复盘。
 import { ruleProposalImpact, type RuleProposalImpact } from './self-evolve-impact.js';
 // zx_20261130_2 S4/S5（批二 · 闭环）：三类提案同一把尺（ImpactReport）+ 一张改进账（impactSummary）。
@@ -126,6 +128,11 @@ export interface ProposalItem {
   quarantineReason?: string;
   /** 最近一次隔离时刻（DB 口径，UTC）。 */
   quarantineAt?: string;
+  /**
+   * zx_20261220_2 S4：待决提案的证据时效复核（`buildPendingHealth` 同源投影）。
+   * 只读；`verdict` 三态 holds / insufficient / unknown，`text` 直接给人看。
+   */
+  health?: { ageDays: number | null; verdict: 'holds' | 'insufficient' | 'unknown'; text: string };
 }
 
 export interface KnowledgeInbox {
@@ -166,6 +173,8 @@ export type ImpactSummaryGroup =
 export interface KnowledgeInboxOpts {
   /** 每项最多展示多少条；缺省 20，钳在 1..100。 */
   limit?: number;
+  /** 证据时效复核的固定时钟（rr 用；缺省取当前时刻）。 */
+  nowMs?: number;
 }
 
 export const KNOWLEDGE_INBOX_DEFAULT_LIMIT = 20;
@@ -349,14 +358,21 @@ function groupPacks(db: InboxDb, limit: number): InboxGroup<PackItem> {
 
 /* ── ④ 待审自进化提案 ───────────────────────────────────────── */
 
-function groupProposals(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
+function groupProposals(db: InboxDb, limit: number, nowMs?: number): InboxGroup<ProposalItem> {
   if (!tableExists(db, 'wa_self_evolve_proposals')) return errGroup(new Error('缺少表 wa_self_evolve_proposals'));
   const all = listProposals(db as unknown as Parameters<typeof listProposals>[0], 200);
   const pending = all.filter((p) => String(p.status ?? '') === 'pending');
+  // zx_20261220_2 S4：一次构建证据时效复核映射（与待办列表同一把尺；读失败只省略 health，不谎报）。
+  let healthById = new Map<string, { ageDays: number | null; verdict: 'holds' | 'insufficient' | 'unknown'; text: string }>();
+  try {
+    const h = buildPendingHealth(db as never, { nowMs });
+    for (const it of h.items) healthById.set(it.id, { ageDays: it.ageDays, verdict: it.verdict, text: it.text });
+  } catch { /* 复核读不到 ⇒ 不附 health，列表照常 */ }
   return okGroup(
     pending.length,
     pending.slice(0, limit).map((p) => {
       const impact = ruleProposalImpact(db as unknown as Parameters<typeof ruleProposalImpact>[0], p);
+      const health = healthById.get(String(p.id ?? ''));
       return {
         id: String(p.id ?? ''),
         kind: String(p.kind ?? ''),
@@ -369,6 +385,7 @@ function groupProposals(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
         counterEvidence: p.counter_evidence == null ? null : String(p.counter_evidence),
         counterKind: p.counter_kind == null ? null : String(p.counter_kind),
         ...(impact ? { impact } : {}),
+        ...(health ? { health } : {}),
       };
     }),
   );
@@ -482,7 +499,7 @@ export function buildKnowledgeInbox(db: InboxDb, opts: KnowledgeInboxOpts = {}):
     lessons: safe(() => groupLessons(db, limit, "l.status = 'pending'", [])),
     skills: safe(() => groupSkills(db, limit)),
     packs: safe(() => groupPacks(db, limit)),
-    proposals: safe(() => groupProposals(db, limit)),
+    proposals: safe(() => groupProposals(db, limit, opts.nowMs)),
     rulesInEffect: safe(() => groupRulesInEffect(db, limit)),
     // zx_20261204_9 S5「方·待」：方案任务完成后仍未裁定的 P/Q 条目（只读；独立失败，不影响其余组）。
     planPending: safe(() => listPlanPending(db, { limit })),

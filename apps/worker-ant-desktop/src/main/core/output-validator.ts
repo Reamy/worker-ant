@@ -24,7 +24,7 @@ import { decodePlainText } from './doc-text.js';
 import { extractPdfText } from './pdf-text.js';
 import { checkLargeDocument } from './large-doc-check.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal, auxUsageDetail, auxCostFromUsage } from './aux-llm-usage.js';
 
 const logger = createLogger('output-validator');
 
@@ -259,6 +259,9 @@ export interface ValidationResult {
   llmCheck?: { sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; upstreamError?: string; attempts?: number };
   /** 省耗账实(2026-09-06 zx_1 1a): 本次 LLM 校验实际消耗的估算 token（取不到 usage 时按字÷4 估算；0/缺省=未发生 LLM） */
   usage?: number;
+  /** zx_20261220_3 S1：真实 input/output 与折算成本（供任务 side 账并入）。 */
+  usagePair?: { input: number; output: number };
+  costCny?: number;
   /**
    * zx_20261028_2 M3：`status==='unknown'` 时的**人话原因**（超时 / 辅助模型不可用 / 内容不可解码）。
    * 「未核」与「充分」必须说得清是哪种——否则取证面只能二选一，等于把"没量"写成"量过且合格"。
@@ -660,7 +663,7 @@ async function llmSufficiencyCheck(
   filePath: string,
   archetype: string,
   budget?: SufficiencyBudget,
-): Promise<{ sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; usage?: number; confidence?: number; upstreamError?: string; attempts?: number }> {
+): Promise<{ sufficient: boolean; reason: string; suggestion: string; missingAspects: string[]; unavailable?: boolean; reasonCode?: SufficiencyUnavailableReason; usage?: number; usagePair?: { input: number; output: number }; costCny?: number | null; confidence?: number; upstreamError?: string; attempts?: number }> {
   // zx_20261109_1 B3：本轮已熔断 ⇒ 立即记"未核"，不再为后续文件各等一次。
   if (budget?.breaker?.tripped) {
     return { sufficient: true, reason: '本轮辅助模型已超时，未再等待', suggestion: '', missingAspects: [], unavailable: true, reasonCode: 'timeout' };
@@ -742,7 +745,11 @@ async function llmSufficiencyCheck(
       ),
     });
     logger.info({ filePath: path.basename(filePath), model: modelResult.model_name, ms: Date.now() - genStartedAt, attempts: llmAttempts }, '内容充分性校验完成');
-    reportAuxLlmResult(ansClient, modelResult.model_name, result);
+    const valPricing = auxPricingFromOptimal(modelResult);
+    reportAuxLlmResult(ansClient, modelResult.model_name, result, undefined, valPricing);
+    const valDetail = auxUsageDetail(result.usage);
+    const valUsagePair = { input: valDetail.tokensIn, output: valDetail.tokensOut };
+    const valCost = auxCostFromUsage(result.usage, valPricing, modelResult.model_name);
 
     const text = String(result.text ?? '');
     const parsedV = parseSufficiencyVerdict(text);
@@ -757,6 +764,8 @@ async function llmSufficiencyCheck(
         reasonCode: 'undecodable',
         upstreamError: parsedV.error.slice(0, 240),
         attempts: llmAttempts,
+        ...(valUsagePair.input + valUsagePair.output > 0 ? { usagePair: valUsagePair } : {}),
+        ...(valCost !== null ? { costCny: valCost } : {}),
       };
     }
     const parsed = parsedV;
@@ -772,6 +781,8 @@ async function llmSufficiencyCheck(
       // system+prompt 长度估算（原式 `win.text.length + taskDescription.length` 既含不再送出的题面、
       // 又漏掉窗口以外的提示词骨架）。
       usage: llmTokens || estimateTokensFromChars(system.length + prompt.length + text.length),
+      ...(valUsagePair.input + valUsagePair.output > 0 ? { usagePair: valUsagePair } : {}),
+      ...(valCost !== null ? { costCny: valCost } : {}),
       attempts: llmAttempts,
     };
   } catch (err) {
@@ -856,6 +867,8 @@ export async function validateOutput(
     quickCheck: quick,
     llmCheck: llm,
     usage: llm.usage,
+    ...(llm.usagePair ? { usagePair: llm.usagePair } : {}),
+    ...(typeof llm.costCny === 'number' ? { costCny: llm.costCny } : {}),
     reason: status === 'unknown' ? (llm.reason || '辅助模型不可用') : (llm.reason || undefined),
   };
 }

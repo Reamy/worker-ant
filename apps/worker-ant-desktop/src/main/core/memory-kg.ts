@@ -18,7 +18,8 @@ import { auxModelRequest } from './model-request.js';
 // zx_20261018_3 批一: 项目类主语＝项目名（与旧行回填同一处真源）。
 import { projectSubjectFor } from './memory-kg-subjects.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal } from './aux-llm-usage.js';
+import { tryConsumeLlmCall, recordLlmBudgetUsage, MEMORY_LONG_JSON_MAX_TOKENS, type LlmCallBudget } from './memory-llm-budget.js';
 
 const logger = createLogger('memory');
 
@@ -148,7 +149,7 @@ export function extractTriples(mgr: MemoryKgHost, text: string, projectId: strin
 }
 
 /** LLM驱动的三元组提取：用低成本模型从文本中提取关系 */
-export async function extractTriplesWithLLM(mgr: MemoryKgHost, text: string, projectId: string, taskId: string): Promise<number> {
+export async function extractTriplesWithLLM(mgr: MemoryKgHost, text: string, projectId: string, taskId: string, budget?: LlmCallBudget): Promise<number> {
   if (!text || text.length < 50) return 0;
   const prompt = `从以下任务输出中提取知识三元组（主体-关系-客体）。每条三元组表示一个实体之间的关系。
 
@@ -172,12 +173,15 @@ ${text.slice(0, 3000)}
 只返回JSON数组，不要其他文字。`;
 
   try {
+    if (!tryConsumeLlmCall(budget)) return 0;
     const m = await mgr.ansClient.getOptimalModel(auxModelRequest());
     if (!m?.url || !m?.api_key || !m?.model_name) return 0;
     const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
     const model = provider(m.model_name);
-    const result = await generateText({ model, prompt, temperature: 0.2, maxTokens: m.max_output_tokens || 4096 });
-    reportAuxLlmResult(mgr.ansClient, m.model_name, result, projectId);
+    const result = await generateText({ model, prompt, temperature: 0.2, maxTokens: MEMORY_LONG_JSON_MAX_TOKENS });
+    const pricing = auxPricingFromOptimal(m);
+    reportAuxLlmResult(mgr.ansClient, m.model_name, result, projectId, pricing);
+    recordLlmBudgetUsage(budget, result.usage, pricing, m.model_name);
     const content = result.text || '';
     const jsonMatch = content.match(/\[[\s\S]*\]/);
     if (!jsonMatch) return 0;

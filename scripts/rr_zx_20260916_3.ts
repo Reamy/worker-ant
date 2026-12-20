@@ -53,6 +53,7 @@
  * ⚠ 本文件**不打开真库**，不改变任何生产行为。
  * ⚠ 末尾的 build 钉读 `dist` ⇒ **tsup 必须先于本脚本**（P6 取产物内 build 值本身）。
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -553,7 +554,10 @@ function main(): void {
 
     // 真库只读旁证（有则断言，无则**如实跳过**，不冒充通过）
     let dbNote = '跳过（真库不可得）';
-    try {
+    if (!liveDbAccessAllowed()) {
+      console.log(liveDbSkipLine('C-3 真库只读旁证'));
+      dbNote = '跳过（活库未授权）';
+    } else try {
       const real = new DatabaseSync(path.join(root, 'data/worker-ant-server.db'), { readOnly: true } as never);
       const row = real.prepare("SELECT id, status, quality_score, context_json FROM wa_tasks WHERE id LIKE '5126b303%'").get() as
         { id?: string; status?: string; quality_score?: number; context_json?: string } | undefined;
@@ -878,7 +882,10 @@ function main(): void {
 
       // 真库只读旁证：标本**未被回填**（承本仓约定：存量脏账本轮只出只读清单）
       let dbNote4 = '跳过（真库不可得）';
-      try {
+      if (!liveDbAccessAllowed()) {
+        console.log(liveDbSkipLine('D-4 真库只读旁证'));
+        dbNote4 = '跳过（活库未授权）';
+      } else try {
         const real = new DatabaseSync(path.join(root, 'data/worker-ant-server.db'), { readOnly: true } as never);
         const row = real.prepare("SELECT id, status, quality_score, context_json FROM wa_tasks WHERE id LIKE '3b6e2263%'").get() as
           { id?: string; status?: string; quality_score?: number; context_json?: string } | undefined;

@@ -72,6 +72,9 @@ const KEY_OF: Record<AppEventType, string> = {
 const EXACT_CLASS: Record<string, AppEventType> = {
   // 「要你管」域：任务在等输入 / 知识待办 / 模型建议 / IM 未读 / 前瞻到期
   'task.awaiting_input': 'approval.needed',
+  // zx_20261220_3 S5：IM 答复落账 / 设备计划审批决定——同属「要你管」域（待办即时刷新）。
+  'task.answer_recorded': 'approval.needed',
+  'external.intent_decided': 'approval.needed',
   // zx_20261218_14 S4：跨机派单待接收端管理员确认——属「要你管」域（授权台/徽标/面板即时刷新）。
   'node.request_pending_admin': 'approval.needed',
   'knowledge.changed': 'approval.needed',

@@ -45,7 +45,7 @@ import {
   type NodeIdentity,
   type NodeSettingDb,
 } from './node-identity.js';
-import { isNodeRole, type NodeRegistrationRequest, type NodeCard } from '@worker-ant/shared-types';
+import { isNodeRole, isNodeRelayConfirmMode, type NodeRelayConfirmMode, type NodeRegistrationRequest, type NodeCard } from '@worker-ant/shared-types';
 import { buildNodeCard } from './node-card.js';
 import type { PresenceProbe } from './node-card.js';
 // zx_20261201_1 S1（O1「在场」）：两个运行期信号——已批准端数（库）+ 入站门是否开着（服务状态）。
@@ -62,6 +62,7 @@ import { resolveTeamGate } from './team-gate.js';
 // zx_20261130_2 S6（M1）：本机**档位**与派生它那件事同源——读许可的唯一入口 `resolveLicenseTier`，
 //   不在此另判一次许可证（否则同一件事两把尺）。`license.js` 已被上面 `team-gate.js` 运行期加载，无新增环。
 import { resolveLicenseTier, type LicenseSettingDb, type ResolveLicenseOpts } from './license.js';
+import { readRelayConfirmMode } from './node-relay-approval.js';
 import type { LicenseTier } from './feature-limits.js';
 
 /** 余力的四个来源（`capacity_free_ratio` 取严的候选）；数组顺序即并列时的定序。 */
@@ -190,6 +191,8 @@ export interface NodeEnvSnapshot {
    *   ⚠ **不进能力卡与门牌**；仅随心跳到 ANS、只落 `ans_nodes.reach_addr` 一列。
    */
   reachable?: NodeReachable | null;
+  /** zx_20261220_3 S3：本机值守方式（对端/派单方可见；读不到如实 off）。 */
+  relay_confirm_mode: NodeRelayConfirmMode;
   collected_at: string;
 }
 
@@ -209,6 +212,8 @@ export interface CollectEnvOpts {
   licenseOpts?: ResolveLicenseOpts;
   /** zx_20261217_4 S1：网卡枚举（受控回归注入固定标本）；缺省 `os.networkInterfaces()`。 */
   ifaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+  /** zx_20261220_3 S3：注入已采样的 CPU 利用率（给了就不再调采样器——同拍单采）。 */
+  cpuUsage?: number | null;
 }
 
 /** 真机用的 CPU 采样器单例——有状态，全进程共用一个（回归各造各的，见 `cpu-sampler.ts` 注释）。 */
@@ -308,8 +313,8 @@ export function collectNodeEnv(db: NodeSettingDb, opts: CollectEnvOpts = {}): No
   const freeMem = os.freemem();
   const denom = PROJECT_CONCURRENCY_DEFAULT;
 
-  // M1：真 CPU 利用率（两次采样做差；首次返回 null）。
-  const cpuUsage = (opts.cpuSampler ?? defaultCpuSampler).sample().percent;
+  // M1：真 CPU 利用率（两次采样做差；首次返回 null）。S3：外部给了 cpuUsage 就直接用（同拍单采）。
+  const cpuUsage = opts.cpuUsage !== undefined ? opts.cpuUsage : (opts.cpuSampler ?? defaultCpuSampler).sample().percent;
 
   // M2：机器余力 = 四源取严（最紧的一项即瓶颈）。任一源不可知则只用可知者；全不可知 ⇒ null。
   const cpuSpare = cpuUsage == null ? null : Math.max(0, (100 - cpuUsage) / 100);
@@ -376,6 +381,12 @@ export function collectNodeEnv(db: NodeSettingDb, opts: CollectEnvOpts = {}): No
     capacity_basis: capacity.basis,
     tier,
     ...reachableField,
+    relay_confirm_mode: (() => {
+      try {
+        const mode = readRelayConfirmMode(db as unknown as Parameters<typeof readRelayConfirmMode>[0]);
+        return isNodeRelayConfirmMode(mode) ? mode : 'off';
+      } catch { return 'off'; }
+    })(),
     collected_at: new Date(opts.now ?? Date.now()).toISOString(),
   };
 }
@@ -410,12 +421,16 @@ export interface NodeHeartbeatHandle {
   tick(): Promise<void>;
   stop(): void;
   getState(): NodeHeartbeatState;
+  /** zx_20261220_3 S3：最近一拍的环境快照（供编排器同拍复用，避免二次采样 CPU）。 */
+  latestEnv(): NodeEnvSnapshot | null;
 }
 
 export interface StartHeartbeatOpts {
   send: HeartbeatSend;
   /** 心跳周期（秒）；缺省读 `node.heartbeat_sec` → 共享缺省。 */
   intervalSec?: number;
+  /** zx_20261220_3 S3：取磁盘余量的卷路径（与编排器同卷）；缺省 cwd。 */
+  dataDir?: string;
   /** 缺省 true（立即 tick 一次 + 起定时器）；回归传 false 手动驱动。 */
   autoStart?: boolean;
   /** 注入时钟（受控回归用）；缺省 `Date.now`。 */
@@ -456,10 +471,12 @@ export function startNodeHeartbeat(db: NodeSettingDb, opts: StartHeartbeatOpts):
 
   const state: NodeHeartbeatState = { lastOkAt: null, lastError: null, consecutiveFailures: 0, staleSince: null };
   let timer: ReturnType<typeof setInterval> | null = null;
+  let latestEnv: NodeEnvSnapshot | null = null;
 
   const tick = async (): Promise<void> => {
     const identity = ensureNodeIdentity(db);
-    const env = collectNodeEnv(db);
+    const env = collectNodeEnv(db, opts.dataDir ? { dataDir: opts.dataDir } : {});
+    latestEnv = env;
     // 恢复中的那一跳：把缺口起点捎进载荷（`stale_since` 在**下一跳**才消失——此处 state 尚未清）。
     const payload = state.staleSince ? { ...env, stale_since: state.staleSince } : env;
     // M11：能力卡随心跳上送。`platform` 取**同一份** env（不另采），免得卡与 status 各报各的平台。
@@ -500,6 +517,7 @@ export function startNodeHeartbeat(db: NodeSettingDb, opts: StartHeartbeatOpts):
     tick,
     stop() { if (timer) { clearInterval(timer); timer = null; } },
     getState() { return { ...state }; },
+    latestEnv() { return latestEnv; },
   };
 }
 

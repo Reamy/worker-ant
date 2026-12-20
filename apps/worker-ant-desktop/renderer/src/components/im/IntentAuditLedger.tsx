@@ -8,6 +8,7 @@
  * 与通知账各开各的折叠：一个问"理解对不对"，一个问"通知发没发"。
  */
 import { useState } from 'react';
+import { useAppEvent, useAppEventRefresher } from '../../lib/useAppEvents';
 import { useNavigate } from 'react-router-dom';
 import { Section } from '../ui/Card';
 import { im } from '../../lib/ipc';
@@ -36,6 +37,9 @@ export function IntentAuditLedger({ channelId }: { channelId?: string | null }) 
     } finally { setAuditLoading(false); }
   }
   function toggleIntentAudit() { const next=!auditOpen; setAuditOpen(next); if(next) void loadIntentAudit(); }
+  // zx_20261220_3 S5：展开态订阅入站事件 + 全局 60s 兜底（保留手动刷新）。
+  useAppEvent('nodes', (env) => { if (auditOpen && env.payload.type === 'im.message_inbound') void loadIntentAudit(); });
+  useAppEventRefresher(() => { if (auditOpen) void loadIntentAudit(); });
   async function handleIntentAuditExport() {
     setAuditMsg(null);
     try {

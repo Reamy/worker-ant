@@ -1,6 +1,6 @@
 # 工蚁系统安全策略
 
-> 适用形态（2026-12-18，v0.13.0）：Electron 桌面端（引擎运行在 main 进程内）+ ANS（`:27183`）。
+> 适用形态（2026-12-20，v0.14.0）：Electron 桌面端（引擎运行在 main 进程内）+ ANS（`:27183`）。
 > 本文明确安全边界、威胁模型与各层防护的**真实局限**；不含已归档形态（Docker 三容器、JWT RBAC、IM webhook 端点）。
 
 ## 安全哲学
@@ -107,6 +107,18 @@
 - **设备控制失败最多重试 1 次**：只对 `transient`（超时 / 连接失败 / 设备忙 / HTTP 5xx）退避 300ms 重试 1 次；`permanent`（未授权 / 不可控 / 不存在 / 非私网 / 4xx / 缺配置）与 `unknown` 一次也不重试；同设备 5 分钟至多一条失败通知；全程写 `device.control_failed` 事件与既有动作审计。
 - **确定性压缩仍 fail-open**：新增 `search` / `listing` / `json` 三类只做结构折叠；认不出 / 压完不小 / 异常 ⇒ 原文逐字节原样；只报字符口径，不报 token / 百分比。
 - **模型推荐与技能草案不越权**：推荐只排序展示，不自动改默认；岗位技能草案须人批才注册；团队包技能导入前须选目标项目、落 `pending` 草案；本地技能查询不再静默吞掉 SQL 错（`wa_project_skills` 缺列已修）。
+
+### 云许可取件柜、匿名使用统计与成本账（v0.14.0）
+
+- **Cloudflare 只做已签好文本的取件柜**：不存私钥、不验签、不做联网许可校验；桌面端取到文本后仍走本地 `verifyLicense`（内嵌公钥验签 + 到期 + 设备绑定）才激活。无许可仍 fail-open 到社区档；**吊销只把取件状态置为 `revoked` 并清空云端文本，已激活的离线许可无法远程失效**。
+- **取件与订单接口**：`POST /api/license/claim` 体 ≤4KB，`order_no` 4–64 位 `[A-Za-z0-9_-]`、`fingerprint` 形如 `XXXX-XXXX-XXXX-XXXX`；同订单 60s 内第 9 个新指纹返回 429；`/api/admin/*` 全部要求 `Authorization: Bearer <LICENSE_ADMIN_TOKEN>`（未配置返回 503、错 token 401）；管理端列表**绝不返回 `license_text` 全文**，只回 `has_license` 与 `license_sha256` 前 12 位；不落库 IP / UA / Cookie / 邮箱 / 姓名。
+- **桌面端收银台**：受控 `BrowserWindow` 仅允许 `mbd.pub` https，`contextIsolation / sandbox / nodeIntegration:false`，不注入 preload；支付在面包多完成，工蚁不采集支付信息；旧「粘贴许可文本」保留在折叠区兜底。团队版同一订单号逐机取件（上限 20 台，服务端按已签发设备指纹去重并拦截超发）。
+- **匿名使用统计（打包版缺省开、设置页可关）**：仅 `app.isPackaged` 上报（dev 不报），启动后约 8 秒 + 每 6 小时一次；只收 5 个字段 `install_id`（随机 UUID v4，不是主机名 / MAC / 设备指纹 / 许可主体） / `app_version` / `platform` / `arch` / `license_tier`；不采集 IP / UA / Cookie / 主机名 / 许可文本 / 账号 / 项目 / 任务 / 文件内容；实例数 ≠ 下载数。关闭后立即停止后续上报（历史行不自动删）。详见 `docs/desktop-usage-reporting.md`。
+- **广告点击即时上报**：点击即触发 flush，与周期补报同匿名五字段口径（`event_id / campaign_id / surface / kind / occurred_at`），不读 IP / UA / Cookie。
+- **按任务类别选模型**：类别强度表是策展静态表，只参与排序与护栏判据；指定模型解析先于成本护栏，记录 `skipped_weaker_category` / `skipped_pinned`；推荐不保证最优，缺价如实 `null`。
+- **缓存/成本/步骤账**：provider 读数（`cached_tokens` / `reasoning_tokens`）原样入账；缓存折后价来自目录单价；缺读数如实说不可得，不补 0、不报未测过的百分比；`engine.run_compact=shadow/off` 可回退；`engine.quality_rubric` 仍缺省关（影子落账）。
+- **技能召回与偏好候选**：技能只召回已批准的项目技能（`名称 + 一句用途`，top-3，零命中不注入，注入行可审计）；偏好/习惯每日候选只落 `pending`，忽略习惯写服务端 `wa_settings`（按用户隔离、每用户上限 200）；自省提案仍只产待批、永不自动应用。
+- **IM 与桌面实时链路**：IM 审批仍答「允许/拒绝/继续/暂停/重放」等命令且高危不自动放行；平台事件进入既有事件总线；IM 配额受阻消息等待 24h 窗口并可复活，不丢弃正文；托盘显示 pending / blocked_quota 计数。
 
 ## 已知局限性
 

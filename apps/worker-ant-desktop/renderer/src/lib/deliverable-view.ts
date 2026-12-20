@@ -41,11 +41,27 @@ function utf8Bytes(s: string | undefined | null): number | null {
  * 这里**不乘系数**去"还原"字节（那是编造）：有快照正文就用正文**实算** UTF-8 字节（盘上字节的真身），
  * 没有正文就如实说"字符数"，并把"本列是字符数"写进 tooltip。两条路都不假装知道自己不知道的事。
  */
-export function versionSizeText(size: number | null | undefined, content: string | undefined | null): { text: string; title: string } {
+export function versionSizeText(
+  size: number | null | undefined,
+  content: string | undefined | null,
+  meta?: { snapshot_bytes?: number | null; truncated?: boolean },
+): { text: string; title: string } {
   const chars = size == null ? null : Number(size);
   const bytes = utf8Bytes(content);
   if (bytes != null) {
     return { text: formatBytes(bytes), title: `按该版快照正文实算 UTF-8 字节（库内 size 列存的是字符数 ${chars ?? '?'}，不是字节数）` };
+  }
+  // zx_20261220_5 S2：版本列表只回元数据（不拉正文）——字节由 main 按快照 BLOB 实算随元数据下发；
+  //   截断快照如实标「快照已截断」。既有「无正文且无元数据 ⇒ 字符数」路径原样保留。
+  const metaBytes = meta?.snapshot_bytes == null ? null : Number(meta.snapshot_bytes);
+  if (metaBytes != null && Number.isFinite(metaBytes)) {
+    if (meta?.truncated) {
+      return {
+        text: `${formatBytes(metaBytes)}（快照截断，全文 ${chars ?? '?'} 字符）`,
+        title: `按该版快照正文实算 UTF-8 字节；快照已截断（全文 ${chars ?? '?'} 字符），库内 size 列存的是字符数`,
+      };
+    }
+    return { text: formatBytes(metaBytes), title: `按该版快照正文实算 UTF-8 字节（库内 size 列存的是字符数 ${chars ?? '?'}，不是字节数）` };
   }
   if (chars != null && Number.isFinite(chars)) {
     return { text: `${chars} 字符`, title: '本列是字符数，不是字节数——该版无正文快照，无从实算盘上字节' };

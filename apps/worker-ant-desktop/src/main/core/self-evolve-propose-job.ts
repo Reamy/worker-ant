@@ -17,7 +17,7 @@ import { recordCandidateProposals, type CandidateProposal } from './self-evolve-
 import { DEFAULT_SELF_EVOLVE_VERIFY_CMDS, SELF_EVOLVE_KINDS, type SelfEvolveKind } from './self-evolve.js';
 import { parseDenyKind } from './self-evolve-scan.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal } from './aux-llm-usage.js';
 // zx_20261204_4 S7「进」：提案证据不再只看「被拒了多少次」，也看模型与跨机派发的实绩。
 import { collectModelPerformance } from './model-performance.js';
 import { listNodeDispatchRecords } from './node-dispatch-log.js';
@@ -223,7 +223,7 @@ export async function runSelfEvolvePropose(
         maxTokens: 1500,
         temperature: 0.2,
       });
-      reportAuxLlmResult(args.client as unknown as { post(p: string, b: unknown): Promise<unknown> }, model.model_name, result);
+      reportAuxLlmResult(args.client as unknown as { post(p: string, b: unknown): Promise<unknown> }, model.model_name, result, undefined, auxPricingFromOptimal(model));
       answer = result.text || '';
     }
   } catch (err) {

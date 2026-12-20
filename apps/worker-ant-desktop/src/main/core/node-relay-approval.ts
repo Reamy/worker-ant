@@ -16,10 +16,52 @@
  */
 import { NODE_SETTING_KEYS, readNodeSetting, writeNodeSetting, type NodeSettingDb } from './node-identity.js';
 import { readSettingRaw } from './settings-bool.js';
-import type { AnsNodeRequest } from '@worker-ant/shared-types';
+import { NODE_RELAY_CONFIRM_LABEL, type AnsNodeRequest } from '@worker-ant/shared-types';
 
 export const RELAY_CONFIRM_MODES = ['off', 'accept', 'full'] as const;
 export type RelayConfirmMode = (typeof RELAY_CONFIRM_MODES)[number];
+
+/**
+ * zx_20261219_1 S3：值守方式的人话视图（**唯一词表**；渲染层经 `nodes:getRelayConfirm` 的 `views` 消费，
+ * 不在页面里写第二份字面量表）。行为判据仍是上方 `off/accept/full` 三值，本表只描述语义、不改门禁：
+ *   · `off`    无人值守：直接接单执行，执行中提问走上游（派单方）有界等待，完成直接回传；
+ *   · `accept` 有人值守 · 接单前确认：接单前问本机管理员，执行中提问仍问派单方；
+ *   · `full`   有人值守 · 全程确认：接单、执行中提问、完成交单都先问本机管理员。
+ */
+export interface RelayConfirmModeView {
+  value: RelayConfirmMode;
+  label: string;
+  summary: string;
+  description: string;
+}
+
+export const RELAY_CONFIRM_MODE_VIEWS: Record<RelayConfirmMode, RelayConfirmModeView> = {
+  off: {
+    value: 'off',
+    label: NODE_RELAY_CONFIRM_LABEL.off,
+    summary: '直接接单执行，需决策时问派单方',
+    description:
+      '收到派单直接执行；执行中需要人决定时向派单方反馈并等待答复（缺省 180 秒，超时按既有自决兜底）；完成后直接回传。',
+  },
+  accept: {
+    value: 'accept',
+    label: NODE_RELAY_CONFIRM_LABEL.accept,
+    summary: '接单前先由本机管理员确认',
+    description:
+      '收到派单先通知本机管理员（桌面待办 / IM）；管理员接单（可附补充要求）后才执行；执行中提问仍问派单方。',
+  },
+  full: {
+    value: 'full',
+    label: NODE_RELAY_CONFIRM_LABEL.full,
+    summary: '接单、提问、完成都经本机管理员',
+    description: '接单前、执行中需要决策、完成后交单都先问本机管理员；确认后才回传派单方。',
+  },
+};
+
+/** 返回值守方式视图的安全拷贝（顺序恒为 `RELAY_CONFIRM_MODES`）。 */
+export function relayConfirmModeViews(): RelayConfirmModeView[] {
+  return RELAY_CONFIRM_MODES.map((m) => ({ ...RELAY_CONFIRM_MODE_VIEWS[m] }));
+}
 
 export const RELAY_APPROVAL_STAGES = ['accept', 'clarify', 'complete'] as const;
 export type RelayApprovalStage = (typeof RELAY_APPROVAL_STAGES)[number];

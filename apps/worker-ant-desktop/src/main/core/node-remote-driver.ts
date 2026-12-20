@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { createLogger } from './logger.js';
 import { cancelNodeRequest, refreshDispatchResult, type DispatchIo, type DispatchEventSink } from './node-dispatcher.js';
-import { isNodeOnline } from '@worker-ant/shared-types';
+import { isNodeOnline, NODE_RELAY_CONFIRM_LABEL, type NodeRelayConfirmMode } from '@worker-ant/shared-types';
 import {
   REMOTE_ASSIGN_AT_KEY,
   REMOTE_ASSIGN_NODE_KEY,
@@ -657,7 +657,16 @@ export async function driveRemoteSubtasks(db: Database.Database, deps: DriveRemo
           },
         });
         appendSystemNote(db, taskId, `[协同·为什么降级] ${degradeReasonText('timeout_or_lost')}`);
-        appendSystemNote(db, taskId, `[协同·超时收回] 外派给 ${assign.nodeId.slice(0, 8)} 的子任务已等待超过 ${mins} 分钟仍未回传终态（对端崩/断网/慢），已**撤回外派归属**、退回本机调度。远端若稍后回传，本机不再据此改状态（该子任务已按本地路径重跑）。`);
+        let dutyHint = '';
+        // zx_20261220_3 S4：超时不额外读台账（保「超时不改派也不触网」不变式）；若本拍已为回收/改派读过台账，则据其提示对端有人值守。
+        try {
+          const peer = ledgerCache?.nodes.find((n) => n.node_id === assign.nodeId);
+          const modeRaw = peer?.status && typeof peer.status === 'object' ? (peer.status as Record<string, unknown>).relay_confirm_mode : undefined;
+          if (modeRaw === 'accept' || modeRaw === 'full') {
+            dutyHint = `（对端为${NODE_RELAY_CONFIRM_LABEL[modeRaw as NodeRelayConfirmMode]}，确认可能延迟）`;
+          }
+        } catch { /* 已缓存台账读不到不改变超时处置 */ }
+        appendSystemNote(db, taskId, `[协同·超时收回] 外派给 ${assign.nodeId.slice(0, 8)} 的子任务已等待超过 ${mins} 分钟仍未回传终态（对端崩/断网/慢），已**撤回外派归属**、退回本机调度。远端若稍后回传，本机不再据此改状态（该子任务已按本地路径重跑）。${dutyHint}`);
         logger.warn({ taskId, requestId: req.id, nodeId: assign.nodeId, status: req.status, timeoutMs }, '外派超时 ⇒ 撤归属退回本机调度');
       }
     }

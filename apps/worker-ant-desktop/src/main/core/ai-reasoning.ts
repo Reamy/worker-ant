@@ -122,12 +122,55 @@ export interface ReasoningProbe {
 
 /** 进程内已为哪些 tag 截断过（一个 Electron 主进程 ≈ 一次 run 周期 ⇒ 这就是"随 run 清理"） */
 const probeTruncated = new Set<string>();
+/** 进程内已写 `capped` 终止行的 tag（避免每次请求都再 stat / 再写）。 */
+const probeCapped = new Set<string>();
 
-function probeWrite(probe: ReasoningProbe, entry: Record<string, unknown>): void {
+/**
+ * zx_20261220_5 S3：探针每行只保留**首 4 + 尾 24** 条消息的形状（共 28；首部保 system、尾部保最近工具交互），
+ * 并另记 `messagesTotal` / `messagesOmitted`。旧实现每请求写全量 messages ⇒ 随步数 O(n²) 膨胀
+ * （真盘 32 MB / 661 行 ≈ 48 KB/行）。
+ */
+export const PROBE_MESSAGE_KEEP = 28;
+const PROBE_MESSAGE_HEAD = 4;
+/** 单任务探针文件上限：2 MB（含一条 `capped` 终止行；写前按预计字节判，超限即停写）。 */
+export const PROBE_FILE_MAX_BYTES = 2 * 1024 * 1024;
+
+/** 有界截取消息数组（不修改入参）：≤ 上限原样；否则首 4 + 尾 24，返回总条数/省略条数。 */
+export function trimProbeMessages<T>(messages: readonly T[]): { kept: T[]; total: number; omitted: number } {
+  const total = messages.length;
+  if (total <= PROBE_MESSAGE_KEEP) return { kept: messages.slice(), total, omitted: 0 };
+  const tail = PROBE_MESSAGE_KEEP - PROBE_MESSAGE_HEAD;
+  return {
+    kept: [...messages.slice(0, PROBE_MESSAGE_HEAD), ...messages.slice(total - tail)],
+    total,
+    omitted: total - PROBE_MESSAGE_KEEP,
+  };
+}
+
+/**
+ * zx_20261220_5 S3：探针落盘（导出供受控回归直跑）。有界：
+ *   · 单文件超过 `PROBE_FILE_MAX_BYTES` 前写一条 `{phase:'capped', reason:'file_size_cap'}` 后停写；
+ *   · 首写仍 `w`（一次 run 周期重置；与旧行为一致）。
+ */
+export function writeProbeEntry(probe: ReasoningProbe, entry: Record<string, unknown>): void {
   try {
+    if (probeCapped.has(probe.tag)) return;
+    const file = path.join(probe.dir, `${probe.tag}.jsonl`);
     const first = !probeTruncated.has(probe.tag);
     if (first) { probeTruncated.add(probe.tag); fs.mkdirSync(probe.dir, { recursive: true }); }
-    fs.writeFileSync(path.join(probe.dir, `${probe.tag}.jsonl`), JSON.stringify(entry) + '\n', { flag: first ? 'w' : 'a' });
+    const line = JSON.stringify(entry) + '\n';
+    if (!first) {
+      let size = 0;
+      try { size = fs.statSync(file).size; } catch { /* 文件不在 ⇒ 交给 append */ }
+      if (size + Buffer.byteLength(line, 'utf8') > PROBE_FILE_MAX_BYTES) {
+        probeCapped.add(probe.tag);
+        try {
+          fs.writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), phase: 'capped', reason: 'file_size_cap' }) + '\n', { flag: 'a' });
+        } catch { /* 终止行写不进也不阻断 */ }
+        return;
+      }
+    }
+    fs.writeFileSync(file, line, { flag: first ? 'w' : 'a' });
   } catch { /* 探针只做见证，绝不阻断执行 */ }
 }
 
@@ -138,15 +181,19 @@ const sha8 = (s: string): string => crypto.createHash('sha1').update(s).digest('
  *
  * 要坐实的那件事——"失败那一次的 assistant 消息与成功那几次差在哪"——恰好全在这个指纹里：
  * `hasReasoningContent` / `toolCalls` / `contentLen` 三项并列，就足以把形状差摊开。
+ * zx_20261220_5 S3：`messages` 只保留有界首尾窗口，另带 `messagesTotal` / `messagesOmitted`。
  */
 export function requestShape(body: unknown, turns: readonly ReasoningTurn[]): Record<string, unknown> {
   const src = (body ?? {}) as Record<string, unknown>;
   const list = Array.isArray(src.messages) ? src.messages : [];
+  const trimmed = trimProbeMessages(list);
   return {
     model: src.model,
     toolChoice: 'tool_choice' in src,
     backfilledTurns: turns.length,
-    messages: list.map((raw) => {
+    messagesTotal: trimmed.total,
+    messagesOmitted: trimmed.omitted,
+    messages: trimmed.kept.map((raw) => {
       const m = (raw ?? {}) as Record<string, unknown>;
       const content = typeof m.content === 'string' ? m.content : '';
       const rc = typeof m.reasoning_content === 'string' ? m.reasoning_content : '';
@@ -243,7 +290,7 @@ export function createReasoningAwareFetch(options: {
           const repaired = repairToolCallHistory(body.messages);
           if (repaired.repaired > 0) { body.messages = repaired.messages; dirty = true; }
         } catch { /* 守卫异常 ⇒ 原样透传 */ }
-        if (options.probe) probeWrite(options.probe, { at: new Date().toISOString(), phase: 'request', ...requestShape(body, turns) });
+        if (options.probe) writeProbeEntry(options.probe, { at: new Date().toISOString(), phase: 'request', ...requestShape(body, turns) });
         if (dirty) init = { ...init, body: JSON.stringify(body) };
       } catch { /* body 非 JSON ⇒ 原样透传 */ }
     }
@@ -253,7 +300,7 @@ export function createReasoningAwareFetch(options: {
     if (options.probe && res.status >= 400) {
       const probe = options.probe;
       void res.clone().text()
-        .then((t) => probeWrite(probe, { at: new Date().toISOString(), phase: 'response', status: res.status, error: t.slice(0, 500) }))
+        .then((t) => writeProbeEntry(probe, { at: new Date().toISOString(), phase: 'response', status: res.status, error: t.slice(0, 500) }))
         .catch(() => {});
     }
     if (!res.body) return res; // 无 body（非流式/错误）直接透传

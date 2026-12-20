@@ -48,6 +48,7 @@
  * ⚠ 末尾 build 钉读 `dist` ⇒ **tsup 必须先于本脚本**（P6 取产物内 build 值本身，而非会被注释骗过的子串匹配）。
  * ⚠ 与 `zx_20260920.ts` 的**分工**：那一份治"沉默不是一种"（已收口）；本份治"用了才算数"，**互不覆盖**。
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -323,14 +324,27 @@ async function main(): Promise<void> {
     const ansPath = path.join(root, 'data/ans-server.db');
     let caps: string[] = [];
     let total = 0;
-    try {
-      const db = new DatabaseSync(ansPath, { readOnly: true }) as unknown as AnyDb;
-      const rows = db.prepare("SELECT capabilities FROM ans_ai_models").all() as Array<{ capabilities?: string | null }>;
-      total = rows.length;
-      caps = rows.map(r => String(r.capabilities || ''));
-      (db as unknown as { close: () => void }).close();
-    } catch (e) {
-      ok(false, '★ G-2 能力可达性：ANS 库只读打开失败（**未证**，不得读作通过）', String((e as Error).message).slice(0, 120));
+    if (!liveDbAccessAllowed()) {
+      // zx_20261219_2 S6：默认不打开活 ANS 库；能力可达性改读目录 JSON（静态真源，不需要活库）。
+      console.log(liveDbSkipLine('G-2 活 ANS 库读取（改读目录 JSON 回退）'));
+      try {
+        const cat = JSON.parse(fs.readFileSync(path.join(root, 'apps/ans-server/src/data/recommended-models.json'), 'utf-8')) as { models?: Array<{ capabilities?: unknown }> };
+        const rows = (cat.models ?? []).filter((m) => Array.isArray(m.capabilities));
+        total = rows.length;
+        caps = rows.map((m) => JSON.stringify(m.capabilities));
+      } catch (e) {
+        ok(false, '★ G-2 能力可达性：目录 JSON 读取失败（**未证**，不得读作通过）', String((e as Error).message).slice(0, 120));
+      }
+    } else {
+      try {
+        const db = new DatabaseSync(ansPath, { readOnly: true }) as unknown as AnyDb;
+        const rows = db.prepare("SELECT capabilities FROM ans_ai_models").all() as Array<{ capabilities?: string | null }>;
+        total = rows.length;
+        caps = rows.map(r => String(r.capabilities || ''));
+        (db as unknown as { close: () => void }).close();
+      } catch (e) {
+        ok(false, '★ G-2 能力可达性：ANS 库只读打开失败（**未证**，不得读作通过）', String((e as Error).message).slice(0, 120));
+      }
     }
     // 真值解析：capabilities 是 JSON 数组串（如 `["chat","function-calling"]`）——**不做子串匹配**，
     //   否则 `code` 会被 `function-calling` 之外的串误命中、`vision` 会被任意含它的名字命中。

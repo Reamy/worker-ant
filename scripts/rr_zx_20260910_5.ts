@@ -64,8 +64,9 @@ const budgetBlock = (exe.match(/<budget-context>[\s\S]*?<\/budget-context>/) || 
     ok(/let totalCostUsed = 0;/.test(exe), '声明 totalCostUsed（本次执行局部变量）');
     ok(/totalCostUsed = Number\(prevCtx\.cost_used\) \|\| 0;/.test(exe), '★跨 resume 从 ctx.cost_used 恢复（与 token 侧同口径）');
     ok(/totalCostUsed \+= stepCostCny;/.test(exe), '★真累加（+= ，非只声明）');
-    ok(/const stepCostCny = Math\.round\(stepCost \* cnyFactor\(modelName\) \* 1_000_000\) \/ 1_000_000;/.test(exe),
-      '★累加值与发往 ANS 记账的 cost 同一折算（闸内累计 = 账单，账实相符）');
+    // zx_20261219_3 S3：计价抽到唯一函数 stepCostWithCache（缓存折扣同源），累加值仍与账单同一折算。
+    ok(/const stepCostCny = stepCostWithCache\(/.test(exe) && /totalCostUsed \+= stepCostCny;/.test(exe),
+      '★累加值与发往 ANS 记账的 cost 同一折算（stepCostWithCache 一处真源，闸内累计 = 账单，账实相符）');
   }
 
   console.log('S2 band 合并真存在（防"算了不判"）');

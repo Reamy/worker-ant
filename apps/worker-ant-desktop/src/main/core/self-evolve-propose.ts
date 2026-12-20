@@ -16,10 +16,10 @@
 import type Database from 'better-sqlite3';
 import {
   assertProposalTargetAllowed,
-  hasPendingProposalFor,
   recordProposal,
   type SelfEvolveKind,
 } from './self-evolve.js';
+import { proposalDedupeVerdict } from './self-evolve-dedupe.js';
 
 export interface CandidateProposal {
   /** 提案类别（`rule` / `threshold` / `skill`） */
@@ -63,13 +63,14 @@ export function recordCandidateProposals(
     // ① 红线**写库之前**先拦（显式调用，不依赖下游）
     const guard = assertProposalTargetAllowed(target);
     if (!guard.ok) { out.rejected.push({ target, reason: guard.reason }); continue; }
-    // ② 去重：同 target 已有 pending ⇒ 跳过
-    try {
-      if (hasPendingProposalFor(db, target)) { out.skipped.push(target); continue; }
-    } catch { /* 读不到 pending ⇒ 照常尝试写入（写入口自己还会再查一次） */ }
-    // ③ 只写 pending（recordProposal 的状态列固定为 'pending'）
+    // ② 去重：pending / 跨终态 + 证据增量闸（与自省扫描同一把尺）
     const text = String(c.text ?? '').trim();
     const payload = text ? { text, ...(c.kind === 'threshold' ? {} : {}) } : {};
+    try {
+      const dedupe = proposalDedupeVerdict(db, { kind: c.kind, target, text, payload });
+      if (dedupe.skip) { out.skipped.push(target); continue; }
+    } catch { /* 读不到台账 ⇒ 照常尝试写入（写入口自己还会再查一次） */ }
+    // ③ 只写 pending（recordProposal 的状态列固定为 'pending'）
     const rec = recordProposal(db, {
       kind: c.kind,
       target,

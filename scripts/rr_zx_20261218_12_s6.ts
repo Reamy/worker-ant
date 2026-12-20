@@ -177,8 +177,8 @@ function sectionC(): void {
   ok(field.includes('已隐藏 ${catalogHidden} 个不可用模型（未启用或无可用端点）'),
     'C8 隐藏数如实上屏文案（与任务详情卡同句）');
   ok(field.includes('usableNames') && field.includes('usableCatalog.map'), 'C9 隐藏数由 distinct 可用模型名派生（不手编数字）');
-  ok(field.includes('recommendModels({ archetype: arch as TaskArchetype, catalog, limit: RECOMMEND_LIMIT })'),
-    'C10 推荐仍由 recommendModels 一处算（排序/算法未改）');
+  ok(field.includes('recommendModels({ archetype: arch as TaskArchetype, catalog, limit: RECOMMEND_LIMIT, planProfile })'),
+    'C10 推荐仍由 recommendModels 一处算（S3 起同传 planProfile 以取类别强模型）');
   ok(field.includes('{catalogHidden > 0 && ('), 'C11 隐藏提示仅在 N>0 时渲染');
   ok(!HARDCODED_MODEL_RE.test(field), 'C12 组件内无硬编码模型名（不手动编候选）');
   ok(!field.includes('从全目录选择…') && !field.includes('其他模型（全目录）'),

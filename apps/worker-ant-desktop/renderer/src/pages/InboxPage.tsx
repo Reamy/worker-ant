@@ -97,7 +97,7 @@ export default function InboxPage() {
   const [packTargets, setPackTargets] = useState<Record<string, string>>({});
 
   // zx_20261129_4 甲：待确认的设备计划（高风险多设备计划问一声；批准后终端才可执行）。
-  const pq = useLiveQuery(() => external.intentPending(), [], { debounceMs: 700 });
+  const pq = useLiveQuery(() => external.intentPending(), [], { debounceMs: 700, liveTypes: APPROVAL_LIVE_TYPES });
 
   async function decideIntent(planId: string, code: string, kind: 'approve' | 'reject'): Promise<void> {
     setBusy(`${kind}:${planId}`); setErr(null);
@@ -177,6 +177,20 @@ export default function InboxPage() {
     ? ki.improvements.items.filter((p) => p.kind !== 'rule')
     : [];
 
+  // zx_20261219_1 S4「待办总览」：先回答「到底有几件要我点头」；空组收成一行/隐藏，错误组仍常驻可见。
+  const inboxGroups: Array<{ key: string; label: string; count: number; error: boolean }> = [
+    { key: 'plans', label: '设备计划', count: pq.data?.plans.length ?? 0, error: !!pq.error },
+    { key: 'terminals', label: '待接入终端', count: data?.counts.terminals ?? 0, error: false },
+    { key: 'devices', label: '待授权设备', count: data?.counts.devices ?? 0, error: false },
+    { key: 'questions', label: '待答跨机问题', count: data?.counts.questions ?? 0, error: false },
+    { key: 'relays', label: '待确认跨机派单', count: data?.counts.relays ?? 0, error: false },
+    { key: 'knowledge', label: '知识待办', count: knowledgeTotal, error: !!kq.error || knowledgeError || !!kerr },
+  ];
+  const inboxPendingGroups = inboxGroups.filter((g) => g.count > 0);
+  const inboxHasError = inboxGroups.some((g) => g.error);
+  const inboxLoading = kq.loading || pq.loading;
+  const inboxAllClear = inboxPendingGroups.length === 0 && !inboxHasError && !inboxLoading;
+
   return (
     <div>
       <PageHeader
@@ -214,7 +228,30 @@ export default function InboxPage() {
 
       {data && (
         <div className="space-y-6">
+          {/* zx_20261219_1 S4：一屏总览（只列非零分组；全清/读取中/有失败各有明确一句话）。 */}
+          <Section padded={false} className="px-3 py-2" data-inbox-summary>
+            <div className="flex items-center gap-3 flex-wrap text-xs">
+              <span className="font-medium text-ink-soft">待办总览</span>
+              {inboxAllClear ? (
+                <span className="text-ink-mute">当前没有需要你点头的待办</span>
+              ) : inboxPendingGroups.length > 0 ? (
+                inboxPendingGroups.map((g, i) => (
+                  <span key={g.key} className="inline-flex items-center gap-1.5 text-ink">
+                    {i > 0 && <span className="text-line-strong" aria-hidden="true">·</span>}
+                    <span>{g.label} <b className="tnum">{g.count}</b></span>
+                  </span>
+                ))
+              ) : inboxLoading ? (
+                <span className="text-ink-mute">正在核对待办…</span>
+              ) : (
+                <span className="text-warn">有待办组读取失败，详见下方</span>
+              )}
+              {inboxPendingGroups.length > 0 && inboxHasError && <span className="text-warn">（另有分组读取失败）</span>}
+            </div>
+          </Section>
+
           {/* ── 待确认的设备计划（zx_20261129_4 甲）────────────────── */}
+          {((pq.data?.plans.length ?? 0) > 0 || !!pq.error || (pq.data == null && pq.loading)) && (
           <Section padded={false} className="p-4">
             <SectionTitle label="待确认的设备计划" count={pq.data?.plans.length ?? 0} />
             <p className="text-mini text-ink-mute">高风险的多设备计划会先问一声；批准后终端才可执行。也可在 IM 回「同意执行 &lt;码&gt;」。</p>
@@ -253,8 +290,10 @@ export default function InboxPage() {
               </div>
             )}
           </Section>
+          )}
 
           {/* ── 待接入终端 ─────────────────────────────────────── */}
+          {(data.counts.terminals > 0 || !data.gates.terminals.unlocked) && (
           <Section padded={false} className="p-4">
             <SectionTitle label="待接入终端" count={data.counts.terminals} />
             <GateNote gate={data.gates.terminals} />
@@ -294,8 +333,10 @@ export default function InboxPage() {
               </div>
             )}
           </Section>
+          )}
 
           {/* ── 待授权设备 ─────────────────────────────────────── */}
+          {(data.counts.devices > 0 || !data.gates.devices.unlocked) && (
           <Section padded={false} className="p-4">
             <SectionTitle label="待授权设备" count={data.counts.devices} />
             <GateNote gate={data.gates.devices} />
@@ -334,8 +375,10 @@ export default function InboxPage() {
               </div>
             )}
           </Section>
+          )}
 
           {/* ── 待答跨机问题 ───────────────────────────────────── */}
+          {(data.counts.questions > 0 || !data.gates.questions.unlocked) && (
           <Section padded={false} className="p-4">
             <SectionTitle label="待答跨机问题" count={data.counts.questions} />
             <GateNote gate={data.gates.questions} />
@@ -380,8 +423,10 @@ export default function InboxPage() {
               </div>
             )}
           </Section>
+          )}
 
           {/* ── 待确认的跨机派单（zx_20261218_14 S5）────────────── */}
+          {(data.counts.relays > 0 || !data.gates.relays.unlocked) && (
           <Section padded={false} className="p-4">
             <SectionTitle label="待确认的跨机派单" count={data.counts.relays} />
             <GateNote gate={data.gates.relays} />
@@ -500,8 +545,10 @@ export default function InboxPage() {
               </div>
             )}
           </Section>
+          )}
 
           {/* ── 知识待办（zx_20261121_3 M3）─────────────────────── */}
+          {(!ki || knowledgeError || knowledgeTotal > 0 || !!kerr || !!kq.error || kq.loading) && (
           <Section id="knowledge" padded={false} className="p-4">
             <div className="flex items-center justify-between gap-2">
               <SectionTitle label="知识待办" count={knowledgeTotal} />
@@ -645,6 +692,7 @@ export default function InboxPage() {
                           <div className="flex-1 min-w-0">
                             <p className="text-ink break-words">{p.note || p.target}</p>
                             <p className="text-mini text-ink-mute font-mono">{p.kind} · {p.target}</p>
+                            {p.health && <p className="text-mini text-ink-mute">{p.health.text}</p>}
                             {/* zx_20261204_10 S5：反例必填闸的提案就地可写——不逼用户跳 Dashboard。 */}
                             {Number(p.counterRequired ?? 0) === 1 && (
                               <div className="mt-1">
@@ -883,6 +931,7 @@ export default function InboxPage() {
               </div>
             )}
           </Section>
+          )}
 
           <p className="text-mini text-ink-mute">
             {'同一份待办也支持在 IM 私聊里办：回复「授权待办」查看，「同意接入 <核对码>」/「允许设备 <码>」/「回答 <码> <答案>」。'}

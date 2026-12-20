@@ -181,6 +181,8 @@ const READ_PATHS = [
   'cacheReadTokens',
   'cachedInputTokens',
   'prompt_cache_hit_tokens',
+  // zx_20261219_3 S1：AI SDK providerMetadata（openai）携带的缓存命中字段。
+  'openai.cachedPromptTokens',
   'inputTokenDetails.cacheReadTokens',
   'promptTokensDetails.cachedTokens',
   'prompt_tokens_details.cached_tokens',

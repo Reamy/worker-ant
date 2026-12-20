@@ -58,6 +58,8 @@ export interface NodeProbeResult {
   reason?: string;
   /** 来自缓存（5 分钟内已问过）——界面据此可标「刚问过」。 */
   fromCache?: boolean;
+  /** zx_20261220_3 S3：卡片来源——按需探测取的是 A2A 门牌（非 ANS 台账里的节点能力卡）。 */
+  source?: 'a2a_agent_card';
 }
 
 interface CacheEntry {
@@ -159,6 +161,7 @@ export async function probeNodeCard(
       card: probed.card,
       cardUrl: probed.cardUrl ?? candidate,
       endpoint: target.endpoint,
+      source: 'a2a_agent_card',
     };
     probeCache.set(target.endpoint, { at: nowMs, result });
     return result;

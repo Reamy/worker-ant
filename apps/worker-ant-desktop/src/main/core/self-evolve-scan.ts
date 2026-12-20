@@ -35,7 +35,8 @@
  *   否则 `self-evolve.ts` 的反例必填闸会挡批准、`closureOf()` 必记「开环」。
  */
 import type Database from 'better-sqlite3';
-import { DEFAULT_SELF_EVOLVE_VERIFY_CMDS, hasPendingProposalFor, hasAnyProposalFor, readSelfEvolveRules, recordProposal } from './self-evolve.js';
+import { DEFAULT_SELF_EVOLVE_VERIFY_CMDS, hasAnyProposalFor, readSelfEvolveRules, recordProposal } from './self-evolve.js';
+import { proposalDedupeVerdict } from './self-evolve-dedupe.js';
 // zx_20261209_1 S5「反馈回流管道」：⑩ 号生产者的输入源是**反省记忆**（feedback-reflection），
 //   技能提案的统计口径同源于 `skillFeedbackStats`——一条管道两次喂食（赫布：同病灶同治，不建两套管道）。
 //   ⚠ 只 import 本模块的数据面（常量/统计函数），**不 import 摄取写侧**：反馈先入记忆再入提案，
@@ -109,7 +110,7 @@ export function ruleLedgerOf(signal: string, target: string, evidenceCount: numb
   };
 }
 
-export type DenialSkipReason = 'below_threshold' | 'pending_exists' | 'rule_exists' | 'no_template' | 'write_failed';
+export type DenialSkipReason = 'below_threshold' | 'pending_exists' | 'rule_exists' | 'no_template' | 'write_failed' | 'terminal_exists' | 'evidence_not_new';
 
 export interface DenialScanResult {
   windowDays: number;
@@ -174,7 +175,8 @@ export function generateDenialRuleProposals(db: Database.Database, opts: DenialS
     const text = DENIAL_RULE_TEMPLATES[kind];
     if (!text) { result.skipped.push({ kind, reason: 'no_template', count }); continue; }
     const target = `self_rules.${kind}`;
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind, reason: 'pending_exists', count }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text, evidenceCount: count });
+    if (dedupe.skip) { result.skipped.push({ kind, reason: dedupe.skip, count }); continue; }
     if (existingRules.has(text)) { result.skipped.push({ kind, reason: 'rule_exists', count }); continue; }
     const rec = recordProposal(db, {
       kind: 'rule',
@@ -212,7 +214,7 @@ export type SignalKind = 'acceptance_fail' | 'quality_low' | 'skill' | 'pause_re
   | 'ask_user_denied' | 'ask_user_timeout' | 'repeated_registration'
   // S5 新增（rule 类）：用户反馈打回（反省记忆里同任务 / 同一 IM 原话被用户反复打回）。
   | 'feedback_rework';
-export type SignalSkipReason = 'below_threshold' | 'pending_exists' | 'rule_exists' | 'write_failed' | 'read_failed' | 'limit_exceeded' | 'no_template';
+export type SignalSkipReason = 'below_threshold' | 'pending_exists' | 'rule_exists' | 'write_failed' | 'read_failed' | 'limit_exceeded' | 'no_template' | 'terminal_exists' | 'evidence_not_new';
 
 export interface SignalScanResult {
   windowDays: number;
@@ -282,7 +284,8 @@ export function generateAcceptanceFailureProposals(db: Database.Database, opts: 
     if (count < minCount) { result.skipped.push({ kind: 'acceptance_fail', key, reason: 'below_threshold', count }); continue; }
     const target = `self_rules.acceptance_${signalKeyHash(key)}`;
     const text = ACCEPTANCE_RULE_TEXT(key);
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'acceptance_fail', key, reason: 'pending_exists', count }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text, evidenceCount: count });
+    if (dedupe.skip) { result.skipped.push({ kind: 'acceptance_fail', key, reason: dedupe.skip, count }); continue; }
     if (existingRules.has(text)) { result.skipped.push({ kind: 'acceptance_fail', key, reason: 'rule_exists', count }); continue; }
     const rec = recordProposal(db, {
       kind: 'rule', target,
@@ -324,7 +327,8 @@ export function generateQualityLowProposals(db: Database.Database, opts: SignalS
   if (count < minCount) { result.skipped.push({ kind: 'quality_low', key: 'quality', reason: 'below_threshold', count }); return result; }
   const target = 'self_rules.quality_low';
   const text = QUALITY_RULE_TEXT(band);
-  if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'quality_low', key: 'quality', reason: 'pending_exists', count }); return result; }
+  const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text, evidenceCount: count });
+  if (dedupe.skip) { result.skipped.push({ kind: 'quality_low', key: 'quality', reason: dedupe.skip, count }); return result; }
   if (new Set(readSelfEvolveRules(db)).has(text)) { result.skipped.push({ kind: 'quality_low', key: 'quality', reason: 'rule_exists', count }); return result; }
   // zx_20261217_2 S4：低分带缺口——从近期低分任务的 `quality_rubric` 账读回缺口（band='low' 才有；
   //   影子模式落下的账即可用；读不到就不带，**不编一个缺口**）。
@@ -397,15 +401,16 @@ export function generateSkillProposals(db: Database.Database, opts: { limit?: nu
   for (const l of lessons) {
     const key = signalKeyHash(`${l.positionId}\n${l.content}`);
     const target = `self_skills.${key}`;
-    if (hasPendingProposalFor(db, target)) {
-      result.skipped.push({ kind: 'skill', key, reason: 'pending_exists', count: 1 });
+    const name = l.content.replace(/\s+/g, ' ').slice(0, 40);
+    const dedupe = proposalDedupeVerdict(db, { kind: 'skill', target, text: l.content, payload: { name, text: l.content }, evidenceCount: 1 });
+    if (dedupe.skip) {
+      result.skipped.push({ kind: 'skill', key, reason: dedupe.skip, count: 1 });
       continue;
     }
     if (created >= limit) {
       result.skipped.push({ kind: 'skill', key, reason: 'limit_exceeded', count: 1 });
       continue;
     }
-    const name = l.content.replace(/\s+/g, ' ').slice(0, 40);
     // zx_20261209_1 S5「同管道双喂」：技能提案的统计与证据**同源于 feedback-ingest 一条管道**——
     //   stats 走 `skillFeedbackStats`（技能页统计调用处同调同一函数），evidence 引用相关反馈记忆 id
     //   （可回查 `wa_memories`，再经 context_json.evidence.file_path 回查源行）。
@@ -508,7 +513,8 @@ export function generatePauseReasonProposals(db: Database.Database, opts: Signal
     const text = PAUSE_RULE_TEMPLATES[reason];
     if (!text) { result.skipped.push({ kind: 'pause_reason', key: reason, reason: 'no_template', count }); continue; }
     const target = `self_rules.pause_${reason}`;
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'pause_reason', key: reason, reason: 'pending_exists', count }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text, evidenceCount: count });
+    if (dedupe.skip) { result.skipped.push({ kind: 'pause_reason', key: reason, reason: dedupe.skip, count }); continue; }
     if (existingRules.has(text)) { result.skipped.push({ kind: 'pause_reason', key: reason, reason: 'rule_exists', count }); continue; }
     const rec = recordProposal(db, {
       kind: 'rule', target,
@@ -557,7 +563,8 @@ export function generatePrincipalContradictionProposals(db: Database.Database, o
     if (count < minCount) { result.skipped.push({ kind: 'principal_contradiction', key: signalKeyHash(text), reason: 'below_threshold', count }); continue; }
     const target = `self_rules.contradiction_${signalKeyHash(text)}`;
     const ruleText = `同类任务反复出现同一关键约束：「${text.slice(0, 120)}」——开工前先把它写进任务目标，收口时逐条核对是否解除。`;
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'principal_contradiction', key: signalKeyHash(text), reason: 'pending_exists', count }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text: ruleText, evidenceCount: count });
+    if (dedupe.skip) { result.skipped.push({ kind: 'principal_contradiction', key: signalKeyHash(text), reason: dedupe.skip, count }); continue; }
     if (existingRules.has(ruleText)) { result.skipped.push({ kind: 'principal_contradiction', key: signalKeyHash(text), reason: 'rule_exists', count }); continue; }
     const rec = recordProposal(db, {
       kind: 'rule', target,
@@ -605,7 +612,8 @@ export function generateSimplificationFindingProposals(db: Database.Database): S
     if (severity === 'low') { result.skipped.push({ kind: 'simplification_finding', key: signalKeyHash(key), reason: 'below_threshold', count: 1 }); continue; }
     const target = `self_rules.simplification_${signalKeyHash(key)}`;
     const ruleText = `架构简化审查发现「${type} @ ${location}」：${suggestion || '先确认是否仍存在，再删除或合并'}——改动前先复核，并在同一轮补上删除/合并证据。`;
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'simplification_finding', key: signalKeyHash(key), reason: 'pending_exists', count: 1 }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text: ruleText, evidenceCount: 1 });
+    if (dedupe.skip) { result.skipped.push({ kind: 'simplification_finding', key: signalKeyHash(key), reason: dedupe.skip, count: 1 }); continue; }
     if (existingRules.has(ruleText)) { result.skipped.push({ kind: 'simplification_finding', key: signalKeyHash(key), reason: 'rule_exists', count: 1 }); continue; }
     const rec = recordProposal(db, {
       kind: 'rule', target,
@@ -793,7 +801,8 @@ export function produceAskUserRefusalProposals(db: Database.Database, opts: Sign
     if (c.count < minCount) { result.skipped.push({ kind, key: c.key, reason: 'below_threshold', count: c.count }); continue; }
     const text = ASK_USER_RULE_TEMPLATES[c.outcome];
     const target = `self_rules.ask_user_${c.outcome}_${signalKeyHash(c.key)}`;
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind, key: c.key, reason: 'pending_exists', count: c.count }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text, evidenceCount: c.count });
+    if (dedupe.skip) { result.skipped.push({ kind, key: c.key, reason: dedupe.skip, count: c.count }); continue; }
     if (existingRules.has(text)) { result.skipped.push({ kind, key: c.key, reason: 'rule_exists', count: c.count }); continue; }
     const label = c.outcome === 'denied' ? '被人工拒绝' : '等待答复超时';
     const rec = recordProposal(db, {
@@ -885,7 +894,8 @@ export function produceRepeatedRegistrationProposals(db: Database.Database, opts
     if (o.count < minCount) { result.skipped.push({ kind: 'repeated_registration', key: keyHash, reason: 'below_threshold', count: o.count }); continue; }
     const target = `self_rules.memory_repeat_${keyHash}`;
     const text = REGISTRATION_RULE_TEMPLATES[o.type](o.text);
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'repeated_registration', key: keyHash, reason: 'pending_exists', count: o.count }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text, evidenceCount: o.count });
+    if (dedupe.skip) { result.skipped.push({ kind: 'repeated_registration', key: keyHash, reason: dedupe.skip, count: o.count }); continue; }
     if (existingRules.has(text)) { result.skipped.push({ kind: 'repeated_registration', key: keyHash, reason: 'rule_exists', count: o.count }); continue; }
     const typeLabel = o.type === 'negative' ? '负空间（试过失败）' : '知识盲区';
     const rec = recordProposal(db, {
@@ -1042,7 +1052,8 @@ export function produceFeedbackRejectionProposals(db: Database.Database, opts: S
     const keyHash = signalKeyHash(c.key);
     const target = `self_rules.feedback_rework_${keyHash}`;
     const text = c.via === 'task' ? FEEDBACK_REWORK_RULE_TEMPLATES.task(c.taskTitle || c.taskId8) : FEEDBACK_REWORK_RULE_TEMPLATES.im();
-    if (hasPendingProposalFor(db, target)) { result.skipped.push({ kind: 'feedback_rework', key: c.key, reason: 'pending_exists', count: c.count }); continue; }
+    const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text, evidenceCount: c.count });
+    if (dedupe.skip) { result.skipped.push({ kind: 'feedback_rework', key: c.key, reason: dedupe.skip, count: c.count }); continue; }
     if (existingRules.has(text)) { result.skipped.push({ kind: 'feedback_rework', key: c.key, reason: 'rule_exists', count: c.count }); continue; }
     const signalLabel = c.via === 'task' ? `任务「${(c.taskTitle || c.taskId8).slice(0, 40)}」被用户反复打回` : `用户在 IM 反复表达同一不满`;
     const rec = recordProposal(db, {
@@ -1106,7 +1117,8 @@ export const ZERO_FEEDBACK_RULE_TEXT =
   '记忆注入量已过阈值却长期零回执——任务收口时按两键（帮上了 / 误导了）给本次注入的记忆一句回执，别让回执维度空转。';
 
 export type ZeroFeedbackSkipReason =
-  | 'below_threshold' | 'has_feedback' | 'pending_exists' | 'already_proposed' | 'rule_exists' | 'write_failed' | 'read_failed';
+  | 'below_threshold' | 'has_feedback' | 'pending_exists' | 'already_proposed' | 'rule_exists' | 'write_failed' | 'read_failed'
+  | 'terminal_exists' | 'evidence_not_new';
 
 export interface ZeroFeedbackScanResult {
   windowDays: number;
@@ -1199,13 +1211,18 @@ export function detectZeroFeedback(db: Database.Database, opts: SignalScanOpts =
   }
 
   const target = `self_rules.zero_feedback_${weekKey.replace(/-/g, '_').toLowerCase()}`;
-  if (hasPendingProposalFor(db, target)) {
+  const dedupe = proposalDedupeVerdict(db, { kind: 'rule', target, text: ZERO_FEEDBACK_RULE_TEXT, evidenceCount: result.injections });
+  if (dedupe.skip === 'pending_exists') {
     result.skipped.push({ key: weekKey, reason: 'pending_exists', count: result.injections });
     return result;
   }
   // zx_20261218_13 B7（M-26）：同周提案若被拒绝/隔离/回滚（非 pending），同周不再重发（「同自然周只提醒一次」）。
   if (hasAnyProposalFor(db, target)) {
     result.skipped.push({ key: weekKey, reason: 'already_proposed', count: result.injections });
+    return result;
+  }
+  if (dedupe.skip) {
+    result.skipped.push({ key: weekKey, reason: dedupe.skip, count: result.injections });
     return result;
   }
   if (readSelfEvolveRules(db).includes(ZERO_FEEDBACK_RULE_TEXT)) {

@@ -124,10 +124,12 @@ async function main(): Promise<void> {
     eq(ctx.keep_me, 42, 'K-1a 兄弟键 keep_me 仍在（json_set 单键，不整份覆写 context_json）');
     eq(ctx.task_goal, '不要被抹掉的目标', 'K-1b 兄弟键 task_goal 仍在');
     const keys = Object.keys(ms).sort();
-    const allowed = ['capabilityMatch', 'currency', 'endpoint', 'inputPricePer1k', 'model', 'modelId',
+    // zx_20261219_2 S2：新增 categoryFit / cost_guardrail 为**类别契合与护栏决策**的既有语义纯追加
+    //   （非换路/补读第二套账）；K-1d 仍禁止 swap/refetch/changed/runtime 类标记键。
+    const allowed = ['capabilityMatch', 'categoryFit', 'cost_guardrail', 'currency', 'endpoint', 'inputPricePer1k', 'model', 'modelId',
       'outputPricePer1k', 'pinned', 'providerId', 'providerName', 'reason', 'strategy', 'strategySource'];
     const extra = keys.filter((k) => !allowed.includes(k));
-    eq(extra.join(','), '', 'K-1c 落库形状不新增字段（无换路/补读类第二套账字段）');
+    eq(extra.join(','), '', 'K-1c 落库形状不新增未在册字段（无换路/补读类第二套账字段）');
     eq(keys.filter((k) => /swap|refetch|changed|runtime/i.test(k)).length, 0, 'K-1d 无任何 swap/refetch 类标记键');
 
     // T-1 文案同源

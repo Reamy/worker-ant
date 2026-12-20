@@ -22,7 +22,8 @@ import { ABSTRACT_CANDIDATE_WHERE, BELIEF_TASK_WHERE, PROCEDURAL_CANDIDATE_WHERE
 // zx_20261204_1 S4「账」: 向量 token 从回包真取（旧实现写死 0）。
 import { embeddingTokensFromResponse, reportEmbeddingUsage } from './embedding-usage.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS（此前直连模型、账上为零）。
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal, buildAuxUsageRecord } from './aux-llm-usage.js';
+import { tryConsumeLlmCall, reportBudgetedAux, nextBudgetedModel, MEMORY_SHORT_JSON_MAX_TOKENS, MEMORY_LONG_JSON_MAX_TOKENS, type LlmCallBudget, type LlmModelMeta, type PhaseModelCache } from './memory-llm-budget.js';
 // zx_20261003 M5: panorama 综合纳入**非记忆原料**（三元组 top 关系 + 交付物 byType + 调用账成败）。
 import { collectProjectKnowledgeMaterials, formatKnowledgeMaterials } from './project-knowledge-materials.js';
 // zx_20261014_4 批五: **项目域知识册**（零 LLM 派生册）——消费侧的唯一读口（薄委托，不另抄 SQL）。
@@ -1271,8 +1272,8 @@ export class MemoryManager {
   }
 
   /** Phase 3.1 间隔重复：对高价值记忆按递增间隔重放校验。——批七起委托 `memory-consolidation.ts`。 */
-  async spacedRepetition(projectId: string): Promise<number> {
-    return consSpacedRepetition(this, projectId);
+  async spacedRepetition(projectId: string, budget?: LlmCallBudget): Promise<number> {
+    return consSpacedRepetition(this, projectId, budget);
   }
 
   /** Phase 3.2: 矛盾检测——基于内容重叠+效价对比，检测新旧记忆冲突并自动处理。——批七起委托 `memory-consolidation.ts`。 */
@@ -1281,8 +1282,8 @@ export class MemoryManager {
   }
 
   /** Phase (2026-08-31) 记忆冲突的辩证升华（黑格尔辩证法·正反合 + 否定之否定）。——批七起委托 `memory-consolidation.ts`。 */
-  async dialecticalSublateMemories(projectId: string): Promise<number> {
-    return consDialecticalSublate(this, projectId);
+  async dialecticalSublateMemories(projectId: string, budget?: LlmCallBudget): Promise<number> {
+    return consDialecticalSublate(this, projectId, budget);
   }
 
   /** 存储知识三元组（去重：同subject+predicate+object+project_id不重复插入）——M14 起委托 `memory-kg.ts`。 */
@@ -1309,8 +1310,8 @@ export class MemoryManager {
   }
 
   /** LLM驱动的三元组提取：用低成本模型从文本中提取关系——M14 起委托 `memory-kg.ts`。 */
-  async extractTriplesWithLLM(text: string, projectId: string, taskId: string): Promise<number> {
-    return kgExtractTriplesWithLLM(this, text, projectId, taskId);
+  async extractTriplesWithLLM(text: string, projectId: string, taskId: string, budget?: LlmCallBudget): Promise<number> {
+    return kgExtractTriplesWithLLM(this, text, projectId, taskId, budget);
   }
 
   // ==================== P1.3 范例驱动规则 ====================
@@ -1701,8 +1702,9 @@ export class MemoryManager {
    * 统计预筛（success_count≥3 的 episodic，按 archetype 分组）→ LLM 精炼（cost-optimal 蒸馏规则）→ 去重标记。
    * 返回抽象出的语义规则条数。
    */
-  async abstractSemanticKnowledge(projectId: string): Promise<number> {
+  async abstractSemanticKnowledge(projectId: string, budget?: LlmCallBudget): Promise<number> {
     try {
+      const meta: PhaseModelCache = {};
       const candidates = this.db.prepare(
         `SELECT * FROM wa_memories WHERE project_id = ? AND ${ABSTRACT_CANDIDATE_WHERE} ORDER BY updated_at DESC LIMIT 100`,
       ).all(projectId) as MemoryEntry[];
@@ -1718,7 +1720,8 @@ export class MemoryManager {
       let abstracted = 0;
       for (const members of groups.values()) {
         if (members.length < 2) continue;
-        const rules = await this._abstractWithLLM(members);
+        const modelMeta = await nextBudgetedModel(meta, () => this.ansClient.getOptimalModel(auxModelRequest()), budget); if (!modelMeta) break;
+        const rules = await this._abstractWithLLM(members, modelMeta, budget);
         for (const rule of rules) {
           // 去重：与已有 semantic 记忆关键词重叠则跳过
           const kws = this._extractKeywords(rule).slice(0, 3);
@@ -1748,18 +1751,15 @@ export class MemoryManager {
   }
 
   /** 用 cost-optimal 模型从多条已验证的 episodic 记忆中蒸馏可复用语义规则。 */
-  private async _abstractWithLLM(members: MemoryEntry[]): Promise<string[]> {
+  private async _abstractWithLLM(members: MemoryEntry[], m: LlmModelMeta, budget?: LlmCallBudget): Promise<string[]> {
     try {
-      const m = await this.ansClient.getOptimalModel(auxModelRequest());
-      if (!m?.url || !m?.api_key || !m?.model_name) return [];
-      const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
-      const model = provider(m.model_name);
+      const provider = createSafeProvider({ baseURL: m.url as string, apiKey: m.api_key as string }); const model = provider(m.model_name as string);
       const experiences = members.map(x => `- ${x.content.slice(0, 300)}`).join('\n');
       const result = await generateText({
-        model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
+        model, temperature: 0.2, maxTokens: MEMORY_SHORT_JSON_MAX_TOKENS,
         prompt: `以下是工蚁系统在一个项目中经过实践验证（成功≥3次）的具体经历。请从中提炼 1-3 条可复用的通用经验/规则（语义知识），每条一行，用中文，简洁明确，不要重复经历本身：\n\n${experiences}`,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result);
+      reportBudgetedAux(this.ansClient, m, result, undefined, budget);
       return (result.text || '')
         .split('\n')
         .map(s => s.replace(/^\s*[-*\d.]+\s*/, '').trim())
@@ -1846,8 +1846,9 @@ export class MemoryManager {
    * 查询 success_count≥3 的 procedural 记忆，按 archetype 分组，LLM 蒸馏技能草案，存 wa_skills(draft)。
    * 返回生成的技能草案条数。
    */
-  async extractProceduralSkills(projectId: string): Promise<number> {
+  async extractProceduralSkills(projectId: string, budget?: LlmCallBudget): Promise<number> {
     try {
+      const meta: PhaseModelCache = {};
       const candidates = this.db.prepare(
         `SELECT * FROM wa_memories WHERE project_id = ? AND ${PROCEDURAL_CANDIDATE_WHERE} ORDER BY updated_at DESC LIMIT 100`,
       ).all(projectId) as MemoryEntry[];
@@ -1863,7 +1864,8 @@ export class MemoryManager {
       let extracted = 0;
       for (const members of groups.values()) {
         if (members.length < 2) continue;
-        const skill = await this._distillSkillWithLLM(members);
+        const modelMeta = await nextBudgetedModel(meta, () => this.ansClient.getOptimalModel(auxModelRequest()), budget); if (!modelMeta) break;
+        const skill = await this._distillSkillWithLLM(members, modelMeta, budget);
         if (!skill) continue;
         this.storeSkillDraft(projectId, skill);
         extracted++;
@@ -1885,18 +1887,15 @@ export class MemoryManager {
   }
 
   /** 用 cost-optimal 模型从多条已验证的 procedural 记忆中蒸馏技能草案。 */
-  private async _distillSkillWithLLM(members: MemoryEntry[]): Promise<{ name: string; description: string; steps: string[] } | null> {
+  private async _distillSkillWithLLM(members: MemoryEntry[], m: LlmModelMeta, budget?: LlmCallBudget): Promise<{ name: string; description: string; steps: string[] } | null> {
     try {
-      const m = await this.ansClient.getOptimalModel(auxModelRequest());
-      if (!m?.url || !m?.api_key || !m?.model_name) return null;
-      const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
-      const model = provider(m.model_name);
+      const provider = createSafeProvider({ baseURL: m.url as string, apiKey: m.api_key as string }); const model = provider(m.model_name as string);
       const experiences = members.map(x => `- ${x.content.slice(0, 300)}`).join('\n');
       const result = await generateText({
-        model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
+        model, temperature: 0.2, maxTokens: MEMORY_LONG_JSON_MAX_TOKENS,
         prompt: `以下是工蚁系统在一个项目中经过实践验证（成功≥3次）的操作步骤经验。请将其提炼为一个可复用的操作技能，输出 JSON：{"name":"技能名(简洁英文snake_case)","description":"一句话说明用途","steps":["步骤1","步骤2",...]}\n\n经验：\n${experiences}`,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result);
+      reportBudgetedAux(this.ansClient, m, result, undefined, budget);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -1958,8 +1957,10 @@ export class MemoryManager {
    * 用 cost-optimal 模型把增量信息融入旧记忆内容（保留旧 id/importance 历史）。
    * 返回再巩固条数。
    */
-  async reconsolidateMemories(projectId: string): Promise<number> {
+  async reconsolidateMemories(projectId: string, budget?: LlmCallBudget): Promise<number> {
     try {
+      const meta: PhaseModelCache = {};
+      let budgetExhausted = false;
       const memories = this.db.prepare(
         `SELECT * FROM wa_memories WHERE project_id = ? AND ${MEM_LIVE_SQL} AND embedding IS NOT NULL AND embedding != '' ORDER BY created_at DESC LIMIT 120`,
       ).all(projectId) as MemoryEntry[];
@@ -1985,7 +1986,8 @@ export class MemoryManager {
             if (!hasReconsolidationEvidence(newer)) continue;
             // 防失控：旧记忆 reconsolidated_count >= 上限即停写（上限与来源数组长度**同源**，见 RECONSOLIDATION_MAX）
             if (this._reconsolidatedCount(older) >= RECONSOLIDATION_MAX) continue;
-            const merged = await this._reconsolidateWithLLM(older, newer);
+            const modelMeta = await nextBudgetedModel(meta, () => this.ansClient.getOptimalModel(auxModelRequest()), budget); if (!modelMeta) { budgetExhausted = true; break; }
+            const merged = await this._reconsolidateWithLLM(older, newer, modelMeta, budget);
             if (!merged) continue;
             this.db.prepare(
               "UPDATE wa_memories SET content = ?, updated_at = datetime('now') WHERE id = ?",
@@ -2000,6 +2002,7 @@ export class MemoryManager {
             reconsolidated++;
           } catch (err) { recordMemoryFailure(MEM_FAIL.reconsolidatePair, err, { projectId, olderId: older.id, newerId: newer.id }); }
         }
+        if (budgetExhausted) break;
       }
       if (reconsolidated > 0) logger.info({ projectId: projectId.slice(0, 8), reconsolidated }, '记忆再巩固完成');
       return reconsolidated;
@@ -2034,17 +2037,14 @@ export class MemoryManager {
   }
 
   /** Phase C: LLM 把新记忆增量信息融入旧记忆，返回修订后的旧记忆内容。 */
-  private async _reconsolidateWithLLM(older: MemoryEntry, newer: MemoryEntry): Promise<string | null> {
+  private async _reconsolidateWithLLM(older: MemoryEntry, newer: MemoryEntry, m: LlmModelMeta, budget?: LlmCallBudget): Promise<string | null> {
     try {
-      const m = await this.ansClient.getOptimalModel(auxModelRequest());
-      if (!m?.url || !m?.api_key || !m?.model_name) return null;
-      const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
-      const model = provider(m.model_name);
+      const provider = createSafeProvider({ baseURL: m.url as string, apiKey: m.api_key as string }); const model = provider(m.model_name as string);
       const result = await generateText({
-        model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
+        model, temperature: 0.2, maxTokens: MEMORY_SHORT_JSON_MAX_TOKENS,
         prompt: `以下是工蚁系统的两条相关经验记忆。请把「新记忆」中的增量信息融入「旧记忆」，保留旧记忆的稳定部分，输出修订后的旧记忆（一段话，简洁，不要新增臆造内容）：\n\n旧记忆：${older.content.slice(0, 400)}\n\n新记忆：${newer.content.slice(0, 400)}\n\n修订后：`,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result);
+      reportBudgetedAux(this.ansClient, m, result, undefined, budget);
       const text = (result.text || '').trim();
       if (text.length < 10 || text.length > 800) return null;
       return text;
@@ -2075,7 +2075,7 @@ export class MemoryManager {
    *   `memory-write.ts` 的纯函数 `buildTaskReviewPrompt`——它按终态分叉，且手上没有事实时返回 null（**不编**）。
    *   输出 JSON 键 `{delta, lesson, action}` 两路同形，下方解析/落库一字未改。
    */
-  async generateTaskRetrospective(taskId: string, projectId: string): Promise<string | null> {
+  async generateTaskRetrospective(taskId: string, projectId: string, budget?: LlmCallBudget): Promise<string | null> {
     try {
       const task = this.db.prepare(
         'SELECT title, description, acceptance_criteria, status, context_json FROM wa_tasks WHERE id = ?',
@@ -2097,15 +2097,15 @@ export class MemoryManager {
       });
       if (!built) return null; // 手上没有可复述的事实 ⇒ 不编
 
-      const m = await this.ansClient.getOptimalModel(auxModelRequest());
+      if (!tryConsumeLlmCall(budget)) return null; const m = await this.ansClient.getOptimalModel(auxModelRequest());
       if (!m?.url || !m?.api_key || !m?.model_name) return null;
       const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
       const model = provider(m.model_name);
       const result = await generateText({
-        model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
+        model, temperature: 0.2, maxTokens: MEMORY_LONG_JSON_MAX_TOKENS,
         prompt: built.prompt,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
+      reportBudgetedAux(this.ansClient, m, result, projectId, budget);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -2191,7 +2191,7 @@ export class MemoryManager {
         model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
         prompt: `以下是工蚁系统一个项目中积累的高价值记忆（按类型标注）。请综合为一份连贯的「项目知识全景」，输出 JSON：{"overview":"项目概况","tech_stack":"技术栈/架构","approaches":"已验证打法","pitfalls":"坑/注意事项","blind_spots":"知识盲区"}。简洁中文，只综合不臆造。\n\n${memoriesText}${materialsBlock}`,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
+      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId, auxPricingFromOptimal(m));
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -2225,7 +2225,7 @@ export class MemoryManager {
    * LLM 提取「适用条件 + 稳定性分级」，写入 context_json.applicability。
    * 已有 applicability 的记忆跳过（幂等）。返回是否成功提取。
    */
-  async extractApplicabilityConditions(memId: string, projectId: string): Promise<boolean> {
+  async extractApplicabilityConditions(memId: string, projectId: string, budget?: LlmCallBudget): Promise<boolean> {
     try {
       const mem = this.db.prepare(
         "SELECT content, context_json, importance FROM wa_memories WHERE id = ? AND project_id = ?",
@@ -2237,15 +2237,15 @@ export class MemoryManager {
       const ctx = JSON.parse(mem.context_json || '{}') as { applicability?: unknown };
       if (ctx.applicability && Object.keys(ctx.applicability as object).length > 0) return false; // 已提取，幂等跳过
 
-      const m = await this.ansClient.getOptimalModel(auxModelRequest());
+      if (!tryConsumeLlmCall(budget)) return false; const m = await this.ansClient.getOptimalModel(auxModelRequest());
       if (!m?.url || !m?.api_key || !m?.model_name) return false;
       const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
       const model = provider(m.model_name);
       const result = await generateText({
-        model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
+        model, temperature: 0.1, maxTokens: MEMORY_SHORT_JSON_MAX_TOKENS,
         prompt: `以下是工蚁系统的一条高价值记忆。请判断这条记忆的「适用条件/前提」和「稳定性」。\n\n记忆：${mem.content.slice(0, 400)}\n\n输出 JSON：{"conditions": ["适用条件短语，如'仅适用于Windows环境'、'需要Node 22+'，没有则空数组"], "stability": "stable"|"volatile"}\n\nstability 判定：stable=恒常规律（技术栈选型/架构原则等不易变）；volatile=无常细节（具体版本号/临时环境配置/易变状态）。简洁中文。`,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
+      reportBudgetedAux(this.ansClient, m, result, projectId, budget);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return false;
@@ -2269,7 +2269,7 @@ export class MemoryManager {
    * 写入 context_json.processing_depth；deep 记忆 importance 上浮 +0.1。
    * 已有 processing_depth 的记忆跳过（幂等）。返回是否成功评估。
    */
-  async assessProcessingDepth(memId: string, projectId: string): Promise<boolean> {
+  async assessProcessingDepth(memId: string, projectId: string, budget?: LlmCallBudget): Promise<boolean> {
     try {
       const mem = this.db.prepare(
         "SELECT content, context_json FROM wa_memories WHERE id = ? AND project_id = ?",
@@ -2278,15 +2278,15 @@ export class MemoryManager {
       const ctx = JSON.parse(mem.context_json || '{}') as { processing_depth?: unknown };
       if (ctx.processing_depth === 'deep' || ctx.processing_depth === 'shallow') return false; // 已评估，幂等跳过
 
-      const m = await this.ansClient.getOptimalModel(auxModelRequest());
+      if (!tryConsumeLlmCall(budget)) return false; const m = await this.ansClient.getOptimalModel(auxModelRequest());
       if (!m?.url || !m?.api_key || !m?.model_name) return false;
       const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
       const model = provider(m.model_name);
       const result = await generateText({
-        model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
+        model, temperature: 0.1, maxTokens: MEMORY_SHORT_JSON_MAX_TOKENS,
         prompt: `以下是工蚁系统的一条记忆。请判断这条记忆的「加工深度」。\n\n记忆：${mem.content.slice(0, 400)}\n\n输出 JSON：{"depth": "deep"|"shallow", "reason": "一句话说明"}\n\ndeep=深层加工（提炼了规律/因果/可迁移的方法，而非仅记录事实）；shallow=浅层加工（机械记录某次事实/状态，未提炼规律）。`,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
+      reportBudgetedAux(this.ansClient, m, result, projectId, budget);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return false;
@@ -2315,7 +2315,7 @@ export class MemoryManager {
    * zx_20260930 M6: 判定的对象与 `reinforceMemories` **同一份使用证据**（per-run 优先、老任务落回 union）——
    *   两处若各取一套，"基础强化算在谁头上"就对不上（见 `_recordApplication` 的 `baseReinforced`）。
    */
-  async assessMemoryApplication(taskId: string, projectId: string): Promise<{ applied: number; notApplied: number } | null> {
+  async assessMemoryApplication(taskId: string, projectId: string, budget?: LlmCallBudget): Promise<{ applied: number; notApplied: number } | null> {
     try {
       const perRun = this._readRunMemoryIds(taskId);
       const injectedIds = perRun ?? this._readInjectedMemoryIds(taskId);
@@ -2336,16 +2336,16 @@ export class MemoryManager {
       }).filter((x): x is { id: string; content: string } => x !== null);
       if (mems.length === 0) return null;
 
-      const m = await this.ansClient.getOptimalModel(auxModelRequest());
+      if (!tryConsumeLlmCall(budget)) return null; const m = await this.ansClient.getOptimalModel(auxModelRequest());
       if (!m?.url || !m?.api_key || !m?.model_name) return null;
       const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
       const model = provider(m.model_name);
       const memsText = mems.map((x, i) => `${i + 1}. ${x.content}`).join('\n');
       const result = await generateText({
-        model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
+        model, temperature: 0.1, maxTokens: MEMORY_SHORT_JSON_MAX_TOKENS,
         prompt: `以下是工蚁系统一个已完成任务的注入记忆与完成摘要。请判定每条记忆是否「真正被应用」（即其结论/打法在本次执行中被采纳并影响行动），而非仅被检索。\n\n注入记忆：\n${memsText}\n\n任务完成摘要：\n${summary.slice(0, 500)}\n\n输出 JSON：{"applied": [记忆编号...], "notApplied": [记忆编号...]}，编号从1开始，只输出编号数组。`,
       });
-      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
+      reportBudgetedAux(this.ansClient, m, result, projectId, budget);
       const text = result.text || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) return null;
@@ -2404,7 +2404,7 @@ export class MemoryManager {
    * 严控触发：仅 status='failed' 且未提取过的任务，且提取到明确「自我设限」措辞才存。
    * 返回提取条数。
    */
-  async extractLimitingBeliefs(projectId: string): Promise<number> {
+  async extractLimitingBeliefs(projectId: string, budget?: LlmCallBudget): Promise<number> {
     try {
       const tasks = this.db.prepare(
         `SELECT id, title, context_json FROM wa_tasks WHERE project_id = ? AND ${BELIEF_TASK_WHERE} ORDER BY updated_at DESC LIMIT 10`,
@@ -2425,13 +2425,13 @@ export class MemoryManager {
             "SELECT role, content FROM wa_task_conversations WHERE task_id = ? ORDER BY rowid ASC LIMIT 50",
           ).all(task.id) as Array<{ role: string; content: string }>;
           if (convs.length === 0) { markBeliefTaskChecked(this.db, task, false, 'no_conversation'); continue; }
-          const convText = convs.map(c => `[${c.role}] ${(c.content || '').slice(0, 300)}`).join('\n');
+          if (!tryConsumeLlmCall(budget)) break; const convText = convs.map(c => `[${c.role}] ${(c.content || '').slice(0, 300)}`).join('\n');
 
           const result = await generateText({
-            model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
+            model, temperature: 0.1, maxTokens: MEMORY_SHORT_JSON_MAX_TOKENS,
             prompt: `以下是工蚁系统一个失败任务的对话。请判断其中是否存在「自我设限信念」（未尝试就放弃的内在假设，如"无法完成/需要人工/不可行/超出能力/只能放弃"），注意排除客观技术障碍和已实际尝试过的失败。\n\n任务：${task.title.slice(0, 100)}\n对话：\n${convText.slice(0, 2500)}\n\n输出 JSON：{"belief": "自我设限信念描述，不存在则为空字符串", "evidence": "支撑该判断的对话片段"}。简洁中文。`,
           });
-          reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
+          reportBudgetedAux(this.ansClient, m, result, projectId, budget);
           const text = result.text || '';
           const jsonMatch = text.match(/\{[\s\S]*\}/);
           if (!jsonMatch) continue;
@@ -2522,7 +2522,7 @@ export class MemoryManager {
       const project = preludeProjectContext(this.db, taskId, projectId);
       const prompt = buildPreludePrompt({ title, description, acceptance, needCard, req, skeleton, project });
       const result = await generateText({ model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096, prompt });
-      reportAuxLlmResult(this.ansClient, m.model_name, result, projectId);
+      const preludePricing = auxPricingFromOptimal(m); reportAuxLlmResult(this.ansClient, m.model_name, result, projectId, preludePricing);
       const out = result.text || '';
       const outChars = out.length;
       const jsonMatch = out.match(/\{[\s\S]*\}/);
@@ -2559,7 +2559,7 @@ export class MemoryManager {
         if (needGoal && newGoal) latest.task_goal = newGoal;
         if (needContr && newContr) latest.principal_contradiction = newContr;
         if (needCard && newCard) latest.requirement_card = newCard;
-        latest.prelude_usage = { tokens_in: estimateTokensFromChars(prompt.length), tokens_out: estimateTokensFromChars(outChars), tokens: estimateTokensFromChars(prompt.length) + estimateTokensFromChars(outChars) };
+        latest.prelude_usage = buildAuxUsageRecord(result.usage, { fallbackIn: estimateTokensFromChars(prompt.length), fallbackOut: estimateTokensFromChars(outChars), model: m.model_name, pricing: preludePricing });
         this.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(latest), taskId);
       } catch { /* 回写失败不阻塞 */ }
       logger.info({ taskId: taskId.slice(0, 8), needGoal, needContr, needCard, goal: newGoal ? newGoal.goal.slice(0, 24) : '', contr: newContr ? newContr.slice(0, 24) : '' }, '任务理解预读(三调合一)完成');

@@ -42,3 +42,25 @@ export function fingerprintMessages(
   }
   return { hash: h.digest('hex'), chars, end: n };
 }
+
+/**
+ * zx_20261219_3 S2：**工具面指纹**（工具 schema 是请求前缀的一部分；28,402 字符量级）。
+ * 口径：按 `Object.entries(tools)` 原序（与 AI SDK 下发序一致）对每件的 name / description /
+ * `JSON.stringify(parameters)` 拼接后 sha256；任一字段变化即哈希变化。不可序列化的工具（空/异常）
+ * 跳过其参数文本，不抛；零依赖（仅 node:crypto）。
+ */
+export function fingerprintTools(tools: unknown): { hash: string; chars: number; count: number } {
+  const entries = tools && typeof tools === 'object' && !Array.isArray(tools)
+    ? Object.entries(tools as Record<string, unknown>) : [];
+  const h = createHash('sha256');
+  let chars = 0;
+  for (const [name, raw] of entries) {
+    const t = raw && typeof raw === 'object' ? raw as { description?: unknown; parameters?: unknown } : null;
+    const desc = typeof t?.description === 'string' ? t.description : '';
+    let params = '';
+    try { params = JSON.stringify(t?.parameters ?? null) ?? ''; } catch { params = ''; }
+    h.update(name); h.update('\u0000'); h.update(desc); h.update('\u0000'); h.update(params); h.update('\u0001');
+    chars += name.length + desc.length + params.length;
+  }
+  return { hash: h.digest('hex'), chars, count: entries.length };
+}

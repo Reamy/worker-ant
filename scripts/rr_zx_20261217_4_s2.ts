@@ -250,7 +250,7 @@ async function sectionC(): Promise<void> {
   const io4 = fakeIo();
   const rOk = await probeNodeCardFromLedger({ nodeId: 'n-a' }, { loadLedger: () => LEDGER, io: io4, nowMs: NOW });
   const keys = Object.keys(rOk).sort();
-  ok(keys.every((k) => ['card', 'cardUrl', 'endpoint', 'fromCache', 'nodeId', 'ok', 'reason'].includes(k)),
+  ok(keys.every((k) => ['card', 'cardUrl', 'endpoint', 'fromCache', 'nodeId', 'ok', 'reason', 'source'].includes(k)),
     'C-9 ★发现≠授权：结果只含卡与因由（无配对码 / 凭据 / 写口）', keys.join(','));
   ok(!JSON.stringify(rOk).includes('pairCode') && !JSON.stringify(rOk).includes('secret'),
     'C-10 结果序列化后不含 pairCode / secret');

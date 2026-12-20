@@ -15,7 +15,7 @@
  *
  * ⚠ 纯函数、零 IO / 零时钟：rr 可直跑真实现；**本机与他机必须用同一个 `matchNode`**。
  */
-import { isDispatchCategory, type NodeCardCategory, type NodeCardDispatchCategory } from '@worker-ant/shared-types';
+import { isDispatchCategory, rolePreferenceOf, type NodeCardCategory, type NodeCardDispatchCategory, type NodeRole } from '@worker-ant/shared-types';
 import type { DeviceKindClass } from './device-kind.js';
 import type { DispatchRequirements } from './task-capability.js';
 
@@ -65,6 +65,8 @@ export interface NodeMatchProfile {
   classRunning?: Record<NodeCardDispatchCategory, number> | null;
   /** B5：机器并发上限；缺省/`null`/≤0 = 未知（类目压力不生效）。 */
   machineLimit?: number | null;
+  /** zx_20261220_3 S3：节点角色（primary 层内乘 1.1；缺省/worker=1 旧分不变）。 */
+  role?: NodeRole;
 }
 
 export interface MatchResult {
@@ -327,7 +329,9 @@ export function matchNode(profile: NodeMatchProfile, req: DispatchRequirements):
   const weightNorm = (normWeight(profile.weight) - 1) / 9;
   // 类目拥挤扣分仍是总分修正（≤−0.10）；岗位已并入 `MATCH_WEIGHTS.position`，不再额外加成。
   const pressure = classPressurePenalty(profile, req);
-  const score = clamp01(base * (0.7 + 0.3 * weightNorm) - pressure.penalty);
+  // zx_20261220_3 S3：角色层内偏好倍率（不改变否决与各面加权；缺省/worker=1 ⇒ 旧分逐字不变）。
+  const rolePref = rolePreferenceOf(profile.role);
+  const score = clamp01((base * (0.7 + 0.3 * weightNorm) - pressure.penalty) * rolePref);
 
   const parts = [...matched];
   parts.push(`成功率:${reliability ? `${Math.round(clamp01(reliability.successRate) * 100)}%` : '未知（未测·按中性计）'}`);
@@ -335,6 +339,7 @@ export function matchNode(profile: NodeMatchProfile, req: DispatchRequirements):
   parts.push(`余力:${profile.freeRatio === null ? '未知' : `${Math.round(free * 100)}%`}`);
   parts.push(`资源:${resScore === null ? '未知' : `${Math.round(resScore * 100)}%`}`);
   parts.push(`权重:${normWeight(profile.weight)}`);
+  if (profile.role === 'primary') parts.push('角色:主节点(优先×1.1)');
   if (req.positionId) parts.push(posScore >= 1 ? '岗位:匹配' : posScore <= 0 ? '岗位:缺（权重 0.05）' : '岗位:未上报（中性计）');
   if (pressure.note) parts.push(pressure.note);
   return { score, veto: null, matched, missing, reason: parts.join(' · ') };

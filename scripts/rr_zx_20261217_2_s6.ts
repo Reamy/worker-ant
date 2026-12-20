@@ -102,7 +102,8 @@ function sectionA(): void {
 
   // 理由一行、价格两个数字
   const top = r1[0];
-  eq(top.reason, '能力匹配 3/3 · 价格 输入 0.001 / 输出 0.002 USD（每 1k tokens）', 'A7 ★理由一行（含能力匹配 + 价格两个数字 + 币种）');
+  eq(top.reason, '能力匹配 3/3 · 价格 输入 0.001 / 输出 0.002 USD（每 1k tokens） · 类别契合：编码·未评估', 'A7 ★理由一行（含能力匹配 + 价格两个数字 + 币种 + 类别契合）');
+  ok(!!top.categoryFit && top.categoryFit.category === 'code' && top.categoryFit.strength === null, 'A7b 四类任务附 categoryFit（合成目录未评估 ⇒ strength null）');
   ok(!top.reason.includes('\n'), 'A8 理由不含换行（一行）');
   eq(top.capabilityMatch, '3/3', 'A9 能力匹配记为「命中/总需求」');
   eq(top.providerName, '云乙', 'A10 供应商人话名随行带回');
@@ -142,7 +143,7 @@ function sectionC(): void {
   eq(noPrice?.inputPricePer1k, null, 'C2 ★价格缺失 ⇒ inputPricePer1k = null（不补 0）');
   eq(noPrice?.outputPricePer1k, null, 'C3 ★价格缺失 ⇒ outputPricePer1k = null');
   eq(noPrice?.currency, null, 'C4 ★币种缺失 ⇒ currency = null（不默认 CNY）');
-  eq(noPrice?.reason, '能力匹配 3/3 · 价格 输入 未知 / 输出 未知（币种未知）（每 1k tokens）', 'C5 缺价在理由里如实写「未知」');
+  eq(noPrice?.reason, '能力匹配 3/3 · 价格 输入 未知 / 输出 未知（币种未知）（每 1k tokens） · 类别契合：编码·未评估', 'C5 缺价在理由里如实写「未知」（并保留类别契合）');
 
   ok(r10.indexOf(noPrice as never) === 2, 'C6 无价模型排在有价模型之后（未知价不是 0 价）');
 

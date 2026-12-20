@@ -145,7 +145,7 @@ function main(): void {
   }), 'N-1e 逐态动作映射正确（pending/running/paused/failed；completed/archived 无该项）', mapped.join(' '));
 
   // 页面接线：动作名回交页面，页面转调**既有**函数
-  ok(/onCoreAction=\{handleCoreAction\}/.test(pg), 'N-1f 页面把 handleCoreAction 传给 StateCoreInfo');
+  ok(/onAction=\{handleCoreAction\}/.test(pg), 'N-1f 页面把 handleCoreAction 传给 TaskHeadlineCard（首屏动作直达）');
   ok(/function handleCoreAction\(action: CoreAction\)/.test(pg), 'N-1g 页面有 CoreAction 派发函数');
   ok(/async function handleResume\(taskId: string\)/.test(pg), 'N-1h 复用既有 handleResume（未新写恢复流程）');
   ok(/case 'resume': void handleResume\(task\.id\); break;/.test(pg), 'N-1i resume 转调既有 handleResume');
@@ -176,11 +176,11 @@ function main(): void {
   ok(/if \(!view\) return null;/.test(mdb), 'M-1h 组件本身也以「view 为 null」为唯一判据（不另立第二套判断）');
 
   // 页面接线：首屏（三问条之后、结论段之前）挂载，用的是同一个 modelDowngrade 视图
-  const iBar = pg.indexOf('<FirstScreenBar');
+  const iBar = pg.indexOf('<TaskHeadlineCard');
   const iBadge = pg.indexOf('<ModelDowngradeBadge');
   const iConclusion = pg.indexOf('id="stage-conclusion"');
-  ok(iBadge > 0 && iBadge > iBar && iBadge < iConclusion,
-    'M-1i 降档徽标挂在首屏（三问条之后、结论段之前）', `bar=${iBar} badge=${iBadge} conclusion=${iConclusion}`);
+  ok(iBar > 0 && iBadge > 0 && iBadge > iBar && iBadge < iConclusion,
+    'M-1i 降档徽标挂在首屏（TaskHeadlineCard 之后、结论段之前）', `bar=${iBar} badge=${iBadge} conclusion=${iConclusion}`);
   ok(/<ModelDowngradeBadge view=\{modelDowngrade\} \/>/.test(pg), 'M-1j 传入的就是 modelDowngradeView 的结果（同一判据，不另算）');
   ok(/const modelDowngrade = modelDowngradeView\(modelSelection\);/.test(pg), 'M-1k 页面仍以 modelDowngradeView 为唯一口径');
   // 零新增色：徽标只用既有 warn 档 token

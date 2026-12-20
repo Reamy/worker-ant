@@ -1431,7 +1431,7 @@ async function main(): Promise<void> {
     const nav = RD(`${A}/renderer/src/lib/navConfig.ts`);
     ok(/to:\s*'\/audit'/.test(nav), 'W-9 导航新增「审计视图」入口（renderer 是词表第二落点）');
     const app = RD(`${A}/renderer/src/App.tsx`);
-    ok(/lazy\(\(\)\s*=>\s*import\('\.\/pages\/AuditPage'\)\)/.test(app) && /path="\/audit"/.test(app),
+    ok(/lazyWithChunkRecovery\(\(\)\s*=>\s*import\('\.\/pages\/AuditPage'\)\)/.test(app) && /path="\/audit"/.test(app),
       'W-10 路由与懒加载齐（页面点得到）');
     const page = RD(`${A}/renderer/src/pages/AuditPage.tsx`);
     ok(/core\/audit-labels\.js/.test(page) && !/const\s+AUDIT_SOURCE_LABEL/.test(page),

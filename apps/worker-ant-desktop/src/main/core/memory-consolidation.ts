@@ -21,7 +21,8 @@ import { cosineSimilarity } from './memory-retrieval.js';
 // zx_20261204_1 S2「闸」: 冲突标记谓词与巩固空转计数**同源**。
 import { CONFLICT_WHERE } from './memory-consolidation-gate.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal } from './aux-llm-usage.js';
+import { tryConsumeLlmCall, recordLlmBudgetUsage, MEMORY_VERDICT_MAX_TOKENS, MEMORY_SHORT_JSON_MAX_TOKENS, type LlmCallBudget, type LlmModelMeta } from './memory-llm-budget.js';
 // 仅类型（打包期擦除）——不构成 `memory-manager.ts` 的运行期反向依赖。
 import type { MemoryEntry } from './memory-manager.js';
 
@@ -209,8 +210,9 @@ export function pruneMemories(mgr: MemoryConsolidationHost, projectId: string): 
  * Phase 3.1 间隔重复：对高价值记忆（importance≥0.8 且 positive）按递增间隔(1→3→7→30天)重放，
  * 用 cost-optimal 低成本模型校验"是否仍成立"，通过则强化、失败则降可信度。对抗被动遗忘。
  */
-export async function spacedRepetition(mgr: MemoryConsolidationHost, projectId: string): Promise<number> {
+export async function spacedRepetition(mgr: MemoryConsolidationHost, projectId: string, budget?: LlmCallBudget): Promise<number> {
   try {
+    let modelMeta: LlmModelMeta | null | undefined;
     const candidates = mgr.db.prepare(
       `SELECT id, content, last_reinforced_at, created_at, context_json FROM wa_memories WHERE project_id = ? AND ${MEM_LIVE_SQL} AND importance >= 0.8 AND valence = 'positive'`,
     ).all(projectId) as Array<{ id: string; content: string; last_reinforced_at: string | null; created_at: string; context_json: string }>;
@@ -226,15 +228,19 @@ export async function spacedRepetition(mgr: MemoryConsolidationHost, projectId: 
         const last = mem.last_reinforced_at ? dbTimeMs(mem.last_reinforced_at) : dbTimeMs(mem.created_at);
         if ((now - last) / 86_400_000 < intervalDays) continue;
 
-        const m = await mgr.ansClient.getOptimalModel(auxModelRequest());
+        if (!tryConsumeLlmCall(budget)) break;
+        if (modelMeta === undefined) modelMeta = await mgr.ansClient.getOptimalModel(auxModelRequest()) as LlmModelMeta | null;
+        const m = modelMeta;
         if (!m?.url || !m?.api_key || !m?.model_name) break;
         const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
         const model = provider(m.model_name);
         const result = await generateText({
-          model, temperature: 0.1, maxTokens: m.max_output_tokens || 4096,
+          model, temperature: 0.1, maxTokens: MEMORY_VERDICT_MAX_TOKENS,
           prompt: `以下是工蚁系统项目的一条重要经验记忆。请判断它是否仍然成立、值得保留（只需回答"是"或"否"）：\n\n${mem.content.slice(0, 400)}\n\n是否仍成立？`,
         });
-        reportAuxLlmResult(mgr.ansClient, m.model_name, result, projectId);
+        const pricing = auxPricingFromOptimal(m);
+        reportAuxLlmResult(mgr.ansClient, m.model_name, result, projectId, pricing);
+        recordLlmBudgetUsage(budget, result.usage, pricing, m.model_name);
         const verdict = (result.text || '').trim();
         if (/否|不成立|过时|错误/.test(verdict)) {
           const existing = typeof ctx.confidence_penalty === 'number' ? ctx.confidence_penalty : 1;
@@ -337,8 +343,9 @@ export function detectAndResolveConflicts(mgr: MemoryConsolidationHost, projectI
  * 用 LLM 把正反矛盾「扬弃」为条件化综合记忆（保留精华 + 超越局限 + 显性化适用条件）。
  * 正题（被标记记忆）更新为综合，反题归档（保留可追溯）。
  */
-export async function dialecticalSublateMemories(mgr: MemoryConsolidationHost, projectId: string): Promise<number> {
+export async function dialecticalSublateMemories(mgr: MemoryConsolidationHost, projectId: string, budget?: LlmCallBudget): Promise<number> {
   try {
+    let modelMeta: LlmModelMeta | null | undefined;
     const conflictPairs = mgr.db.prepare(
       `SELECT id, content, context_json FROM wa_memories WHERE project_id = ? AND ${MEM_LIVE_SQL} AND ${CONFLICT_WHERE} LIMIT 5`
     ).all(projectId) as Array<{ id: string; content: string; context_json: string }>;
@@ -356,7 +363,10 @@ export async function dialecticalSublateMemories(mgr: MemoryConsolidationHost, p
         // 用户指令/纠正（权威）不与 agent 内容「综合」，跳过扬弃（避免稀释权威）
         if (antithesis.source === 'user_instruction' || antithesis.source === 'user_correction') continue;
 
-        const synthesis = await sublateWithLLM(mgr, thesis.content, antithesis.content);
+        if (!tryConsumeLlmCall(budget)) break;
+        if (modelMeta === undefined) modelMeta = await mgr.ansClient.getOptimalModel(auxModelRequest()) as LlmModelMeta | null;
+        if (!modelMeta?.url || !modelMeta?.api_key || !modelMeta?.model_name) break;
+        const synthesis = await sublateWithLLM(mgr, modelMeta, thesis.content, antithesis.content, budget);
         if (!synthesis) continue;
 
         const newCtx: Record<string, unknown> = { ...ctx };
@@ -380,17 +390,17 @@ export async function dialecticalSublateMemories(mgr: MemoryConsolidationHost, p
 }
 
 /** 内部：LLM 辩证扬弃——把正题（thesis）+ 反题（antithesis）综合为合题（synthesis）。 */
-async function sublateWithLLM(mgr: MemoryConsolidationHost, thesis: string, antithesis: string): Promise<string | null> {
+async function sublateWithLLM(mgr: MemoryConsolidationHost, m: LlmModelMeta, thesis: string, antithesis: string, budget?: LlmCallBudget): Promise<string | null> {
   try {
-    const m = await mgr.ansClient.getOptimalModel(auxModelRequest());
-    if (!m?.url || !m?.api_key || !m?.model_name) return null;
-    const provider = createSafeProvider({ baseURL: m.url, apiKey: m.api_key });
-    const model = provider(m.model_name);
+    const provider = createSafeProvider({ baseURL: m.url as string, apiKey: m.api_key as string });
+    const model = provider(m.model_name as string);
     const result = await generateText({
-      model, temperature: 0.2, maxTokens: m.max_output_tokens || 4096,
+      model, temperature: 0.2, maxTokens: MEMORY_SHORT_JSON_MAX_TOKENS,
       prompt: `以下是关于同一主题的两条矛盾记忆。请辩证扬弃（黑格尔正反合）：既保留两者精华、又超越两者局限、显性化适用条件，综合为一条更高的记忆。\n\n正题：${thesis.slice(0, 300)}\n反题：${antithesis.slice(0, 300)}\n\n输出 JSON：{"synthesis": "综合记忆（含适用条件：在什么条件下成立、什么条件下不成立）"}，简洁中文，不要泛泛而谈。`,
     });
-    reportAuxLlmResult(mgr.ansClient, m.model_name, result);
+    const pricing = auxPricingFromOptimal(m);
+    reportAuxLlmResult(mgr.ansClient, m.model_name, result, undefined, pricing);
+    recordLlmBudgetUsage(budget, result.usage, pricing, m.model_name);
     const text = result.text || '';
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return null;

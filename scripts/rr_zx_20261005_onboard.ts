@@ -132,9 +132,9 @@ async function main(): Promise<void> {
   console.log('\n【M14-②】接线：两向导各归其位 + 首启标志清零');
   {
     const APP = RD(`${A}/renderer/src/App.tsx`);
-    crit('M14', /lazy\(\(\) => import\('\.\/pages\/SetupPage'\)\)/.test(APP),
+    crit('M14', /lazyWithChunkRecovery\(\(\) => import\('\.\/pages\/SetupPage'\)\)/.test(APP),
       'M14-2a App.tsx 懒加载 `SetupPage`（真·安装向导）');
-    crit('M14', /lazy\(\(\) => import\('\.\/pages\/PreferencesWizardPage'\)\)/.test(APP),
+    crit('M14', /lazyWithChunkRecovery\(\(\) => import\('\.\/pages\/PreferencesWizardPage'\)\)/.test(APP),
       'M14-2b App.tsx 懒加载 `PreferencesWizardPage`（原 `OnboardingPage` 更名）');
     crit('M14', /path="\/onboarding"\s+element=\{<SetupPage\s*\/>\}/.test(APP),
       'M14-2c `/onboarding` 路由 → `SetupPage`（**阻塞式**安装向导）');

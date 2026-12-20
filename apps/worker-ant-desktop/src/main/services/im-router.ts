@@ -30,6 +30,7 @@ import { parseBlockedReason } from './im-blocked.js';
 // zx_20260921 M6: 拆解器从 `task-archetype.ts` 抽到 `task-decompose.ts`（依赖可注入）。本处**只换调用形状**：
 //   仍用同一条"直连 ANS"的取模型路（`makeEnvDecomposeDeps`），超时/请求体/默认模型一字未改。
 import { resolveChatCompletionsUrl } from '@worker-ant/ans-client';
+import { reportAuxChatCompletion, auxPricingFromOptimal, type BillingPostClient } from '../core/aux-llm-usage.js';
 import { decomposeTask, makeEnvDecomposeDeps, planSubtasksFromTemplate, loadDecompositionPatterns, shortfallNotice, droppedDepsNotice, recordInferredDeps, acceptanceSourcesNotice } from '../core/task-decompose.js';
 // zx_20261107_1 B5：拆解预检（与引擎路同取数、同判据）。
 import { collectPreflightContext } from '../core/task-preflight.js';
@@ -58,7 +59,7 @@ import { formatOptions, matchApprovalReply, parseOptions } from '../core/im/opti
 import type { ApprovalReply } from '../core/im/options.js';
 // zx_20260924_1 M1: 内置指令的**唯一真源**——四条路由谓词 + 偏好谓词 + 帮助文案，都从这一处来。
 // zx_20261112_1 B3「答」: 暂停/继续谓词、任务名解析与首聊欢迎文案也从同一张表派生。
-import { BUILTIN_IM_COMMANDS, START_REGEX, HELP_REGEX, matchRememberPreference, parseTaskPauseResume, buildWelcomeText } from './im-commands.js';
+import { BUILTIN_IM_COMMANDS, START_REGEX, HELP_REGEX, matchRememberPreference, parseTaskPauseResume, buildWelcomeText, parseViewTaskQuery, isPendingApprovalListCommand, parseReplayTaskQuery, parseTaskApprovalCommand } from './im-commands.js';
 // zx_20261112_1 B3「答」: 暂停/继续的目标解析与状态合法性在 core 一处判（路由不写第二套）。
 import {
   buildDisambiguation, isDisambiguationExpired, pickDisambiguation, expiredDisambiguationText,
@@ -588,8 +589,8 @@ function resolveDbApproval(db: Database.Database, msgText: string, channelType: 
 
     const hits: Array<{ id: string; project_id: string; reply: ApprovalReply }> = [];
     for (const t of cands) {
-      const reply = matchApprovalReply(optionsOfLastAsk(db, t.id), msgText);
-      if (reply && reply.kind === 'option') hits.push({ id: t.id, project_id: t.project_id, reply });
+      const reply = matchApprovalReply(optionsOfLastAsk(db, t.id), msgText, { multiSelect: taskAwaitingMultiSelect(db, t.id) });
+      if (reply && (reply.kind === 'option' || reply.kind === 'multi')) hits.push({ id: t.id, project_id: t.project_id, reply });
     }
     if (hits.length === 1) { const h = hits[0]!; return { kind: 'hit', taskId: h.id, projectId: h.project_id, reply: h.reply }; }
     if (hits.length > 1) return { kind: 'ambiguous', count: hits.length };
@@ -602,6 +603,66 @@ function resolveDbApproval(db: Database.Database, msgText: string, channelType: 
   } catch { return { kind: 'none' }; }
 }
 
+// ====== zx_20261220_3 S6：任务级审批候选视图 / 多选支持 ======
+
+/** 读取任务 awaiting_input.multiSelect（缺省 false；坏 JSON 不抛）。 */
+function taskAwaitingMultiSelect(db: Database.Database, taskId: string): boolean {
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
+    const c = JSON.parse(row?.context_json || '{}') as { awaiting_input?: { multiSelect?: unknown } };
+    return c.awaiting_input?.multiSelect === true;
+  } catch { return false; }
+}
+
+interface PendingApprovalView {
+  id: string; projectId: string; title: string; question: string; options: string[];
+}
+
+/** 本渠道+本用户待审批候选视图（标题/问题/选项——与 listApprovalCandidates 同一窗口同一排序）。 */
+function listPendingApprovalViews(db: Database.Database, channelType: string, fromUser: string): PendingApprovalView[] {
+  return listApprovalCandidates(db, channelType, fromUser).map((t) => {
+    const title = (db.prepare('SELECT title FROM wa_tasks WHERE id = ?').get(t.id) as { title?: string } | undefined)?.title || t.id.slice(0, 8);
+    const lastAsk = db.prepare(
+      "SELECT content FROM wa_task_conversations WHERE task_id = ? AND content LIKE '%等待用户输入%' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    ).get(t.id) as { content?: string } | undefined;
+    const raw = String(lastAsk?.content ?? '').trim();
+    const question = raw.replace(/^\[等待用户输入\]\s*/, '').replace(/\s*\[选项:[^\]]*\]$/, '').replace(/\n建议：[\s\S]*$/, '').trim() || '（待回复）';
+    return { id: t.id, projectId: t.project_id, title, question, options: optionsOfLastAsk(db, t.id) };
+  });
+}
+
+function formatPendingApprovalViews(items: readonly PendingApprovalView[]): string {
+  return items.map((v, i) => {
+    const opt = v.options.length ? ` [选项: ${formatOptions(v.options)}]` : '';
+    return `${i + 1}. [${v.id.slice(0, 8)}] 「${clipText(v.title, 32)}」 [${taskStatusWord('paused')}]：${clipText(v.question, 60)}${opt}`;
+  }).join('\n');
+}
+
+/** 选项文本（多选 → 以 " + " 连接；单选/确认沿用原文本）。 */
+function approvalReplyValue(reply: ApprovalReply, msgText: string): string {
+  return reply.kind === 'multi' ? reply.selections.map((s) => s.text).join(' + ') : msgText;
+}
+
+/** 把一条已判定的审批回复落到指定任务（恢复/入队/回执）——待审批列表与 审批 命令共用。 */
+function applyDbApprovalReply(
+  ctx: ImContext, fromUser: string, taskId: string, projectId: string, reply: ApprovalReply, msgText: string,
+): boolean {
+  try {
+    const s = (ctx.db.prepare('SELECT status FROM wa_tasks WHERE id = ?').get(taskId) as { status: string } | undefined)?.status;
+    if (s !== 'paused' && s !== 'failed') { void ctx.sendReply(fromUser, '任务状态已变更，无需确认。'); return true; }
+    if (reply.kind === 'reject') { void ctx.sendReply(fromUser, '已取消，任务将继续等待。'); return true; }
+    const isOption = reply.kind === 'option' || reply.kind === 'multi';
+    const value = approvalReplyValue(reply, msgText);
+    const marker = isOption ? `[用户选择: ${value}]` : '[用户确认执行]';
+    ctx.db.prepare("DELETE FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content LIKE '[等待用户输入]%'").run(taskId);
+    ctx.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))").run(crypto.randomUUID(), taskId, marker);
+    resumeWithQuota(ctx.db, taskId, { answer: { source: 'im', decision: isOption ? 'option' : 'confirm', ...(isOption ? { value } : {}) } });
+    enqueueJob(ctx.db, 'resume-ai-task', { taskId, projectId, message: marker, initiator: 'user' });
+    void ctx.sendReply(fromUser, '收到回复，正在恢复任务...');
+    return true;
+  } catch { return false; }
+}
+
 function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string): boolean {
   const key = `${ctx.channelType}:${fromUser}`;
   const list = pendingApprovals.get(key);
@@ -609,11 +670,14 @@ function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string)
 
   // LIFO: 取最后一个
   const approval = list[list.length - 1]!;
-  const reply = matchApprovalReply(approval.options ? parseOptions(approval.options) : [], msgText);
+  const reply = matchApprovalReply(approval.options ? parseOptions(approval.options) : [], msgText, {
+    multiSelect: taskAwaitingMultiSelect(ctx.db, approval.taskId),
+  });
   if (!reply) return false;
   const isConfirm = reply.kind === 'confirm';
   const isReject = reply.kind === 'reject';
-  const isOptionMatch = reply.kind === 'option';
+  const isOptionMatch = reply.kind === 'option' || reply.kind === 'multi';
+  const accepts = isConfirm || isOptionMatch;
 
   // A4: 已消费缓存检查（防微信重投"是"重复恢复）
   const consumedKey = `consumed:${key}:${approval.taskId}`;
@@ -622,7 +686,7 @@ function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string)
   // A3: isTaskApprovable 校验——最新审批不可用则弹出失效项并尝试下一项
   // 编号/选项匹配同样要校验：失效项若照吃不误，用户对「真正还在暂停的那个任务」的回复
   // 会被静默吞掉，回退路径（M1-1/M1-2 的全部意义）再无机会认领它。
-  if (isConfirm || isOptionMatch) {
+  if (accepts) {
     const s = (ctx.db.prepare('SELECT status FROM wa_tasks WHERE id = ?').get(approval.taskId) as { status: string } | undefined)?.status;
     if (s !== 'paused' && s !== 'failed') {
       list.splice(list.length - 1, 1);
@@ -642,7 +706,7 @@ function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string)
   if (idx >= 0) list.splice(idx, 1);
   if (list.length === 0) pendingApprovals.delete(key);
 
-  if (isConfirm || isOptionMatch) {
+  if (accepts) {
     // A4: 记录已消费缓存
     if (isConfirm) addConsumedApproval(consumedKey);
     // 用户确认 → 恢复任务
@@ -650,7 +714,8 @@ function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string)
     const task = db.prepare('SELECT id, title, status FROM wa_tasks WHERE id = ?').get(approval.taskId) as { id: string; title: string; status: string } | undefined;
     if (task && (task.status === 'paused' || task.status === 'failed')) {
       // 记录用户确认消息
-      const confirmMsg = isOptionMatch ? `[用户选择: ${msgText}]` : '[用户确认执行]';
+      const replyValue = approvalReplyValue(reply, msgText);
+      const confirmMsg = isOptionMatch ? `[用户选择: ${replyValue}]` : '[用户确认执行]';
       db.prepare(
         "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))"
       ).run(crypto.randomUUID(), task.id, confirmMsg);
@@ -658,7 +723,7 @@ function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string)
       // zx_20260915 P0-5(b): 审批确认＝对「待审批提问」的**答复** → 落 answer 账（source='im'）。
       //   IM 通路刻意不调 settlePause（其判重/waiting 标记语义是为 GUI 定的，见 pause-settlement.ts:113），
       //   故答复账在此另挂一次——这是"两条用户提交真源各挂一次"的第二个落点，不是把 7 个调用点各抄一遍。
-      resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm', ...(isOptionMatch ? { value: msgText } : {}) } });
+      resumeWithQuota(db, task.id, { answer: { source: 'im', decision: isOptionMatch ? 'option' : 'confirm', ...(isOptionMatch ? { value: replyValue } : {}) } });
       // 入队恢复执行（P0-5(c): 人发起 ⇒ 显式 'user'，否则会被缺省 'system' 当成系统自恢复）
       enqueueJob(db, 'resume-ai-task', { taskId: task.id, projectId: approval.projectId, message: confirmMsg, initiator: 'user' });
       void ctx.sendReply(fromUser, `✅ 已确认，任务「${task.title}」继续执行。`);
@@ -685,7 +750,8 @@ function checkDbApprovalFallback(ctx: ImContext, fromUser: string, msgText: stri
   const r = resolveDbApproval(ctx.db, msgText, ctx.channelType, fromUser);
   if (r.kind === 'none') return false;
   if (r.kind === 'ambiguous') {
-    void ctx.sendReply(fromUser, `有 ${r.count} 个待审批任务，请回复选项文字或编号，指定要处理的那一个。`);
+    const views = listPendingApprovalViews(ctx.db, ctx.channelType, fromUser);
+    void ctx.sendReply(fromUser, `有 ${r.count} 个待审批任务，请回复「审批 <序号或短码> <选项>」指定要处理的那一个：\n${formatPendingApprovalViews(views)}`);
     return true;
   }
   const s = (ctx.db.prepare('SELECT status FROM wa_tasks WHERE id = ?').get(r.taskId) as { status: string } | undefined)?.status;
@@ -696,12 +762,14 @@ function checkDbApprovalFallback(ctx: ImContext, fromUser: string, msgText: stri
     return true;
   }
 
-  const marker = r.reply.kind === 'option' ? `[用户选择: ${msgText}]` : '[用户确认执行]';
+  const isOption = r.reply.kind === 'option' || r.reply.kind === 'multi';
+  const value = approvalReplyValue(r.reply, msgText);
+  const marker = isOption ? `[用户选择: ${value}]` : '[用户确认执行]';
   ctx.db.prepare("DELETE FROM wa_task_conversations WHERE task_id = ? AND role = 'system' AND content LIKE '[等待用户输入]%'").run(r.taskId);
   ctx.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))").run(crypto.randomUUID(), r.taskId, marker);
   // zx_20260910_3 M2d-a: IM 选项批准＝人工介入 → 恢复并返还目标偏离额度
   // zx_20260915 P0-5(b)(c): 同上——选项批准＝答复（'im'）；本次恢复人发起（'user'）
-  resumeWithQuota(ctx.db, r.taskId, { answer: { source: 'im', decision: r.reply.kind === 'option' ? 'option' : 'confirm', ...(r.reply.kind === 'option' ? { value: msgText } : {}) } });
+  resumeWithQuota(ctx.db, r.taskId, { answer: { source: 'im', decision: isOption ? 'option' : 'confirm', ...(isOption ? { value } : {}) } });
   enqueueJob(ctx.db, 'resume-ai-task', { taskId: r.taskId, projectId: r.projectId, message: marker, initiator: 'user' });
   void ctx.sendReply(fromUser, `收到回复，正在恢复任务...`);
   return true;
@@ -1421,6 +1489,11 @@ async function handleIntentApprovalReply(ctx: ImContext, fromUser: string, msgTe
     targetType: 'intent_plan', targetId: plan.id,
     detail: { via: 'im', channel: ctx.channelType, approval_code: plan.approval_code, risk: intentRiskOfRow(plan) },
   });
+  // zx_20261220_3 S5：设备计划审批决定发事件（桌面待办/终端页即时刷新）。
+  void eventBus.emitTransient('external.intent_decided', {
+    planId: plan.id, decision: parsed.kind === 'allow_intent' ? 'approved' : 'rejected',
+    code: plan.approval_code, via: 'im',
+  });
   if (parsed.kind === 'allow_intent') {
     // zx_20261217_4 S4：IM 自己生成的高危计划（`terminal_id` 以 `im:` 开头）——批准后由本回执直接执行
     //   （不补执行就没人执行它；门外终端/面板的计划仍按原口径由各自执行方领取，语义不变）。
@@ -1580,6 +1653,8 @@ async function handleApprovalInbox(
       detail: { via: 'im', channel: ctx.channelType, fromUser, deviceKind: updated.kind, name: deviceDisplayName(updated) },
     });
     console.log(`[IMRouter] IM 授权台：${action} device ${shortCode(updated.id)} audit=${audited}`);
+    // zx_20261220_3 S5：IM 设备授权变更发事件（与桌面 devices.ipc 同形），设备页/待办即时刷新。
+    void eventBus.emit('device.status_changed', { deviceId: updated.id, device: updated });
     void ctx.sendReply(fromUser, action === 'allow'
       ? `✅ 已允许「${deviceDisplayName(updated)}」（码 ${shortCode(updated.id)}）执行控制。回复「拒绝设备 ${shortCode(updated.id)}」可随时收回。`
       : `🚫 已收回「${deviceDisplayName(updated)}」（码 ${shortCode(updated.id)}）的控制权，此后它只读。`);
@@ -1957,6 +2032,12 @@ export async function routeImMessage(
       return;
     }
 
+    // ====== 步骤-3.9.5: 任务查看 / 待审批 / 审批 / 重放（zx_20261220_3 S6）======
+    if (await handleTaskOpsCommands(ctx, fromUser, routeText, inboundId)) {
+      markInboundRoute(ctx.db, inboundId, 'command', '命中任务查看/待审批/审批/重放指令');
+      return;
+    }
+
     // ====== 步骤-3.5: 中置信意图的确认答复（zx_20261110_1 B2）======
     //   排在最前：上一条回话刚问过「确认/取消」，这两个词该被那一问认领；
     //   若排到审批之后，恰有任务审批时「是」会被审批吃掉，确认链就永远走不完。
@@ -2275,6 +2356,167 @@ async function handleHelp(ctx: ImContext, fromUser: string): Promise<void> {
   await ctx.sendReply(fromUser, lines.join('\n'));
 }
 
+// ====== zx_20261220_3 S6：查看任务 / 待审批 / 重放 / 审批 ======
+
+/** 按任务名/短码找任务（全状态；短码优先，标题包含匹配）。 */
+function findTasksByQuery(db: Database.Database, query: string, statuses?: readonly string[]): Array<{ id: string; title: string; status: string; project_id: string }> {
+  const q = String(query ?? '').trim();
+  if (!q) return [];
+  const statusClause = statuses && statuses.length ? `AND status IN (${statuses.map(() => '?').join(',')})` : '';
+  const rows = db.prepare(
+    `SELECT id, title, status, project_id FROM wa_tasks
+      WHERE (id LIKE ? OR lower(title) LIKE lower(?)) ${statusClause}
+      ORDER BY CASE WHEN id = ? THEN 0 WHEN id LIKE ? THEN 1 ELSE 2 END, datetime(updated_at) DESC, rowid DESC LIMIT 5`,
+  ).all(`${q}%`, `%${q}%`, ...(statuses ?? []), q, `${q}%`) as Array<{ id: string; title?: string; status?: string; project_id?: string }>;
+  return rows.map((r) => ({ id: String(r.id ?? ''), title: String(r.title ?? ''), status: String(r.status ?? ''), project_id: String(r.project_id ?? '') }));
+}
+
+function formatTaskCandidates(rows: ReadonlyArray<{ id: string; title: string; status: string }>): string {
+  return rows.map((r, i) => `${i + 1}. [${r.id.slice(0, 8)}] 「${clipText(r.title, 36)}」 [${taskStatusWord(r.status)}]`).join('\n');
+}
+
+/** 查看任务：状态 + 等待问题/选项 + 最近一步/最近回复（不知道的不编）。 */
+async function handleViewTask(ctx: ImContext, fromUser: string, query: string): Promise<void> {
+  try {
+    const rows = findTasksByQuery(ctx.db, query);
+    if (rows.length === 0) {
+      await ctx.sendReply(fromUser, `没找到匹配「${clipText(query, 30)}」的任务。可回复「查看系统状态」看近期任务。`);
+      return;
+    }
+    const exact = rows.find((r) => r.id === query || r.id.startsWith(query) && query.length >= 6);
+    if (!exact && rows.length > 1) {
+      await ctx.sendReply(fromUser, `找到 ${rows.length} 个匹配任务，请回复「查看任务 <短码>」：\n${formatTaskCandidates(rows)}`);
+      return;
+    }
+    const t = exact ?? rows[0]!;
+    const lines = [`📋 「${clipText(t.title, 40)}」 [${taskStatusWord(t.status)}] 短码 ${t.id.slice(0, 8)}`];
+    if (t.status === 'paused' || t.status === 'failed') {
+      const ask = ctx.db.prepare(
+        "SELECT content FROM wa_task_conversations WHERE task_id = ? AND content LIKE '%等待用户输入%' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      ).get(t.id) as { content?: string } | undefined;
+      if (ask?.content) {
+        const raw = ask.content.replace(/^\[等待用户输入\]\s*/, '');
+        const q = raw.replace(/\s*\[选项:[^\]]*\]$/, '').replace(/\n建议：[\s\S]*$/, '').trim();
+        const opts = parseOptions(ask.content);
+        if (q) lines.push(`等待回复：${clipText(q, 80)}${taskAwaitingMultiSelect(ctx.db, t.id) ? '（可多选）' : ''}`);
+        if (opts.length) lines.push(`选项：${formatOptions(opts)}`);
+      }
+    }
+    const step = lastStepOf(ctx, t.id);
+    if (step) lines.push(`最近一条：${step}`);
+    await ctx.sendReply(fromUser, lines.join('\n'));
+  } catch (err) {
+    imLogger.error({ error: (err as Error).message }, '[IMRouter] 查看任务失败');
+    await ctx.sendReply(fromUser, '查看任务失败，请稍后重试。');
+  }
+}
+
+/** 待审批清单（本渠道+本用户，2h 窗，与审批回退同一候选集）。 */
+async function handlePendingApprovalList(ctx: ImContext, fromUser: string): Promise<void> {
+  try {
+    const views = listPendingApprovalViews(ctx.db, ctx.channelType, fromUser);
+    if (views.length === 0) { await ctx.sendReply(fromUser, '当前没有待审批任务。'); return; }
+    await ctx.sendReply(fromUser, `你有 ${views.length} 个待审批任务（回复「审批 <序号或短码> <选项>」处理）：\n${formatPendingApprovalViews(views)}`);
+  } catch (err) {
+    imLogger.error({ error: (err as Error).message }, '[IMRouter] 待审批清单失败');
+    await ctx.sendReply(fromUser, '读取待审批任务失败，请稍后重试。');
+  }
+}
+
+/** 审批 <序号或短码> <选项>：显式指定任务处理审批（歧义时最直接的出路）。 */
+async function handleTaskApprovalCommand(ctx: ImContext, fromUser: string, target: string, replyText: string): Promise<void> {
+  try {
+    const views = listPendingApprovalViews(ctx.db, ctx.channelType, fromUser);
+    if (views.length === 0) { await ctx.sendReply(fromUser, '当前没有待审批任务。'); return; }
+    let picked: PendingApprovalView | undefined;
+    if (/^\d{1,2}$/.test(target)) {
+      const n = parseInt(target, 10);
+      picked = views[n - 1];
+    } else {
+      const hits = views.filter((v) => v.id === target || v.id.startsWith(target));
+      if (hits.length === 1) picked = hits[0];
+      else if (hits.length > 1) { await ctx.sendReply(fromUser, `短码「${target}」匹配多个待审批任务，请用更长前缀。`); return; }
+    }
+    if (!picked) {
+      await ctx.sendReply(fromUser, `没找到对应的待审批任务。回复「待审批」查看清单：\n${formatPendingApprovalViews(views)}`);
+      return;
+    }
+    const reply = matchApprovalReply(picked.options, replyText, { multiSelect: taskAwaitingMultiSelect(ctx.db, picked.id) });
+    if (!reply) {
+      const opt = picked.options.length ? `可选：${formatOptions(picked.options)}（编号/文字均可）` : '回复「是」或「否」';
+      await ctx.sendReply(fromUser, `这个回复对不上「${clipText(picked.title, 30)}」的选项：${opt}。`);
+      return;
+    }
+    applyDbApprovalReply(ctx, fromUser, picked.id, picked.projectId, reply, replyText);
+  } catch (err) {
+    imLogger.error({ error: (err as Error).message }, '[IMRouter] 审批任务命令失败');
+    await ctx.sendReply(fromUser, '处理审批失败，请稍后重试。');
+  }
+}
+
+/** 重放失败任务：重启（保留对话）= resumeWithQuota + resume-ai-task；不新建任务、不收完成态任务。 */
+async function handleReplayTask(ctx: ImContext, fromUser: string, query: string, inboundId?: string): Promise<void> {
+  try {
+    const rows = findTasksByQuery(ctx.db, query);
+    if (rows.length === 0) {
+      await ctx.sendReply(fromUser, `没找到匹配「${clipText(query, 30)}」的任务。「重放」只用于失败任务。`);
+      return;
+    }
+    const exact = rows.find((r) => r.id === query || (r.id.startsWith(query) && query.length >= 6));
+    const failed = rows.filter((r) => r.status === 'failed');
+    if (!exact && rows.length > 1 && failed.length !== 1) {
+      const replayable = rows.filter((r) => r.status === 'failed' || r.status === 'paused');
+      if (replayable.length > 1) {
+        await ctx.sendReply(fromUser, `找到 ${replayable.length} 个可重放/可继续任务，请回复「重放 <短码>」：\n${formatTaskCandidates(replayable)}`);
+        return;
+      }
+    }
+    const t = exact ?? failed[0] ?? rows[0]!;
+    if (t.status === 'paused') {
+      await ctx.sendReply(fromUser, `「${clipText(t.title, 30)}」目前是暂停状态——回复「继续+任务名」即可恢复；「重放」仅用于失败任务。`);
+      return;
+    }
+    if (t.status !== 'failed') {
+      await ctx.sendReply(fromUser, `「${clipText(t.title, 30)}」当前状态 [${taskStatusWord(t.status)}]，无需重放（重放只用于失败任务）。`);
+      return;
+    }
+    resumeWithQuota(ctx.db, t.id);
+    enqueueJob(ctx.db, 'resume-ai-task', {
+      taskId: t.id, projectId: t.project_id, source: 'im', channel: ctx.channelType, externalUser: fromUser,
+      message: '[IM重放] 重启失败任务（保留对话）', initiator: 'user',
+    });
+    linkInboundTask(ctx.db, inboundId, t.id);
+    await ctx.sendReply(fromUser, `♻ 已重放（重启）任务「${clipText(t.title, 36)}」（保留原对话）。`);
+  } catch (err) {
+    imLogger.error({ error: (err as Error).message }, '[IMRouter] 重放任务失败');
+    await ctx.sendReply(fromUser, '重放任务失败，请稍后重试。');
+  }
+}
+
+/** 路由入口：四条新命令（查看任务/待审批/审批/重放），命中返回 true。 */
+async function handleTaskOpsCommands(ctx: ImContext, fromUser: string, msgText: string, inboundId?: string): Promise<boolean> {
+  const approvalCmd = parseTaskApprovalCommand(msgText);
+  if (approvalCmd) {
+    await handleTaskApprovalCommand(ctx, fromUser, approvalCmd.target, approvalCmd.reply);
+    return true;
+  }
+  if (isPendingApprovalListCommand(msgText)) {
+    await handlePendingApprovalList(ctx, fromUser);
+    return true;
+  }
+  const viewQuery = parseViewTaskQuery(msgText);
+  if (viewQuery) {
+    await handleViewTask(ctx, fromUser, viewQuery);
+    return true;
+  }
+  const replayQuery = parseReplayTaskQuery(msgText);
+  if (replayQuery) {
+    await handleReplayTask(ctx, fromUser, replayQuery, inboundId);
+    return true;
+  }
+  return false;
+}
+
 // ====== 系统状态查询 ======
 
 /** 下钻列几条（米勒 7±2：五条以内不必再数，超了就先看最上面那几条）。 */
@@ -2548,7 +2790,17 @@ async function classifyIntentWithLLM(ctx: ImContext, msgText: string, toUser: st
       imLogger.warn({ status: classifyResp.status }, '[IMRouter] 意图分类请求失败——按无结论处理');
       return fail(`分类请求失败（HTTP ${classifyResp.status}）`);
     }
-    const classifyData = await classifyResp.json() as { choices?: Array<{ message?: { content?: string } }> };
+    const classifyData = await classifyResp.json() as { choices?: Array<{ message?: { content?: string } }>; usage?: unknown };
+    // zx_20261220_3 S1：IM 意图分类补记辅助用量（走签名出路，函数体内仍恰 1 处 fetch——模型 chat 本身）。
+    try {
+      const billingClient: BillingPostClient = {
+        post: (path, body) => ansSignedRequest(resolveAnsCreds(ctx.db), path, { method: 'POST', body, timeoutMs: 5000 }).then((rr) => {
+          if (!rr.ok) return Promise.reject(new Error(ansFailureNote(rr)));
+          return {};
+        }),
+      };
+      reportAuxChatCompletion(billingClient, modelData.model_name, classifyData, undefined, auxPricingFromOptimal(modelData));
+    } catch { /* 记账失败不阻断意图分类 */ }
     // zx_20261110_1 B2: **严格单 token**——`create_task, but maybe query_status` 这类回包一律不认。
     const raw = classifyData.choices?.[0]?.message?.content ?? '';
     const intent = parseIntentToken(raw);

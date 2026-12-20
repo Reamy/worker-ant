@@ -339,8 +339,19 @@ function feedbackEventsForTask(db: Database.Database, taskId: string): Array<{ e
   }
 }
 
-/** 读任务的引擎复算分（`task.completed` 事件的 quality 快照；`run_close` 来路才是引擎的）。 */
+/** 读任务的引擎复算分（优先 `context_json.engine_quality`；再回落 `task.completed` 事件的非自评快照）。 */
 function engineScoreForTask(db: Database.Database, taskId: string): SideReading {
+  try {
+    const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null } | undefined;
+    const ctx = JSON.parse(String(row?.context_json ?? '{}')) as { engine_quality?: { score?: unknown; via?: unknown } };
+    const eq = ctx.engine_quality;
+    if (eq && typeof eq === 'object') {
+      const sc = scoreOf(eq.score);
+      const evia = typeof eq.via === 'string' && eq.via.trim() !== '' ? eq.via : null;
+      // 只认 non-self via 的读数（与 quality-recompute 同一条来路判据：自评来路不冒充引擎分）。
+      if (sc !== null && evia !== null && !isSelfAssessedQualityVia(evia)) return { score: sc, via: evia };
+    }
+  } catch { /* 读失败回落事件路 */ }
   try {
     const rows = db
       .prepare(

@@ -14,6 +14,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { Button, SkeletonText } from '../ui';
 import Switch from './Switch';
 import { blockAnchor } from '../../lib/settingsNav';
+import MemoryConsolidationSetting from './MemoryConsolidationSetting';
 
 /** 本区需要的状态与提交口（全部来自页面，组件自身不持有业务状态）。 */
 export interface ServiceSectionProps {
@@ -238,6 +239,7 @@ export default function ServiceSection(p: ServiceSectionProps) {
           />
         </div>
         {/* zx_20261216_1 B2（M-10）：验收核对超时——此前有键无 GUI 口（只能直接改 DB） */}
+        <MemoryConsolidationSetting />
         <div className="mt-4 pt-4 border-t flex items-center justify-between gap-3 sm:gap-4">
           <div>
             <p className="text-sm font-medium">

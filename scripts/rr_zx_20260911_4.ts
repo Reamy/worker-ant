@@ -310,14 +310,17 @@ async function m1(): Promise<void> {
     ok(!router.includes('context_json LIKE \'%"externalUser"'), 'handleAgentReply 不再拼接 LIKE 取维度');
     ok(router.includes("json_extract(t.context_json,'$.externalUser') = ?"), 'handleAgentReply 改用绑定参数');
     // zx_20261112_1 B3: IM 内「继续」是第 7 个恢复入口——逐成员在册，不是把计数放宽。
+    // zx_20261220_3 S6：新增「审批 <序号> <选项>」与「重放失败任务」两处恢复入口（7→9）——逐成员在册。
     const quotaSites: Array<[string, string]> = [
       ['resumeWithQuota(ctx.db, taskId);', 'IM「暂停/继续」（B3 新增）'],
-      ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm', ...(isOptionMatch ? { value: msgText } : {}) } });", '审批确认'],
+      ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: isOptionMatch ? 'option' : 'confirm', ...(isOptionMatch ? { value: replyValue } : {}) } });", '审批确认'],
       ['resumeWithQuota(ctx.db, r.taskId, { answer:', '回退路径选项/确认'],
       ['resumeWithQuota(db, task.id);', '编号启动'],
       ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'reply' } });", '直接回复'],
       ['resumeWithQuota(ctx.db, task.id);', '启动指令·指定任务'],
       ['resumeWithQuota(ctx.db, t.id);', '启动指令·唯一任务自动'],
+      ["resumeWithQuota(ctx.db, taskId, { answer: { source: 'im', decision: isOption ? 'option' : 'confirm', ...(isOption ? { value } : {}) } });", '审批 <序号> <选项>（S6 新增）'],
+      ['resumeWithQuota(ctx.db, t.id);', '重放失败任务（S6 新增）'],
     ];
     const quotaCount = (router.match(/resumeWithQuota\(/g) || []).length;
     ok(quotaCount === quotaSites.length, `resumeWithQuota 恰 ${quotaSites.length} 处（6 旧 + IM「继续」1）`, String(quotaCount));
@@ -353,7 +356,7 @@ async function m1(): Promise<void> {
     ok(/if \(checkPendingApproval\(ctx, fromUser, routeText\)\) \{\s*markInboundRoute\(ctx\.db, inboundId, 'approval'/.test(router)
       && router.indexOf('checkPendingApproval(ctx, fromUser, routeText)') < router.indexOf('handleAgentReply(ctx, fromUser, routeText'),
       '路由入口先试审批（命中即 return）');
-    ok(/if \(isConfirm \|\| isOptionMatch\) \{/.test(router), 'A3 失效校验覆盖确认与选项两条（非只认确认）');
+    ok(/if \(accepts\) \{/.test(router) && router.includes('const accepts = isConfirm || isOptionMatch;'), 'A3 失效校验覆盖确认与选项（含多选）两条（非只认确认）');
   }
 }
 
@@ -456,16 +459,23 @@ async function m2(): Promise<void> {
     ok(one(db).status === 'blocked_quota', '他人行仍 blocked_quota');
   }
 
-  // ── S8 悬行封顶：blocked_quota 超窗同样 dead ──────────────────────
-  console.log('\n[M2/S8 blocked_quota 超窗封顶]');
+  // ── S8 悬行封顶：blocked_quota 走独立等待窗（zx_20261220_5 S1 改钉·更强真源） ──
+  //   旧断言「3h 即 dead」把「等条件恢复」与 10/60 分钟补发窗混为一谈——真库 12-18 一天 30 条被 10 分钟判死。
+  //   现为两只标本：3h（<24h 等待窗）仍 blocked_quota 且不发起 send；25h（>24h）才 dead 且记因。
+  console.log('\n[M2/S8 blocked_quota 等待窗封顶（<24h 存活 / >24h dead）]');
   {
     const db = mkdb();
     enqueueImOutbox(db as never, { channelId: 'ch-real', externalUserId: IM_USER, taskId: 'real1', kind: 'ask_user', message: ASK });
     await retryImOutbox(db as never, 60, { send: async () => { throw new ImQuotaError('配额耗尽'); } });
     db.prepare("UPDATE wa_im_outbox SET created_at = datetime('now','-3 hours')").run();
+    let sendCalls = 0;
+    await retryImOutbox(db as never, 60, { send: async () => { sendCalls++; return true; } });
+    const r3 = one(db);
+    ok(r3.status === 'blocked_quota' && sendCalls === 0, '3h（<24h 等待窗）仍 blocked_quota，不发起 send（0 次）', `${r3.status}/send=${sendCalls}`);
+    db.prepare("UPDATE wa_im_outbox SET created_at = datetime('now','-25 hours')").run();
     await retryImOutbox(db as never, 60, { send: async () => true });
-    const r = one(db);
-    ok(r.status === 'dead', '超窗未被复活 → dead（不留永远扫不动的悬行）', r.status);
+    const r25 = one(db);
+    ok(r25.status === 'dead' && r25.attempts === 0, '25h（>24h 等待窗）→ dead，attempts 仍不增', `${r25.status}/${r25.attempts}`);
   }
 
   // ── S9 真适配器：发送条件缺失抛类型化错误（无网络调用） ────────────

@@ -42,25 +42,33 @@ export interface RelayAuthPusherHandle {
 
 const shortCode = (id: string): string => String(id ?? '').slice(0, 8);
 
+/**
+ * 单条待确认行（zx_20261219_1 S5 精简）：统一「码 · 阶段 · 标题/要点 —— 回复命令」结构；
+ * 每行只给本阶段可照做的命令，标题/摘要/问题截断收紧（36/80/60），不丢短码与旧命令字。
+ */
 function lineOf(e: RelayPendingNotice): string {
   const sc = shortCode(e.requestId);
-  const title = (e.title || e.summary || '').trim().slice(0, 40);
+  const title = (e.title || e.summary || '').trim().slice(0, 36);
   const from = e.requesterKeyPrefix ? ` · 来自 ${e.requesterKeyPrefix}` : '';
   if (e.stage === 'accept') {
-    return `· 「${title || '跨机任务'}」${from}（码 ${sc}）：回复「接单 ${sc}」接受（可接一个空格再附补充说明），或「拒单 ${sc}」拒绝`;
+    return `· 码 ${sc} · 待接单 ·「${title || '跨机任务'}」${from} —— 回复「接单 ${sc}」（可附补充）或「拒单 ${sc}」`;
   }
   if (e.stage === 'clarify') {
-    return `· 派单「${title || '跨机任务'}」执行中提问（码 ${sc}）：${(e.question || '（未附问题）').slice(0, 120)} —— 回复「回单 ${sc} <答复>」`;
+    return `· 码 ${sc} · 执行中提问 ·「${title || '跨机任务'}」：${(e.question || '（未附问题）').slice(0, 80)} —— 回复「回单 ${sc} <答复>」`;
   }
-  return `· 派单「${title || '跨机任务'}」已完成待确认（码 ${sc}）：${(e.summary || '（无摘要）').slice(0, 80)} —— 回复「交单 ${sc}」通过，或「退回 ${sc} [理由]」`;
+  return `· 码 ${sc} · 待交单 ·「${title || '跨机任务'}」：${(e.summary || '（无摘要）').slice(0, 60)} —— 回复「交单 ${sc}」或「退回 ${sc} [理由]」`;
 }
 
-/** 聚合消息文案（唯一真源；rr 直跑断言）。 */
+/** 聚合消息文案（唯一真源；rr 直跑断言）。超限时折叠行已带「待接单」指引，不再重复 footer。 */
 export function buildRelayPendingNotice(items: ReadonlyArray<RelayPendingNotice>, limit = RELAY_AUTH_PUSH_LIMIT): string {
-  const lines = ['🔔 有跨机派单待你确认：'];
+  if (items.length === 0) return '';
+  const lines = [`🔔 有跨机派单待你确认（${items.length}）：`];
   for (const e of items.slice(0, limit)) lines.push(lineOf(e));
-  if (items.length > limit) lines.push(`…还有 ${items.length - limit} 条，回复「待接单」查看全部。`);
-  lines.push('回复「待接单」可随时查看清单。');
+  if (items.length > limit) {
+    lines.push(`…还有 ${items.length - limit} 条，回复「待接单」查看全部。`);
+  } else {
+    lines.push('回复「待接单」可查看全部待确认。');
+  }
   return lines.join('\n');
 }
 
@@ -96,7 +104,10 @@ export function createRelayAuthPusher(deps: RelayAuthPushDeps): RelayAuthPusherH
     onPending(e) {
       if (!e || !e.requestId) return;
       prune();
-      const key = `${e.requestId}:${e.stage}`;
+      // zx_20261220_3 S4：clarify 以问题文本为指纹——同问题不重推、换问题必推；其余阶段保持 requestId:stage。
+      const key = e.stage === 'clarify'
+        ? `${e.requestId}:${e.stage}:${String(e.question ?? '').trim()}`
+        : `${e.requestId}:${e.stage}`;
       if (seen.has(key)) return;
       seen.set(key, now());
       buffer.push(e);

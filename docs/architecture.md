@@ -1,6 +1,6 @@
 # 工蚁系统架构文档
 
-> **现行形态（2026-12-18，v0.13.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
+> **现行形态（2026-12-20，v0.14.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
 > 2026-08-08 之前的「浏览器三服务（:9410 Web / :9411 Server / :3001 ANS）」已归档到 `apps/_archive/`，**勿改勿跑**，本文不再描述。
 > 以源码为准。
 
@@ -122,6 +122,24 @@
 | `renderer/src/assets/loading.mp4` + `App.tsx`                                                                            | 启动加载页：WA 动画完整播一次后循环等待                                                                                                  |
 | `core/im/task-notice-format.ts`                                                                                          | IM 通知少而准：超 1500 字截断（保护结论/要点/下一步）、同任务非终态短窗冷却 120s、终态白名单                                             |
 
+### v0.14.0 变更（按职责）
+
+| 模块                                                                                                                              | 职责                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `core/purchase-skus.ts` / `core/license-claim.ts` / `ipc/license.ipc.ts` / `renderer/.../LicenseSection.tsx`                      | 桌面内购买与自助激活：5 SKU 卡、受控收银台（仅 `mbd.pub` https）、订单号取件（5s 轮询、5 分钟超时）、本地验签激活、手动粘贴折叠兜底                                                |
+| `site/_worker.js` + `scripts/license-cloud.mjs` / `license-d1.sql`                                                                | Cloudflare 取件柜与订单/管理接口（`/api/license/claim`、`/api/admin/*`；D1 `license_orders` / `license_claims`；不存私钥、不验签）                                                 |
+| `core/task-category-models` / `model-category-fit.ts` / `model-recommend.ts` + ANS `optimal-model.ts` / `node-ranking.ts`         | 任务类别 × 模型类别强度单一真源；按类取器；指定模型必达；建单 top-3 带类别契合；推荐目录 2.4.0                                                                                     |
+| `core/provider-usage.ts` / `model-cost.ts` / `cost-cache-view.ts` / `cache-fold-policy.ts`                                        | 真实缓存/推理读数采集；缓存友好折叠 + 稳定前缀含工具指纹；缓存折扣计价与上屏                                                                                                       |
+| `core/output-budget.ts` / `core/step-context-ledger.ts` / `core/step-waste.ts` / `core/repeat-read.ts` / `core/step-pace.ts`      | 输出上限与截断记账；步级上下文来源账与步龄折叠；浪费步分类；同参只读重复/步数节奏提示                                                                                              |
+| `core/quality-engine.ts` / `core/quality-recompute.ts`                                                                            | 完成质量引擎六维/标准卡复算进入 finalize 主路径；自评/复算双栏与差值入 `eval-pair`                                                                                                 |
+| `core/skill-recall.ts` / `core/skill-usage-stats.ts`                                                                              | 技能按需召回（名称 + 一句用途）；技能体检漏斗（近 30 天注入/调用/失败/零调用）                                                                                                     |
+| `core/self-evolve-dedupe.ts` / `core/self-evolve-pending-health.ts`                                                               | 自省提案跨终态去重 + 证据增量闸；待决证据时效只读复核                                                                                                                              |
+| `core/preference-learn.ts` / `preference-evidence-view.ts` / `preference-habits-ignore.ts`                                        | 偏好/习惯每日候选（只落 pending）、证据/冲突视图、忽略习惯服务端留痕                                                                                                               |
+| `core/desktop-usage-report.ts` / `ipc/usage-report.ipc.ts` / `scripts/desktop-stats.mjs` / `desktop-usage-d1.sql`                 | 打包版匿名使用统计（5 字段、缺省开、可关）与 D1 看数                                                                                                                               |
+| `core/task-headline.ts` + `components/task/TaskHeadlineCard` / `TaskToolsFold`                                                    | 任务详情首屏单一投影 + 单卡（六态 ≤7 行、一词一义）；旧三卡保留兼容导出                                                                                                            |
+| `core/deliverable-version-view.ts` / `core/runtime-artifacts.ts`                                                                  | 产出物版本历史按需取正文；探针/后台日志留存治理与删任务清世界快照孤儿                                                                                                              |
+| 自愈/调度/IM 闭环（`self-healing-monitor.ts` / `schedule-store.ts` / `im-outbox.ts` / `im-commands.ts` / `app-event-channel.ts`） | 自愈按实例/启动序归真；孤儿调度运行账收口；`end-action-reaper` 空转治理；IM 配额受阻 24h 窗口、启动/入站复活、托盘可见；IM↔桌面事件链与审批命令补全；懒加载失效自恢复 + 友好错误页 |
+
 ## 技术栈
 
 | 层            | 技术                                        |
@@ -150,11 +168,12 @@
   - 调度与协同确认（v0.13.0）：`wa_schedules` / `wa_relay_approvals`
   - 技能与记忆（v0.13.0）：`wa_project_skills` / `wa_position_skills` / `wa_position_lessons` / `wa_memory_feedback` / `wa_installed_bundles`
   - 广告（v0.13.0）：`wa_ad_events`（桌面本地匿名事件账）
+  - v0.14.0：偏好/习惯忽略清单与候选仍走既有 `wa_settings` / `wa_user_preferences`；技能调用漏斗/步级账从既有表派生（不新造第二份真源）；许可取件账在 Cloudflare D1 `license_orders` / `license_claims`，本地不存许可明文台账
   - 配置：`wa_settings` / `wa_skills`
 - `data/ans-server.db` —— ANS 库。核心表：`ans_ai_providers` / `ans_ai_models` / `ans_model_endpoints` /
   `ans_api_keys` / `ans_nodes` / `ans_skills` / `ans_mcp_servers` / `ans_plugins` / `ans_entitlements` /
   `ans_billing_records` / `ans_audit_logs`；v0.13.0 增 `ans_ad_campaigns` / `ans_ad_events` / `ans_ads_settings`（ANS 广告源），`ans_nodes` 增 `reach_addr`。
-- Cloudflare D1 `worker-ant-ads`（`ad_events`）：官网静态版匿名广告事件（五字段 + `received_at`；不存 IP/UA/用户标识）。
+- Cloudflare D1 `worker-ant-ads`：`ad_events`（官网静态版匿名广告事件，五字段 + `received_at`；不存 IP/UA/用户标识）、`desktop_installs` / `desktop_usage_days`（匿名使用统计 5 字段，v0.14.0 打包版开始写入）、`license_orders` / `license_claims`（许可取件柜，只存已签好文本/状态，不存私钥）。
 - dev 数据目录为仓库根 `data/`；生产为 `app.getPath('userData')`。
 
 ## 核心流程

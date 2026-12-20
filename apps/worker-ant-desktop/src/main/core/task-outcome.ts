@@ -58,6 +58,8 @@ export interface TaskOutcome {
     steps?: { used: number; estimate: number; grants: number };
     /** zx_20261120_2 M5「实」：本轮真实命令失败（测试/构建/类型检查；无失败则不带——不编 0） */
     command_failures?: CommandFailureSummary;
+    /** zx_20261219_4 S2：引擎复算读数（来自 context_json.engine_quality；无账则不带——不编 0） */
+    engine?: { score: number; via: string };
   } | null;
   /** 本任务交付物分类计数（实查 `wa_deliverables`） */
   deliverables: DeliverableCounts;
@@ -155,6 +157,13 @@ export function buildTaskOutcome(db: TaskOutcomeDb, taskId: string, runMutations
     try {
       const cmdFailures = summarizeCommandFailures(db, taskId);
       if (cmdFailures.total > 0) quality.command_failures = cmdFailures;
+    } catch { /* 同上 */ }
+    // zx_20261219_4 S2：引擎复算读数随完成事件带出（双栏/eval-pair 读同一份；无账不带，不补 0）。
+    try {
+      const eq = (ctxObj as { engine_quality?: { score?: unknown; via?: unknown } }).engine_quality;
+      const sc = typeof eq?.score === 'number' && Number.isFinite(eq.score) ? eq.score : null;
+      const evia = typeof eq?.via === 'string' && eq.via.trim() !== '' ? eq.via : null;
+      if (sc !== null && evia !== null) quality.engine = { score: sc, via: evia };
     } catch { /* 同上 */ }
   }
   const outcome: TaskOutcome = { quality, deliverables: countDeliverables(db, taskId) };

@@ -28,6 +28,8 @@ export interface StateMatrixFacts {
   awaitingInput: boolean;
   autoResume?: unknown;
   completionQuality?: Record<string, unknown> | null;
+  /** zx_20261219_4 S2：引擎复算读数（context_json.engine_quality；缺/旧任务 ⇒ null，不编）。 */
+  completionEngine?: { score?: unknown; via?: unknown } | null;
   completionOverride?: {
     reason?: string | null;
     previous_acceptance?: { passed_total?: number | null; criteria_total?: number | null } | null;
@@ -64,6 +66,7 @@ export function buildStateMatrixView(f: StateMatrixFacts): StateMatrixView | nul
     },
     completion: {
       quality: (f.completionQuality ?? null) as { score?: unknown; via?: unknown } | null,
+      engine: (f.completionEngine ?? null) as { score?: unknown; via?: unknown } | null,
       primaryDeliverable: primaryDeliv?.name ?? null,
       primaryVerified: primaryDeliv && typeof primaryDeliv.acceptance_verified === 'number'
         ? Number(primaryDeliv.acceptance_verified) === 1

@@ -12,7 +12,7 @@
  *   解析，缺字段/脏值 ⇒ `null`（不猜别人的档，也不给缺失档位编默认档）。
  * ⚠ 成功率/延迟只认**已收口**的派发出站单（`done`/`error`）；`cancelled` 既非成也非败，不进分母。
  */
-import { isNodeCardCategory, isNodeOnline, type AnsNode, type NodeCardCategory, type NodeRole } from '@worker-ant/shared-types';
+import { isNodeCardCategory, isNodeOnline, isNodeRelayConfirmMode, type AnsNode, type NodeCardCategory, type NodeRelayConfirmMode, type NodeRole } from '@worker-ant/shared-types';
 import { isLicenseTier, type LicenseTier } from './feature-limits.js';
 import type { NodeDispatchRecord } from './node-dispatch-log.js';
 import { MIN_RELIABILITY_SAMPLES, type NodeReliability } from './node-match.js';
@@ -61,6 +61,8 @@ export interface ClusterNode {
   queued: number;
   /** 在线且**已知**无空闲槽位 ⇒ `true`；槽位不可知 ⇒ `false`（不知道该不该说满载）。 */
   atCapacity: boolean;
+  /** zx_20261220_3 S3：对端值守方式（心跳 status 透传；缺/脏 ⇒ null）。 */
+  relayConfirmMode: NodeRelayConfirmMode | null;
 }
 
 export interface ClusterTotals {
@@ -124,6 +126,12 @@ function reachAddrOf(node: Pick<AnsNode, 'reach_addr'>): string | null {
   return raw || null;
 }
 
+/** zx_20261220_3 S3：值守方式从心跳 status 收窄（缺/脏 ⇒ null，不猜）。 */
+function relayConfirmModeOf(node: Pick<AnsNode, 'status'>): NodeRelayConfirmMode | null {
+  const raw = statusOf(node).relay_confirm_mode;
+  return isNodeRelayConfirmMode(raw) ? raw : null;
+}
+
 /** 我方派给某节点的出站单 → (成功率, 平均耗时, 已收口样本数)。 */
 function rateOf(dispatches: NodeDispatchRecord[], nodeId: string): { successRate: number | null; latency: number | null; samples: number } {
   const settled = dispatches.filter(
@@ -178,6 +186,8 @@ export function buildClusterView(input: {
   dispatches: NodeDispatchRecord[];
   localTier: LicenseTier;
   nowMs: number;
+  /** zx_20261220_3 S3：本机当前值守方式（合成本机行 / 覆盖台账快照用）；缺省读台账 status。 */
+  localRelayConfirmMode?: NodeRelayConfirmMode | null;
   error?: string;
 }): ClusterView {
   const rows: ClusterNode[] = [];
@@ -215,6 +225,7 @@ export function buildClusterView(input: {
       running,
       queued: isLocal ? input.local.queued : queuedTo(input.dispatches, n.node_id),
       atCapacity: atCapacityOf(online, freeSlots, running, limit),
+      relayConfirmMode: isLocal && input.localRelayConfirmMode !== undefined ? input.localRelayConfirmMode : relayConfirmModeOf(n),
     });
   }
 
@@ -239,6 +250,7 @@ export function buildClusterView(input: {
       running: input.local.running,
       queued: input.local.queued,
       atCapacity: false,
+      relayConfirmMode: input.localRelayConfirmMode ?? null,
     });
   }
 

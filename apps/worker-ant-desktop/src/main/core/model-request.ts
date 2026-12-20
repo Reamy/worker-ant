@@ -10,6 +10,7 @@
  * 本模块**零依赖**（不引 electron / better-sqlite3 / node:*），故可被回归直接跑真实现。
  */
 import type { TaskArchetype } from './task-archetype.js';
+import type { TaskFitCategory } from '@worker-ant/shared-types';
 // zx_20261003 M3: 判族**一把尺**——`familyOf`（扩展名真源）与 `sniffFileType`（魔数真源）都从
 //   `attachment-kinds.ts` 引（零依赖，两侧同名同义）。本模块**不**另写扩展名表。
 import { familyOf, sniffFileType, SNIFF_HEAD_BYTES, type AttachmentFamily } from './attachment-kinds.js';
@@ -136,6 +137,10 @@ export function buildModelRequest(input: {
   hasMedia?: boolean;
   maxCostPer1k?: number;
   taskChars?: number;
+  /** zx_20261219_2 S2：任务类别（未给/空 ⇒ 键不出现，旧请求体逐字不变）。 */
+  taskCategory?: TaskFitCategory | null;
+  /** zx_20261219_2 S2：指定模型优先表（清空/空 ⇒ 键不出现；去重、trim、≤16）。 */
+  preferredModels?: readonly string[] | null;
 }): Record<string, unknown> {
   const req: Record<string, unknown> = {
     capabilities: deriveModelCapabilities(input.archetype, { hasMedia: input.hasMedia }),
@@ -144,6 +149,13 @@ export function buildModelRequest(input: {
   if (input.maxCostPer1k !== undefined) req.maxCostPer1k = input.maxCostPer1k;
   if (input.taskChars !== undefined && Number.isFinite(Number(input.taskChars))) {
     req.minContextWindow = deriveMinContextWindow(Number(input.taskChars)).minContextWindow;
+  }
+  if (input.taskCategory === 'planning' || input.taskCategory === 'code' || input.taskCategory === 'ui' || input.taskCategory === 'design') {
+    req.taskCategory = input.taskCategory;
+  }
+  if (Array.isArray(input.preferredModels)) {
+    const clean = [...new Set(input.preferredModels.map((n) => (typeof n === 'string' ? n.trim() : '')).filter(Boolean))].slice(0, 16);
+    if (clean.length > 0) req.preferredModels = clean;
   }
   return req;
 }

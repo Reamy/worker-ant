@@ -28,10 +28,12 @@ export interface SideUsage {
   estimated?: boolean;
 }
 
-/** 把一次旁路 usage 累加进执行期瞬态账本（与 `sideTokens` 同源；只增不减）。 */
+/** 把一次旁路 usage 累加进执行期瞬态账本（与 `sideTokens` 同源；只增不减）。
+ *  zx_20261220_3 S1：可选第 3 参 `costCny` 累加到 `sideCostCny`（独立字段，不改 `sideUsage` 形状）。 */
 export function addSideUsage(
-  acc: { sideTokens?: number; sideUsage?: SideUsage } | null | undefined,
+  acc: { sideTokens?: number; sideUsage?: SideUsage; sideCostCny?: number } | null | undefined,
   pair: { input?: number; output?: number; estimated?: boolean } | null | undefined,
+  costCny?: number | null,
 ): void {
   if (!acc || !pair) return;
   const input = Math.max(0, Math.round(Number(pair.input) || 0));
@@ -44,6 +46,9 @@ export function addSideUsage(
     ...(prev?.estimated || pair.estimated ? { estimated: true } : {}),
   };
   acc.sideTokens = (acc.sideTokens || 0) + input + output;
+  if (costCny !== null && costCny !== undefined && Number.isFinite(costCny) && costCny >= 0) {
+    acc.sideCostCny = Math.round(((acc.sideCostCny || 0) + costCny) * 1_000_000) / 1_000_000;
+  }
 }
 
 export interface UsageBreakdown {
@@ -102,7 +107,7 @@ export function usagePairOf(
 
 /** 从 `prelude_usage` / `bg_review_usage` 这类既有形状取 input/output（缺省 0；estTokens 视为 output 估）。 */
 export function usagePairFromRaw(raw: unknown): UsagePair {
-  const o = raw as { tokens_in?: unknown; tokens_out?: unknown; input?: unknown; output?: unknown; estTokens?: unknown } | undefined;
+  const o = raw as { tokens_in?: unknown; tokens_out?: unknown; input?: unknown; output?: unknown; estTokens?: unknown; estimated?: unknown } | undefined;
   const num = (v: unknown): number => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
@@ -111,7 +116,7 @@ export function usagePairFromRaw(raw: unknown): UsagePair {
   const output = num(o?.tokens_out ?? o?.output);
   const est = num(o?.estTokens);
   if (output === 0 && est > 0) return { input, output: est, estimated: true };
-  return { input, output };
+  return { input, output, ...(o?.estimated === true ? { estimated: true } : {}) };
 }
 
 /** 四源之和；任何一项缺失按 0（调用方负责区分"未记录"与"0"）。 */
@@ -163,4 +168,123 @@ export function priceUsage(
     + (Math.max(0, pair.output) / 1000) * Number(outputPricePer1k || 0);
   const v = raw * (Number.isFinite(cnyRate) && cnyRate > 0 ? cnyRate : 1);
   return Math.round(v * 1_000_000) / 1_000_000;
+}
+
+/** 全口径成本分项（zx_20261220_3 S1）。`costCny=null` = 无价可算（调用方不得编数）。 */
+export interface CostPart {
+  tokensIn: number;
+  tokensOut: number;
+  costCny: number | null;
+  /** 该项成本是否为估算（缺真实价/缺 usage 时 true）。 */
+  estimated?: boolean;
+  /** true = 用了真实记录成本；false = 按主模型单价回退估算。 */
+  priced: boolean;
+}
+
+export interface AllInCostRollup {
+  main: CostPart;
+  side: CostPart;
+  prelude: CostPart;
+  bg_review: CostPart;
+  /** 四项之和（CNY，6 位小数）。 */
+  allInCostCny: number;
+  allInTokens: number;
+  anyEstimated: boolean;
+}
+
+export interface RollupAllInCostInput {
+  /** 主循环逐步真实成本（`cost_estimate.cost`）。 */
+  mainCostCny: number;
+  mainPricing: { inputPricePer1k: number; outputPricePer1k: number; cnyRate: number };
+  breakdown: UsageBreakdown;
+  /** 旁路已记录的累计成本（来自 `ctx.sideCostCny`）；缺省 ⇒ 回退主模型价估算。 */
+  sideCostCny?: number | null;
+  preludeRaw?: unknown;
+  bgReviewRaw?: unknown;
+}
+
+function rawRecordedCost(raw: unknown): { cost: number | null; estimated: boolean } {
+  if (!raw || typeof raw !== 'object') return { cost: null, estimated: false };
+  const o = raw as { cost_cny?: unknown; costCny?: unknown; estimated?: unknown };
+  const n = Number(o.cost_cny ?? o.costCny);
+  const cost = Number.isFinite(n) && n >= 0 ? Math.round(n * 1_000_000) / 1_000_000 : null;
+  return { cost, estimated: o.estimated === true };
+}
+
+/**
+ * 全口径成本合成（zx_20261220_3 S1，纯函数）：
+ *   allInCost = 主真实成本 + side + prelude + bg_review
+ * 各项：有真实记录成本（`sideCostCny` / 原始记录 `cost_cny`）就用它；缺省按主模型单价回退估算并标
+ * `estimated:true`（与旧公式逐值一致——旧数据的 `all_in_cost` 数值不因本轮漂移）。
+ */
+export function rollupAllInCost(input: RollupAllInCostInput): AllInCostRollup {
+  const { breakdown, mainPricing } = input;
+  const rate = Number.isFinite(mainPricing.cnyRate) && mainPricing.cnyRate > 0 ? mainPricing.cnyRate : 1;
+  const fallbackCost = (pair: UsagePair): number => priceUsage(pair, mainPricing.inputPricePer1k, mainPricing.outputPricePer1k, rate);
+  const round6 = (v: number): number => Math.round(v * 1_000_000) / 1_000_000;
+
+  const mainCost = Number.isFinite(input.mainCostCny) && input.mainCostCny >= 0 ? round6(input.mainCostCny) : 0;
+  const main: CostPart = {
+    tokensIn: breakdown.main.input,
+    tokensOut: breakdown.main.output,
+    costCny: mainCost,
+    ...(breakdown.main.estimated ? { estimated: true } : {}),
+    priced: true,
+  };
+
+  const sideHasRecorded = input.sideCostCny !== null && input.sideCostCny !== undefined
+    && Number.isFinite(Number(input.sideCostCny)) && Number(input.sideCostCny) >= 0;
+  const sideTokens = breakdown.side.input + breakdown.side.output;
+  const sideCost = sideTokens === 0 ? 0 : (sideHasRecorded ? round6(Number(input.sideCostCny)) : fallbackCost(breakdown.side));
+  const sideEstimated = sideTokens > 0 && (sideHasRecorded ? !!breakdown.side.estimated : true);
+  const side: CostPart = {
+    tokensIn: breakdown.side.input,
+    tokensOut: breakdown.side.output,
+    costCny: sideCost,
+    ...(sideEstimated ? { estimated: true } : {}),
+    priced: sideHasRecorded,
+  };
+
+  const partOfRaw = (pair: UsagePair, raw: unknown): CostPart => {
+    const rec = rawRecordedCost(raw);
+    const hasRecorded = rec.cost !== null;
+    const tokens = pair.input + pair.output;
+    if (tokens === 0) {
+      return {
+        tokensIn: 0,
+        tokensOut: 0,
+        costCny: hasRecorded ? rec.cost : 0,
+        ...(rec.estimated || pair.estimated ? { estimated: true } : {}),
+        priced: hasRecorded,
+      };
+    }
+    const cost = hasRecorded ? rec.cost : fallbackCost(pair);
+    const estimated = !hasRecorded || rec.estimated || !!pair.estimated;
+    return {
+      tokensIn: pair.input,
+      tokensOut: pair.output,
+      costCny: cost,
+      ...(estimated ? { estimated: true } : {}),
+      priced: hasRecorded,
+    };
+  };
+
+  const prelude = partOfRaw(breakdown.prelude, input.preludeRaw);
+  const bg_review = partOfRaw(breakdown.bg_review, input.bgReviewRaw);
+  const allInCostCny = round6(
+    mainCost
+    + (side.costCny ?? 0)
+    + (prelude.costCny ?? 0)
+    + (bg_review.costCny ?? 0),
+  );
+  const anyEstimated = !!(main.estimated || side.estimated || prelude.estimated || bg_review.estimated);
+  return {
+    main,
+    side,
+    prelude,
+    bg_review,
+    allInCostCny,
+    allInTokens: breakdown.total.input + breakdown.total.output,
+    anyEstimated,
+  };
 }

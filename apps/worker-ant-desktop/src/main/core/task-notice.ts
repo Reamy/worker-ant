@@ -31,7 +31,7 @@ import type { GoalEvidence } from './acceptance-check.js';
 //   左侧"自评 / 质量"措辞仍只来自那一处真源）。
 import { qualityPairLabel, isSelfAssessedQualityVia } from './quality-label.js';
 // zx_20261208_5 S1「双栏」：自评 / 引擎复算的**差值+判读**口径（只取不写，不在这里再算一遍）。
-import { deriveQualityPair } from './quality-recompute.js';
+import { deriveQualityPair, engineReadingFromContext } from './quality-recompute.js';
 // zx_20261110_1 B6: 推送正文净化与"做了什么"要点抽取（与完成摘要同一份纯函数）。
 import { plainTextSnippet, extractKeyPoints } from './im-reply.js';
 // 产出物计数的**同一把尺**：范围谓词仍从成果生命周期模块取，不在这里另写一份"非退休/非探针"。
@@ -493,7 +493,7 @@ export function buildTaskNotice(
         // zx_20261208_5 S1「双栏」：不只说"这分谁给的"，还把**引擎复算分并排摆出来**（差值+判读）——
         //   口径在 `core/quality-recompute.ts`、措辞在 `core/quality-label.ts`，
         //   本处**只取不写**（不自己判 `via`、不自己算差值）。两侧都没有读数时照旧不写括号。
-        const engineReading = done ? readEngineQualityFromEvents(db, taskId) : null;
+        const engineReading = done ? (engineReadingFromContext(ctxJson) ?? readEngineQualityFromEvents(db, taskId)) : null;
         const pair = deriveQualityPair({ score, via }, engineReading);
         const pairText = score !== null || pair.engine.score !== null ? `（${qualityPairLabel(pair)}）` : '';
         const lines = [`任务「${name}」${word}${pairText}。`];

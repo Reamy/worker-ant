@@ -16,6 +16,7 @@
  *
  * 跑法：`apps/worker-ant-desktop/node_modules/.bin/tsx scripts/rr_zx_20261207_1_s7.ts`
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -161,7 +162,9 @@ log('T4 真库一条账单：只读 SELECT + 落账函数往返（临时库，�
 const realDbPath = path.join(root, 'data/worker-ant-server.db');
 let realId = '';
 let realHadKey = true;
-try {
+if (!liveDbAccessAllowed()) {
+  console.log(liveDbSkipLine('T4 真库一条账单只读'));
+} else try {
   const ro = new DatabaseSync(realDbPath, { readOnly: true });
   const rows = ro.prepare("SELECT id, context_json FROM wa_tasks ORDER BY rowid DESC LIMIT 200").all() as Array<{ id: string; context_json?: string }>;
   const target = rows.find((r) => {
@@ -244,7 +247,8 @@ ok(ctxSrc.includes('evaluateFoldCost('), 'T6-1 exec-context 折叠前调用 eval
 ok(ctxSrc.includes('stablePrefixChars: opts?.stablePrefixChars'), 'T6-2 稳定前缀经 opts 传入判据');
 const runSrc = read(`${core}/run-stream-sdk.ts`);
 ok(runSrc.includes('noteEntryFoldUsage(input.tools'), 'T6-3 run-stream-sdk 每步把 usage 喂给入口折叠器');
-ok(runSrc.includes('cctx.provider_usage_raw = stepped.usage'), 'T6-4 provider 原始 usage 留痕到 context_json');
+ok(runSrc.includes('cctx.provider_usage_raw = toProviderUsageRaw(') && runSrc.includes('usagePartOf(stepped.usage)'),
+  'T6-4 provider 原始 usage 留痕到 context_json（zx_20261219_3 S1：经 toProviderUsageRaw 归一，含缓存/推理读数）');
 const persistSrc = read(`${core}/exec-usage-persist.ts`);
 ok(persistSrc.includes('readCacheReadings(ctxJson.provider_usage_raw)'), 'T6-5 收口从 provider_usage_raw 读 cache 读数');
 const wireSrc = read(`${core}/entry-fold-wire.ts`);

@@ -124,6 +124,7 @@
  * ⚠ **禁**：断言「消息文案里写了 98%」这种看字面的判据（文案改了并不代表机制修了，反之亦然）。
  * ⚠ 末尾 build 钉读 `dist` ⇒ **tsup 必须先于本脚本**（P6 取产物内 build 值本身，而非会被注释骗过的子串匹配）。
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -767,7 +768,9 @@ async function main(): Promise<void> {
     let realRan = false;
     try {
       const realDbPath = path.join(root, 'data/worker-ant-server.db');
-      if (fs.existsSync(realDbPath)) {
+      if (fs.existsSync(realDbPath) && !liveDbAccessAllowed()) {
+        console.log(liveDbSkipLine('M2-Real 生产入参佐证'));
+      } else if (fs.existsSync(realDbPath)) {
         const rdb = new DatabaseSync(realDbPath, { readOnly: true } as never);
         const trow = rdb.prepare("SELECT id FROM wa_tasks WHERE id LIKE 'a290ae2b%'").get() as { id: string } | undefined;
         const rows = rdb.prepare("SELECT file_path FROM wa_deliverables WHERE task_id LIKE 'a290ae2b%' AND file_path IS NOT NULL AND file_path != ''").all() as Array<{ file_path: string }>;
@@ -920,7 +923,9 @@ CREATE INDEX idx_order_payment_trade_no ON t_order_payment (trade_no);
     let m3RealRan = false;
     try {
       const realDbPath = path.join(root, 'data/worker-ant-server.db');
-      if (fs.existsSync(realDbPath)) {
+      if (fs.existsSync(realDbPath) && !liveDbAccessAllowed()) {
+        console.log(liveDbSkipLine('M3-Real 生产入参佐证'));
+      } else if (fs.existsSync(realDbPath)) {
         const rdb = new DatabaseSync(realDbPath, { readOnly: true } as never);
         const rows = rdb.prepare("SELECT DISTINCT file_path FROM wa_deliverables WHERE task_id LIKE 'a290ae2b%' AND file_path IS NOT NULL AND file_path != ''").all() as Array<{ file_path: string }>;
         const present = rows.map((r) => r.file_path).filter((p) => fs.existsSync(p));

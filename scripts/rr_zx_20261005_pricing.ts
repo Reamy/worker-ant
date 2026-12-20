@@ -160,8 +160,8 @@ async function main(): Promise<void> {
     const priceOwners = files
       .filter((f) => /priceMonthlyCny|priceYearlyCny/.test(RD(path.relative(root, f))))
       .map((f) => path.relative(root, f));
-    eq(priceOwners, [PRICING_SRC, CATALOG_SRC],
-      'M11-6a ★价格字段引用面逐项枚举（真源 + 唯一透传读模型，无第三处）');
+    eq(priceOwners, [PRICING_SRC, `${A}/src/main/core/purchase-skus.ts`, CATALOG_SRC],
+      'M11-6a ★价格字段引用面逐项枚举（真源 + SKU 真源透传 + 唯一定价读模型，无第四处）');
     const priceLiterals = files
       .filter((f) => /price(?:Monthly|Yearly)Cny\s*:\s*\d/.test(RD(path.relative(root, f))))
       .map((f) => path.relative(root, f));

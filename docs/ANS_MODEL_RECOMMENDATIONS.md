@@ -1,6 +1,8 @@
-# ANS 推荐 AI 资源与工蚁默认配置（2026-12-10 快照）
+# ANS 推荐 AI 资源与工蚁默认配置（2026-12-19 · 目录 2.4.0）
 
-> **机器真源**：`apps/ans-server/src/data/recommended-models.json`（版本 2.2.0，更新 2026-12-10）。ANS 启动时同步为 `source=system` 的供应商/模型；桌面「AI 模型管理 → 模型配置建议」与 `/api/v1/models/recommended` 都读这份目录。本文是人读版，价格与能力以 JSON 为准。
+> **机器真源**：`apps/ans-server/src/data/recommended-models.json`（版本 2.4.0，更新 2026-12-19；15 供应商 / 93 模型 / 17 用例）。ANS 启动时同步为 `source=system` 的供应商/模型；桌面「AI 模型管理 → 模型配置建议」与 `/api/v1/models/recommended` 都读这份目录。本文是人读版，价格与能力以 JSON 为准。
+
+> v0.14.0 起：任务类别（规划 / 编码 / 界面交互 / 设计）× 模型类别强度表为自动选型与建单 top-3 推荐的单一真源（`core/model-category-fit.ts`）；指定模型必达并记录 `categoryFit` / `skipped_weaker_category` / `skipped_pinned`；缓存命中价取目录字段 `cache_read_price_per_1k`。
 
 ## 一、工蚁执行任务所需能力（从代码与实跑账归纳）
 

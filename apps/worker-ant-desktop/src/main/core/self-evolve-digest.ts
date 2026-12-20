@@ -11,6 +11,7 @@
  */
 import type Database from 'better-sqlite3';
 import { impactSummary, type ImpactSummary } from './self-evolve-impact.js';
+import { buildPendingHealth, type PendingHealthResult } from './self-evolve-pending-health.js';
 
 export const DIGEST_DEFAULT_WINDOW_DAYS = 7;
 
@@ -69,6 +70,8 @@ export interface SelfEvolveDigest {
   denials: Cell<WeekPair>;
   qualityMedian: Cell<WeekPair>;
   healing: Cell<HealingPair>;
+  /** zx_20261220_2 S4：待决提案的证据时效复核（holds / insufficient / unknown + stale14）；读不到独立报错。 */
+  pendingHealth: Cell<PendingHealthResult>;
   /** 记分卡需要历史快照才能环比；本机不存 ⇒ 只给当前值，界面不得编"上周"。 */
   note: string;
 }
@@ -137,6 +140,7 @@ export function buildSelfEvolveDigest(
   });
 
   const impact = safe(() => impactSummary(db));
+  const pendingHealth = safe(() => buildPendingHealth(db, { nowMs: now }));
 
   const denials = safe<WeekPair>(() => {
     const count = (from: string, to: string): number => {
@@ -178,6 +182,7 @@ export function buildSelfEvolveDigest(
     denials,
     qualityMedian,
     healing,
+    pendingHealth,
     note: '记分卡五格只有当前值（本机不存历史快照）；拒绝次数、质量中位、自愈成功率按周从既有表派生。',
   };
 }

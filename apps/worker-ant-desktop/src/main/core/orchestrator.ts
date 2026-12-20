@@ -33,7 +33,7 @@ import { fetchNodes, listDispatchablePeers, type NodeLedger } from './node-list.
 import { projectScanVerdict, resolveMachineConcurrencyLimit, resolveProjectConcurrency } from './task-accounting.js';
 import { teamFeatureRefusal, type TeamFeature } from './team-gate.js';
 import { resolveLicenseTier, type LicenseSettingDb } from './license.js';
-import { isNodeCardCategory, type AnsNode, type NodeCardCategory } from '@worker-ant/shared-types';
+import { isNodeCardCategory, isNodeRole, type AnsNode, type NodeCardCategory } from '@worker-ant/shared-types';
 import { routeCategoryForTask } from './task-routing.js';
 import { collectUpstreamSummaries, taskParentDispatchBlock } from './collab-dispatch.js';
 import {
@@ -85,6 +85,8 @@ export interface OrchestrateDriveDeps {
   now?: () => number;
   /** 每拍外派上限覆盖（缺省 `ORCHESTRATE_OVERFLOW_PER_TICK`）。 */
   maxPerTick?: number;
+  /** zx_20261220_3 S3：注入本机最近环境快照（真机＝心跳 latestEnv，避免同拍二次采样 CPU）；缺省回落旧采集。 */
+  localEnvOf?: () => Record<string, unknown> | null;
   /**
    * 能力模式的对端冷却表（peerNodeId → 冷却截止 epoch ms）。缺省用模块内的一张表——
    *   回归可注入，免得一跑就把上一次失败留下的冷却带进来。
@@ -317,6 +319,8 @@ export async function driveOrchestration(
         //   `free_slots/machine_limit/running_tasks`，与对端心跳走同一个函数、同一个分母。
         const localEnv = (() => {
           try {
+            const injected = deps.localEnvOf?.();
+            if (injected) return injected;
             return collectNodeEnv(db as unknown as NodeSettingDb, deps.dataDir ? { dataDir: deps.dataDir } : {});
           } catch (e) {
             logger.warn({ err: e }, '本机资源画像采集失败，按未知中性计');
@@ -487,6 +491,12 @@ export async function driveOrchestration(
       // B10a：本机权重取用户设置（`nodes:update` 修改本机时已镜像进 settings），
       //   不再硬编码 5——否则用户把本机权重调低/设为 0 对派发毫无影响（说了点不到）。
       //   未设/坏值回落 5（中性）；显式 0 保留为"不参与协同"。
+      const localRole = (() => {
+        try {
+          const raw = readNodeSetting(db as unknown as NodeSettingDb, NODE_SETTING_KEYS.role);
+          return isNodeRole(raw) ? raw : 'worker';
+        } catch { return 'worker'; }
+      })();
       const localProfile: NodeMatchProfile = {
         nodeId: localNodeId,
         isLocal: true,
@@ -495,6 +505,7 @@ export async function driveOrchestration(
         intents: cap.intents,
         deviceClasses: cap.deviceClasses,
         freeRatio: cap.localFreeRatio,
+        role: localRole,
         weight: readLocalWeight(db),
         reliability: null,
         // B1：本机资源面取自**同一份**采集快照（与心跳同源）；采集失败才为 null（中性 0.5）。
@@ -544,6 +555,8 @@ export async function driveOrchestration(
         attempts,
         cooldownUntil: cooldown,
         now: nowMs,
+        // zx_20261220_3 S3：项目分工权重倍率进入能力模式评分（按类目取 policy）。
+        weightScaleFor: (nodeId, category) => policyOf(category)?.weightScale[nodeId],
         ...(deps.maxPerTick !== undefined ? { maxPerTick: deps.maxPerTick } : {}),
       });
       offered += decisions.length;

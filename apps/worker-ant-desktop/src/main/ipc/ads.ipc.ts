@@ -4,9 +4,12 @@
  * 职责：
  *   · `ads:tick`：渲染层定期（30s）上报「可见 + 最近活动时刻」；main 汇合档位/开关/feed/长任务/
  *     本地账，用 `adShowVerdict` 唯一判据决定 `show`，`pickAdCampaign` 选一条，记本地 impression。
- *   · `ads:open`：只认**已下发过的** campaign id，URL 经 `isSafeAdUrl` 校验后 `shell.openExternal`，记 click。
- *   · `ads:dismiss`：记 dismiss（`close` 仅隐藏本次、`mute` 24h 抑制该条）。
+ *   · `ads:open`：只认**已下发过的** campaign id，URL 经 `isSafeAdUrl` 校验后 `shell.openExternal`，记 click，
+ *     并**立即 flush**（zx_20261219_1 S1：点击不再等下一次曝光/刷新才上报）。
+ *   · `ads:dismiss`：记 dismiss（`close` 仅隐藏本次、`mute` 24h 抑制该条）并立即 flush。
  *   · `ads:getState` / `ads:setEnabled`：设置页开关与状态（只对 community 档有意义；付费档永不展示）。
+ *   · 周期补报（zx_20261219_1 S1）：`ads:tick` 在档位/开关早退**之前**检查本地待报事件并补 flush，
+ *     断网/503 遗留的曝光/点击/关闭在应用可见时每 30s 有一次重试机会；停用广告或换档也不吞已发生的事件。
  * 纪律：任何异常都折成 `{ show:false }` / `{ ok:false, reason }`，广告故障绝不打断界面与任务。
  */
 import { ipcMain, shell, BrowserWindow } from 'electron';
@@ -27,6 +30,7 @@ import {
   adsEnabled,
   recordLocalAdEvent,
   setAdsEnabled,
+  undeliveredAdEvents,
 } from '../core/ads/ad-store.js';
 import { flushAdEvents, getCachedAdFeed, refreshAdFeed, type AdDb } from '../core/ads/ad-feed.js';
 import { localDayStartMs, longRunningSinceMs } from '../core/ads/ad-runtime.js';
@@ -76,6 +80,10 @@ export function initAdsIpc(db: Database.Database): void {
 
   ipcMain.handle('ads:tick', (_event, input?: { visible?: unknown; lastActivityAtMs?: unknown }) => {
     try {
+      // zx_20261219_1 S1：遗留待报事件在**任何** tick 上都有机会补报（即使随后因档位/开关早退）。
+      try {
+        if (undeliveredAdEvents(adDb, 1).length > 0) maybeFlush();
+      } catch { /* 读待报失败不影响展示判定 */ }
       const nowMs = Date.now();
       const tier = resolveLicenseTier(licDb);
       if (tier !== 'community') return { data: { show: false, reason: 'tier' } };
@@ -133,6 +141,8 @@ export function initAdsIpc(db: Database.Database): void {
       if (!isSafeAdUrl(entry.campaign.target_url)) return { data: { ok: false, reason: 'unsafe_url' } };
       await shell.openExternal(entry.campaign.target_url);
       recordLocalAdEvent(adDb, { campaignId: entry.campaign.id, surface: entry.surface, kind: 'click', atMs: Date.now() });
+      // zx_20261219_1 S1：点击必须即时上报（此前只落本地，等下一次曝光/刷新才顺带 flush；点完关应用即永久丢失）。
+      maybeFlush();
       return { data: { ok: true } };
     } catch (e) {
       return { data: { ok: false, reason: (e as Error)?.message || 'open_failed' } };

@@ -30,7 +30,8 @@ function main(): void {
   ok(bar.includes('modelChip?: string') && bar.includes('data-first-screen-badge="model"'),
     'A2 首屏三问条支持模型 chip');
   const page = read('apps/worker-ant-desktop/renderer/src/pages/TaskDetailPage.tsx');
-  ok(page.includes('modelChip={modelChipText(modelSelection)') && page.includes('modelChipTitle={modelChipTitle(modelSelection)}'), 'A3 任务详情传入当前模型（成文/明细同一真源）');
+  const toolsFold = read('apps/worker-ant-desktop/renderer/src/components/task/TaskToolsFold.tsx');
+  ok(page.includes('modelText: modelChipText(modelSelection)') && toolsFold.includes('tools.modelText'), 'A3 任务详情把当前模型经同一真源传入首屏投影并在运行参数折叠摘要显示');
 
   console.log('\n【B】F20 不预设“降档”');
   const ms = read('apps/worker-ant-desktop/src/main/core/model-selection.ts');

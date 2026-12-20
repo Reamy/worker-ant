@@ -31,6 +31,7 @@ interface DigestView {
   denials?: Cell<{ thisWeek: number | null; lastWeek: number | null }>;
   qualityMedian?: Cell<{ thisWeek: number | null; lastWeek: number | null }>;
   healing?: Cell<{ thisWeek: { success: number; total: number }; lastWeek: { success: number; total: number } }>;
+  pendingHealth?: Cell<{ readable: boolean; error?: string; summary: { total: number; stale14: number; insufficient: number; unknown: number; holds: number } }>;
   note?: string;
 }
 
@@ -237,6 +238,17 @@ export default function OpsPage() {
             {digest.healing?.ok ? (
               <p>自愈：本周 {digest.healing.value.thisWeek.success}/{digest.healing.value.thisWeek.total} · 上周 {digest.healing.value.lastWeek.success}/{digest.healing.value.lastWeek.total}</p>
             ) : <p className="text-ink-mute">自愈账读不到：{digest.healing?.error}</p>}
+            {digest.pendingHealth?.ok ? (
+              digest.pendingHealth.value.readable ? (
+                <p>
+                  待决证据复核：共 <b>{digest.pendingHealth.value.summary.total}</b> 条
+                  {' '}· 仍成立 <b>{digest.pendingHealth.value.summary.holds}</b>
+                  {' '}· 证据已不足 <b className={digest.pendingHealth.value.summary.insufficient > 0 ? 'text-warn' : ''}>{digest.pendingHealth.value.summary.insufficient}</b>
+                  {' '}· 证据未知 <b>{digest.pendingHealth.value.summary.unknown}</b>
+                  {' '}· 待决 ≥14 天 <b>{digest.pendingHealth.value.summary.stale14}</b>
+                </p>
+              ) : <p className="text-ink-mute">待决证据复核读不到：{digest.pendingHealth.value.error}</p>
+            ) : <p className="text-ink-mute">待决证据复核读不到：{digest.pendingHealth?.error}</p>}
             {digest.quarantined?.ok && digest.quarantined.value.length > 0 ? (
               <div className="mt-1">
                 <p className="font-medium text-warn">当前隔离 {digest.quarantined.value.length} 条（可在待办里解除或回滚）：</p>

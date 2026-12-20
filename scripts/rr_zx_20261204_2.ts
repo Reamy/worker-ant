@@ -272,7 +272,7 @@ function sectionS4(): void {
   eq(approvedProjectSkillNames(db as never, 'p1'), ['alpha'], 'S4-3 只取 approved（draft 不出现）');
 
   const ec = fs.readFileSync(path.join(root, A, 'src/main/core/exec-context.ts'), 'utf-8');
-  ok(ec.includes("add('project_skills'") && ec.includes('approvedProjectSkillNames('), 'S4-4 exec-context 真接项目技能块');
+  ok(ec.includes("add('project_skills'") && ec.includes('approvedProjectSkillsForInjection(') && ec.includes('recallSkills('), 'S4-4 exec-context 真接项目技能块（按任务相关性召回 + 注入行同源）');
   const ae = fs.readFileSync(path.join(root, A, 'src/main/core/agent-executor.ts'), 'utf-8');
   ok(ae.includes('projectSkills: projectSkillRows'), 'S4-5 agent-executor 真写注入账');
   const mm = fs.readFileSync(path.join(root, A, 'src/main/core/memory-manager.ts'), 'utf-8');

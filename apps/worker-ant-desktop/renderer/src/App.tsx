@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import AppLayout from './components/AppLayout';
 import LoginPage from './pages/LoginPage';
 // zx_20260909 X1(就地成果抽屉): 全局轻状态 Provider——任意入口 open(id) 就地展开主要成果详情(版本流/验收/溯源/预览)
@@ -12,50 +12,51 @@ import { isOnboardingSkipped } from './lib/onboardingSkip';
 // zx_20261218_7：启动加载页使用 WA 动画（源：business-plan/materials/images/loading.mp4）。
 import loadingLoop from './assets/loading.mp4';
 import { introSafetyMs, shouldHoldStartup } from './lib/startup-gate';
+import { lazyWithChunkRecovery } from './lib/lazyWithChunkRecovery';
 
 // 代码分割：页面组件懒加载，减少首屏 JS 体积
-const DashboardPage = lazy(() => import('./pages/DashboardPage'));
-const OpsPage = lazy(() => import('./pages/OpsPage'));
-const ActivityPage = lazy(() => import('./pages/ActivityPage'));
-const ProjectsPage = lazy(() => import('./pages/ProjectsPage'));
-const TaskDetailPage = lazy(() => import('./pages/TaskDetailPage'));
-const TasksPage = lazy(() => import('./pages/TasksPage'));
-const ProjectDetailPage = lazy(() => import('./pages/ProjectDetailPage'));
-const IMPage = lazy(() => import('./pages/IMPage'));
-const ModelsPage = lazy(() => import('./pages/ModelsPage'));
-const UsersPage = lazy(() => import('./pages/UsersPage'));
-const DeliverablesPage = lazy(() => import('./pages/DeliverablesPage'));
-const SkillsPage = lazy(() => import('./pages/SkillsPage'));
+const DashboardPage = lazyWithChunkRecovery(() => import('./pages/DashboardPage'));
+const OpsPage = lazyWithChunkRecovery(() => import('./pages/OpsPage'));
+const ActivityPage = lazyWithChunkRecovery(() => import('./pages/ActivityPage'));
+const ProjectsPage = lazyWithChunkRecovery(() => import('./pages/ProjectsPage'));
+const TaskDetailPage = lazyWithChunkRecovery(() => import('./pages/TaskDetailPage'));
+const TasksPage = lazyWithChunkRecovery(() => import('./pages/TasksPage'));
+const ProjectDetailPage = lazyWithChunkRecovery(() => import('./pages/ProjectDetailPage'));
+const IMPage = lazyWithChunkRecovery(() => import('./pages/IMPage'));
+const ModelsPage = lazyWithChunkRecovery(() => import('./pages/ModelsPage'));
+const UsersPage = lazyWithChunkRecovery(() => import('./pages/UsersPage'));
+const DeliverablesPage = lazyWithChunkRecovery(() => import('./pages/DeliverablesPage'));
+const SkillsPage = lazyWithChunkRecovery(() => import('./pages/SkillsPage'));
 // zx_20261112_1 B1「岗」: 岗位管理页（四段编辑 / 项目启用 / 经验确认）。
-const PositionsPage = lazy(() => import('./pages/PositionsPage'));
-const TemplatesPage = lazy(() => import('./pages/TemplatesPage'));
-const McpPage = lazy(() => import('./pages/McpPage'));
-const A2aPage = lazy(() => import('./pages/A2aPage'));
-const PluginsPage = lazy(() => import('./pages/PluginsPage'));
-const MemoriesPage = lazy(() => import('./pages/MemoriesPage'));
+const PositionsPage = lazyWithChunkRecovery(() => import('./pages/PositionsPage'));
+const TemplatesPage = lazyWithChunkRecovery(() => import('./pages/TemplatesPage'));
+const McpPage = lazyWithChunkRecovery(() => import('./pages/McpPage'));
+const A2aPage = lazyWithChunkRecovery(() => import('./pages/A2aPage'));
+const PluginsPage = lazyWithChunkRecovery(() => import('./pages/PluginsPage'));
+const MemoriesPage = lazyWithChunkRecovery(() => import('./pages/MemoriesPage'));
 // zx_20261004 M4: 协同面板（群蚁共在一屏 + 本机档位配置）
-const PeersPage = lazy(() => import('./pages/PeersPage'));
+const PeersPage = lazyWithChunkRecovery(() => import('./pages/PeersPage'));
 // zx_20261004 M10: 设备面板（局域网设备发现/台账/授权控制）
-const DevicesPage = lazy(() => import('./pages/DevicesPage'));
+const DevicesPage = lazyWithChunkRecovery(() => import('./pages/DevicesPage'));
 // zx_20261017_1 批二: 审计视图（三本账合成时间线；Team 闸）
-const AuditPage = lazy(() => import('./pages/AuditPage'));
+const AuditPage = lazyWithChunkRecovery(() => import('./pages/AuditPage'));
 // zx_20261017_1 批六: 团队共享库（模板/记忆/成果元数据；Team 闸）
-const TeamLibraryPage = lazy(() => import('./pages/TeamLibraryPage'));
+const TeamLibraryPage = lazyWithChunkRecovery(() => import('./pages/TeamLibraryPage'));
 // zx_20261104_3 M3: 授权台一屏（终端 / 设备 / 跨机问题；只读口不挂闸，动作各自按档拒）。
-const InboxPage = lazy(() => import('./pages/InboxPage'));
+const InboxPage = lazyWithChunkRecovery(() => import('./pages/InboxPage'));
 // zx_20261208_4 S4：自进化台账 / 效能页。**不登记进 `navConfig.ts`**（方案边界⑤：不新增导航入口）——
 //   它由运维页「自省周报」卡片进入（深链 `/self-evolve`），是同一域内的下钻页，不是新的一级入口。
-const SelfEvolvePage = lazy(() => import('./pages/SelfEvolvePage'));
+const SelfEvolvePage = lazyWithChunkRecovery(() => import('./pages/SelfEvolvePage'));
 // zx_20261215_2 S2：定时任务管理页（`/schedules`）。同样**不登记进 `navConfig.ts`**（导航真源仍 24 项）——
 //   由运维页「cron 心跳」卡片的入口进入（深链），是同一域内的下钻页，不是新的一级入口。
-const SchedulesPage = lazy(() => import('./pages/SchedulesPage'));
-const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'));
-const PreferencesPage = lazy(() => import('./pages/PreferencesPage'));
+const SchedulesPage = lazyWithChunkRecovery(() => import('./pages/SchedulesPage'));
+const ApiKeysPage = lazyWithChunkRecovery(() => import('./pages/ApiKeysPage'));
+const PreferencesPage = lazyWithChunkRecovery(() => import('./pages/PreferencesPage'));
 // zx_20261005 M14: 两个向导各归其位——`SetupPage`（真·安装向导，`/onboarding`，阻塞）
 //   与 `PreferencesWizardPage`（偏好采集问卷，`/preferences-wizard`，可跳过）。旧 `OnboardingPage` 已更名。
-const SetupPage = lazy(() => import('./pages/SetupPage'));
-const PreferencesWizardPage = lazy(() => import('./pages/PreferencesWizardPage'));
-const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const SetupPage = lazyWithChunkRecovery(() => import('./pages/SetupPage'));
+const PreferencesWizardPage = lazyWithChunkRecovery(() => import('./pages/PreferencesWizardPage'));
+const SettingsPage = lazyWithChunkRecovery(() => import('./pages/SettingsPage'));
 
 /** zx_20261218_7/8：全屏启动加载页——首轮动画必须完整播完一次；加载未完成时继续循环等待。 */
 function StartupLoading({ ready, onIntroDone }: { ready: boolean; onIntroDone: () => void }) {

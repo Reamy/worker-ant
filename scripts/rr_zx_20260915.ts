@@ -1085,10 +1085,12 @@ async function main(): Promise<void> {
       `{ taskId: task.id, projectId: approval.projectId, message: confirmMsg, initiator: 'user' }`,  // 审批确认
       `{ taskId: r.taskId, projectId: r.projectId, message: marker, initiator: 'user' }`,           // 选项批准
       `{ taskId: task.id, source: 'im', channel: ctx.channelType, externalUser: fromUser, initiator: 'user' }`, // 编号启动
+      `{ taskId, projectId, message: marker, initiator: 'user' }`,                                  // S6：审批 <序号> <选项>
+      `message: '[IM重放] 重启失败任务（保留对话）', initiator: 'user',`,                             // S6：重放失败任务
     ];
     for (const s of imUserRoutes) ok(imSrc.includes(s), `IM 用户路在册（含 initiator:'user'）：${s.slice(0, 44)}…`);
     ok(/\[用户回复\][^`]*`[^;]*initiator:\s*'user'/.test(imSrc), 'IM 直接回复路在册（载荷含 [用户回复] 且标 initiator:user）');
-    eq(imIni, 5, `静态：IM 五条用户路（四旧 + B3「继续」）各自标注（扫到 ${imIni} 处）`);
+    eq(imIni, 7, `静态：IM 七条用户路（四旧 + B3「继续」+ S6 两条）各自标注（扫到 ${imIni} 处）`);
     const eRJ = ipcSrc.slice(ipcSrc.indexOf('function enqueueResumeJob('), ipcSrc.indexOf('// D1: 退避重启配置'));
     ok(eRJ.includes("initiator: 'user'") && (eRJ.match(/initiator:/g) || []).length === 1,
       '★ 静态：GUI 三个提交点共用的 `enqueueResumeJob` 内标一次——载荷整体交注入方，两条出口不可能各写一份而分家');

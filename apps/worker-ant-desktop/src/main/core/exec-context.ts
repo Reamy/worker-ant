@@ -65,8 +65,10 @@ import {
 } from './positions.js';
 // zx_20261120_3 M4「积·技」：已批准岗位技能名（只列名字，步骤按需经 skill 工具取）。
 import { approvedPositionSkillNames } from './position-skills.js';
-// zx_20261204_2 S4「见」：已批准项目技能进执行上下文（只列名字，步骤由 `skill` 工具按需取）。
-import { approvedProjectSkillNames } from './project-skills.js';
+// zx_20261204_2 S4「见」：已批准项目技能进执行上下文（旧名字列表，缺省由 S1 召回器替代）。
+// zx_20261220_2 S1「召」：按任务文本相关性挑 top-K（带一句用途）；无匹配不注入。
+import { approvedProjectSkillNames, approvedProjectSkillsForInjection } from './project-skills.js';
+import { recallSkills, SKILL_RECALL_SETTING_KEY } from './skill-recall.js';
 import { estimateTokensFromChars } from './token-estimate.js';
 // zx_20261122_3 M3「随」: 对端随单带来的项目知识卡（≤5 张 / ≤150 token，零注入当无键）。
 import {
@@ -855,24 +857,36 @@ export async function buildTaskContext(o: {
     }
   } catch { /* 岗位注入失败不影响执行 */ }
 
-  // zx_20261204_2 S4「见」：本项目**已批准**的可调用技能只列名字（不列步骤；步骤由 `skill` 工具按需取）。
-  //   预算 ≤120 token、≤5 个名字；超预算**整块跳过**（不截半个名字），并记账给 ROI/账本。
+  // zx_20261220_2 S1「召」：项目技能按任务相关性挑 top-K（名称 + 一句用途），零命中不注入。
+  //   旧行为（按名称字母序列 5 个名字）保留为 `engine.skill_recall=false` 的回退分支。
   try {
     if (projectId) {
       const trow = db.prepare('SELECT position_id FROM wa_tasks WHERE id = ?').get(taskId) as { position_id?: string | null } | undefined;
       const pid = String(trow?.position_id ?? '').trim();
       const posNames = new Set(pid ? approvedPositionSkillNames(db as never, pid) : []);
-      const names = approvedProjectSkillNames(db as never, projectId)
-        .filter((n) => !posNames.has(n))
-        .slice(0, 5);
-      if (names.length > 0) {
-        const line = `【项目技能（用 skill 工具调用）】${names.join('、')}`;
-        if (estimateTokensFromChars(line.length) <= 120) {
-          add('project_skills', line);
-          projectSkillText = line;
-          projectSkillInjections = names.map((name) => ({ ref_id: `skill:${name}`, chars: name.length }));
-        } else {
-          logger.warn({ taskId, count: names.length }, '项目技能块超 120 token ⇒ 整块跳过（不截半个名字）');
+      if (readBoolSetting(db, SKILL_RECALL_SETTING_KEY)) {
+        const candidates = approvedProjectSkillsForInjection(db as never, projectId).filter((s) => !posNames.has(s.name));
+        const recalled = recallSkills(`${title}\n${description}`, candidates);
+        if (recalled.selected.length > 0) {
+          add('project_skills', recalled.text);
+          projectSkillText = recalled.text;
+          projectSkillInjections = recalled.selected.map((s) => ({ ref_id: `skill:${s.name}`, chars: s.line.length }));
+        } else if (recalled.reason === 'no_match' && candidates.length > 0) {
+          logger.debug({ taskId, candidates: candidates.length }, 'project_skills 召回零命中，不注入');
+        }
+      } else {
+        const names = approvedProjectSkillNames(db as never, projectId)
+          .filter((n) => !posNames.has(n))
+          .slice(0, 5);
+        if (names.length > 0) {
+          const line = `【项目技能（用 skill 工具调用）】${names.join('、')}`;
+          if (estimateTokensFromChars(line.length) <= 120) {
+            add('project_skills', line);
+            projectSkillText = line;
+            projectSkillInjections = names.map((name) => ({ ref_id: `skill:${name}`, chars: name.length }));
+          } else {
+            logger.warn({ taskId, count: names.length }, '项目技能块超 120 token ⇒ 整块跳过（不截半个名字）');
+          }
         }
       }
     }

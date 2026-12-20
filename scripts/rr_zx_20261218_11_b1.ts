@@ -50,8 +50,8 @@ function main(): void {
   const page = stripKeepingLines(fs.readFileSync(path.join(__dirname, '../apps/worker-ant-desktop/renderer/src/pages/SkillsPage.tsx'), 'utf-8')).join('\n');
   ok(page.includes('setLocalError((e as Error).message)') && page.includes('本地技能读取失败'),
     'B2 本地技能读取失败如实上屏（不再静默成空列表）');
-  ok(page.includes("onClick={() => { void load(); void loadDrafts(); void loadLocal(); }}"),
-    'B3 刷新按钮同时刷新远端/草稿/本地');
+  ok(page.includes("onClick={() => { void load(); void loadDrafts(); void loadLocal(); void loadFunnel(); }}"),
+    'B3 刷新按钮同时刷新远端/草稿/本地/技能体检');
 
   console.log(`\n[rr_zx_20261218_11_b1] ${pass} passed, ${fail} failed`);
   process.exit(fail === 0 ? 0 : 1);

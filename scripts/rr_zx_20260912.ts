@@ -814,11 +814,16 @@ async function m3(): Promise<void> {
     ok(/export function updateTrayOutboxDead\(n: number, onOpenOutbox\?: \(\) => void\)/.test(tray), 'updateTrayOutboxDead 与 updateTrayImUnread 同构');
     ok(/if \(changed\) rebuildMenu\(\)/.test(tray), 'n 未变不重建菜单（与 updateTrayImUnread 同一收敛口径）');
     ok(/_outboxDead = 0;/.test(tray), 'destroyTray 复位（不留上一会话的账）');
+    // zx_20261220_5 S1：待送达（pending + blocked_quota）同源上屏（新入口，与 dead 并列）
+    ok(/export function updateTrayOutboxWaiting\(n: number, onOpenOutbox\?: \(\) => void\)/.test(tray), 'updateTrayOutboxWaiting 与 updateTrayOutboxDead 同构');
+    ok(/if \(_outboxWaiting > 0\) parts\.push\(`出站待送达 \$\{_outboxWaiting\}`\)/.test(tray) && /label: `出站待送达 \$\{_outboxWaiting\} 条 →`/.test(tray),
+      'tooltip/菜单含「出站待送达 N」');
+    ok(/_outboxWaiting = 0;/.test(tray), 'destroyTray 复位待送达数');
 
     // main：**同源同尺** + 关补发不等于关可见
     const idx = stripComments(RD(`${A}/src/main/index.ts`));
-    ok(/const reconcileOutboxDead = \(\) => \{[\s\S]{0,260}?outboxStats\(db\)\.dead/.test(idx),
-      '对账取 outboxStats(db).dead ——与补发扫描**同一份统计**，菜单数字不是另算的');
+    ok(/const reconcileOutboxDead = \(\) => \{[\s\S]{0,320}?const stats = outboxStats\(db\);[\s\S]{0,200}?updateTrayOutboxDead\(stats\.dead[\s\S]{0,200}?updateTrayOutboxWaiting\(stats\.pending \+ stats\.blocked_quota/.test(idx),
+      '对账一次 outboxStats(db) 同源喂 dead 与 waiting（pending + blocked_quota）——菜单数字不是另算的');
     ok(/mainWindow\.webContents\.send\('notif:focus-task', \{ type: 'im\.outbox' \}\)/.test(idx), "onOpenOutbox 走既有 notif:focus-task（type='im.outbox'）");
     // 同一段 20s tick 内：min<=0 只跳过补发这一支，对账**不受 min 影响**
     // zx_20261106_1 M1: 非空断言 `db!` 与裸调用已改为真实形状 —— `db` 经上面 gates、失败入按天日志（`.catch`）。

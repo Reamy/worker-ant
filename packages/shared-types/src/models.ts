@@ -283,6 +283,8 @@ export interface ModelEndpoint {
   weight: number;
   status: 'active' | 'disabled';
   created_at: string;
+  /** zx_20261219_3 S3：输入缓存命中价（每 1k tokens，同 input_price 币种）；缺省/未知 ⇒ null/缺键。 */
+  cache_read_price_per_1k?: number | null;
 }
 
 /** 模型匹配请求 */
@@ -308,6 +310,10 @@ export interface ModelRequirements {
    * 不传 ⇒ 排序与改动前逐字一致（旧调用方完全不受影响）。
    */
   preferRemote?: boolean;
+  /** zx_20261219_2 S2：任务类别（planning/code/ui/design）；未传 ⇒ ANS 行为与旧版逐字一致。 */
+  taskCategory?: TaskFitCategory;
+  /** zx_20261219_2 S2：指定模型优先列表（有序模型名，≤16）；未传 ⇒ 行为逐字不变。 */
+  preferredModels?: string[];
 }
 
 /** 匹配策略 */
@@ -337,4 +343,152 @@ export interface CreateModelEndpointInput {
   api_key: string;
   priority?: number;
   weight?: number;
+}
+
+/**
+ * zx_20261219_2 S1（孙子·因敌制胜 / 管子·度量衡）：**任务类别**与**模型类别强度**的单一真源。
+ *
+ * 病根（zx_20261219_2 §2.1）：能力标签是二元的（几乎所有模型都有 `chat`/`function-calling`/`code`），
+ *   规划类（`document` + planProfile）甚至只要底线能力——于是 `capability-best` 与建单推荐都分不出
+ *   「该类任务强模型」与「同能力便宜模型」。本表把「对该类任务有多强」做成**可核对的 0–5 分标尺**，
+ *   由选型（ANS）、建单推荐（桌面）与界面展示同源读取（一个词一个用法）。
+ *
+ * 口径（改表前先读）：
+ *   · 类别四值闭集：`planning`（规划）/ `code`（编码）/ `ui`（界面交互）/ `design`（视觉设计）；
+ *   · 分数含义：`5=该类别首选` / `4=强` / `3=可用` / `1–2=通用兜底`；
+ *   · **只对有依据的模型打分**（目录 `description`/`use_cases`/能力标签）：**未评估的模型/类别不出现**
+ *     ⇒ `categoryStrengthOf` 返回 `null`（「未评估」≠「弱」；调用方不得把 null 当 0 比强弱）；
+ *   · 键为 `normalizeModelKey(name)`：`trim().toLowerCase()`（模型名大小写不构成两个模型）；
+ *   · 本表是**工程标尺**，不是客观基准；不宣称「绝对最强」。
+ */
+export type TaskFitCategory = 'planning' | 'code' | 'ui' | 'design';
+
+export const TASK_FIT_CATEGORIES: readonly TaskFitCategory[] = ['planning', 'code', 'ui', 'design'] as const;
+
+export const TASK_FIT_CATEGORY_LABEL: Record<TaskFitCategory, string> = {
+  planning: '规划',
+  code: '编码',
+  ui: '界面交互',
+  design: '视觉设计',
+};
+
+/** 类别强度上/下界（唯一阈值；rr 钉住表内所有分数均落在此闭区间）。 */
+export const MODEL_CATEGORY_STRENGTH_MIN = 0;
+export const MODEL_CATEGORY_STRENGTH_MAX = 5;
+
+/** 模型类别强度表（键＝规范化模型名；未评估的类别缺省，不出现）。 */
+export const MODEL_CATEGORY_STRENGTH: Readonly<Record<string, Partial<Record<TaskFitCategory, number>>>> = {
+  // ── 当前活跃池 / use_cases 直接相关的 4 个对话模型 ──
+  'deepseek-v4-flash': { planning: 2, code: 2, ui: 1, design: 1 },
+  'deepseek-v4-pro': { planning: 4, code: 4, ui: 2, design: 2 },
+  'glm-5.4': { planning: 4, code: 3, ui: 5, design: 5 },
+  'kimi-k3.1-pro': { planning: 4, code: 4, ui: 4, design: 4 },
+
+  // ── use_cases「深度推理 / 规划」「复杂编码 / 软件工程」首选与备选 ──
+  'gemini-4-neon': { planning: 5, code: 5, ui: 5, design: 5 },
+  'claude-opus-5-5': { planning: 5, code: 5, ui: 4, design: 4 },
+  'gpt-6.3-astra': { planning: 5, code: 5, ui: 5, design: 5 },
+  'qwen4-max': { planning: 4, code: 4, ui: 5, design: 5 },
+
+  // ── 目录重点旗舰 / 上一代旗舰（保留兼容） ──
+  'claude-fable-5-2': { planning: 5, code: 5, ui: 4, design: 4 },
+  'claude-opus-4-8': { planning: 3, code: 3, ui: 3, design: 2 },
+  'claude-sonnet-5-5': { planning: 4, code: 4, ui: 4, design: 3 },
+  'claude-sonnet-4-6': { planning: 3, code: 3, ui: 3, design: 2 },
+  'claude-haiku-5-5': { planning: 1, code: 1, ui: 1, design: 1 },
+  'claude-haiku-4-5': { planning: 1, code: 1, ui: 1, design: 1 },
+  'gpt-6-astra': { planning: 4, code: 4, ui: 4, design: 4 },
+  'gpt-6.2-astra': { planning: 5, code: 5, ui: 5, design: 5 },
+  'gpt-6.2-sol': { planning: 4, code: 4, ui: 4, design: 3 },
+  'gpt-6.1-sol': { planning: 4, code: 4, ui: 4, design: 3 },
+  'gpt-6.1-terra': { planning: 3, code: 3, ui: 3, design: 3 },
+  'gpt-6-luna': { planning: 1, code: 1, ui: 1, design: 1 },
+  'gpt-5.5': { planning: 3, code: 3, ui: 3, design: 2 },
+  'gpt-5.4': { planning: 3, code: 3, ui: 3, design: 2 },
+  'gpt-5.3-codex': { planning: 3, code: 5, ui: 3, design: 2 },
+  'gpt-5.2': { planning: 2, code: 2, ui: 2, design: 2 },
+  'gpt-4o': { planning: 2, code: 2, ui: 2, design: 2 },
+  'gpt-4o-mini': { planning: 1, code: 1, ui: 1, design: 1 },
+  'o4-mini': { planning: 3, code: 3, ui: 1, design: 1 },
+  'gemini-4-argon': { planning: 4, code: 4, ui: 4, design: 4 },
+  'gemini-4-carbon': { planning: 4, code: 4, ui: 4, design: 4 },
+  'gemini-4-hydrogen': { planning: 3, code: 3, ui: 3, design: 3 },
+  'gemini-3.1-pro': { planning: 3, code: 2, ui: 2, design: 2 },
+  'gemini-2.5-pro': { planning: 2, code: 2, ui: 2, design: 2 },
+  'gemini-3.8-flash': { planning: 1, code: 1, ui: 1, design: 1 },
+  'gemini-3.1-flash': { planning: 1, code: 1, ui: 1, design: 1 },
+  'gemini-3.5-flash-lite': { planning: 1, code: 1, ui: 1, design: 1 },
+  'qwen3.8-max': { planning: 4, code: 4, ui: 4, design: 4 },
+  'qwen3.7-max': { planning: 3, code: 3, ui: 3, design: 2 },
+  'qwen3.6-plus': { planning: 2, code: 2, ui: 2, design: 2 },
+  'qwen3.8-flash': { planning: 1, code: 2, ui: 1, design: 1 },
+  'qwen3.6-flash': { planning: 1, code: 1, ui: 1, design: 1 },
+  'deepseek-v4.1-flash': { planning: 2, code: 3, ui: 2, design: 1 },
+  'deepseek-flash': { planning: 2, code: 2, ui: 1, design: 1 },
+  'deepseek-chat': { planning: 1, code: 1, ui: 1, design: 1 },
+  'deepseek-reasoner': { planning: 2, code: 2, ui: 1, design: 1 },
+  'glm-5.3': { planning: 3, code: 3, ui: 3, design: 3 },
+  'glm-5.3-flash': { planning: 1, code: 1, ui: 1, design: 1 },
+  'glm-5.2': { planning: 3, code: 3, ui: 3, design: 3 },
+  'glm-5.1': { planning: 2, code: 2, ui: 2, design: 2 },
+  'glm-5-turbo': { planning: 1, code: 1, ui: 1, design: 1 },
+  'kimi-k3': { planning: 3, code: 3, ui: 3, design: 3 },
+  'kimi-k3.1-pro-highspeed': { planning: 4, code: 4, ui: 4, design: 4 },
+  'kimi-k2.6': { planning: 2, code: 2, ui: 2, design: 2 },
+  'kimi-k2.7-code': { planning: 1, code: 3, ui: 1, design: 1 },
+  'minimax-m4': { planning: 3, code: 3, ui: 4, design: 4 },
+  'minimax-m3.1-flash': { planning: 1, code: 1, ui: 1, design: 1 },
+  'minimax-m3': { planning: 2, code: 2, ui: 2, design: 2 },
+  'minimax-m2': { planning: 1, code: 1, ui: 1, design: 1 },
+  'doubao-seed-2.1-pro': { planning: 4, code: 3, ui: 4, design: 4 },
+  'doubao-seed-2.1-turbo': { planning: 2, code: 2, ui: 2, design: 2 },
+  'doubao-seed-1.6': { planning: 2, code: 2, ui: 2, design: 2 },
+  'doubao-pro-1.5': { planning: 2, code: 2, ui: 2, design: 2 },
+  'doubao-lite-1.5': { planning: 1, code: 1, ui: 1, design: 1 },
+  'doubao-seed-evolving': { planning: 4, code: 3, ui: 4, design: 4 },
+  'step-5': { planning: 3, code: 3, ui: 3, design: 3 },
+  'step-5-preview': { planning: 3, code: 3, ui: 3, design: 3 },
+  'step-3.7-flash': { planning: 1, code: 2, ui: 1, design: 1 },
+  'step-3.5-flash': { planning: 1, code: 1, ui: 1, design: 1 },
+  'step-3': { planning: 2, code: 2, ui: 2, design: 2 },
+  'step-3-mini': { planning: 1, code: 1, ui: 1, design: 1 },
+  hy4: { planning: 3, code: 3, ui: 4, design: 4 },
+  'hy4-flash': { planning: 2, code: 2, ui: 3, design: 3 },
+  'longcat-2.5': { planning: 3, code: 3, ui: 3, design: 3 },
+  'grok-4.7': { planning: 3, code: 3, ui: 3, design: 3 },
+  'grok-4.6': { planning: 3, code: 3, ui: 3, design: 3 },
+  'grok-4.3': { planning: 2, code: 2, ui: 2, design: 2 },
+  'grok-4.1-fast': { planning: 1, code: 1, ui: 1, design: 1 },
+  'grok-code-fast-1': { planning: 1, code: 3, ui: 1, design: 1 },
+  'mistral-large-4': { planning: 2, code: 2, ui: 2, design: 2 },
+  'mistral-medium-3.5': { planning: 2, code: 2, ui: 2, design: 2 },
+  'mistral-large': { planning: 2, code: 2, ui: 2, design: 2 },
+  'mistral-small': { planning: 1, code: 1, ui: 1, design: 1 },
+  codestral: { planning: 1, code: 3, ui: 1, design: 1 },
+
+  // ── OpenRouter 同名变体（同目录同分；键按名称各自登记） ──
+  'openai/gpt-6.1-sol': { planning: 4, code: 4, ui: 4, design: 3 },
+  'anthropic/claude-opus-5.5': { planning: 5, code: 5, ui: 4, design: 4 },
+  'google/gemini-4-argon': { planning: 4, code: 4, ui: 4, design: 4 },
+  'deepseek/deepseek-v4-flash': { planning: 2, code: 2, ui: 1, design: 1 },
+};
+
+/** 模型名规范化（键的唯一拼法：去首尾空白 + 小写）。空串/非串 ⇒ `''`。 */
+export function normalizeModelKey(name: unknown): string {
+  return typeof name === 'string' ? name.trim().toLowerCase() : '';
+}
+
+/**
+ * 查某模型在某任务类别上的强度分（0–5）。
+ * **未评估 / 坏类别 / 空名 ⇒ `null`**（"未评估"≠"弱"，调用方不得把 null 当 0 参与强弱比较）。
+ */
+export function categoryStrengthOf(
+  modelNameOrId: unknown,
+  category: TaskFitCategory | string | null | undefined,
+): number | null {
+  const key = normalizeModelKey(modelNameOrId);
+  if (!key) return null;
+  if (typeof category !== 'string' || !(TASK_FIT_CATEGORIES as readonly string[]).includes(category)) return null;
+  const v = MODEL_CATEGORY_STRENGTH[key]?.[category as TaskFitCategory];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }

@@ -10,7 +10,8 @@
  */
 import {
   NODE_CARD_CATEGORY_LABEL, NODE_CARD_DISPATCH_CATEGORIES, NODE_OFFLINE_SEC, REMOTE_PROGRESS_STALE_SEC,
-  canDispatch, isNodeCardCategory, isNodeRole,
+  canDispatch, isDispatchable, isNodeCardCategory, isNodeOnline, isNodeRole, isNodeRelayConfirmMode,
+  type NodeRelayConfirmMode,
   type AnsNode, type NodeCardCategory, type NodeCardDispatchCategory, type NodeRequestProgress, type NodeRole,
 } from '../../../../../packages/shared-types/src/nodes.js';
 import { formatBytes, parseDbTime } from './deliverable-view';
@@ -144,6 +145,8 @@ export interface NodeEnvView {
    * 界面须说「未知」，不拿 0 冒充「都闲着」）。
    */
   class_running: Record<NodeCardDispatchCategory, number> | null;
+  /** zx_20261220_3 S3：本机值守方式（心跳 status 透传；缺/脏 ⇒ null）。 */
+  relay_confirm_mode: NodeRelayConfirmMode | null;
 }
 
 function num(v: unknown): number | null {
@@ -233,6 +236,7 @@ export function readNodeEnv(node: Pick<AnsNode, 'status'>): NodeEnvView | null {
     collected_at: str(s.collected_at) || null,
     stale_since: str(s.stale_since) || null,
     class_running: classRunningOf(s.class_running),
+    relay_confirm_mode: isNodeRelayConfirmMode(s.relay_confirm_mode) ? s.relay_confirm_mode : null,
   };
 }
 
@@ -245,6 +249,44 @@ export function readNodeEnv(node: Pick<AnsNode, 'status'>): NodeEnvView | null {
  * 收成**具名纯函数**（而非页面里内联的 `!local && !online`）：门槛类判据须能拿"该命中/不该命中"两只
  * 标本直跑（本机在线/本机离线/他机在线/他机离线，四格穷举——见 rr）。
  */
+/** 权重输入的合法范围（zx_20261219_1 S3：协同面板节点设置前端校验；与 `isDispatchable` 的 weight>0 语义一致）。 */
+export const NODE_WEIGHT_MIN = 0;
+export const NODE_WEIGHT_MAX = 10;
+export const NODE_WEIGHT_ERR = '权重须为 0–10 的数字（0 = 不参与协同）';
+
+export function parseNodeWeightInput(raw: string): { ok: true; value: number } | { ok: false; reason: string } {
+  const s = String(raw ?? '').trim();
+  if (s === '') return { ok: false, reason: NODE_WEIGHT_ERR };
+  const n = Number(s);
+  if (!Number.isFinite(n) || n < NODE_WEIGHT_MIN || n > NODE_WEIGHT_MAX) {
+    return { ok: false, reason: NODE_WEIGHT_ERR };
+  }
+  return { ok: true, value: n };
+}
+
+export interface NodeDispatchState {
+  dispatchable: boolean;
+  label: string;
+}
+
+/**
+ * 「当前生效」的一行说明（zx_20261219_1 S3）——只调用共享判据 `isDispatchable` + `isNodeOnline`，
+ * 不另写第二份可派单判据。离线时统一显示离线（不可派），在线但不可派时给出具体原因。
+ */
+export function nodeDispatchState(
+  node: Pick<AnsNode, 'role' | 'participate' | 'weight' | 'last_seen_at'>,
+  nowMs: number,
+): NodeDispatchState {
+  if (!isNodeOnline(node.last_seen_at, nowMs)) return { dispatchable: false, label: '离线（不可派）' };
+  if (!isDispatchable(node)) {
+    if (node.role === 'observer') return { dispatchable: false, label: '不派单（观察者只分不接）' };
+    if (!node.participate) return { dispatchable: false, label: '不派单（未开启接收派单）' };
+    if (typeof node.weight === 'number' && node.weight <= 0) return { dispatchable: false, label: '不派单（权重为 0）' };
+    return { dispatchable: false, label: '不派单' };
+  }
+  return { dispatchable: true, label: '可派单' };
+}
+
 export function canRemovePeer(local: boolean, online: boolean): boolean {
   return !local && !online;
 }

@@ -1,6 +1,12 @@
 import type Database from 'better-sqlite3';
 import { createLogger } from '../utils/logger.js';
 import { effectiveContextFloor } from './model-context-floor.js';
+import {
+  categoryStrengthOf,
+  normalizeModelKey,
+  TASK_FIT_CATEGORIES,
+  type TaskFitCategory,
+} from '@worker-ant/shared-types';
 
 const logger = createLogger('matcher');
 
@@ -41,6 +47,16 @@ interface MatchRequest {
    * 并以 `usedLocalFallback` 如实标明。未传 ⇒ 行为与改动前逐字一致。
    */
   preferRemote?: boolean;
+  /**
+   * zx_20261219_2 S2：任务类别（planning/code/ui/design，四值闭集；非法/缺省 ⇒ 不参与排序）。
+   * 仅当策略不是 `cost-optimal` 时参与：在全中/部分池内按 `MODEL_CATEGORY_STRENGTH` 降序取该类别强模型。
+   */
+  taskCategory?: string;
+  /**
+   * zx_20261219_2 S2：指定模型优先表（有序模型名，≤16；如 pinned 指定的模型）。
+   * 命中的候选排在未命中之前（按传入顺序），**不受策略限制**（指定优先）；旧调用方不传 ⇒ 行为逐字不变。
+   */
+  preferredModels?: string[];
 }
 
 /**
@@ -178,6 +194,11 @@ interface MatchResult {
   capabilityMatch?: CapabilityMatchLevel;
   /** zx_20261212_2 B12（F9/F32）：`'exclude'` = 排除能力零命中后放宽回退选中的模型。 */
   capabilityFallback?: 'exclude';
+  /**
+   * zx_20261219_2 S2：任务类别契合信息（仅当请求带有效 `taskCategory` 且选到主模型时在场）。
+   * `strength` 为 `null` = 该模型在该类别未评估（"未评估"≠"弱"）；`preferred` = 主模型命中 `preferredModels`。
+   */
+  categoryFit?: { category: TaskFitCategory; strength: number | null; preferred: boolean };
   /** zx_20261213_2 B3（F9）：`true` = URL 避让把候选筛空后放宽避让选中的模型。 */
   urlFallback?: boolean;
   /** zx_20260921_1 M2: **仅在零命中时**填充（成功路不付这份只读聚合的钱）。纯追加字段。 */
@@ -203,6 +224,49 @@ export function orderRemoteFirst<T extends { url: string }>(rows: T[]): T[] {
   const local: T[] = [];
   for (const r of rows) (isLocalEndpoint(r.url) ? local : remote).push(r);
   return [...remote, ...local];
+}
+
+/**
+ * zx_20261219_2 S2：在 `sortByStrategy` 的既有次序之上叠一层「任务偏好」稳定排序。
+ *
+ * 次序（稳定，不改入参）：
+ *   ① `preferredModels` 命中的模型（按传入顺序；键按 `normalizeModelKey` 归一）；未命中排后；
+ *   ② 当 `taskCategory` 有效且策略不是 `cost-optimal`：按 `categoryStrengthOf(model_name, category)` 降序
+ *      （已评估在前、强度高者先；未评估 `null` 排已评估之后、同未评估保原序）；
+ *   ③ 其余保持入参（即 `sortByStrategy` 的）次序。
+ *
+ * `preferredModels` 不受策略限制（用户指定优先）；`cost-optimal` 不应用类别强度（显式省钱让渡强度）。
+ * 两者都缺省 ⇒ 原样返回（旧调用方行为逐字不变）。
+ */
+export function orderByTaskPreference<T extends { model_name?: unknown }>(
+  ranked: readonly T[],
+  opts: { strategy?: string; taskCategory?: string | null; preferredModels?: readonly string[] | null },
+): T[] {
+  const pref = Array.isArray(opts.preferredModels)
+    ? [...new Set(opts.preferredModels.map((n) => normalizeModelKey(n)).filter(Boolean))].slice(0, 16)
+    : [];
+  const cat =
+    typeof opts.taskCategory === 'string' && (TASK_FIT_CATEGORIES as readonly string[]).includes(opts.taskCategory)
+      ? (opts.taskCategory as TaskFitCategory)
+      : null;
+  const useCategory = cat !== null && opts.strategy !== 'cost-optimal';
+  if (pref.length === 0 && !useCategory) return [...ranked];
+  const items = ranked.map((row, index) => {
+    const key = normalizeModelKey(row?.model_name);
+    const prefIdx = pref.indexOf(key);
+    const strength = useCategory ? categoryStrengthOf(row?.model_name, cat) : null;
+    return { row, index, prefIdx: prefIdx >= 0 ? prefIdx : Number.POSITIVE_INFINITY, strength };
+  });
+  items.sort((a, b) => {
+    if (a.prefIdx !== b.prefIdx) return a.prefIdx - b.prefIdx;
+    if (useCategory) {
+      const ka = a.strength === null ? -1 : a.strength;
+      const kb = b.strength === null ? -1 : b.strength;
+      if (ka !== kb) return kb - ka;
+    }
+    return a.index - b.index;
+  });
+  return items.map((x) => x.row);
 }
 
 /**
@@ -353,9 +417,15 @@ export function matchOptimalModel(db: Database.Database, req: MatchRequest, reso
 
   // 5. 根据策略排序（P0.5: 加入实践验证质量权重）
   const ranked = sortByStrategy(endpoints, strategy, db, undefined, hitOf);
+  // zx_20261219_2 S2：任务类别强度 / 指定模型偏好叠在策略次序之上（两者都缺省 ⇒ 原样返回）。
+  const preferred = orderByTaskPreference(ranked, {
+    strategy,
+    taskCategory: req.taskCategory,
+    preferredModels: req.preferredModels,
+  });
   // 5.1 zx_20261111_1 B2: 远端优先——只在**顺序**上重排，候选集与漏斗不变。
   //     本地端点（Ollama 等）可能慢到数分钟，辅助路不该被随机洗牌点到它。
-  const sorted = req.preferRemote ? orderRemoteFirst(ranked) : ranked;
+  const sorted = req.preferRemote ? orderRemoteFirst(preferred) : preferred;
 
   const primary = sorted[0] ?? null;
 
@@ -424,12 +494,28 @@ export function matchOptimalModel(db: Database.Database, req: MatchRequest, reso
     },
     '三级资源匹配完成',
   );
+  const validCategory =
+    typeof req.taskCategory === 'string' && (TASK_FIT_CATEGORIES as readonly string[]).includes(req.taskCategory)
+      ? (req.taskCategory as TaskFitCategory)
+      : null;
+  const prefKeys = Array.isArray(req.preferredModels)
+    ? new Set(req.preferredModels.map((n) => normalizeModelKey(n)).filter(Boolean))
+    : new Set<string>();
+  const categoryFit =
+    primary && validCategory
+      ? {
+          category: validCategory,
+          strength: categoryStrengthOf(primary.model_name, validCategory),
+          preferred: prefKeys.has(normalizeModelKey(primary.model_name)),
+        }
+      : undefined;
   return {
     primary,
     sameProviderFallback,
     crossProviderFallback,
     fallback: crossProviderFallback,
     capabilityMatch,
+    ...(categoryFit ? { categoryFit } : {}),
     // zx_20261111_1 B2: 只在请求了 preferRemote 时回报——旧调用方回包形状逐字不变。
     ...(req.preferRemote ? { usedLocalFallback: primary ? isLocalEndpoint(primary.url) : false } : {}),
   };

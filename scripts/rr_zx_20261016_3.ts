@@ -364,10 +364,10 @@ function groupC(): void {
       + '不是"给了一句建议"就算完，载体必须接上）',
       JSON.stringify(b));
 
-    // 同一异常再来一轮：熔断支每轮都命中 ⇒ 熔断**续期**、但**不重复记账**
+    // 同一异常再来一轮：缓存冷却窗内 ⇒ 熔断仍续期、但**不重复记行**（zx_20261220_4 S1 告警风暴收敛）
     const before = logCount(db);
     tryHeal(db as never, 't1', '任务执行超时', '自动暂停', () => 'healed', 'target: t1');
-    eq(logCount(db), before + 1, 'C-11 第二笔熔断**照记**（每轮熔断都是独立事实，账要留痕）');
+    eq(logCount(db), before, 'C-11 冷却窗内第二次熔断不重复记行（同异常冷却合并，告警不刷屏）');
     eq(readActiveStrategyBreaker(db as never, 'P1')?.anomaly, '任务执行超时', 'C-11b 熔断仍生效（续期语义：以最新一次为准）');
   }
 

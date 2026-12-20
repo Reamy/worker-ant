@@ -196,6 +196,12 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   'engine.parent_prompt_gate',
   // zx_20261205_4 B2/C1：分段检查点（缺省关；到阈值先收口，不一次跑满 max_steps）。
   'engine.segment_checkpoint',
+  // zx_20261219_4 S5：步数节奏提示（**缺省开**，读口 `readBoolSetting`；显式 false 可关；只提示不改上限不暂停）。
+  'engine.step_pace_advice',
+  // zx_20261220_2 S1：项目技能按任务相关性召回（**缺省开**，读口 `readBoolSetting`；显式 false 回退旧「名字列表」）。
+  'engine.skill_recall',
+  // zx_20261220_2 S5：用户偏好/习惯持续学习（**缺省开**，读口 `readBoolSetting`；只产 pending 候选、不直接生效）。
+  'preferences.auto_learn',
   // zx_20261029_3 M3（道德经·功成身退）：**退出时带走本进程登记过的后台进程组**（**缺省即开**）。
   //   开 ⇒ `stopCore()` 在关库前 SIGTERM→2s→SIGKILL 带走账上仍活的组（shell 秒退、孙进程常驻那类）；
   //   关 ⇒ 一个进程都不碰（让常驻服务在桌面退出后继续跑的用户用这个口）。

@@ -31,6 +31,7 @@ import {
   type NodeDispatchPolicy,
   type NodeRequestProgress,
   type NodeRequestStatus,
+  clampNodeWeight,
 } from '@worker-ant/shared-types';
 import {
   describeNode,
@@ -466,12 +467,14 @@ export function selectTargetNode(
       node_id: row.node_id,
       // 项目权重只缩放层内分数（`scaleRankWeight`），层组仍由 `status_json` 的余力决定。
       weight: scaleRankWeight(row.weight, policy?.weight_scale?.[row.node_id]),
+      role: isNodeRole(row.role) ? row.role : undefined,
       status_json: row.status_json,
       last_seen_at: row.last_seen_at,
       reliability: reliability.get(row.node_id) ?? null,
       backlog: backlog.get(row.node_id) ?? 0,
       row,
     })),
+    { category },
   );
   const best = ranked[0];
   if (!best) return null;
@@ -757,8 +760,16 @@ export function nodesRoutes(db: Database.Database) {
             args.push(body.role);
           }
           if (body.weight !== undefined) {
+            const w = clampNodeWeight(body.weight);
+            if (w === null) {
+              throw new AppError(
+                ErrorCode.INVALID_REQUEST,
+                `Invalid node weight (must be 0..10): ${String(body.weight)}`,
+                400,
+              );
+            }
             sets.push('weight = ?');
-            args.push(body.weight);
+            args.push(w);
           }
           if (body.participate !== undefined) {
             sets.push('participate = ?');

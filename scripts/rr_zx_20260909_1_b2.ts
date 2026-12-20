@@ -112,7 +112,7 @@ console.log('A3·静态接线(建表/消费/接线/F3 契约未动)');
   ok(dbt.includes("ensureSetting('im.outbox_retry_min', '10')"), 'config ensureSetting 注册 im.outbox_retry_min=10');
   // zx_20261106_1 M1: 旧形状（动态 import + `retryImOutbox(db!, min)`）已被**静态接线**取代。
   //   按符号重定向到更强形状：静态导入同一模块 + 调用带 `.catch`（失败入按天日志，不再裸 catch 吞掉）。
-  ok(idxt.includes("import { enqueueImOutbox, outboxStats, retryImOutbox } from './core/im/im-outbox.js'")
+  ok(/import \{[^}]*\benqueueImOutbox\b[^}]*\boutboxStats\b[^}]*\bretryImOutbox\b[^}]*\} from '\.\/core\/im\/im-outbox\.js'/.test(idxt)
     && idxt.includes('retryImOutbox(db, min).catch(') && idxt.includes("key = 'im.outbox_retry_min'") && idxt.includes('20_000'),
     'index 每 20s 扫 outbox + im.outbox_retry_min 门控(0=关)，静态引用且失败入日志');
   // 同上：`pushImNotify` 的失败落账已收进 `sendTextToTargets`（共用出口），静态导入、带真因、且**无**动态取模块。

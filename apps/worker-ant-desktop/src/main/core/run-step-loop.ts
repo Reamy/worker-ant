@@ -14,6 +14,12 @@ import type { CoreMessage } from 'ai';
 export interface StepUsage {
   promptTokens?: number;
   completionTokens?: number;
+  /** zx_20261219_3 S1：本步输入缓存命中 tokens（provider 给出才在场）。 */
+  cacheReadTokens?: number | null;
+  /** 本步缓存写/未命中 tokens（provider 给出才在场）。 */
+  cacheWriteTokens?: number | null;
+  /** 本步推理输出 tokens（provider 给出才在场）。 */
+  reasoningTokens?: number | null;
 }
 
 export interface StepRunResult {
@@ -37,8 +43,8 @@ export interface SteppedLoopInput {
   messages: CoreMessage[];
   maxSteps: number;
   runStep: (messages: CoreMessage[]) => Promise<StepRunResult>;
-  /** 步间压缩；返回新数组（不修改入参）。 */
-  compact?: (messages: CoreMessage[]) => CoreMessage[];
+  /** 步间压缩；返回新数组（不修改入参）。第二参＝刚完成那一步的 usage（zx_20261219_3 S2：缓存保护判据用）。 */
+  compact?: (messages: CoreMessage[], lastStepUsage?: StepUsage) => CoreMessage[];
   /** 每步完成后回调（步骤号从 1 开始）。 */
   onStep?: (step: number) => void | Promise<void>;
   /** 外部中止判据（每步后检查）。 */
@@ -51,9 +57,14 @@ export interface SteppedLoopResult {
   text: string;
   /** 最后一步文本（与旧 `result.text` 同义，生产收口用它）。 */
   lastText: string;
-  usage: { promptTokens: number; completionTokens: number };
+  usage: {
+    promptTokens: number; completionTokens: number;
+    cacheReadTokens?: number; cacheWriteTokens?: number; reasoningTokens?: number;
+  };
   steps: number;
   aborted: boolean;
+  /** zx_20261219_3 S4：finishReason='length' 的步数（0 也如实给出）。 */
+  truncatedSteps: number;
 }
 
 function usageNumber(v: unknown): number {
@@ -116,18 +127,30 @@ export async function runSteppedLoop(input: SteppedLoopInput): Promise<SteppedLo
   let lastText = '';
   let promptTokens = 0;
   let completionTokens = 0;
+  let cacheReadTokens: number | null = null;
+  let cacheWriteTokens: number | null = null;
+  let reasoningTokens: number | null = null;
   let steps = 0;
   let aborted = false;
+  let truncatedSteps = 0;
   const maxSteps = Math.max(1, Math.floor(Number(input.maxSteps) || 1));
 
   while (steps < maxSteps) {
     const r = await input.runStep(messages);
     steps += 1;
+    if (String(r.finishReason ?? '').trim() === 'length') truncatedSteps += 1;
     messages = [...messages, ...(r.newMessages ?? [])];
     text += r.text || '';
     lastText = r.text || '';
     promptTokens += usageNumber(r.usage?.promptTokens);
     completionTokens += usageNumber(r.usage?.completionTokens);
+    // zx_20261219_3 S1：缓存/推理读数有才累加（缺省/非法不置 0，保持「没有这个数」与 0 可分）。
+    const cr = r.usage?.cacheReadTokens;
+    if (typeof cr === 'number' && Number.isFinite(cr) && cr >= 0) cacheReadTokens = (cacheReadTokens ?? 0) + cr;
+    const cw = r.usage?.cacheWriteTokens;
+    if (typeof cw === 'number' && Number.isFinite(cw) && cw >= 0) cacheWriteTokens = (cacheWriteTokens ?? 0) + cw;
+    const rt = r.usage?.reasoningTokens;
+    if (typeof rt === 'number' && Number.isFinite(rt) && rt >= 0) reasoningTokens = (reasoningTokens ?? 0) + rt;
     if (input.onStep) await input.onStep(steps);
     if (r.aborted || input.shouldStop?.()) {
       aborted = true;
@@ -138,8 +161,14 @@ export async function runSteppedLoop(input: SteppedLoopInput): Promise<SteppedLo
     //   有 finishReason 用它；缺省回退到“本步是否新增了 tool 消息”。
     const stepHasTool = (r.newMessages ?? []).some((m) => (m as { role?: string }).role === 'tool');
     if (r.finishReason ? r.finishReason !== 'tool-calls' : !stepHasTool) break;
-    if (input.compact) messages = input.compact(messages);
+    if (input.compact) messages = input.compact(messages, r.usage);
   }
 
-  return { messages, text, lastText, usage: { promptTokens, completionTokens }, steps, aborted };
+  const usageOut: SteppedLoopResult['usage'] = {
+    promptTokens, completionTokens,
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== null ? { cacheWriteTokens } : {}),
+    ...(reasoningTokens !== null ? { reasoningTokens } : {}),
+  };
+  return { messages, text, lastText, usage: usageOut, steps, aborted, truncatedSteps };
 }

@@ -57,7 +57,7 @@ import { probeNodeCardFromLedger } from '../core/node-probe.js';
 // zx_20261218_14 S5：跨机接单管理员确认——读/写口复用 core 唯一状态机与词表。
 import {
   RELAY_APPROVAL_DECISIONS, RELAY_APPROVAL_STAGES, RELAY_CONFIRM_MODES,
-  answerRelayClarify, decideRelayAccept, decideRelayComplete, readRelayConfirmMode, writeRelayConfirmMode,
+  answerRelayClarify, decideRelayAccept, decideRelayComplete, readRelayConfirmMode, writeRelayConfirmMode, relayConfirmModeViews,
   type RelayApprovalStage,
 } from '../core/node-relay-approval.js';
 import { scheduleNavBadgesRefresh } from '../core/nav-badges.js';
@@ -125,7 +125,7 @@ export function initNodesIpc(db: Database.Database): void {
       if (!gate.unlocked) {
         return {
           data: {
-            ...buildClusterView({ nodes: [], localNodeId: identity.id, localName: identity.name, localRole, local, dispatches: [], localTier, nowMs: Date.now() }),
+            ...buildClusterView({ nodes: [], localNodeId: identity.id, localName: identity.name, localRole, local, dispatches: [], localTier, nowMs: Date.now(), localRelayConfirmMode: readRelayConfirmMode(db) }),
             gate,
           },
         };
@@ -141,6 +141,7 @@ export function initNodesIpc(db: Database.Database): void {
         dispatches,
         localTier,
         nowMs: Date.now(),
+        localRelayConfirmMode: readRelayConfirmMode(db),
         ...(ledger.error ? { error: ledger.error } : {}),
       });
       return { data: { ...view, gate } };
@@ -670,6 +671,17 @@ export function initNodesIpc(db: Database.Database): void {
       if (!result.ok) {
         return { error: { code: 'CONFLICT', message: `这单已不在待确认里（${result.reason || 'not_pending'}）` } };
       }
+      // zx_20261220_3 S4：桌面审批留审计（与 IM 路径同 action 词表；via=desktop）。
+      try {
+        const action = stage === 'accept' ? (decision === 'approved' ? 'node.relay_accept' : 'node.relay_reject')
+          : stage === 'complete' ? (decision === 'approved' ? 'node.relay_complete' : 'node.relay_return')
+            : 'node.relay_answer';
+        recordAudit(db as unknown as AuditDb, {
+          actorKind: 'local', actorRef: ensureNodeIdentity(settingDb).id, action,
+          targetType: 'node_request', targetId: requestId,
+          detail: { via: 'desktop', stage, decision, hasText: text.trim().length > 0 },
+        });
+      } catch { /* 审计失败不阻断审批结果 */ }
       try { scheduleNavBadgesRefresh(db); } catch { /* 刷新失败不影响结果 */ }
       return { data: { ok: true } };
     } catch (e) {
@@ -680,7 +692,7 @@ export function initNodesIpc(db: Database.Database): void {
   // zx_20261218_14 S5：本机「跨机派来的任务」确认模式（off/accept/full；纯本地设置）。
   ipcMain.handle('nodes:getRelayConfirm', () => {
     try {
-      return { data: { mode: readRelayConfirmMode(db), modes: [...RELAY_CONFIRM_MODES] } };
+      return { data: { mode: readRelayConfirmMode(db), modes: [...RELAY_CONFIRM_MODES], views: relayConfirmModeViews() } };
     } catch (e) {
       return { error: { code: 'INTERNAL', message: (e as Error)?.message || String(e) } };
     }

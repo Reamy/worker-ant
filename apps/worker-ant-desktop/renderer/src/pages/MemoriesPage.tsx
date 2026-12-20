@@ -405,60 +405,79 @@ export default function MemoriesPage() {
 
       {/* Phase C (2026-08-28 zx_1): 记忆健康度概览（元认知监控——让系统记忆质量可见） */}
       {/* zx_20261121_3 M5：指标卡一处形状——纸面 + 线；数字等宽，颜色只表语义。 */}
+      {/* zx_20261219_1 S4：首屏只保留 4 张最可行动的指标卡（≤7±2），其余 4 项收进「更多指标」折叠（数值仍可达）。 */}
       {health && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink">{health.total}</p><p className="text-mini text-ink-mute">总记忆</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.avgConfidence}%</p><p className="text-mini text-ink-mute">平均可信度</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className={`font-mono text-lg font-medium tnum ${health.conflictCount>0?'text-bad':'text-ink'}`}>{health.conflictCount}</p><p className="text-mini text-ink-mute">冲突记忆</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-warn">{health.exemplarCount}</p><p className="text-mini text-ink-mute">通用智慧样例</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink">{health.prospectCount}</p><p className="text-mini text-ink-mute">前瞻记忆</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ok">{health.tripleCount}</p><p className="text-mini text-ink-mute">知识图谱三元组</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.draftCount}</p><p className="text-mini text-ink-mute">待审批技能草案</p></div>
-          <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink-mute">{Object.keys(health.typeCounts).length}</p><p className="text-mini text-ink-mute">记忆类型数</p></div>
+        <div className="mb-4 space-y-2">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-memory-primary-metrics>
+            <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-ink">{health.total}</p><p className="text-mini text-ink-mute">总记忆</p></div>
+            <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.avgConfidence}%</p><p className="text-mini text-ink-mute">平均可信度</p></div>
+            <div className="rounded-card border border-line bg-surface p-3"><p className={`font-mono text-lg font-medium tnum ${health.conflictCount>0?'text-bad':'text-ink'}`}>{health.conflictCount}</p><p className="text-mini text-ink-mute">冲突记忆</p></div>
+            <div className="rounded-card border border-line bg-surface p-3"><p className="font-mono text-lg font-medium tnum text-accent">{health.draftCount}</p><p className="text-mini text-ink-mute">待审批技能草案</p></div>
+          </div>
+          <details className="rounded-control border border-line bg-surface px-3 py-1.5">
+            <summary className="cursor-pointer text-mini text-ink-mute">更多指标</summary>
+            <div className="mt-1.5 flex items-center gap-4 flex-wrap text-mini text-ink-mute tnum">
+              <span>通用智慧样例 <b className="text-warn">{health.exemplarCount}</b></span>
+              <span>前瞻记忆 <b className="text-ink">{health.prospectCount}</b></span>
+              <span>知识图谱三元组 <b className="text-ok">{health.tripleCount}</b></span>
+              <span>记忆类型数 <b className="text-ink-mute">{Object.keys(health.typeCounts).length}</b></span>
+            </div>
+          </details>
         </div>
       )}
 
-      {/* zx_20261018_3 批一: 注入账（`wa_context_injections` 的读者）——注入与主动引用**分账**，不再混为一谈。 */}
-      {injStats && (
-        <Section padded={false} className="tnum px-3 py-2 mb-4 flex items-center gap-3 sm:gap-4 flex-wrap text-xs">
-          <span className="font-medium text-ink-soft">记忆注入账{projFilter ? '（当前项目）' : '（全部项目）'}</span>
-          <span className="text-ink-mute">注入 <b className="text-ink">{injStats.injected}</b> 次</span>
-          <span className="text-ink-mute">覆盖 <b className="text-ink">{injStats.distinctMemories}</b> 条</span>
-          <span className="text-ink-mute">主动引用 <b className="text-ink">{injStats.usedTimes}</b> 次</span>
-          {/* zx_20261101_2 M5: 注入效果账——字数、命中率、失败任务占比，"这段记忆值不值"可核对。 */}
-          <span className="text-ink-mute">已注入 <b className="text-ink">{injStats.charsInjected}</b> 字</span>
-          <span className="text-ink-mute">命中率 <b className={injStats.hitRate < 0.2 && injStats.injected > 0 ? 'text-warn' : 'text-ink'}>{(injStats.hitRate * 100).toFixed(0)}%</b>{injStats.distinctMemories > 0 ? <span className="text-ink-mute">（{injStats.usedTimes}/{injStats.distinctMemories} 条）</span> : null}</span>
-          <span className="text-ink-mute">失败任务占比 <b className={injStats.failedShare > 0.3 ? 'text-bad' : 'text-ink'}>{(injStats.failedShare * 100).toFixed(0)}%</b></span>
-          <span className="text-ink-mute">结局：完成 {injStats.completed} · 失败 {injStats.failed} · 待定 {injStats.pending}{injStats.wasteChars > 0 ? ` · 白注入 ${injStats.wasteChars} 字` : ''}</span>
-          {injStats.injected > 0 && injStats.hitRate < 0.2 && (
-            <span className="text-warn">命中偏低：可缩短记忆正文、降低记忆预算，或清理长期未被引用的条目。</span>
+      {/* zx_20261219_1 S4：注入账 + 回执效果合为同一条「记忆效果」扁平带（字段与空态语义原样保留）。 */}
+      {(injStats || feedbackEffect) && (
+        <Section padded={false} className="tnum px-3 py-2 mb-4 flex items-center gap-3 sm:gap-4 flex-wrap text-xs" data-memory-effect-strip>
+          {/* zx_20261018_3 批一: 注入账（`wa_context_injections` 的读者）——注入与主动引用**分账**，不再混为一谈。 */}
+          {injStats && (
+            <>
+              <span className="font-medium text-ink-soft">记忆注入账{projFilter ? '（当前项目）' : '（全部项目）'}</span>
+              <span className="text-ink-mute">注入 <b className="text-ink">{injStats.injected}</b> 次</span>
+              <span className="text-ink-mute">覆盖 <b className="text-ink">{injStats.distinctMemories}</b> 条</span>
+              <span className="text-ink-mute">主动引用 <b className="text-ink">{injStats.usedTimes}</b> 次</span>
+              {/* zx_20261101_2 M5: 注入效果账——字数、命中率、失败任务占比，"这段记忆值不值"可核对。 */}
+              <span className="text-ink-mute">已注入 <b className="text-ink">{injStats.charsInjected}</b> 字</span>
+              <span className="text-ink-mute">命中率 <b className={injStats.hitRate < 0.2 && injStats.injected > 0 ? 'text-warn' : 'text-ink'}>{(injStats.hitRate * 100).toFixed(0)}%</b>{injStats.distinctMemories > 0 ? <span className="text-ink-mute">（{injStats.usedTimes}/{injStats.distinctMemories} 条）</span> : null}</span>
+              <span className="text-ink-mute">失败任务占比 <b className={injStats.failedShare > 0.3 ? 'text-bad' : 'text-ink'}>{(injStats.failedShare * 100).toFixed(0)}%</b></span>
+              <span className="text-ink-mute">结局：完成 {injStats.completed} · 失败 {injStats.failed} · 待定 {injStats.pending}{injStats.wasteChars > 0 ? ` · 白注入 ${injStats.wasteChars} 字` : ''}</span>
+              {injStats.injected > 0 && injStats.hitRate < 0.2 && (
+                <span className="text-warn">命中偏低：可缩短记忆正文、降低记忆预算，或清理长期未被引用的条目。</span>
+              )}
+            </>
           )}
+          {injStats && feedbackEffect && <span className="hidden sm:inline-block w-px h-4 bg-line" aria-hidden="true" />}
+          {/* zx_20261218_12 S2「回执效果」卡：`memoryFeedbackEffect` 的只读上屏（被回执 / 被降权 / 被闸 / 最近回执）。
+              0 回执 ⇒ `card.empty === true` 走「尚无回执」空态（**不**渲染数字 0 冒充「已统计为 0」）；
+              数字与时刻逐项取 main 侧返回值，这里不重算第二份。 */}
+          {feedbackEffect && (() => {
+            const card = feedbackEffectCardOf(feedbackEffect);
+            return (
+              <>
+                <span className="font-medium text-ink-soft">回执效果</span>
+                {card.empty ? (
+                  <span className="text-ink-mute" data-feedback-effect-empty="true">{card.emptyLabel}</span>
+                ) : (
+                  card.items.map((it) => (
+                    <span key={it.key} className="text-ink-mute">{it.label} <b className="text-ink">{it.value}</b></span>
+                  ))
+                )}
+                <span className="text-micro text-ink-mute">只读：不自动改权重（模式 {card.mode}）</span>
+              </>
+            );
+          })()}
         </Section>
       )}
 
-      {/* zx_20261218_12 S2「回执效果」卡：`memoryFeedbackEffect` 的只读上屏（被回执 / 被降权 / 被闸 / 最近回执）。
-          0 回执 ⇒ `card.empty === true` 走「尚无回执」空态（**不**渲染数字 0 冒充「已统计为 0」）；
-          数字与时刻逐项取 main 侧返回值，这里不重算第二份。 */}
-      {feedbackEffect && (() => {
-        const card = feedbackEffectCardOf(feedbackEffect);
-        return (
-          <Section padded={false} className="tnum px-3 py-2 mb-4 flex items-center gap-3 sm:gap-4 flex-wrap text-xs">
-            <span className="font-medium text-ink-soft">回执效果</span>
-            {card.empty ? (
-              <span className="text-ink-mute" data-feedback-effect-empty="true">{card.emptyLabel}</span>
-            ) : (
-              card.items.map((it) => (
-                <span key={it.key} className="text-ink-mute">{it.label} <b className="text-ink">{it.value}</b></span>
-              ))
-            )}
-            <span className="text-micro text-ink-mute">只读：不自动改权重（模式 {card.mode}）</span>
-          </Section>
-        );
-      })()}
-
       {/* zx_20261130_2 S3（M3）「迁」：三中心迁移全景——**只读候选**；采纳一律走既有写入口（本块不写库、不自动迁移）。
           `available:false` 行原样显示原因（缺表 / 缺用户），不折成「没有可迁移内容」。 */}
-      {migrations && (
+      {migrations && (migrations.summary.total === 0 && migrations.candidates.length === 0 ? (
+        <div className="mb-4 rounded-control border border-line bg-paper px-3 py-1.5 text-mini text-ink-mute flex items-center gap-2 flex-wrap" data-memory-migration-empty>
+          <span className="font-medium text-ink-soft">三中心迁移全景</span>
+          <span>候选 0 条（项目→岗位 0 · 岗位→项目 0 · 习惯→偏好 0）——三中心之间目前没有值得搬的内容。</span>
+          <button type="button" onClick={() => void loadMigrations()} className="underline">刷新</button>
+        </div>
+      ) : (
         <Section padded={false} className="p-3 mb-4">
           <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
             <span className="text-xs font-medium text-ink-soft">三中心迁移全景</span>
@@ -504,7 +523,7 @@ export default function MemoriesPage() {
             </div>
           )}
         </Section>
-      )}
+      ))}
 
       {/* zx_20261107_1 B4: 注入 ROI——来源合计当面可核；每任务明细归团队版审计视图（锁定则如实说）。只读。 */}
       {roi && (

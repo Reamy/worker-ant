@@ -1664,8 +1664,10 @@ async function groupF(): Promise<void> {
   // ── F-10 产物核对：源码里有 ≠ 发到用户机器上（"引了" ≠ "打包器没摇树掉"） ──
   {
     const assets = path.join(root, A, 'renderer/dist/assets');
+    // zx_20261219_2 S3 订正：shared-types 被多页共享后 Rollup 拆进公共 chunk ⇒ 扫全部 assets/*.js
+    //   （证的是整份用户产物含真源全部 label/语义句，不依赖词表恰好落在某单个 chunk）。
     const chunks = fs.existsSync(assets)
-      ? fs.readdirSync(assets).filter((f) => f.startsWith('ModelsPage') && f.endsWith('.js'))
+      ? fs.readdirSync(assets).filter((f) => f.endsWith('.js'))
       : [];
     if (chunks.length > 0) {
       const bundled = chunks.map((f) => fs.readFileSync(path.join(assets, f), 'utf-8')).join('\n');

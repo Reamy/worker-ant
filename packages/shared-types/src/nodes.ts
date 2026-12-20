@@ -46,6 +46,16 @@ export const NODE_ROLE_LABEL: Record<NodeRole, string> = {
 };
 
 /**
+ * 角色的一句话说明（zx_20261219_1 S3）——与 `NODE_ROLE_LABEL` **同处**，协同面板节点设置与只读说明共用。
+ * 类型键取 `NodeRole` ⇒ 漏一档是编译期错误；不改取值域（K-11 仍三档）。
+ */
+export const NODE_ROLE_DESC: Record<NodeRole, string> = {
+  primary: '主节点：既能派发任务，也能接收派单',
+  worker: '工作节点：只接收派单，不向外派发（缺省）',
+  observer: '观察者：可派发任务，但不接收派单（只上报状态）',
+};
+
+/**
  * **可派单**判据（M5）——"谁承得住派单"的**唯一处**（M12 的选目标、面板的角标都读它）。
  *
  * 三条都要满足：
@@ -79,6 +89,46 @@ export function isDispatchable(
 export function canDispatch(node: Pick<AnsNode, 'role'>): boolean {
   return node.role === 'primary' || node.role === 'observer';
 }
+
+/** zx_20261220_3 S3：角色对派单匹配的**层内偏好倍率**（不改变有闲>未知>满负荷的三层分组）。 */
+export const NODE_ROLE_PREFERENCE: Readonly<Record<NodeRole, number>> = {
+  primary: 1.1,
+  worker: 1,
+  observer: 1,
+};
+export function rolePreferenceOf(role: unknown): number {
+  return isNodeRole(role) ? NODE_ROLE_PREFERENCE[role] : 1;
+}
+
+/** zx_20261220_3 S3：节点权重收窄（0..10 的有限数；其余一律 null——不静默夹取脏值）。 */
+export function clampNodeWeight(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 && n <= 10 ? n : null;
+}
+
+/**
+ * zx_20261101_2 M3 / zx_20261220_3 S3：**项目权重缩放**唯一实现（桌面与 ANS 同引）。
+ * 非法/缺省倍率 ⇒ 原权重；乘积夹 0.1..10，避免极端值把排序压成常量。
+ */
+export function scaleRankWeight(weight: number, scale: number | undefined | null): number {
+  const w = typeof weight === 'number' && Number.isFinite(weight) ? weight : 1;
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) return w;
+  const s = Math.min(10, Math.max(0.1, scale));
+  return Math.min(10, Math.max(0.1, w * s));
+}
+
+/** zx_20261220_3 S3/S4：值守方式共享词表（与 `node.relay_confirm_mode` 既有三值同源）。 */
+export const NODE_RELAY_CONFIRM_MODES = ['off', 'accept', 'full'] as const;
+export type NodeRelayConfirmMode = (typeof NODE_RELAY_CONFIRM_MODES)[number];
+export function isNodeRelayConfirmMode(v: unknown): v is NodeRelayConfirmMode {
+  return typeof v === 'string' && (NODE_RELAY_CONFIRM_MODES as readonly string[]).includes(v);
+}
+export const NODE_RELAY_CONFIRM_LABEL: Record<NodeRelayConfirmMode, string> = {
+  off: '无人值守',
+  accept: '有人值守 · 接单前确认',
+  full: '有人值守 · 全程确认',
+};
 
 /**
  * M3：**在线/离线同一把尺**——判活阈值的**唯一处**。

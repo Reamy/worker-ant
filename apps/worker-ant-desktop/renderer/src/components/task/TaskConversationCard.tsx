@@ -67,8 +67,14 @@ export function TaskConversationCard(props: TaskConversationCardProps): ReactNod
                             <pre className="whitespace-pre-wrap text-ink-soft mt-1 max-h-60 overflow-y-auto">{c.content}</pre>
                           </details>
                         </div>
+                      ) : c.content && c.content.length > 3000 ? (
+                        // zx_20261220_1 S6：超长消息改为默认收起的「展开全文」（不截断丢字、不改数据）
+                        <details className="mt-0.5" data-conv-expand>
+                          <summary className="cursor-pointer text-xs text-accent select-none">展开全文（共 {c.content.length} 字）</summary>
+                          <p className="whitespace-pre-wrap text-ink-soft mt-1">{c.content}</p>
+                        </details>
                       ) : (
-                        <p className="whitespace-pre-wrap text-ink-soft">{c.content?.slice(0,3000)}{(c.content?.length||0)>3000?'...':''}</p>
+                        <p className="whitespace-pre-wrap text-ink-soft">{c.content}</p>
                       )}
                       {c.tool_calls && <details className="mt-1"><summary className="text-xs text-accent cursor-pointer font-mono">🔧 工具调用</summary><pre className="text-xs text-accent mt-1 bg-accent-soft p-2 rounded overflow-x-auto">{c.tool_calls.slice(0,500)}</pre></details>}
                     </div>

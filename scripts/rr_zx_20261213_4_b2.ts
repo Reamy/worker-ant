@@ -77,7 +77,7 @@ function sectionC(): void {
   ok(page.includes('useModelSelectionRefresh') && /modelRefresh\.onStepModel\(/.test(page), 'C9 页面在 step_model 事件触发补读（实现已抽出，守页面行数棘轮）');
   ok(hook.includes('tasks.modelSelection(taskId)') && hook.includes('MAX_TRIES'), 'C9b 补读实现在 hook：只读取型 + 最多 3 次');
   ok(page.includes('modelChipText(modelSelection)'), 'C10 chip 文案走同一成文函数');
-  ok(page.includes('modelChipTitle={modelChipTitle(modelSelection)}'), 'C11 chip 明细同源');
+  ok(page.includes('modelTitle: modelChipTitle(modelSelection)') && readCode('apps/worker-ant-desktop/renderer/src/components/task/TaskToolsFold.tsx').includes('title={tools.modelTitle'), 'C11 chip 明细同源（进折叠摘要 title）');
   const bar = readCode('apps/worker-ant-desktop/renderer/src/components/task/FirstScreenBar.tsx');
   ok(bar.includes('title={modelChipTitle || modelChip}'), 'C12 FirstScreenBar 用明细做 title');
 }

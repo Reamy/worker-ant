@@ -885,7 +885,7 @@ export default function TasksPage() {
 {dp!=null&&<span title={bottleneckInfo||'未分析'} className="text-xs text-accent shrink-0">动态{dp}
 </span>}
 {stuck&&<span title={bottleneckInfo||'未分析'} className="text-xs text-bad shrink-0">●卡住</span>}
-{quality!=null&&<span title={`完成质量 ${quality}分${isSelfAssessedQuality(t)?'（自评·未跑引擎六维评估）':''}`} className={`text-micro px-1 py-0.5 rounded-full font-medium tnum ${quality>=80?'bg-ok-soft text-ok':quality>=60?'bg-warn-soft text-warn':quality>=40?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`}>★{quality}
+{quality!=null&&<span title={`完成质量 ${quality}分${isSelfAssessedQuality(t)?'（自评·非引擎六维分）':''}`} className={`text-micro px-1 py-0.5 rounded-full font-medium tnum ${quality>=80?'bg-ok-soft text-ok':quality>=60?'bg-warn-soft text-warn':quality>=40?'bg-warn-soft text-warn':'bg-bad-soft text-bad'}`}>★{quality}
 {isSelfAssessedQuality(t)?'·自评':''}
 </span>}
 {liveTokens!=null&&<span title={overBudget?'超出预算':'Token消耗'} className={`text-micro px-1 py-0.5 rounded-full tnum ${overBudget?'bg-bad-soft text-bad':'bg-paper text-ink-mute'}`}>{formatTokens(liveTokens)}

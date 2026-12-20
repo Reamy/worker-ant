@@ -27,7 +27,7 @@ import type { IntentStep } from './intent-plans.js';
 import type { ComfortFeeling } from './intent-protocol.js';
 import { auxModelRequest } from './model-request.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult, type BillingPostClient } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal, type BillingPostClient } from './aux-llm-usage.js';
 
 /** 单次模型调用超时——兜底是"补一手"，不是让用户等到天荒地老。 */
 export const INTENT_MODEL_TIMEOUT_MS = 20_000;
@@ -269,7 +269,7 @@ async function runModelPlanPrompt(
       signal: AbortSignal.timeout(INTENT_MODEL_TIMEOUT_MS),
       maxTokens: INTENT_MODEL_MAX_OUTPUT_TOKENS,
     });
-    reportAuxLlmResult(client as unknown as BillingPostClient, m.model_name, r);
+    reportAuxLlmResult(client as unknown as BillingPostClient, m.model_name, r, undefined, auxPricingFromOptimal(m));
     text = String(r?.text ?? '');
   } catch (e) {
     return { ok: false, reason: `model_call_failed: ${(e as Error)?.message || String(e)}` };

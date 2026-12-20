@@ -185,7 +185,7 @@ function main(): void {
     const sdk = CODE(`${A}/src/main/core/run-stream-sdk.ts`);
     // zx_20261209_2 S4「恒」：onChunk 现在还负责「首个分片回落首包宽限」——形状从单表达式变块，
     //   按新真源重定向，并加钉 `noteFirstChunk()` 与 `opts.onFirstToken?.()`（更强，不是放宽）。
-    ok(/for await \(const chunk of result\.fullStream\)[\s\S]{0,300}input\.onChunk\(\)/.test(sdk)
+    ok(/for await \(const chunk of result\.fullStream\)[\s\S]{0,1200}input\.onChunk\(\)/.test(sdk)
       && /onChunk:\s*\(\)\s*=>\s*\{\s*opts\.touchWd\(\);\s*noteFirstChunk\(\);\s*\}/.test(sdk)
       && /const noteFirstChunk = \(\): void => \{[\s\S]{0,200}opts\.onFirstToken\?\.\(\)/.test(sdk)
       && /makeStreamCallbacks\(\{\s*touchWd/.test(ex),

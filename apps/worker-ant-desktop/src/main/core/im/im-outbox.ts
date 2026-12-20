@@ -71,6 +71,13 @@ function entryFromRow(row: Record<string, unknown>): ImOutboxEntry {
 
 export const OUTBOX_MAX_ATTEMPTS = 3;
 export const OUTBOX_BACKOFF_MIN = [1, 2, 4];
+/**
+ * zx_20261220_5 S1：`blocked_quota`（发送条件缺失：配额耗尽/无 token）的**等待恢复窗口**（分钟）。
+ * 与 `im.outbox_retry_min`（普通瞬时失败的重试/超窗窗口，默认 10 分钟）是**两把尺**：
+ * 配额按协议只等用户入站刷新，10 分钟窗口远短于人的回复间隔（真库 12-18 一天 30 条 blocked 被 10 分钟判死）。
+ * 等待窗内不判 dead；超过该窗仍未复活才收口为 dead（不留永远扫不动的悬行）。
+ */
+export const OUTBOX_QUOTA_WAIT_MIN = 24 * 60;
 /** zx_20260930 M4-3: 单页**硬上限**——`limit` 超此值一律夹回（不报错，也不让一次查询把整个账拉满）。 */
 export const OUTBOX_PAGE_MAX = 500;
 
@@ -550,6 +557,20 @@ export function reviveQuotaBlockedOutbox(db: DB, externalUserId: string): number
 }
 
 /**
+ * zx_20261220_5 S1：桌面启动时把全部 `blocked_quota` 行复活为 `pending`（一次机会）。
+ * 为什么：个人微信配额计数 `pushQuota` 是进程内 Map，重启即清零；服务端窗口也可能已重置——
+ * 但 `blocked_quota` 行原本只能等「该用户入站」才复活，重启后无人发消息就只能等到超窗判死。
+ * 复活后 20s 扫描会真实重试一次：仍受阻 ⇒ 再次落回 `blocked_quota`（不烧 attempts），不循环探活。
+ * 返回复活行数；表缺失/异常返回 0。
+ */
+export function reviveQuotaBlockedOutboxAll(db: DB): number {
+  try {
+    const r = db.prepare("UPDATE wa_im_outbox SET status = 'pending', next_retry_at = ? WHERE status = 'blocked_quota'").run(Date.now());
+    return Number(r.changes) || 0;
+  } catch { return 0; }
+}
+
+/**
  * 扫描到期 pending 并补发。windowMinMinutes: 超窗(自落账起超过该分钟)未达 → 置 dead 不再补发; <=0 视同关闭(调用方已 gate)。
  * send 可注入(默认生产路径)。成功置 sent; 失败 attempts+1, 达到上限或超窗置 dead, 否则 next_retry_at 按 1/2/4 min 退避。
  * M2-2: send 抛 `ImQuotaError`(配额耗尽/无 token 类——发送条件缺失, 非消息问题) → 标 blocked_quota 且 **attempts 不增**,
@@ -567,11 +588,14 @@ export async function retryImOutbox(
   const send = opts?.send ?? ((row: ImOutboxEntry) => defaultSend(db, row));
   // M2-2 超窗清理: blocked_quota 不在补发扫描范围(等入站复活)，但同样按窗口封顶——
   // 否则无 token 类失败永远等不到入站，行会悬在 blocked_quota 里无人回收。
+  // zx_20261220_5 S1（维特根斯坦·一个词一个用法）：「等条件恢复」不是「超时失败」——
+  //   配额受阻按 OUTBOX_QUOTA_WAIT_MIN（24h）封顶，绝不套用用户的 10 分钟补发窗口。
+  const quotaWaitMin = Math.max(windowMinMinutes, OUTBOX_QUOTA_WAIT_MIN);
   try {
     const blocked = db.prepare("SELECT id, created_at FROM wa_im_outbox WHERE status = 'blocked_quota'").all() as Array<{ id: string; created_at: string | null }>;
     for (const b of blocked) {
       const cm = sqliteUtcToMs(b.created_at);
-      if (cm > 0 && (now - cm) / 60_000 >= windowMinMinutes) {
+      if (cm > 0 && (now - cm) / 60_000 >= quotaWaitMin) {
         db.prepare("UPDATE wa_im_outbox SET status = 'dead' WHERE id = ? AND status = 'blocked_quota'").run(b.id);
         recordFailure(db, b.id, '等待条件恢复超时，超过补发窗口');
       }

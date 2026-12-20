@@ -61,10 +61,11 @@ function main(): void {
   {
     const matcher = codeOf('apps/ans-server/src/services/resource-matcher.ts');
     const iSort = matcher.indexOf('const ranked = sortByStrategy(');
-    const iOrder = matcher.indexOf('orderRemoteFirst(ranked)');
-    ok(iSort > 0 && iOrder > iSort,
-      'S-3 重排在策略排序**之后**（远端优先是第二序，不覆盖 cost/latency/balanced 的主序）',
-      `sortByStrategy@${iSort} → orderRemoteFirst@${iOrder}`);
+    const iPref = matcher.indexOf('const preferred = orderByTaskPreference(ranked');
+    const iOrder = matcher.indexOf('orderRemoteFirst(preferred)');
+    ok(iSort > 0 && iPref > iSort && iOrder > iPref,
+      'S-3 重排在策略排序**之后**（任务偏好/远端优先是后序，不覆盖 cost/latency/balanced 的主序）',
+      `sortByStrategy@${iSort} → orderByTaskPreference@${iPref} → orderRemoteFirst@${iOrder}`);
     const queryBlock = matcher.slice(matcher.indexOf('let query ='), matcher.indexOf('db.prepare(query)'));
     ok(occurrences(matcher, 'req.preferRemote') === 2 && !queryBlock.includes('preferRemote'),
       'S-3b `req.preferRemote` 恰两处（分区 + 回包标记），**不进入 SQL 过滤**——池里只有本地时仍能选出来',

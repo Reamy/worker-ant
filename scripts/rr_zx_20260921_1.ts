@@ -574,8 +574,10 @@ async function main(): Promise<void> {
 
     // 打包产物核对：源码里有 ≠ 发到用户机器上（`引了` ≠ `打包器没摇树掉`）。
     const rdistAssets = path.join(root, A, 'renderer/dist/assets');
+    // zx_20261219_2 S3 订正：shared-types 被多个页面共享后 Rollup 把它拆进公共 chunk（词表不再只落 ModelsPage 单文件）
+    //   ⇒ 产物核对改扫**全部** assets/*.js（更强：证的是整份用户产物含新语义句，不限哪个 chunk）。
     const chunks = fs.existsSync(rdistAssets)
-      ? fs.readdirSync(rdistAssets).filter((f) => f.startsWith('ModelsPage') && f.endsWith('.js'))
+      ? fs.readdirSync(rdistAssets).filter((f) => f.endsWith('.js'))
       : [];
     if (chunks.length > 0) {
       const bundled = chunks.map((f) => fs.readFileSync(path.join(rdistAssets, f), 'utf-8')).join('\n');

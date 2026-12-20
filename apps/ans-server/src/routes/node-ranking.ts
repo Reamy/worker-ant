@@ -19,6 +19,10 @@
  *   ⚠ 样本不足（< MIN_RELIABLE_SAMPLES）一律用中性先验 0.5——新节点不该因「还没跑过」被罚。
  */
 
+import { rolePreferenceOf, scaleRankWeight, type NodeRole } from '@worker-ant/shared-types';
+
+export { scaleRankWeight };
+
 export type RankGroup = 'free' | 'unknown' | 'full';
 
 /** 历史可靠性（由既有请求行派生；`samples` 只数已终态者）。 */
@@ -49,6 +53,8 @@ export const RELIABILITY_WINDOW = 50;
 export interface RankableNode {
   node_id: string;
   weight: number;
+  /** zx_20261220_3 S3：角色（primary 层内 ×1.1；缺省/worker=1 旧排序不变）。 */
+  role?: NodeRole;
   status_json: string | null;
   last_seen_at: string | null;
   /** 历史可靠性；缺省（`undefined`/`null`）按中性处理——面板/回归可只喂容量。 */
@@ -190,19 +196,9 @@ function safeWeight(weight: number): number {
 }
 
 /**
- * zx_20261101_2 M3：**项目权重缩放**（纯函数，唯一处）。
- *
- * 只在层内改分数：调用方在 `rankDispatchCandidates` **之前**把缩放后的权重写进候选，
- *   `ratio` 仍来自节点余力 ⇒ 一个被项目加权 10 倍的满负荷节点**仍排在**有闲节点之后
- *   （三层分组与可靠性次级键不变，承 `zx_20261030_1` 的"稳"）。
- * 非法/缺省倍率 ⇒ 原权重（不因脏值改变排序）；乘积夹在 0.1..10，避免极端值把排序压成常量。
+ * zx_20261101_2 M3：项目权重缩放已迁入 `@worker-ant/shared-types`（`scaleRankWeight`，桌面与 ANS 同引），
+ * 本文件仅 re-export 保旧 import 不裂（zx_20261220_3 S3）。
  */
-export function scaleRankWeight(weight: number, scale: number | undefined | null): number {
-  const w = safeWeight(weight);
-  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) return w;
-  const s = Math.min(10, Math.max(0.1, scale));
-  return Math.min(10, Math.max(0.1, w * s));
-}
 
 /**
  * zx_20261101_2 M3：**按项目白名单收窄候选**（纯函数，唯一处）。
@@ -291,7 +287,8 @@ function toCandidate<T extends RankableNode>(item: T): RankedCandidate<T> {
   const { ratio, freeSlots } = capacity;
   const weight = safeWeight(item.weight);
   const group = groupOf(ratio);
-  const score = group === 'free' && ratio !== null ? weight * ratio : weight;
+  // zx_20261220_3 S3：角色偏好只乘层内 score（不改变三层分组归属）；缺省/worker=1 旧排序不变。
+  const score = (group === 'free' && ratio !== null ? weight * ratio : weight) * rolePreferenceOf(item.role);
   return {
     item,
     nodeId: item.node_id,
@@ -318,8 +315,24 @@ export function describeNode(node: RankableNode): SelectionSnapshot {
   return explainSelection(toCandidate(node));
 }
 
-export function rankDispatchCandidates<T extends RankableNode>(nodes: readonly T[]): Array<RankedCandidate<T>> {
+/** zx_20261220_3 S3：`class_running[category]` 已知数值（缺/脏 ⇒ null）。 */
+function classLoadOfStatus(statusJson: string | null | undefined, category: string | undefined): number | null {
+  if (!category) return null;
+  const obj = parseJsonObject(statusJson);
+  const raw = obj?.class_running;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const v = (raw as Record<string, unknown>)[category];
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+export function rankDispatchCandidates<T extends RankableNode>(
+  nodes: readonly T[],
+  opts?: { category?: string },
+): Array<RankedCandidate<T>> {
   const ranked = nodes.map(toCandidate);
+  const classLoadByNode = new Map<string, number | null>(
+    nodes.map((n) => [n.node_id, classLoadOfStatus(n.status_json, opts?.category)]),
+  );
 
   return ranked.sort((a, b) => {
     const byGroup = GROUP_ORDER[a.group] - GROUP_ORDER[b.group];
@@ -328,6 +341,10 @@ export function rankDispatchCandidates<T extends RankableNode>(nodes: readonly T
     // zx_20261129_3 A3：同层同分先看积压——少者优先，避免快机被堆死。
     //   ⚠ 与可靠性同属次级键：**绝不越过**上面的层级与净收益。
     if (a.backlog !== b.backlog) return a.backlog - b.backlog;
+    // zx_20261220_3 S3：同层同分且双方该类目在跑数已知且不同 ⇒ 少者优先（未知不惩罚）。
+    const aLoad = classLoadByNode.get(a.nodeId) ?? null;
+    const bLoad = classLoadByNode.get(b.nodeId) ?? null;
+    if (aLoad !== null && bLoad !== null && aLoad !== bLoad) return aLoad - bLoad;
     // zx_20261030_1 M1：同层同分才看「稳」与「快」——**绝不越过上面的层级与净收益**。
     if (b.reliability.successRate !== a.reliability.successRate) {
       return b.reliability.successRate - a.reliability.successRate;
@@ -377,6 +394,14 @@ export function explainSelection<T>(candidate: RankedCandidate<T>): SelectionSna
     reason = `余力未知（不惩罚），按权重 ${candidate.weight} 排序${slots}`;
   } else {
     reason = `已知满负荷（权重 ${candidate.weight}），排在有/未知余力之后${slots}`;
+  }
+  // zx_20261220_3 S3：primary 角色偏好写入理由（可核对）。
+  if (
+    candidate.item &&
+    typeof candidate.item === 'object' &&
+    (candidate.item as { role?: unknown }).role === 'primary'
+  ) {
+    reason += '；角色：主节点（层内优先 ×1.1）';
   }
   // zx_20261030_1 M1：有足够样本才把历史写进理由——否则「1 单」会被读成结论（样本不足时实话实说）。
   const rel = candidate.reliability;

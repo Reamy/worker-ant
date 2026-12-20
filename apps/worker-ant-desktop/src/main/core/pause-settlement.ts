@@ -32,6 +32,8 @@ export interface AnswerRecord {
 }
 
 export type AnswerEmitter = (type: 'task.answer_recorded', data: Record<string, unknown>) => unknown;
+/** zx_20261220_3 S5：恢复状态变更事件出口（与 answerEmitter 同一注入范式，零 electron）。 */
+export type StatusEmitter = (type: 'task.status_changed', data: Record<string, unknown>) => unknown;
 
 /**
  * 事件发射器由**装配处**注入（`main/index.ts` 传 `eventBus.emit`），本模块因此仍零依赖 electron，
@@ -41,6 +43,10 @@ export type AnswerEmitter = (type: 'task.answer_recorded', data: Record<string, 
 let _answerEmitter: AnswerEmitter | null = null;
 export function setAnswerEmitter(fn: AnswerEmitter | null): void {
   _answerEmitter = fn;
+}
+let _statusEmitter: StatusEmitter | null = null;
+export function setStatusEmitter(fn: StatusEmitter | null): void {
+  _statusEmitter = fn;
 }
 
 /** 「这次答复落进 ctx」的**唯一实现**——纯函数（不改库、不发事件），供两条写路共用 */
@@ -243,11 +249,13 @@ export function resumeWithQuota(
 ): void {
   let ctx: Record<string, unknown> = {};
   let projectId: string | undefined;
+  let oldStatus = '';
   try {
-    const row = db.prepare('SELECT context_json, project_id FROM wa_tasks WHERE id = ?').get(taskId) as
-      { context_json?: string; project_id?: string } | undefined;
+    const row = db.prepare('SELECT context_json, project_id, status FROM wa_tasks WHERE id = ?').get(taskId) as
+      { context_json?: string; project_id?: string; status?: string } | undefined;
     ctx = JSON.parse(row?.context_json || '{}') as Record<string, unknown>;
     projectId = row?.project_id;
+    oldStatus = typeof row?.status === 'string' ? row.status : '';
   } catch { /* 脏值按空 ctx——不因解析失败而拒绝恢复 */ }
   grantGoalDeviationQuota(ctx);
   voidStepCapAutoResume(ctx);
@@ -257,6 +265,15 @@ export function resumeWithQuota(
   const up = db.prepare("UPDATE wa_tasks SET status = 'pending', context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(ctx), taskId) as { changes?: number } | undefined;
   // 一行都没改（任务不存在）时不冒充"答复已落账"——宁可不发事件，也不发一条读不到底的账
   if (a && ((up?.changes ?? 0) > 0)) emitAnswer(taskId, projectId, a, askedAt);
+  // zx_20261220_3 S5：状态真从非 pending 写入 pending 时补发 status_changed（IM 恢复桌面即时可见）；已是 pending 不重发。
+  if (((up?.changes ?? 0) > 0) && oldStatus !== 'pending') {
+    try {
+      _statusEmitter?.('task.status_changed', {
+        taskId, task_id: taskId, projectId, oldStatus: oldStatus || undefined,
+        newStatus: 'pending', new_status: 'pending', reason: 'resume', source: a?.source ?? 'im',
+      });
+    } catch { /* 事件失败不阻断恢复 */ }
+  }
 }
 
 /**

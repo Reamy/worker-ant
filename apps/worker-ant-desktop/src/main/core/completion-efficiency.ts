@@ -4,7 +4,13 @@
  * 病根：`finalize_task` 自评分 95 与 50/23 步、4 次工具拒绝并列，用户容易把"自评优秀"读成
  * "效率也优秀"。本模块只回答"这轮用了多少步/拒绝/探索"，**不修改** `completion_quality.score`
  * ——长方案被判低质是另一种失实（承 `feedback_criteria_must_be_satisfiable` 的同向纪律）。
+ *
+ * zx_20261219_4 S4：增 `waste` 子账（`core/step-waste.ts` 派生：拒绝/工具错误/构建测试失败/重复结果）；
+ *   旧五字段逐字保留；`recordCompletionEfficiency` 与 run_close 的 `applyCompletionEfficiency` 都写入。
  */
+import type { StepWasteSummary } from './step-waste.js';
+import { wasteForTask } from './step-waste.js';
+
 export interface CompletionEfficiency {
   stepsUsed: number;
   estimateSteps: number;
@@ -12,6 +18,8 @@ export interface CompletionEfficiency {
   ratio: number | null;
   toolDenials: number;
   shellExplore: number;
+  /** zx_20261219_4 S4：浪费步分类账（缺省/旧账无此键 ⇒ 不编 0）。 */
+  waste?: StepWasteSummary;
 }
 
 export function buildCompletionEfficiency(input: {
@@ -42,14 +50,16 @@ export function efficiencyAdvisory(e: CompletionEfficiency): string {
 
 /** 写账 + 把参考行追加到 feedback（不新建 completion_quality 对象，承 C-3 结构闸）。 */
 export function recordCompletionEfficiency(
-  db: { prepare(sql: string): { get(...args: unknown[]): unknown; run(...args: unknown[]): unknown } },
+  db: { prepare(sql: string): { get(...args: unknown[]): unknown; run(...args: unknown[]): unknown; all?(...args: unknown[]): unknown[] } },
   taskId: string,
-  input: { stepsUsed: number; estimateSteps?: number },
+  input: { stepsUsed: number; estimateSteps?: number; waste?: StepWasteSummary },
 ): void {
   try {
     const row = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string | null } | undefined;
     const ctx = JSON.parse(row?.context_json || '{}') as Parameters<typeof applyCompletionEfficiency>[0];
-    applyCompletionEfficiency(ctx, input);
+    // zx_20261219_4 S4：同一份 ctx 算出浪费账（不另建写口；读不到 ⇒ 0 不抛）。
+    const waste = input.waste ?? wasteForTask(db as never, taskId, ctx);
+    applyCompletionEfficiency(ctx, { ...input, waste });
     db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), taskId);
   } catch { /* 效率账 best-effort */ }
 }
@@ -58,17 +68,22 @@ export function recordCompletionEfficiency(
 export function applyCompletionEfficiency(
   ctx: {
     completion_quality?: { feedback?: string; tool_denials?: { total?: number } };
+    /** zx_20261219_4 S3：真源在顶层 `$.tool_denials`（`tool-denials.ts` 唯一写口）；旧账才回落 completion_quality。 */
+    tool_denials?: { total?: number };
     shell_explore?: { counts?: { shell_explore?: number } };
     completion_efficiency?: unknown;
   },
-  input: { stepsUsed: number; estimateSteps?: number; toolDenials?: number; shellExplore?: number },
+  input: { stepsUsed: number; estimateSteps?: number; toolDenials?: number; shellExplore?: number; waste?: StepWasteSummary },
 ): CompletionEfficiency {
   const eff = buildCompletionEfficiency({
     stepsUsed: input.stepsUsed,
     estimateSteps: input.estimateSteps,
-    toolDenials: input.toolDenials ?? ctx.completion_quality?.tool_denials?.total ?? 0,
+    // zx_20261219_4 S3：此前读 `completion_quality.tool_denials`（从不写入）⇒ 恒 0；改为顶层真源，旧账仅作回落。
+    toolDenials: input.toolDenials ?? ctx.tool_denials?.total ?? ctx.completion_quality?.tool_denials?.total ?? 0,
     shellExplore: input.shellExplore ?? ctx.shell_explore?.counts?.shell_explore ?? 0,
   });
+  // zx_20261219_4 S4：waste 子账（有则写；无则缺键=旧账，不编 0）。
+  if (input.waste) eff.waste = input.waste;
   ctx.completion_efficiency = eff;
   const adv = efficiencyAdvisory(eff);
   if (adv && ctx.completion_quality) {
@@ -76,3 +91,6 @@ export function applyCompletionEfficiency(
   }
   return eff;
 }
+
+/** zx_20261219_4 S4：供执行体 run_close 路径传入 `applyCompletionEfficiency`（一行接线，守 R-75a）。 */
+export { wasteForTask };

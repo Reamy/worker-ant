@@ -20,6 +20,7 @@
  */
 import type Database from 'better-sqlite3';
 import {
+  rolePreferenceOf,
   NODE_ROLE_LABEL,
   NODE_ROLES,
   isDispatchable,
@@ -247,7 +248,9 @@ export function buildDispatchPolicy(
 
   const weightScale: Record<string, number> = {};
   for (const r of rows) {
-    const w = clampProjectWeight(r.weight);
+    let w = clampProjectWeight(r.weight);
+    // zx_20261220_3 S3：项目级 primary 角色折进倍率（线协议不变；observer 已在候选层排除）。
+    if (r.role === 'primary') w = Math.min(10, Math.max(0.1, w * rolePreferenceOf('primary')));
     if (w !== 1) weightScale[r.nodeId] = w;
   }
 

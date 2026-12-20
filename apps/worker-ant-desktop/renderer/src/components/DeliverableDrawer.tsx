@@ -20,7 +20,11 @@ import { DELIVERABLE_TYPE_LABEL, DELIVERABLE_STATUS_LABEL, formatDbTime, version
  * 数据源 = deliverable:preview(main 已含 versions+溯源+acceptance)。本组件为展示聚合、操作仅★置主/复制路径/跳任务, 不改判。
  */
 
-type Ver = { version: number; created_at?: string; size?: number; changed_by?: string; content_snapshot?: string };
+// zx_20261220_5 S2：版本目录只收元数据；正文点哪版经 `deliverable:versionContent` 取哪版（diff 才取相邻两版）。
+type Ver = {
+  id?: string; version: number; created_at?: string | null; size?: number; changed_by?: string | null;
+  snapshot_chars?: number; snapshot_bytes?: number; truncated?: boolean; content_snapshot?: string;
+};
 
 type DrawerData = {
   id: string; name: string; type: string; status: string; is_primary?: number | null; description?: string;
@@ -45,6 +49,8 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
   const [loading, setLoading] = useState(false);
   const [selVer, setSelVer] = useState<Ver | null>(null);
   const [diffView, setDiffView] = useState<DiffLine[] | null>(null);
+  const [verBusy, setVerBusy] = useState(false);
+  const [verErr, setVerErr] = useState('');
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [revealMsg, setRevealMsg] = useState<string | null>(null);
@@ -79,7 +85,7 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
       setData(r);
     } catch { setData(null); }
     setLoading(false);
-    setSelVer(null); setDiffView(null);
+    setSelVer(null); setDiffView(null); setVerErr(''); setVerBusy(false);
   }
 
   const versions = useMemo(() => data?.versions || [], [data]);
@@ -163,13 +169,38 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
     return () => { alive = false; };
   }, [id]);
 
-  const openVersion = (v: Ver) => { setSelVer(v); setDiffView(null); };
-  const diffWithPrev = (v: Ver) => {
+  const openVersion = async (v: Ver) => {
+    if (!id || verBusy) return;
+    setSelVer({ ...v });
+    setDiffView(null);
+    setVerErr('');
+    setVerBusy(true);
+    try {
+      const r = await deliverables.versionContent(id, v.version);
+      if (!r) { setVerErr(`版本 v${v.version} 无内容快照或已不存在。`); setSelVer({ ...v, content_snapshot: '' }); return; }
+      setSelVer({ version: r.version, created_at: r.created_at, size: r.size, changed_by: r.changed_by, snapshot_bytes: r.snapshot_bytes, truncated: r.truncated, content_snapshot: r.content_snapshot });
+    } catch (e) { setVerErr((e as Error).message || String(e)); setSelVer({ ...v, content_snapshot: '' }); }
+    finally { setVerBusy(false); }
+  };
+  // 版本数组按 version DESC（新→旧）：上一版 = 下标 +1（旧一版），不是下标 -1。
+  const diffWithPrev = async (v: Ver) => {
+    if (!id || verBusy) return;
     const idx = versions.findIndex((x) => x.version === v.version);
-    const prev = idx > 0 ? versions[idx - 1] : null;
+    const prev = idx >= 0 ? versions[idx + 1] : undefined;
     if (!prev) return;
-    setSelVer(v);
-    setDiffView(simpleLineDiff(String(prev.content_snapshot || ''), String(v.content_snapshot || '')));
+    setDiffView(null);
+    setVerErr('');
+    setVerBusy(true);
+    try {
+      const [cur, old] = await Promise.all([
+        deliverables.versionContent(id, v.version),
+        deliverables.versionContent(id, prev.version),
+      ]);
+      if (!cur || !old) { setVerErr(`版本 v${prev.version} 或 v${v.version} 无内容快照，无法对比。`); return; }
+      setSelVer({ version: cur.version, created_at: cur.created_at, size: cur.size, changed_by: cur.changed_by, snapshot_bytes: cur.snapshot_bytes, truncated: cur.truncated, content_snapshot: cur.content_snapshot });
+      setDiffView(simpleLineDiff(String(old.content_snapshot || ''), String(cur.content_snapshot || '')));
+    } catch (e) { setVerErr((e as Error).message || String(e)); }
+    finally { setVerBusy(false); }
   };
 
   if (!id) return null;
@@ -320,25 +351,30 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
               {versions.length > 0 && (
                 <div className="mb-4">
                   <div className="text-xs font-semibold text-ink-mute mb-1.5">版本流（{versions.length}）— 点击版本看快照 · 「与上一版对比」看 diff</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {versions.map((v) => (
-                      <span key={v.version}>
-                        <button type="button" onClick={() => openVersion(v)}
-                          className={`text-xs px-2 py-1 rounded-control border ${selVer?.version === v.version ? 'bg-sidebar text-sidebar-ink border-line-strong' : 'bg-surface text-ink-soft border-line hover:bg-paper'}`}>
-                          v{v.version}
-                        </button>
-                        {versions.length > 1 && (
-                          <button type="button" onClick={() => diffWithPrev(v)} disabled={v.version === versions[0]?.version}
-                            title={v.version === versions[0]?.version ? '最早版本无前版可对比' : `对比 v${v.version} 与上一版`}
-                            className="text-meta text-accent ml-1 hover:underline disabled:text-ink-mute disabled:no-underline">对比</button>
-                        )}
-                      </span>
-                    ))}
+                  {verErr && <p className="text-xs text-bad mb-1.5">{verErr}</p>}
+                  <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1 border border-line rounded-control p-1.5 bg-paper/40">
+                    {versions.map((v) => {
+                      const oldest = v.version === versions[versions.length - 1]?.version;
+                      return (
+                        <span key={v.version}>
+                          <button type="button" onClick={() => void openVersion(v)} disabled={verBusy}
+                            className={`text-xs px-2 py-1 rounded-control border disabled:opacity-60 ${selVer?.version === v.version ? 'bg-sidebar text-sidebar-ink border-line-strong' : 'bg-surface text-ink-soft border-line hover:bg-paper'}`}>
+                            v{v.version}
+                          </button>
+                          {versions.length > 1 && (
+                            <button type="button" onClick={() => void diffWithPrev(v)} disabled={verBusy || oldest}
+                              title={oldest ? '最早版本无前版可对比' : `对比 v${v.version} 与上一版`}
+                              className="text-meta text-accent ml-1 hover:underline disabled:text-ink-mute disabled:no-underline">对比</button>
+                          )}
+                        </span>
+                      );
+                    })}
                   </div>
+                  {verBusy && <div className="text-mini text-ink-mute mt-1.5">正在读取版本正文…</div>}
                   {selVer && (() => {
-                    const sz = versionSizeText(selVer.size, selVer.content_snapshot);
+                    const sz = versionSizeText(selVer.size, selVer.content_snapshot, { snapshot_bytes: selVer.snapshot_bytes, truncated: selVer.truncated });
                     return (
-                      <div className="text-mini text-ink-mute mt-1.5">v{selVer.version} 快照 · {formatDbTime(selVer.created_at)}{selVer.changed_by ? ` · 由 ${selVer.changed_by}` : ''}{` · `}<span title={sz.title}>{sz.text}</span></div>
+                      <div className="text-mini text-ink-mute mt-1.5">v{selVer.version} 快照 · {formatDbTime(selVer.created_at)}{selVer.changed_by ? <> · 由 <span title={selVer.changed_by}>{selVer.changed_by.slice(0, 8)}</span></> : ''}{` · `}<span title={sz.title}>{sz.text}</span></div>
                     );
                   })()}
                 </div>
@@ -390,6 +426,8 @@ export function DeliverableDrawer({ id, onClose }: { id: string | null; onClose:
                 <div className={`text-xs bg-paper p-3 rounded border overflow-auto ${contentMax}${full ? ' max-w-6xl mx-auto' : ''}`}>
                   <MarkdownSubset source={content} />
                 </div>
+              ) : verBusy ? (
+                <div className="text-center text-ink-mute py-8 text-sm bg-paper rounded border">正在读取版本正文…</div>
               ) : (
                 <div className="text-center text-ink-mute py-8 text-sm bg-paper rounded border">(无内容可预览)</div>
               )}

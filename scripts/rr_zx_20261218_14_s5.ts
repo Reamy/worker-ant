@@ -172,8 +172,16 @@ ok(approvalIpc.includes('relays: inbox.relays.length') && approvalIpc.includes("
 ok(navSrc.includes('inbox.relays.length'), 'K-7 导航徽标 inbox 计数含 relays');
 ok(inboxPage.includes('待确认的跨机派单') && inboxPage.includes('nodes.relayDecide') && inboxPage.includes('data.counts.relays') && inboxPage.includes('data.gates.relays'),
   'K-8 InboxPage 第五段卡片与动作接线');
-ok(peersPage.includes('跨机派来的任务') && peersPage.includes('getRelayConfirm') && peersPage.includes('setRelayConfirm')
-  && peersPage.includes('不拦截（默认）') && peersPage.includes('接单前问我') && peersPage.includes('接单/提问/完成都问我'), 'K-9 PeersPage 三态开关接线');
+// zx_20261219_1 S3 改钉更强真源：三态标签词表移入 main `node-relay-approval.ts`（`RELAY_CONFIRM_MODE_VIEWS`），
+//   PeersPage 只渲染 IPC 下发的 `views` 且不再持有旧字面量表。
+const relayCore = read('apps/worker-ant-desktop/src/main/core/node-relay-approval.ts');
+ok(peersPage.includes('getRelayConfirm') && peersPage.includes('setRelayConfirm')
+  && peersPage.includes('relayViews.map') && peersPage.includes('v.label') && peersPage.includes('v.summary') && peersPage.includes('v.description')
+  && peersPage.includes('值守方式')
+  && !peersPage.includes('不拦截（默认）') && !peersPage.includes('接单前问我') && !peersPage.includes('接单/提问/完成都问我'),
+  'K-9 PeersPage 值守方式经 IPC views 渲染，旧三态字面量已移出页面');
+ok(relayCore.includes('RELAY_CONFIRM_MODE_VIEWS') && relayCore.includes('无人值守') && relayCore.includes('有人值守 · 接单前确认') && relayCore.includes('有人值守 · 全程确认'),
+  'K-9b 值守方式唯一词表在 main node-relay-approval.ts');
 ok(rIpc.includes('relayDecide:') && rIpc.includes('getRelayConfirm:') && rIpc.includes('setRelayConfirm:'), 'K-10 renderer ipc nodes 三法齐');
 ok(nodesIpc.includes("ipcMain.handle('nodes:relayDecide'") && nodesIpc.includes("ipcMain.handle('nodes:getRelayConfirm'") && nodesIpc.includes("ipcMain.handle('nodes:setRelayConfirm'"),
   'K-11 nodes.ipc 三个 relay 处理器在册');

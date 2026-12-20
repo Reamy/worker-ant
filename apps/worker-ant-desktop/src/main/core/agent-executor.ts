@@ -62,7 +62,7 @@ import { resolveTaskBudget } from './exec-budget.js';
 // zx_20260921 M8: `executeTask` 上下文装配段（系统提示骨架 / 各类感知注入 / 项目上下文 / 历史回放）已搬至 `core/exec-context.ts`
 import { buildTaskContext } from './exec-context.js';
 // zx_20261018_2 批三：稳定前缀指纹（只记"可复用"，不写"缓存命中"——命中在供应商侧，本机看不到）。
-import { fingerprintMessages } from './context-prefix.js';
+import { fingerprintMessages, fingerprintTools } from './context-prefix.js';
 // zx_20260921 M8: `executeTask` 的 run_close 收口段（收口三闸 + 达标收尾）已搬至 `core/exec-finalize.ts`
 // zx_20260929 M9: `executeTask` 收尾段（产出充分性门禁 → 省耗并账 → 收口验收前移+完成分重算 → D1 过早结束闸
 //   → 陈旧标记清理 → `finalizeRunClose` 接线）已搬至 `core/exec-close.ts`；调用点随之落到该模块末尾，本文件不再直接引用它。
@@ -149,7 +149,7 @@ import { resourceTools } from './tools/resource.js';
 import { deviceTools } from './tools/device.js'; import { scheduleTools } from './tools/schedule.js'; // zx_20261217_2 S1：同行以守 R-75a 行数棘轮（<4000）
 import { classifyArchetypeDetailed, classifyArchetypeKeyword, classifyByFamilyResemblance, FAMILY_REPRESENTATIVES, getAdaptiveStrategy, ARCHETYPE_BUDGETS, applyPriorityTilt, determineExecutionMode, applyExecutionMode, assessComplexity, narrowToolFace, applySubagentToolScope, restrictToolFaceByPosition, buildToolFaceBrief, buildUnavailableNotice, applyArchetypeFloor, resolvePlanningDocCorrection, type TaskArchetype, type ArchetypeDecision } from './task-archetype.js';
 import { resolveArchetypeStage } from './archetype-align.js';
-import { applyCompletionEfficiency, recordCompletionEfficiency } from './completion-efficiency.js';
+import { applyCompletionEfficiency, recordCompletionEfficiency, wasteForTask } from './completion-efficiency.js';
 import { getSubagentType } from './subagent-registry.js';
 import { getLearnedStrategy, naturalStrategySelection, adjustProjectStrategy, recordStrategyOutcome, getToolUsageHint, getProjectThresholds, type ExecutionMetrics } from './feedback-engine.js';
 import { auditWorldConsistency, generateFactSnapshot, scanWorkingDirOnce, type WorkingDirScan } from './world-snapshot.js';
@@ -160,7 +160,7 @@ import { flushBilling } from './billing-reporter.js';
 import { captureRunStartBaseline, writeRunStartBaseline } from './run-baseline.js';
 // zx_20261109_1 B3：内容充分性旁路 LLM 的 run 级熔断器（类型只在编译期，运行时不新增边）。
 import type { SufficiencyBreaker } from './output-validator.js';
-import { resolveMaxSteps, stepsCapReached, buildStepCapNote, stepCapRemainingFromCtx, stepCapHintForRun, budgetCapReached, recordStepCapHit, buildStepContinuationNote, recordMaxSteps, planProfileBaseMaxSteps, capPlanProfileMaxSteps, STEP_CAP_GRANT_LIMIT } from './step-budget.js';
+import { resolveMaxSteps, stepsCapReached, buildStepCapNote, stepCapRemainingFromCtx, stepCapHintForRun, budgetCapReached, recordStepCapHit, buildStepContinuationNote, recordMaxSteps, planProfileBaseMaxSteps, capPlanProfileMaxSteps, STEP_CAP_GRANT_LIMIT } from './step-budget.js'; import { resolveStepOutputCap } from './output-budget.js';
 import { readNumberSetting } from './settings-number.js'; import { STEP_CAP_GRANT_LIMIT_SETTING_KEY, STEP_CAP_GRANT_LIMIT_MIN, STEP_CAP_GRANT_LIMIT_MAX } from './settings-keys.js';
 import { resumeLedgerTotal } from './resume-ledger.js';
 import { computeDiff } from './file-diff.js';
@@ -173,7 +173,7 @@ import { generateTensionContext, generateContradictionContext, getTensions } fro
 // 现与旁路共用同一座工厂（`ai-provider.ts` 是 `@ai-sdk/openai` 在全仓 `src/main` 的唯一落点）。
 import { createSafeProvider } from './ai-provider.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS（主执行循环仍走 `agent-step` 逐笔记账，不双计）。
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromMain, auxPricingFromOptimal } from './aux-llm-usage.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 // zx_20261127_4 B1「属」：归属两件小事（既有文件标记 / 覆盖确认闸）+ 补登记根围栏——判据在零依赖模块。
@@ -201,7 +201,6 @@ export {
   buildCompletedItemsBlock, USER_DIRECTIVE_MAX_CHARS, readRecentUserDirectives, buildUserDirectiveBlock,
 } from './exec-prelude.js';
 export type { WrittenFileFact } from './exec-prelude.js';
-
 export const logger = createLogger('agent-executor');
 // zx_20260910_2 M1: resolveTaskMilestoneAutoLink 已迁至 core/task-accounting.ts
 // （与 writeMilestoneDone / selfCompleteBan / buildChildContext / milestoneBoardOwner 同处一份真实现，
@@ -810,7 +809,7 @@ export interface AgentContext {
   /** 省耗账实(2026-09-06 zx_1 1a): 本次执行内旁路子调用(验收/内容校验/目标偏离核对)累计 token——瞬态不入库，收口并入 cost_estimate/execution_metrics */
   sideTokens?: number;
   /** zx_20261205_2 A3：旁路的 input/output 分账（`sideTokens` = input+output；收口并入 `usage_breakdown.side`）。 */
-  sideUsage?: SideUsage;
+  sideUsage?: SideUsage; sideCostCny?: number;
   /** zx_20261109_1 B5：本 run 的身份（`executeTask` 每 run 派生；完成事件带 `run_id`、自检行带 run 前缀）。 */
   runId?: string;
   /** zx_20261109_1 B5：本 ctx 上已发过 `task.completed` 的 run（有界 10）——同一 run 只发一次。 */
@@ -1405,7 +1404,7 @@ export async function executeTask(
       attachments: taskCtxForChars.attachments,
     });
     // zx_20261104_1 M5：`preferredModel` 只在恢复路由 `resume-ai-task` 传入（首跑缺省 ⇒ 选型行为零变）。
-    const modelPick = await selectModelForTask({ db, taskId, projectId, taskCtxJson: (task.context_json as string) || '', ansClient, archetype, modelStrategy: adaptiveStrategy.modelStrategy, strategySource, taskChars, preferredModel: options?.preferredModel });
+    const modelPick = await selectModelForTask({ db, taskId, projectId, taskCtxJson: (task.context_json as string) || '', ansClient, archetype, modelStrategy: adaptiveStrategy.modelStrategy, strategySource, taskChars, preferredModel: options?.preferredModel, planProfile });
     if ('stopped' in modelPick) return { content: modelPick.stopped.content, steps: 0 };
     const modelResult = modelPick.modelResult;
     const hasMedia = modelPick.hasMedia;
@@ -1423,7 +1422,7 @@ export async function executeTask(
     const inputPricePer1k = (modelResult.input_price_per_1k as number) ?? 0;
     const outputPricePer1k = (modelResult.output_price_per_1k as number) ?? 0;
     // 单步输出上限取自 ANS 最优模型端点的 max_output_tokens（原工蚁行为），未配置回退 8192
-    const maxOutputTokens = Number(modelResult.max_output_tokens) || 8192;
+    const maxOutputTokens = resolveStepOutputCap({ modelMaxOutputTokens: modelResult.max_output_tokens });
     // zx_20260905 批2 (2026-09-05): 上下文水位口径对齐真实模型窗口——与压缩(compactTaskConversations 用 context_window)同源，未知窗口兜底 64k
     const ctxWindowForWater = Number(modelResult.context_window) > 0 ? Number(modelResult.context_window) : CTX_WINDOW_EST_TOKENS;
     // zx_20261101_2 M5：记忆预算跟着**本次选中的模型窗口**与**任务体量**走，不再写死 6000。
@@ -1600,12 +1599,13 @@ export async function executeTask(
     } catch {}
 
     // 3. 构建对话上下文（派生：压缩边界之前行被遮蔽，摘要替代；双阈值+30%尾部+持久化）
-    const { summary: historySummary, recentConversations } = await compactTaskConversations(
+    const { summary: historySummary, recentConversations, usage: compactionUsage, costCny: compactionCostCny } = await compactTaskConversations(
       db, taskId, apiKey, baseUrl, modelName, (mr.context_window as number) || 0,
       // zx_20261110_2 B5：把本 run 的中止信号传进去——用户按暂停时压缩也应立刻停（此前只等 30s/段）。
-      // zx_20261204_1 S5「账」: 压缩是旁路 LLM——把 client 传进去，逐段 token 记入 ANS。
-      { signal: controller.signal, client: (await ctx.getAnsClient().catch(() => undefined)) as unknown as { post(p: string, b: unknown): Promise<unknown> } },
+      // zx_20261204_1 S5「账」: 压缩是旁路 LLM——把 client 传进去，逐段 token 记入 ANS。zx_20261220_3 S1: 带主模型价并计入 side。
+      { signal: controller.signal, client: (await ctx.getAnsClient().catch(() => undefined)) as unknown as { post(p: string, b: unknown): Promise<unknown> }, pricing: auxPricingFromMain({ inputPricePer1k, outputPricePer1k, cacheReadPricePer1k: (modelResult.cache_read_price_per_1k as number | undefined) ?? null }, modelName) },
     );
+    if (compactionUsage && compactionUsage.input + compactionUsage.output > 0) addSideUsage(ctx, { input: compactionUsage.input, output: compactionUsage.output, ...(compactionUsage.estimated ? { estimated: true } : {}) }, compactionCostCny);
 
     // Token 预算：任务级覆盖 > 项目配置 > 任务原型默认预算(含快速模式缩减)
     // zx_20260921 M8（重构·只动形不动义）: 预算解析段（保底默认 / 费用闸两态如实告知 / 项目预算过低提示）
@@ -2196,9 +2196,9 @@ export async function executeTask(
       // zx_20261119_1 「循」——完成留迹 + 模板块循意 + 父子不重工 + 工具不撞墙。**只改这一处**。
       // zx_20261119_2 「核」——派生修复有名有据 + 开局改动跨仓有账 + 父收口机检 + 子仓路径可认 + 工具少空转 + 同仓构建有序。**只改这一处**。
       const prefixFp = fingerprintMessages(messages, stablePrefixEnd);
-      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261218_16',
+      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261220_6',
         archetype_source: decision.source,
-        ctx_prefix_hash: prefixFp.hash, ctx_prefix_chars: prefixFp.chars, ctx_prefix_end: prefixFp.end };
+        ctx_prefix_hash: prefixFp.hash, ctx_prefix_chars: prefixFp.chars, ctx_prefix_end: prefixFp.end, ctx_tools_hash: fingerprintTools(tools).hash, ctx_tools_chars: fingerprintTools(tools).chars };
       // zx_20260916_1 M5 (#6): 读**恢复账总数**（用户介入 + 系统自动），不再单读 `resume_count`——
       //   该键自本轮起只记用户介入，单读它会把"系统反复重启"的重任务漏判成轻任务。真源见 `core/resume-ledger.ts`。
       const oldHeavy = !latestCtx.run_features && (Number(latestCtx.budget_accum) > 1_000_000 || resumeLedgerTotal(latestCtx) >= 2);
@@ -2485,7 +2485,7 @@ export async function executeTask(
       const flashTier = await flashTierPromise;
       const routedStepModel = wireStepRoutedModel({
         db, taskId, projectId, runId: String(ctx.runId ?? ''),
-        provider, modelName, inputPricePer1k, outputPricePer1k,
+        provider, modelName, inputPricePer1k, outputPricePer1k, cacheReadPricePer1k: (modelResult.cache_read_price_per_1k as number | undefined) ?? null,
         cnyFactorOf: cnyFactor, flashTier: flashCompatibleWithPro(modelCapabilities) ? flashTier : null, proCapabilities: modelCapabilities, onReasoningDelta: pushReason, onCallStart: () => noteModelCallStart(wdLocal, Date.now()), onFirstChunk: () => noteFirstToken(wdLocal, Date.now()), onCallEnd: () => noteModelCallEnd(wdLocal),
         onCallError: makeStepCallErrorNotifier(db, taskId), stepOffset: stepsPriorTotal,
       });
@@ -2508,7 +2508,7 @@ export async function executeTask(
         get modelName() { return modelName; },
         get modelId() { return String(modelResult.model_id ?? ''); },
         modelBaseUrl: baseUrl,
-        get inputPricePer1k() { return inputPricePer1k; },
+        get inputPricePer1k() { return inputPricePer1k; }, get cacheReadPricePer1k() { return (modelResult.cache_read_price_per_1k as number | undefined) ?? null; },
         get outputPricePer1k() { return outputPricePer1k; },
         get ctxWindowForWater() { return ctxWindowForWater; },
         get taskGoal() { return taskGoal; },
@@ -2645,7 +2645,7 @@ export async function executeTask(
           db,
           taskId,
           model: routedStepModel,
-          messages,
+          messages, stablePrefixEnd: prefixEnd, contextWindowTokens: ctxWindowForWater,
           tools,
           maxSteps,
           temperature: options?.temperature ?? adaptiveStrategy.temperature,
@@ -2716,13 +2716,13 @@ export async function executeTask(
             persistMainUsage({
               ctxJson: fctx,
               main: { prompt: finPrompt, completion: finComp, tokens: finTokens, cost: finCostUsed },
-              side: ctx.sideUsage,
+              side: ctx.sideUsage, sideCostCny: ctx.sideCostCny,
               sideTokens: ctx.sideTokens || 0,
               legacy: { prompt: legacyPromptTokens, completion: legacyCompletionTokens, tokens: legacyTokensUsed, cost: legacyCostUsed },
               accountingV2: usageAccountingV2,
               tokenGateOnReal,
               usageReconciled,
-              pricing: { inputPricePer1k, outputPricePer1k, cnyRate: finRate, inUsd: finUsd },
+              pricing: { inputPricePer1k, outputPricePer1k, cnyRate: finRate, inUsd: finUsd, cacheReadPricePer1k: (modelResult.cache_read_price_per_1k as number | undefined) ?? null },
               modelName,
               maxTokens,
               maxCost,
@@ -3086,7 +3086,7 @@ export async function executeTask(
       evidence: firstGoalEvidence,
       closeReason: 'run_close',
     });
-    applyCompletionEfficiency(ctxJson, { stepsUsed: computeStepsTotal(stepsTotalBase, stepCount), estimateSteps: estSteps });
+    applyCompletionEfficiency(ctxJson, { stepsUsed: computeStepsTotal(stepsTotalBase, stepCount), estimateSteps: estSteps, waste: wasteForTask(db, taskId, ctxJson) });
     // 成本估算 + 四源分账 + 预算口径（zx_20261205_2 A2/A3/A5；实现见 exec-usage-persist.ts）
     const inUsd = modelPriceInUsd(modelName);
     const cnyRate = inUsd ? USD_TO_CNY_RATE : 1;
@@ -3097,13 +3097,13 @@ export async function executeTask(
     persistMainUsage({
       ctxJson,
       main: { prompt: totalPromptTokens, completion: totalCompletionTokens, tokens: totalTokensUsed, cost: totalCostUsed },
-      side: ctx.sideUsage,
+      side: ctx.sideUsage, sideCostCny: ctx.sideCostCny,
       sideTokens: sideAtFirstPersist,
       legacy: { prompt: legacyPromptTokens, completion: legacyCompletionTokens, tokens: legacyTokensUsed, cost: legacyCostUsed },
       accountingV2: usageAccountingV2,
       tokenGateOnReal,
       usageReconciled,
-      pricing: { inputPricePer1k, outputPricePer1k, cnyRate, inUsd },
+      pricing: { inputPricePer1k, outputPricePer1k, cnyRate, inUsd, cacheReadPricePer1k: (modelResult.cache_read_price_per_1k as number | undefined) ?? null },
       modelName,
       maxTokens,
       maxCost,
@@ -3624,7 +3624,7 @@ async function refineRequirementCard(
       maxTokens: 500,
       abortSignal: AbortSignal.timeout(25_000),
     });
-    reportAuxLlmResult(ansClient as unknown as { post(p: string, b: unknown): Promise<unknown> }, String(m.model_name ?? ''), res);
+    reportAuxLlmResult(ansClient as unknown as { post(p: string, b: unknown): Promise<unknown> }, String(m.model_name ?? ''), res, undefined, auxPricingFromOptimal(m));
     const out = (res.text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
     return out ? `[需求卡(提炼)]\n${out}` : null;
   } catch { return null; }

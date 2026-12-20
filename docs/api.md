@@ -1,6 +1,6 @@
 # API 文档
 
-> **现行形态（2026-12-18，v0.13.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
+> **现行形态（2026-12-20，v0.14.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
 > 桌面端**不暴露 HTTP API**；桌面与 ANS 之间是进程内的 `ans-client` 调用。
 > 本文只描述 ANS 的 HTTP 接口。旧的 `worker-ant-server`（`:9411`）已于 2026-08-08 归档到
 > `apps/_archive/`，其接口不再提供，本文不再列出。
@@ -49,7 +49,10 @@ POST   /api/v1/models/endpoints/:id/test # 真实调用路径探测（v0.12.0：
 
 POST   /api/v1/models/optimal            # 最优匹配；响应含 provider_name（人话名）
        { strategy?, capabilities?, maxCostPer1k?, preferredProvider?, minContextWindow?,
-         excludeUrls?, allowExcludeFallback? }
+         excludeUrls?, allowExcludeFallback?, taskCategory?, preferredModels? }
+       # v0.14.0：taskCategory ∈ planning|code|ui|design 时按任务类别强度取器，回包追加
+       #   categoryFit?: { category, strength, preferred }；preferredModels 用于任务级/全局指定必达
+       #   目录缓存单价回包字段 cache_read_price_per_1k（缺省 null，不补 0）
 ```
 
 > v0.12.0 起 `/models/optimal` 接受 `excludeUrls`（端点避让；全部避让时回落并标 `urlFallback`），
@@ -136,6 +139,29 @@ POST   /api/v1/ads/events              # { events: [{ event_id, campaign_id, sur
 > `null`）。普通下载用户（未配置 ANS 凭据）默认改为拉官网静态源 `https://workerant.cn/ads.json`（GitHub raw 备）并
 > `POST https://workerant.cn/api/ads/events`（Cloudflare Pages `_worker.js` + D1 `ADS_DB`，五字段同名白名单，
 > 不读 IP/UA/Cookie）；ANS 以上两条路由保留兼容。
+
+## 官网 Worker（Cloudflare Pages，`workerant.cn`，v0.13.0 / v0.14.0）
+
+官网 `site/_worker.js` + D1 `worker-ant-ads` 提供匿名统计与许可取件；除以下端点外，`/api/admin/*` 均要求
+`Authorization: Bearer <LICENSE_ADMIN_TOKEN>`：
+
+```
+POST /api/ads/events                    # 匿名广告事件（五字段；D1 ad_events 幂等）
+POST /api/desktop/usage                 # 匿名使用统计（v0.14.0 打包版缺省开、可关）：
+                                        #   { install_id(UUIDv4), app_version, platform, arch, license_tier } ≤4KB
+POST /api/license/claim                 # 许可取件（无鉴权、限流）：{ order_no, fingerprint, sku? }
+                                        #   同 (order_no, fingerprint) 幂等建 pending；仅 issued 返回 license_text
+POST /api/license/webhook/mbd           # 预留，只入账订单，不自动签发
+GET/POST /api/admin/orders              # 手录/更新订单与列订单
+GET  /api/admin/claims?status=          # 列出取件（绝不返回 license_text 全文）
+POST /api/admin/claims/:id/issue|reject|revoke  # 签发/拒绝/吊销取件
+GET  /api/admin/overview?days=30        # claims 四态计数、订单、广告、桌面使用、收入聚合
+```
+
+错误码：`INVALID_REQUEST` 400、`TOO_MANY_CLAIMS` 429、`LICENSE_DB_UNBOUND` 503、`ADMIN_DISABLED` 503、
+`UNAUTHORIZED` 401、`CLAIM_NOT_FOUND` 404、`INVALID_STATE` 409、`LICENSE_STORE_FAILED` / `ADMIN_STORE_FAILED` 500。
+不落库 IP / UA / Cookie / 邮箱 / 姓名；指纹为桌面既有机器哈希；详见 `docs/license-cloud.md` 与
+`docs/desktop-usage-reporting.md`。
 
 具体字段以 `http://localhost:27183/docs` 的 Swagger 为准，或以源码
 `apps/ans-server/src/routes/` 为准。

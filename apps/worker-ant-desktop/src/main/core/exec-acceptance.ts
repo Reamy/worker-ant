@@ -31,7 +31,7 @@ import { loadStoredSnapshot } from "./world-snapshot.js";
 import { loadProjectBrief, renderProjectBriefForJudge } from "./project-brief.js";
 import { recordPitfallCandidate } from "./knowledge-cards.js";
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult } from "./aux-llm-usage.js";
+import { reportAuxLlmResult, auxPricingFromOptimal, auxCostFromUsage } from "./aux-llm-usage.js";
 // zx_20261118_2 M5「豁」：用户逐条豁免（GUI 写口落 context_json，引擎只读）。
 import { readAcceptanceWaivers } from "./acceptance-waiver.js";
 
@@ -436,9 +436,10 @@ export async function checkAcceptanceCriteria(
         result = await _once();
       }
       text = result.text || '';
-      reportAuxLlmResult(ansClient as unknown as { post(p: string, b: unknown): Promise<unknown> }, m.model_name as string, result);
-      // 省耗账实(1a): 验收为旁路子 LLM——usage 记入执行期账本，收口并账(不入步进，防双计)
-      addSideUsage(ctx, usagePairOf(result as unknown as { usage?: { promptTokens?: number; completionTokens?: number; outputTokens?: number }; text?: string }, criteria + evidence));
+      const accPricing = auxPricingFromOptimal(m);
+      reportAuxLlmResult(ansClient as unknown as { post(p: string, b: unknown): Promise<unknown> }, m.model_name as string, result, undefined, accPricing);
+      // 省耗账实(1a): 验收为旁路子 LLM——usage 记入执行期账本，收口并账(不入步进，防双计)；S1 带成本。
+      addSideUsage(ctx, usagePairOf(result as unknown as { usage?: { promptTokens?: number; completionTokens?: number; outputTokens?: number }; text?: string }, criteria + evidence), auxCostFromUsage(result.usage, accPricing, m.model_name as string));
     }
   } catch (err) {
     kind = 'exception'; // 出口③：核对异常（同样落账，避免 LLM 故障卡死 finalize）

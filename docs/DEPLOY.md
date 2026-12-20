@@ -115,25 +115,25 @@ bash scripts/rebuild-ans-native.sh
 # 注意：macOS 的 dmg/zip 与 Windows 的 exe 各有独立 *.blockmap；
 # Linux AppImage 的块映射内嵌在文件里（latest-linux.yml 记 blockMapSize），**不单独产出**
 # AppImage.blockmap——不要往 gh release create 里写一个不存在的文件。
-gh release create v0.13.0 \
-  release/worker-ant-0.13.0-mac-arm64.dmg \
-  release/worker-ant-0.13.0-mac-arm64.dmg.blockmap \
-  release/worker-ant-0.13.0-mac-arm64.zip \
-  release/worker-ant-0.13.0-mac-arm64.zip.blockmap \
+gh release create v0.14.0 \
+  release/worker-ant-0.14.0-mac-arm64.dmg \
+  release/worker-ant-0.14.0-mac-arm64.dmg.blockmap \
+  release/worker-ant-0.14.0-mac-arm64.zip \
+  release/worker-ant-0.14.0-mac-arm64.zip.blockmap \
   release/latest-mac.yml \
-  release/worker-ant-0.13.0-win-x64.exe \
-  release/worker-ant-0.13.0-win-x64.exe.blockmap \
+  release/worker-ant-0.14.0-win-x64.exe \
+  release/worker-ant-0.14.0-win-x64.exe.blockmap \
   release/latest.yml \
-  release/worker-ant-0.13.0-linux-x86_64.AppImage \
+  release/worker-ant-0.14.0-linux-x86_64.AppImage \
   release/latest-linux.yml \
-  release/worker-ant-0.13.0-linux-amd64.deb \
+  release/worker-ant-0.14.0-linux-amd64.deb \
   release/SHA256SUMS.txt \
   --repo Reamy/worker-ant \
-  --title "工蚁 v0.13.0 — <一句话主题>" \
+  --title "工蚁 v0.14.0 — <一句话主题>" \
   --notes-file <发布说明.md>
 
 # 发布后核对：清单资产确实在最新 release 里
-gh release view v0.13.0 --repo Reamy/worker-ant --json assets \
+gh release view v0.14.0 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 
@@ -170,13 +170,13 @@ release（不消耗 GitHub API 配额），再按 `latest*.yml` 里的文件名�
 
 1. **资产名必须与 yml 里的 `files[].url` 逐字一致**（故产物名统一 ASCII `worker-ant-<version>-…`，见打包一节）。
 2. 清单与安装包必须在**同一个 release**，且 release **不能是草稿/预发布**（`/releases/latest` 会跳过它们）。
-3. tag 用默认的 `v<version>`（`v0.13.0`），与 yml 的 `version` 对应。
+3. tag 用默认的 `v<version>`（`v0.14.0`），与 yml 的 `version` 对应。
 
 **每次发版**：按上一节命令把 `latest*.yml` 与 `*.blockmap` 一并交给 `gh release create`
 （示例已包含），发布后核对：
 
 ```bash
-gh release view v0.13.0 --repo Reamy/worker-ant --json assets \
+gh release view v0.14.0 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 
@@ -218,13 +218,14 @@ R2 自定义域，默认桶 `worker-ant-releases`、前缀 `desktop/stable/`、`
 > 官网 Pages 单文件上限 25 MiB（0.9.0 安装件 110–145 MB，见 `data/baseline_zx_20261126_1.json`），
 > 所以无论用 GitHub 还是 R2，安装包都不放 Pages。
 
-## 官网静态文件与广告源（v0.13.0）
+## 官网静态文件与广告源（v0.14.0）
 
 - 官网（Cloudflare Pages 项目 `worker-ant`，`workerant.cn`）除落地页外还承载 `site/ads.json`（社区版赞助位静态源）与
   `site/_worker.js`（`POST /api/ads/events` 匿名事件收数，D1 绑定变量 `ADS_DB`；仓库根 `wrangler.toml` 已声明）。
 - 部署命令：`node scripts/ads-publish.mjs deploy`（等价 `npx wrangler pages deploy site --project-name worker-ant --branch main`）。
 - 建表 / 冒烟 / 看数 / 停投步骤见 `docs/ads-monetization.md` §8；改广告用 `node scripts/ads-publish.mjs add|pause|resume|validate`，不要把任何密钥写进 `site/ads.json`（公网可读）。
-- 发版顺序：**先 `gh release create` 让 v0.13.0 资产就位，再部署官网**——避免站点先指向尚不存在的下载链接。
+- 发版顺序：**先 `gh release create` 让 v0.14.0 资产就位，再部署官网**——避免站点先指向尚不存在的下载链接。
+- v0.14.0 起同一 Worker 还承载 `/api/license/claim` 与 `/api/admin/*`、`/api/desktop/usage`；部署前确认 `LICENSE_ADMIN_TOKEN` secret 已配置（`set-token` 后须一次新部署才绑定）。详见 `docs/license-cloud.md` 与 `docs/desktop-usage-reporting.md`。
 
 ## 默认账户
 
@@ -241,3 +242,15 @@ R2 自定义域，默认桶 `worker-ant-releases`、前缀 `desktop/stable/`、`
 
 策略引擎的内置默认规则是唯一真源（见 `apps/worker-ant-desktop/src/main/core/policy-engine.ts`）。
 根目录的 `policies.example.yml` 是归档前旧形态的示例，运行时**不再读取**。
+
+## 活库访问铁律（本地开发 / 测试，zx_20261219_2 S6）
+
+桌面主进程的 `data/worker-ant-server.db` 与 ANS 的 `data/ans-server.db` 是 WAL 库；桌面运行时由其它进程打开活库（尤其并行 rr 套件）曾在 macOS 触发 WAL `-shm` 映射页 SIGBUS 闪退。约定：
+
+- **默认不打开活库**：`pnpm rr:all` 给所有子进程设 `RR_ALLOW_LIVE_DB=0`，rr 脚本中的真库旁证段会打印「跳过（活库未授权）」并如实跳过（内存库断言照跑，不把跳过写成通过）。
+- 需要真库旁证时：**先退出桌面**，再显式 `node scripts/run-rr-all.mjs --allow-live-db`（或对单个脚本设 `RR_ALLOW_LIVE_DB=1`）。
+- 手动运维脚本（`scripts/measure-*.ts` / `repair_*.ts` / `backfill-*.ts` / `cleanup-*.ts` 等）同样会打开活库：请在桌面退出后运行；守卫 helper 在 `scripts/lib/live-db-guard.ts`。
+
+## 云许可取件柜（zx_20261220_1）
+
+官网 Cloudflare Worker（`site/_worker.js`，D1 绑定 `ADS_DB`）除广告与桌面匿名上报外，另承载 `POST /api/license/claim` 与 `/api/admin/*`（管理端 Bearer 保护）。建表 `scripts/license-d1.sql`；部署/设 token/只读冒烟用 `node scripts/license-cloud.mjs db-init|deploy|set-token|smoke`；桌面端购买与自助取件、独立 Electron 管理端（`pnpm admin`，不进公开仓）及 K-2 离线验签边界详见 `docs/license-cloud.md`。

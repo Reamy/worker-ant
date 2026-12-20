@@ -1000,7 +1000,7 @@ async function groupJ(): Promise<void> {
   //   J-2f 接线那一跳：生产 `jobs` 里抽象**真压在**改型之前（否则 J-2-e 的搬空在每轮都发生）。
   {
     const jobsSrc = stripC(RD(`${A}/src/main/core/jobs/index.ts`));
-    const iAbs = jobsSrc.indexOf('abstractSemanticKnowledge(project_id)');
+    const iAbs = jobsSrc.indexOf('abstractSemanticKnowledge(project_id');
     const iProm = jobsSrc.indexOf("SET memory_type = 'semantic' WHERE memory_type = 'episodic' AND use_count >= 3");
     ok(iAbs > 0 && iProm > iAbs, 'J-2f ★接线：`abstractSemanticKnowledge` 真跑在 `use_count>=3` 改型**之前**（防候选被 100% 搬走）', `abs@${iAbs} < promo@${iProm}`);
   }
@@ -1457,12 +1457,13 @@ function groupM(): void {
       + '（真库 12 行 healed 却同类反复，正是把它当终局的结果）');
     ok((rows1[0]?.detail ?? '').includes('待下轮复验'), 'M-1-d 账上标明"待下轮复验"（诊断页据此说清它还没转正）');
 
-    // 复发：同类异常再次到来 ⇒ 上一笔"待复验"降 failed（在熔断判定之前，复发本身就是证据）
-    const r2 = tryHeal(d as never, 't2', '守护进程无心跳', '标记为stale', () => 'healed');
+    // 复发：同目标同类异常再次到来 ⇒ 上一笔"待复验"降 failed（在熔断判定之前，复发本身就是证据）
+    // zx_20261220_4 S1：复验按目标实例判（t1→t2 是不同目标，不构成复发；此处改为同目标 t1 再发一次）。
+    const r2 = tryHeal(d as never, 't1', '守护进程无心跳', '标记为stale', () => 'healed');
     const rows2 = m12Rows(d);
     eq(rows2.length, 2, 'M-1-e 复发那一笔各自留账（共 2 行）');
     eq([rows2[0]?.outcome, rows2[0]?.success], ['failed', 0],
-      'M-1-f ★★复发 ⇒ 上一笔降 `failed`（"复发即 failed，非 healed"）——不是机器动手失败，'
+      'M-1-f ★★同目标复发 ⇒ 上一笔降 `failed`（"复发即 failed，非 healed"）——不是机器动手失败，'
       + '而是**上一笔处置没站住**，账目如实');
     ok((rows2[0]?.detail ?? '').includes('复验复发'), 'M-1-g 降级原因落在 detail（可长期追"哪一笔没站住"）');
     eq([r2, rows2[1]?.outcome], ['pending_recheck', 'pending_recheck'], 'M-1-h 新一笔仍是"待复验"（尚未被证实，也尚未复发）');
@@ -1512,7 +1513,7 @@ function groupM(): void {
     ok(scanBody.length > 500, 'M-2-a ★扫描面自证：`runHealthScan` 函数体非空', `${scanBody.length} 字节`);
     const keys = [...scanBody.matchAll(/tryHeal\(db,\s*[^,]+,\s*'([^']+)'/g)].map((m) => m[1]);
     eq(keys, ['守护进程无心跳', '任务执行超时', '作业运行超时'],
-      'M-2-b ★★三个调用点的 `anomaly` **恰是异常类型**（它们既是熔断键也是复验键）'
+      'M-2-b ★★三个调用点的 `anomaly` **恰是异常类型**（它们都是熔断键；复验键 = 异常类型 + 目标实例）'
       + '（zx_20261002 M16-②：原第 5 处「断路器频繁跳闸」连同 `ans_audit_logs` 查询一并**显式删除**——'
       + '那张表在 ANS 侧、桌面主库永远查不到、且全仓无生产者，理由写死在 `self-healing-monitor.ts`）');
     eq((scanBody.match(/tryHeal\(db, /g) ?? []).length, 3, 'M-2-c 恰 3 处 `tryHeal(db, …)`（多一处/少一处即红）');
@@ -1534,9 +1535,10 @@ function groupM(): void {
     eq(rows.length, 4, 'M-2-f ★四个陈旧守护**各留一笔账**（守护一项，非零发生）');
     eq(new Set(rows.map((r) => r.anomaly)).size, 1,
       'M-2-g ★★四笔**同键**（`守护进程无心跳`）——实例名进 detail、不进键；改前四个不同名 ⇒ 四键、各自 count=1');
-    eq(rows.map((r) => r.outcome), ['failed', 'failed', 'failed', 'skipped_alarm'],
-      'M-2-h ★★前三笔被后到的复发逐笔降 `failed`，第四笔触发 24h≥3 ⇒ `skipped_alarm`——'
-      + '这正是"归一后才可能发生"的熔断；按实例名计数时**永不**达到阈值');
+    eq(rows.map((r) => r.outcome), ['pending_recheck', 'pending_recheck', 'pending_recheck', 'skipped_alarm'],
+      'M-2-h ★★四笔同键（熔断键按异常类型归一）+ 复验按目标实例：前三台各自待复验、互不降级，'
+      + '第四台触发 24h≥3 ⇒ `skipped_alarm`——熔断仍按类型生效；'
+      + 'zx_20261220_4 S1 订正旧期望：不同目标的待复验不是"复验复发"，不能互相降 failed');
     ok((rows[0]?.detail ?? '').includes('守护进程「'),
       'M-2-i 实例信息如实落在 detail（归一丢的是**计数键**，不是可读性）');
   }

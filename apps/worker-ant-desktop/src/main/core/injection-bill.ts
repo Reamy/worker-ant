@@ -30,6 +30,7 @@ import type Database from 'better-sqlite3';
 //   （渲染层要直引它们分组，而本文件的值依赖链含 `node:crypto`）。此处原样重导出，既有路径不变。
 import { CENTER_SLOT, SOURCE_KIND_SLOT, isKnownCenter } from './injection-vocab.js';
 import { estimateTokensFromChars, TOKEN_CHARS_PER_UNIT } from './token-estimate.js';
+import type { StepContextSummary } from './step-context-ledger.js';
 // zx_20261204_8 S7「账」：句柄前缀只认真源（`ctx:` 不在此文件另写一份字面量）。
 // zx_20261216_4 S6（修 M-24）：真源改从零依赖 `context-handle-view.ts` 取（原从 `context-payloads.ts`，
 //   会把 `node:crypto` 拖进 renderer 链：`exec-metrics.ts` → 本文件 ⇒ Vite 构建 `createHash` 报错）。
@@ -946,6 +947,10 @@ export interface StepAttributionRow {
   foldTotal: StepFoldSnapshot;
   /** 生成时刻（ISO）。 */
   at: string;
+  /** zx_20261219_2 S4：本步 messages 的按来源账（真实形状；旧行缺此键）。 */
+  sources?: StepContextSummary;
+  /** zx_20261219_3 S4：本步输出是否被 length 截断（true 才在场；旧行缺键=未截断）。 */
+  outputTruncated?: boolean;
 }
 
 export interface BuildStepAttributionInput {
@@ -960,6 +965,10 @@ export interface BuildStepAttributionInput {
   ctxChars?: number;
   /** 累计完成 token（→ output 字符，公式与 `buildTokenBreakdown` 同一处）。 */
   completionTokens?: number;
+  /** zx_20261219_2 S4：本步 messages 按来源统计（由 `summarizeStepMessages` 给；缺省 ⇒ 不写 `sources` 键）。 */
+  sources?: StepContextSummary | null;
+  /** zx_20261219_3 S4：本步输出被 length 截断（true 才写该键）。 */
+  outputTruncated?: boolean;
   at: string;
 }
 
@@ -1010,6 +1019,8 @@ export function buildStepAttributionRow(input: BuildStepAttributionInput): StepA
     fold: emptyStepFoldSnapshot(),
     foldTotal: emptyStepFoldSnapshot(),
     at: String(input.at ?? ''),
+    ...(input.sources ? { sources: input.sources } : {}),
+    ...(input.outputTruncated === true ? { outputTruncated: true } : {}),
   };
 }
 
@@ -1076,6 +1087,8 @@ export function recordStepAttribution(input: RecordStepAttributionInput): boolea
       assembledMsgChars: assembledMsgCharsOf(ledgerChars),
       ctxChars: input.ctxChars,
       completionTokens: input.completionTokens,
+      sources: input.sources ?? null,
+      outputTruncated: input.outputTruncated === true,
       at: input.at ?? new Date().toISOString(),
     });
     const nextRow: StepAttributionRow = { ...built, fold: stepFoldDeltaOf(foldTotal, prevTotal), foldTotal };
@@ -1116,6 +1129,9 @@ export interface StepAttributionSummary {
   share: StepAttributionCounts;
   /** 末行折叠累计快照（本 run 折叠总账）。 */
   fold: StepFoldSnapshot;
+  /** zx_20261219_2 S4：首行/峰值步的按来源账（有 `sources` 的行才给；旧行 ⇒ 不出现该键）。 */
+  firstSources?: StepContextSummary;
+  peakSources?: StepContextSummary;
 }
 
 /** 从归因行求汇总（纯函数）；没有行 / 形状不对 ⇒ `null`（不编）。 */
@@ -1130,6 +1146,10 @@ export function summarizeStepAttribution(rows: unknown): StepAttributionSummary 
   const share = {} as StepAttributionCounts;
   const lastShare = (last.share ?? {}) as Record<string, unknown>;
   for (const s of STEP_ATTRIBUTION_SOURCES) share[s] = Number(lastShare[s]) || 0;
+  let peakIdx = 0;
+  for (let i = 1; i < prompts.length; i++) if (prompts[i]! > prompts[peakIdx]!) peakIdx = i;
+  const firstSources = valid.find((r) => r.sources && typeof r.sources === 'object')?.sources;
+  const peakSources = valid[peakIdx]?.sources && typeof valid[peakIdx]!.sources === 'object' ? valid[peakIdx]!.sources : undefined;
   return {
     steps: valid.length,
     firstPromptTokens: prompts[0]!,
@@ -1137,5 +1157,7 @@ export function summarizeStepAttribution(rows: unknown): StepAttributionSummary 
     peakPromptTokens: Math.max(...prompts),
     share,
     fold: { ...emptyStepFoldSnapshot(), ...(last.foldTotal ?? {}) },
+    ...(firstSources ? { firstSources } : {}),
+    ...(peakSources ? { peakSources } : {}),
   };
 }

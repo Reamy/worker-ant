@@ -86,8 +86,9 @@ function groupG1(): void {
 function groupG2(): void {
   console.log('\n【G2】M-17 IM 选项作答事件带 value');
   const src = readCode('apps/worker-ant-desktop/src/main/services/im-router.ts');
-  ok(src.includes('...(isOptionMatch ? { value: msgText } : {})'), 'G2-1 内存审批路：选项匹配时 value=msgText');
-  ok(src.includes("...(r.reply.kind === 'option' ? { value: msgText } : {})"), 'G2-2 DB 回退路：选项匹配时 value=msgText');
+  // zx_20261220_3 S6：选项与多选统一走 approvalReplyValue（单选仍=msgText，多选=X + Z）。
+  ok(src.includes('const replyValue = approvalReplyValue(reply, msgText);') && src.includes('...(isOptionMatch ? { value: replyValue } : {})'), 'G2-1 内存审批路：选项匹配时 value=replyValue（单选即 msgText）');
+  ok(src.includes('const value = approvalReplyValue(r.reply, msgText);') && src.includes('...(isOption ? { value } : {})'), 'G2-2 DB 回退路：选项匹配时 value=msgText（多选=拼接）');
   ok(!/source: 'im', decision: 'confirm' \}\)/.test(src), 'G2-3 反证：不再有无 value 的裸 confirm 作答（选项分支已补）');
 }
 

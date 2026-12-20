@@ -265,8 +265,8 @@ ok(viaAt > 0 && viaSlice.length > 0, 'C-2 注解表切片非空（切块锚点�
 for (const v of ['finalize_task:', 'run_close:', 'update_task_status:']) {
   ok(viaSlice.includes(v), `C-3 来源取值 \`${v.slice(0, -1)}\` 有中文注解`);
 }
-ok(/finalize_task:[^\n]*收口方自评/.test(viaSlice) && /finalize_task:[^\n]*未经引擎六维评估/.test(viaSlice),
-  'C-4 `finalize_task` 那句点明"收口方自评 / 未经引擎六维评估"（95 与 45 不可比的成因，用户看得见）');
+ok(/finalize_task:[^\n]*收口方自评/.test(viaSlice) && /finalize_task:[^\n]*引擎六维复算另记[^\n]*不参与本分/.test(viaSlice),
+  'C-4 `finalize_task` 那句点明"收口方自评 / 引擎六维复算另记不参与本分"（zx_20261219_4 S2 后更强口径）');
 ok(/COMPLETION_VIA_NOTE\[completionVia\]\s*\?\?/.test(detailSrc) && detailSrc.includes("completionVia.split(':')"),
   'C-5 注解表**不当白名单**：未认得的取值（含 `update_task_status:no_output` 这种带后缀形）照显机器名，不留白、不误标');
 

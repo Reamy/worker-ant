@@ -9,7 +9,7 @@ import { Activity, Clock } from 'lucide-react';
 import { formatDuration, formatTokens } from '../../lib/format';
 import { FoldHead, FOLD_DETAILS_CLASS, FOLD_SUMMARY_CLASS } from './FoldHead';
 
-export default function TaskLogs({ stepStream }: { stepStream: Array<Record<string, unknown>> }) {
+export default function TaskLogs({ stepStream, executingNow = false }: { stepStream: Array<Record<string, unknown>>; executingNow?: boolean }) {
   const streamRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -17,8 +17,21 @@ export default function TaskLogs({ stepStream }: { stepStream: Array<Record<stri
   }, [stepStream]);
 
   if (stepStream.length === 0) return null;
+  const recent = executingNow ? stepStream.slice(-3) : [];
 
   return (
+    <>
+    {recent.length > 0 && (
+      <div className="mb-2 bg-paper rounded-control border border-line px-3 py-2 text-xs" data-recent-steps>
+        <span className="font-display text-mini text-ink-mute mr-2">最近步骤</span>
+        {recent.map((s, i) => (
+          <span key={i} className="mr-3 text-ink-soft">
+            第 {String(s.step)} 步
+            {s.toolCalls ? <span className="text-ink-mute"> · {String(s.toolCalls).slice(0, 32)}</span> : null}
+          </span>
+        ))}
+      </div>
+    )}
     <details className={FOLD_DETAILS_CLASS}>
       <summary className={FOLD_SUMMARY_CLASS}>
         <FoldHead><Activity className="w-4 h-4 text-accent" />执行流与工具时间线<span className="text-xs text-ink-mute font-normal">（{stepStream.length} 步）</span></FoldHead>
@@ -57,5 +70,6 @@ export default function TaskLogs({ stepStream }: { stepStream: Array<Record<stri
       </div>
       </div>
     </details>
+    </>
   );
 }

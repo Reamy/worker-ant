@@ -37,6 +37,8 @@ import {
   normalizePreferenceContent,
   type UserPreferenceRow,
 } from '../core/user-preferences-store.js';
+import { learnPreferenceCandidates } from '../core/preference-learn.js';
+import { ignoreHabit, ignoredHabitsFor } from '../core/preference-habits-ignore.js';
 // zx_20261012_1 批一（M29）: 记忆子系统失败计数快照上屏（如实排障口径；**不新增 GUI 卡片**）。
 import { memoryFailureSnapshot } from '../core/memory-failure.js';
 // zx_20261018_3 批一: 记忆注入账的读者（`source='memory'` 的明细行 + 主动引用分账）。
@@ -96,7 +98,7 @@ import { writeSecret } from '../core/device-secrets.js';
 // zx_20261121_1 M3「属·见」：项目技能提升为全局（显式动作；冲突即拒）。
 import { promoteProjectSkillToGlobal } from '../core/project-skills.js';
 import { queryLocalSkills } from '../core/local-skills-query.js';
-import { querySkillUsageStats } from '../core/skill-usage-stats.js';
+import { querySkillUsageStats, querySkillFunnel } from '../core/skill-usage-stats.js';
 import { recordAudit } from '../core/audit-log.js';
 // zx_20261104_3 M5「联」: 渠道配置写入闸——归属哪档就在哪档写，清空永远允许。
 import { channelSettingRefusal, channelSettingTier } from '../core/device-channel.js';
@@ -952,61 +954,9 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
     try {
       const uid = resolvePrefUserId(userId);
       if (!uid) return noUser();
-      let created = 0;
-      let skipped = 0;
-
-      const convs = db.prepare(
-        "SELECT tc.content, tc.task_id FROM wa_task_conversations tc JOIN wa_tasks t ON tc.task_id = t.id WHERE t.status = 'completed' AND tc.role = 'assistant' ORDER BY tc.created_at DESC LIMIT 100"
-      ).all() as Array<{ content: string; task_id: string }>;
-      const patterns = [
-        /用户偏好[：:]\s*(.+)/g,
-        /偏好[：:]\s*(.+)/g,
-        /习惯[：:]\s*(.+)/g,
-        /用户.*喜欢\s*(.+)/g,
-        /用户.*倾向于\s*(.+)/g,
-      ];
-      for (const conv of convs) {
-        for (const pattern of patterns) {
-          // `matchAll` 不共享 `lastIndex`（旧实现用 `exec` + /g，跨对话会漏配）。
-          for (const match of conv.content.matchAll(pattern)) {
-            const content = String(match[1] ?? '').trim().slice(0, 200);
-            if (content.length < 5) continue;
-            const res = createUserPreference(db as never, {
-              userId: uid, content, source: 'auto_extract', status: 'pending',
-              evidence: { task_id: conv.task_id, snippet: conv.content.slice(0, 80) },
-            });
-            if (res.created) created += 1;
-            else skipped += 1;
-          }
-        }
-      }
-
-      // ② 用户指令重复：同一条归一化内容在活记忆里出现 ≥2 次 ⇒ 候选（零 LLM，证据为次数）。
-      const instr = db.prepare(
-        `SELECT content FROM wa_memories
-          WHERE user_id = ? AND memory_type = 'semantic' AND project_id IS NULL
-            AND source = 'user_instruction' AND ${MEM_LIVE_SQL}`,
-      ).all(uid) as Array<{ content?: string }>;
-      const counts = new Map<string, { raw: string; n: number }>();
-      for (const row of instr) {
-        const raw = String(row.content ?? '').trim();
-        const key = normalizePreferenceContent(raw);
-        if (!key) continue;
-        const cur = counts.get(key) ?? { raw, n: 0 };
-        cur.n += 1;
-        counts.set(key, cur);
-      }
-      for (const { raw, n } of counts.values()) {
-        if (n < 2) continue;
-        const res = createUserPreference(db as never, {
-          userId: uid, content: raw, source: 'auto_extract', status: 'pending',
-          evidence: { repeats: n, from: 'user_instructions' },
-        });
-        if (res.created) created += 1;
-        else skipped += 1;
-      }
-
-      return { data: { created, skipped, extracted: created } };
+      // zx_20261220_2 S5：与每日作业 `preferences-learn` 同一实现（三路确定性信号 + 证据 + 冲突；只产 pending）。
+      const r = learnPreferenceCandidates(db as never, { userId: uid });
+      return { data: { created: r.created, skipped: r.skipped, extracted: r.created, conflicts: r.conflicts } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -1078,7 +1028,20 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       // 与偏好读写同一身份解析：无显式 userId 时按三轮次序回落（不再是"缺 id 就报错"）。
       const id = resolvePrefUserId(userId);
       if (!id) return { error: { code: 'INVALID_REQUEST', message: '缺少用户 id（且本机尚无默认用户）' } };
-      return { data: habitSuggestions(db as never, id) };
+      const list = habitSuggestions(db as never, id);
+      const ignored = new Set(ignoredHabitsFor(db as never, id));
+      return { data: list.filter((h) => !ignored.has(h.id)) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261220_2 S6：忽略习惯改服务端留痕（wa_settings.preferences.ignored_habits；跨端生效、可回查）。
+  ipcMain.handle('preferences:ignoreHabit', async (_event, input?: { userId?: unknown; habitId?: unknown }) => {
+    try {
+      const uid = resolvePrefUserId(input?.userId);
+      if (!uid) return noUser();
+      const r = ignoreHabit(db as never, uid, typeof input?.habitId === 'string' ? input.habitId : '');
+      if (!r.ok) return { error: r.error };
+      return { data: { ids: r.ids } };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 
@@ -1611,6 +1574,19 @@ export function initSkillIpc(db: Database.Database, memory: MemoryManager): void
       // zx_20261121_1 M3：全局 + 项目两张表并列，scope/project 字段如实上屏。
       // zx_20261218_9：改为 queryLocalSkills 统一 UNION 排序 + limit/offset/total/has_more（去掉旧 100/200 硬上限）；无参仍全量。
       return { data: queryLocalSkills(db as never, input) };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  // zx_20261220_2 S2：技能「注入→调用→成败」只读漏斗（需求：一次问清零调用技能）。
+  ipcMain.handle('skills:funnel', async (_event, input?: { projectId?: unknown; days?: unknown }) => {
+    try {
+      const projectId = typeof input?.projectId === 'string' ? input.projectId.trim() : '';
+      const days = Number(input?.days);
+      const data = querySkillFunnel(db as never, {
+        ...(projectId ? { projectId } : {}),
+        ...(Number.isFinite(days) && days > 0 ? { days } : {}),
+      });
+      return { data };
     } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
   });
 

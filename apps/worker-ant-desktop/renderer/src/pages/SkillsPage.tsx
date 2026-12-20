@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react';
 import { notifyDialog, confirmDialog } from '../lib/dialog';
 import { ansProxy, skills as skillsIpc, type LocalSkillRow } from '../lib/ipc';
 import { Wand2, RefreshCw, Plus, Trash2, Pencil, X, Check, Sparkles } from 'lucide-react';
+import type { SkillFunnelResult } from '../../../src/main/core/skill-usage-stats.js';
 
 interface Skill { id: string; name: string; description?: string; category?: string; enabled?: number; status?: string; tags?: string; version?: number; config?: string; }
 interface SkillDraft { id: string; name: string; description: string; steps: string[]; projectId?: string; projectName?: string; }
@@ -33,8 +34,16 @@ export default function SkillsPage() {
   const [localHasMore, setLocalHasMore] = useState(false);
   const [loadingMoreLocal, setLoadingMoreLocal] = useState(false);
   const [localError, setLocalError] = useState('');
+  // zx_20261220_2 S2：技能体检（只读漏斗）——注入/调用/零调用；只提示不写库。
+  const [funnel, setFunnel] = useState<SkillFunnelResult | null>(null);
+  const [funnelError, setFunnelError] = useState('');
 
-  useEffect(() => { load(); loadDrafts(); loadLocal(); }, []);
+  useEffect(() => { load(); loadDrafts(); loadLocal(); loadFunnel(); }, []);
+  async function loadFunnel() {
+    setFunnelError('');
+    try { setFunnel(await skillsIpc.funnel({ days: 30 })); }
+    catch (e) { setFunnelError((e as Error).message || String(e)); }
+  }
   async function load() {
     setLoading(true); setError('');
     try {
@@ -120,7 +129,7 @@ export default function SkillsPage() {
             <option value="status">按状态</option>
           </select>
           <button onClick={() => setSortAsc(!sortAsc)} className="px-2 py-1.5 border rounded-control text-sm bg-surface hover:bg-paper" title="切换升降序">{sortAsc ? '↑升序' : '↓降序'}</button>
-          <button aria-label="刷新" onClick={() => { void load(); void loadDrafts(); void loadLocal(); }} className="p-2 hover:bg-paper rounded-control" title="刷新"><RefreshCw className="w-4 h-4" /></button>
+          <button aria-label="刷新" onClick={() => { void load(); void loadDrafts(); void loadLocal(); void loadFunnel(); }} className="p-2 hover:bg-paper rounded-control" title="刷新"><RefreshCw className="w-4 h-4" /></button>
           <button onClick={() => { setEditItem(null); setShowForm(true); }} className="flex items-center gap-1 px-3 py-1.5 bg-accent text-paper rounded-control text-sm hover:bg-accent/90"><Plus className="w-3.5 h-3.5" />添加技能</button>
         </div>
       </div>
@@ -154,6 +163,25 @@ export default function SkillsPage() {
           </div>
         </div>
       )}
+
+      {funnel && funnel.summary.skills > 0 && (
+        <Section padded={false} className="p-4 mb-6">
+          <div className="flex items-center gap-2 mb-2">
+            <Sparkles className="w-4 h-4 text-accent" />
+            <h3 className="text-sm font-semibold text-ink-soft">技能体检（本地已批准技能 · 近 {funnel.windowDays} 天）</h3>
+          </div>
+          <p className="text-sm text-ink-soft">
+            已批准 {funnel.summary.skills} · 注入 {funnel.summary.injected} 次 · 调用 {funnel.summary.calls} 次 · 失败 {funnel.summary.errors} 次 · 零调用 {funnel.summary.zeroCall} 项
+          </p>
+          {funnel.summary.zeroCallSkills.length > 0 && (
+            <p className="text-xs text-ink-mute mt-1">
+              零调用：{funnel.summary.zeroCallSkills.slice(0, 8).join('、')}{funnel.summary.zeroCallSkills.length > 8 ? ` 等 ${funnel.summary.zeroCallSkills.length} 项` : ''}
+            </p>
+          )}
+          <p className="text-xs text-ink-mute mt-1">仅按注入账与 [skill] 调用行统计，只提示，不改技能状态</p>
+        </Section>
+      )}
+      {funnelError && <p className="text-xs text-warn mb-4">技能体检读取失败：{funnelError}</p>}
 
       {localSkills.length > 0 && (
         <div className="mb-8">

@@ -496,8 +496,11 @@ function sectionI(): void {
     .filter((f) => fs.readFileSync(path.join(ROOT, MAIN, f), 'utf-8').includes('EXPLORATION_QUOTA_RATIO'));
   eq(ratioSites, ['step-budget.ts'], 'I-14 比例表**一处真源**（只有 step-budget 定义；tool-registry/exec-step 不抄表）');
 
-  ok(execStep.includes('const reserveSteps = Math.max(3, Math.ceil(d.maxSteps * 0.1));'),
-    'I-15 A7 末步预留按上限派生：10 步以内仍为 3（旧行为），预算更大时同步放大');
+  // zx_20261219_4 S5 改钉（更强）：公式唯一真源在 `step-pace.ts::stepReserveStepsOf`，exec-step 必须调用之。
+  const paceSrc = fs.readFileSync(path.join(ROOT, MAIN, 'step-pace.ts'), 'utf-8');
+  ok(execStep.includes('const reserveSteps = stepReserveStepsOf(d.maxSteps);')
+    && /return Math\.max\(3, Math\.ceil\(m \* 0\.1\)\);/.test(paceSrc),
+    'I-15 A7 末步预留按上限派生（公式唯一真源 step-pace::stepReserveStepsOf；exec-step 调用之）');
   ok(!/d\.maxSteps - d\.stepCount <= 3\b/.test(execStep),
     'I-16 反证：A7 的判据里**不再**写死 3');
   ok(execStep.includes('剩余 ${d.maxSteps - d.stepCount} 步 ≤ 预留 ${reserveSteps} 步；步数上限 ${d.maxSteps}，已用 ${d.stepCount}'),

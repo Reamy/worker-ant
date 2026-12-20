@@ -23,7 +23,7 @@ export interface FlashTierEndpoint {
   url: string;
   apiKey: string;
   name: string;
-  price: { input: number | null; output: number | null };
+  price: { input: number | null; output: number | null; cacheRead?: number | null };
 }
 
 /**
@@ -78,6 +78,7 @@ export async function resolveFlashTier(ansClient: {
   getOptimalModel: (o: { capabilities: string[]; strategy: string; excludeCapabilities?: string[] }) => Promise<{
     url?: string; api_key?: string; model_name?: string;
     input_price_per_1k?: number; output_price_per_1k?: number;
+    cache_read_price_per_1k?: number | null;
   }>;
 }): Promise<FlashTierEndpoint | null> {
   try {
@@ -94,7 +95,7 @@ export async function resolveFlashTier(ansClient: {
       url: String(m.url),
       apiKey: String(m.api_key),
       name: String(m.model_name),
-      price: { input: pin(m.input_price_per_1k), output: pin(m.output_price_per_1k) },
+      price: { input: pin(m.input_price_per_1k), output: pin(m.output_price_per_1k), cacheRead: pin(m.cache_read_price_per_1k) },
     };
   } catch (e) {
     stepCallLogger.warn(
@@ -116,6 +117,8 @@ export interface WireStepRoutingOpts {
   modelName: string;
   inputPricePer1k: number | null;
   outputPricePer1k: number | null;
+  /** zx_20261219_3 S3：主模型输入缓存命中价（每 1k，同 input_price 币种；缺省/null ⇒ 全价）。 */
+  cacheReadPricePer1k?: number | null;
   cnyFactorOf: (modelName: string) => number;
   flashTier: FlashTierEndpoint | null;
   /**
@@ -165,10 +168,10 @@ export function wireStepRoutedModel(opts: WireStepRoutingOpts): LanguageModelV1 
     pro: {
       model: opts.provider.chat(opts.modelName),
       name: opts.modelName,
-      price: { input: opts.inputPricePer1k, output: opts.outputPricePer1k },
+      price: { input: opts.inputPricePer1k, output: opts.outputPricePer1k, cacheRead: opts.cacheReadPricePer1k ?? null },
     },
     flash: opts.flashTier && flashProvider
-      ? { model: flashProvider(opts.flashTier.name), name: opts.flashTier.name, price: opts.flashTier.price }
+      ? { model: flashProvider(opts.flashTier.name), name: opts.flashTier.name, price: { ...opts.flashTier.price, cacheRead: opts.flashTier.price.cacheRead ?? null } }
       : { model: null, name: null, price: null, unavailableReason: describeFlashUnavailable(opts.proCapabilities, opts.flashTier) },
     cnyFactorOf: opts.cnyFactorOf,
     onCallStart: opts.onCallStart,
@@ -176,6 +179,7 @@ export function wireStepRoutedModel(opts: WireStepRoutingOpts): LanguageModelV1 
     onCallEnd: opts.onCallEnd,
     onCallError: opts.onCallError,
     stepOffset: opts.stepOffset,
+    stickyTier: true,
     onDecision: (rec) => {
       const withRun = { ...rec, runId: opts.runId };
       try {

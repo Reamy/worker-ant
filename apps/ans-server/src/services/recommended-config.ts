@@ -33,6 +33,8 @@ export interface RecommendedModel {
   max_output_tokens: number;
   input_price_per_1k: number;
   output_price_per_1k: number;
+  /** zx_20261219_3 S3：输入缓存命中价（每 1k tokens，与 input_price_per_1k 同币种）；缺省/未知 ⇒ 无。 */
+  cache_read_price_per_1k?: number;
   description: string;
   /** zx_20261124_1：发布日期（可选，ISO `YYYY-MM-DD`）；缺省 ⇒ 未知，不猜。 */
   released_at?: string;
@@ -112,4 +114,16 @@ export function providerNameOf(config: RecommendedConfig, providerId: string | n
   const p = (config.providers ?? []).find((x) => x.id === providerId);
   const name = p?.name;
   return typeof name === 'string' && name.trim() ? name : null;
+}
+
+/**
+ * zx_20261219_3 S3：按模型名查目录里的**输入缓存命中价**（每 1k tokens，同 input_price_per_1k 币种）。
+ * 查不到 / 非有限 / 负数 ⇒ `null`（保守回全价，不猜）。
+ */
+export function cacheReadPriceOf(config: RecommendedConfig, modelName: string | null | undefined): number | null {
+  const name = typeof modelName === 'string' ? modelName.trim() : '';
+  if (!name || !Array.isArray(config?.models)) return null;
+  const hit = config.models.find((m) => typeof m?.name === 'string' && m.name.trim() === name);
+  const v = Number(hit?.cache_read_price_per_1k);
+  return hit && hit.cache_read_price_per_1k !== undefined && Number.isFinite(v) && v >= 0 ? v : null;
 }

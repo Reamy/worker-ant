@@ -43,6 +43,7 @@ import { gitWorkingTreeAdvice } from './git-advisory.js';
 import { ownedDirtyCheckLine } from './task-file-ledger.js';
 import { baselineReconcileChecks } from './start-baseline-reconcile.js';
 import { recordToolDenialLedger, summarizeCommandFailures, commandFailureCheckLine } from './tool-denials.js';
+import { wasteForTask, wasteCheckLine } from './step-waste.js';
 import { roiBudgetCheckLine, injectionHitRateCheckLine } from './context-roi.js';
 // zx_20261110_2 B5：后置账的身份与去重口（零依赖模块，与 `task-jobs` 同形）。
 import { markCompletedRun } from './postlude.js';
@@ -138,6 +139,8 @@ export async function finalizeRunClose(o: {
     try { const denialLine = recordToolDenialLedger(db, taskId); if (denialLine) reconcile.push(denialLine); } catch { /* best-effort */ }
     // zx_20261120_2 M5「实」：真实命令失败（测试/构建）只记 INFO，不改分——与 finalize 出口同一行函数。
     try { const cmdLine = commandFailureCheckLine(summarizeCommandFailures(db, taskId)); if (cmdLine) reconcile.push(cmdLine); } catch { /* best-effort */ }
+    // zx_20261219_4 S4：浪费步分类账（与 finalize 出口同尺，只记 INFO 不改评分）。
+    try { const wasteLine = wasteCheckLine(wasteForTask(db, taskId)); if (wasteLine) reconcile.push(wasteLine); } catch { /* best-effort */ }
     // zx_20261120_1 M8「省·见」：按效预算一行（无记录不出行；影子/生效两态同尺）。
     try { const roiLine = roiBudgetCheckLine(db, taskId); if (roiLine) reconcile.push(roiLine); } catch { /* best-effort */ }
     // zx_20261209_1 S3「注入分槽与分型配额」：注入命中率一行（与按效预算同列同源；无分槽记录不出行）。

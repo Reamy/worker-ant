@@ -668,7 +668,10 @@ const SELF = path.basename(__filename).replace(/\.ts$/, '');
   // G5 接线：两出口 + 摘要 + 详情
   {
     const cf = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/tools/control-finalize.ts'), 'utf-8')).join('\n');
-    ok(/recordToolDenialLedger\(db, taskId, \{ premature \}\)/.test(cf), 'G5 finalize_task 出口落账');
+    ok(/buildToolDenialLedger\(db, taskId, \{ premature \}\)/.test(cf)
+      && /ctxJson\.tool_denials = denialLedger\.tool_denials/.test(cf)
+      && /ctxJson\.steps_ledger = denialLedger\.steps_ledger/.test(cf),
+      'G5 finalize_task 出口经 buildToolDenialLedger 一次计算并合入 ctxJson（zx_20261219_4 S3 防覆写）');
     const ef = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/core/exec-finalize.ts'), 'utf-8')).join('\n');
     ok(/recordToolDenialLedger\(db, taskId\)/.test(ef), 'G5 run_close 出口同尺');
     const ipc = stripKeepingLines(fs.readFileSync(path.join(root, A, 'src/main/ipc/project.ipc.ts'), 'utf-8')).join('\n');

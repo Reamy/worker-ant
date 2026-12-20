@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 // zx_20260914 M2-4: ACCEPT_REASON_TEXT 与抽屉同源——失败说明一处映射，两处出口不许各写一份中文
 import { confirmDialog } from '../lib/dialog';
 import { deliverables, invoke, license, projects as projectsApi, tasks as tasksApi, ACCEPT_REASON_TEXT } from '../lib/ipc';
+import type { DeliverableVersionMeta } from '../lib/ipc';
 import { useActivity } from '../lib/activity';
 import { Search, RefreshCw, RotateCcw, Eye, Copy, Play, Square, Pencil, Check, X, Trash2, History, Package, ExternalLink, Upload, Star, FolderOpen, Plus, Download, Maximize2, Minimize2 } from 'lucide-react';
 import { useSettings } from '../lib/settingsStore';
@@ -133,21 +134,24 @@ export default function DeliverablesPage() {
   const [onlyPrimary, setOnlyPrimary] = useState(false);
   // zx_20260924_1 M5-b: 按产出任务筛选（`TASK_NONE` = task_id IS NULL 的"项目级"一组）。
   const [filterTask, setFilterTask] = useState('');
-  // 版本历史（zx_20260906 批3/3b: 携带 content_snapshot/changed_by 供真实快照预览）
+  // 版本历史（zx_20261220_5 S2：列表只收元数据；点哪版才经 `deliverable:versionContent` 取正文）
   const [showVersions, setShowVersions] = useState(false);
-  const [versions, setVersions] = useState<Array<{ id: string; version: number; size: number; created_at: string; content_snapshot?: string; changed_by?: string }>>([]);
+  const [versions, setVersions] = useState<DeliverableVersionMeta[]>([]);
   const [versionDelivId, setVersionDelivId] = useState('');
   const [versionName, setVersionName] = useState('');
   // zx_20261110_1 B5：版本历史读取失败与「确实没有版本」分家（失败带因由 + 重试）。
   const [versionsErr, setVersionsErr] = useState('');
   const [versionsBusy, setVersionsBusy] = useState(false);
+  // zx_20261220_5 S2：单版正文按需读取态（与目录读取分开：目录小、正文大）
+  const [versionContentBusy, setVersionContentBusy] = useState(false);
+  const [versionContentErr, setVersionContentErr] = useState('');
   // zx_20261110_1 B5：预览读取失败如实上屏（不再 `catch {}` 后毫无反应）。
   const [previewErr, setPreviewErr] = useState('');
   const [previewErrDeliv, setPreviewErrDeliv] = useState<Deliverable | null>(null);
   // zx_20261110_1 B5：列表/「加载更多」/筛选名录读取失败——不再以空列表冒充"没有产出物"。
   const [listErr, setListErr] = useState('');
   const [facetsErr, setFacetsErr] = useState('');
-  const [selectedVersion, setSelectedVersion] = useState<{ content: string; version: number; created_at?: string; size?: number; changed_by?: string } | null>(null);
+  const [selectedVersion, setSelectedVersion] = useState<{ content: string; version: number; created_at?: string | null; size?: number; changed_by?: string | null; snapshot_bytes?: number; truncated?: boolean } | null>(null);
   const [diffView, setDiffView] = useState<Array<{ type: 'same' | 'add' | 'del'; line: string }> | null>(null);
   // 预览
   const [preview, setPreview] = useState<{ id: string; name: string; type: string; content: string; version: number; filePath?: string; fileExists?: boolean; contentTruncated?: boolean; contentSource?: string; fileChanged?: boolean | null } | null>(null);
@@ -515,18 +519,32 @@ export default function DeliverablesPage() {
     setExporting(false);
   };
 
-  // 版本历史（zx_20260906 批3/3b: 保留 content_snapshot/changed_by——版本弹窗真实快照预览，不再剥快照占位"查看中"）
+  // 版本历史（zx_20261220_5 S2: 目录只取元数据；正文点哪版取哪版，diff 才取相邻两版）
   const loadVersions = async (delivId: string) => {
     setVersionsBusy(true);
     try {
-      const r = await invoke<{ versions?: Array<{ id: string; version: number; size: number; created_at: string; content_snapshot?: string; changed_by?: string }> }>('deliverable:preview', delivId);
-      const vs = (r as unknown as { versions?: Array<{ id: string; version: number; size: number; created_at: string; content_snapshot?: string; changed_by?: string }> }).versions || [];
-      setVersions(vs.map((v) => ({ id: v.id, version: v.version, size: v.size, created_at: v.created_at, content_snapshot: v.content_snapshot, changed_by: v.changed_by })));
+      const r = await invoke<{ versions?: DeliverableVersionMeta[] }>('deliverable:preview', delivId);
+      const vs = r?.versions || [];
+      setVersions(vs.map((v) => ({ id: v.id, version: v.version, size: v.size, created_at: v.created_at, changed_by: v.changed_by, snapshot_chars: v.snapshot_chars, snapshot_bytes: v.snapshot_bytes, truncated: v.truncated })));
       setVersionsErr('');
     } catch (e) { setVersions([]); setVersionsErr(messageOf(e)); }
     setVersionsBusy(false);
     setSelectedVersion(null);
     setDiffView(null);
+    setVersionContentErr('');
+  };
+  // zx_20261220_5 S2：点击某版 → 单版正文按需取（不再一次把全部版本正文搬进弹窗）
+  const openVersion = async (v: DeliverableVersionMeta) => {
+    setDiffView(null);
+    setVersionContentErr('');
+    setSelectedVersion(null);
+    setVersionContentBusy(true);
+    try {
+      const r = await deliverables.versionContent(versionDelivId, v.version);
+      if (!r) { setVersionContentErr(`版本 v${v.version} 无内容快照或已不存在。`); return; }
+      setSelectedVersion({ content: r.content_snapshot, version: r.version, created_at: r.created_at, size: r.size, changed_by: r.changed_by, snapshot_bytes: r.snapshot_bytes, truncated: r.truncated });
+    } catch (e) { setVersionContentErr(messageOf(e)); }
+    finally { setVersionContentBusy(false); }
   };
 
   // zx_20260906_1 3b: 状态/时间窗筛选 + 可排序列头（3a 质量/最近变更排序）——取代固定 项目→名称→类型 重排
@@ -609,11 +627,21 @@ export default function DeliverablesPage() {
   const renderRows: RenderRow[] = viewMode === 'tree' ? treeNodes : groupRows;
   // zx_20260924_1 M9-d: 版本大小的展示文案（展示层换算的唯一落点，两处调用共用）
   const selVerSize = selectedVersion ? versionSizeText(selectedVersion.size, selectedVersion.content) : null;
-  const openVersionDiff = (ver: number) => {
+  const openVersionDiff = async (ver: number) => {
     const idx = versions.findIndex(v => v.version === ver);
     const prev = idx >= 0 ? versions[idx + 1] : undefined;
     if (!prev || !selectedVersion) return;
-    setDiffView(simpleLineDiff(String(prev.content_snapshot || ''), String(selectedVersion.content)));
+    setVersionContentErr('');
+    setVersionContentBusy(true);
+    try {
+      const [cur, old] = await Promise.all([
+        deliverables.versionContent(versionDelivId, ver),
+        deliverables.versionContent(versionDelivId, prev.version),
+      ]);
+      if (!cur || !old) { setVersionContentErr(`版本 v${prev.version} 或 v${ver} 无内容快照，无法对比。`); return; }
+      setDiffView(simpleLineDiff(String(old.content_snapshot || ''), String(cur.content_snapshot || '')));
+    } catch (e) { setVersionContentErr(messageOf(e)); }
+    finally { setVersionContentBusy(false); }
   };
 
   // zx_20261111_3「显」：第一行——事实来自 `deliverable:attention`（与列表同一 scope），优先级在 core。
@@ -934,7 +962,7 @@ export default function DeliverablesPage() {
                         {/* zx_20260915 P0-2(e): 质量分旁如实标出"验收到底有没有"——分数高 ≠ 验过 */}
                         {taHint && (
                           <span title={`产出任务的验收结论：${taHint}——「任务完成/高分」不等于「已验收」，点开该成果或产出任务可见成因`}
-                            className="text-meta px-1.5 py-0.5 rounded-full font-medium shrink-0 bg-warn-soft text-warn">{taHint}</span>
+                            className="text-meta px-1.5 py-0.5 rounded-full font-medium max-w-[160px] truncate bg-warn-soft text-warn">{taHint}</span>
                         )}
                       </div>
                     </td>
@@ -1120,11 +1148,13 @@ export default function DeliverablesPage() {
       {/* 版本历史弹窗（zx_20260906 批3/3b: 真实 content_snapshot 快照预览 + created_at/size/changed_by + 与上一版简化 diff，去"查看中"占位） */}
       {showVersions && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => { setShowVersions(false); setSelectedVersion(null); setDiffView(null); }}>
-          <div className="bg-surface rounded-card shadow-lg max-w-2xl w-full max-h-[80vh] overflow-y-auto p-6" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-bold text-lg">版本历史 · {versionName}</h3>
-              <button aria-label="关闭" onClick={() => { setShowVersions(false); setSelectedVersion(null); setDiffView(null); }} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4" /></button>
+          <div className="bg-surface rounded-card shadow-lg max-w-3xl w-full max-h-[80vh] overflow-y-auto p-6" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4 gap-3">
+              <h3 className="font-bold text-lg min-w-0 break-all">版本历史 · {versionName}</h3>
+              <button aria-label="关闭" onClick={() => { setShowVersions(false); setSelectedVersion(null); setDiffView(null); setVersionContentErr(''); }} className="p-1 hover:bg-paper rounded"><X className="w-4 h-4" /></button>
             </div>
+            {versionContentBusy && <p className="text-xs text-ink-mute mb-2">正在读取版本正文…</p>}
+            {versionContentErr && <p className="text-xs text-bad mb-2">{versionContentErr}</p>}
             {diffView ? (
               <div>
                 <p className="text-sm text-ink-mute mb-2">版本 {selectedVersion?.version} vs 上一版 · 简化前后对比（绿色新增 / 红色删除）</p>
@@ -1137,7 +1167,7 @@ export default function DeliverablesPage() {
                 </div>
                 <div className="flex gap-2 mt-3">
                   <button onClick={() => setDiffView(null)} className="px-3 py-1 border rounded text-sm hover:bg-paper">返回快照</button>
-                  <button onClick={() => setSelectedVersion(null)} className="px-3 py-1 border rounded text-sm hover:bg-paper">返回版本列表</button>
+                  <button onClick={() => { setDiffView(null); setSelectedVersion(null); setVersionContentErr(''); }} className="px-3 py-1 border rounded text-sm hover:bg-paper">返回版本列表</button>
                 </div>
               </div>
             ) : selectedVersion ? (
@@ -1147,8 +1177,8 @@ export default function DeliverablesPage() {
                   {selectedVersion.created_at && <span className="text-xs text-ink-mute">{formatDbTime(selectedVersion.created_at)}</span>}
                   {/* zx_20260924_1 M9-d(V-9(b)): 此前把库里的**字符数**当字节除 1024 印成 KB。现由共享的 versionSizeText 换算（本页与抽屉同源）。 */}
                   {selVerSize && <span className="text-xs text-ink-mute" title={selVerSize.title}>{selVerSize.text}</span>}
-                  {selectedVersion.changed_by && <span className="text-xs px-1.5 py-0.5 rounded bg-paper text-ink-mute">由 {selectedVersion.changed_by}</span>}
-                  {versions.length > 1 && <button onClick={() => openVersionDiff(selectedVersion.version)} className="ml-auto text-xs px-2 py-1 rounded border hover:bg-paper" title="对比上一版快照">与上一版对比</button>}
+                  {selectedVersion.changed_by && <span className="text-xs px-1.5 py-0.5 rounded bg-paper text-ink-mute" title={selectedVersion.changed_by}>由 {selectedVersion.changed_by.slice(0, 8)}</span>}
+                  {versions.length > 1 && <button onClick={() => void openVersionDiff(selectedVersion.version)} disabled={versionContentBusy} className="ml-auto text-xs px-2 py-1 rounded border hover:bg-paper disabled:opacity-50" title="对比上一版快照">与上一版对比</button>}
                 </div>
                 {/* zx_20261124_3 批6：快照可能是截断的（>50KB 存前 30KB+尾 10KB）。`size` 是**全文**字符数、
                     快照正文只是其中一部分 ⇒ `size > content.length` 即已截断。如实标注，不把部分冒充全文。
@@ -1174,13 +1204,16 @@ export default function DeliverablesPage() {
             ) : versions.length > 0 ? (
               <div className="space-y-2">
                 {versions.map(v => {
-                  // zx_20260924_1 M9-d: 每行有快照正文即实算 UTF-8 字节；无正文则如实标"字符数"（换算只在 lib/deliverable-view 的 versionSizeText 一处）
-                  const vs = versionSizeText(v.size, v.content_snapshot);
+                  // zx_20261220_5 S2: 目录只有元数据（不拉正文）——字节由 main 实算随元数据下发；
+                  //   换算仍只在 lib/deliverable-view 的 versionSizeText 一处。
+                  const vs = versionSizeText(v.size, null, { snapshot_bytes: v.snapshot_bytes, truncated: v.truncated });
                   return (
-                    <div key={v.id} className="flex justify-between items-center p-2 hover:bg-paper rounded border cursor-pointer"
-                      onClick={() => { setDiffView(null); setSelectedVersion({ content: String(v.content_snapshot || ''), version: v.version, created_at: v.created_at, size: v.size, changed_by: v.changed_by }); }}>
-                      <span className="font-mono text-sm">v{v.version}</span>
-                      <span className="text-xs text-ink-mute shrink-0 ml-3" title={vs.title}>{v.changed_by ? `由 ${v.changed_by} · ` : ''}{vs.text}</span>
+                    <div key={v.id} className={`flex items-center gap-3 p-2 hover:bg-paper rounded border ${versionContentBusy ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}
+                      onClick={() => { if (!versionContentBusy) void openVersion(v); }}>
+                      <span className="font-mono text-sm shrink-0 w-11">v{v.version}</span>
+                      <span className="text-xs text-ink-mute flex-1 min-w-0 truncate" title={`${vs.title}${v.changed_by ? ` · 由 ${v.changed_by}` : ''}`}>
+                        {v.changed_by ? <span title={v.changed_by}>由 {v.changed_by.slice(0, 8)} · </span> : null}{vs.text}
+                      </span>
                       <span className="text-xs text-ink-mute shrink-0">{formatDbTime(v.created_at)}</span>
                     </div>
                   );

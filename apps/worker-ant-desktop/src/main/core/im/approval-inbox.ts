@@ -428,7 +428,8 @@ export function deviceActionRefusal(dev: AnsDevice, action: 'allow' | 'deny'): s
 /** M2 的推送文案：一次发现多台时聚合为一条（最多 5 台，其余引导查清单）。 */
 export function buildDeviceAuthNotice(devices: AnsDevice[], limit = 5): string {
   const shown = devices.slice(0, limit);
-  const lines = [`发现 ${devices.length} 台可控制设备，尚未授权：`];
+  // zx_20261219_1 S5：统一「一行结论 + 列表 + 一句行动指引」；结论写明未授权只读，行动句保留高危边界。
+  const lines = [`发现 ${devices.length} 台可控制设备待授权（未授权只读）：`];
   for (const d of shown) lines.push(`· ${formatDeviceCandidate(d)}`);
   if (devices.length > limit) lines.push(`…还有 ${devices.length - limit} 台，回复「待授权设备」查看全部。`);
   lines.push('回复「允许设备 <码>」开启控制，或「拒绝设备 <码>」保持只读。高危设备不在 IM 审批范围内。');

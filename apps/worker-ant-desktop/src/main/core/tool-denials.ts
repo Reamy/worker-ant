@@ -68,7 +68,9 @@ export interface StepsLedger {
 
 export function readStepsLedger(ctxJson: unknown): StepsLedger | null {
   const ctx = (ctxJson && typeof ctxJson === 'object' ? ctxJson : {}) as Record<string, unknown>;
-  const used = Number((ctx.execution_metrics as { stepsUsed?: unknown } | undefined)?.stepsUsed) || 0;
+  // zx_20261219_4 S3：`execution_metrics.stepsUsed` 未落时回落 `steps_total`（与首屏步数同源，不编）；
+  //   此前只读前者，收口早段（execution_metrics 尚未写）恒得 null ⇒ 收口行缺「步数 used/estimate」。
+  const used = Number((ctx.execution_metrics as { stepsUsed?: unknown } | undefined)?.stepsUsed) || Number(ctx.steps_total) || 0;
   if (used <= 0) return null;
   const estimate = Number((ctx.task_estimate as { steps?: unknown } | undefined)?.steps) || 0;
   const grants = Number(ctx.step_cap_grants) || 0;
@@ -182,15 +184,22 @@ export function buildDenialCheckLine(s: DenialSummary, steps: StepsLedger | null
   return `[INFO] 本轮${parts.join('，')}。`;
 }
 
+/** 收口拒绝/步数账的三件套（一次算出：文案行 + 落库两键；`zx_20261219_4 S3`）。 */
+export interface ToolDenialLedger {
+  line: string | null;
+  tool_denials: DenialSummary | null;
+  steps_ledger: StepsLedger | null;
+}
+
 /**
- * 落账 + 返回收口行：写 `$.tool_denials` 与 `$.steps_ledger`（`json_set` 单格，不动兄弟键）。
- * 无内容 ⇒ 不写、返回 `null`。
+ * zx_20261219_4 S3：只读派生收口拒绝/步数账（**同一次计算**同时给收口行与落库字段）。
+ * 无拒绝 ⇒ `tool_denials: null`（不写空账）；无步数 ⇒ `steps_ledger: null`。
  */
-export function recordToolDenialLedger(
+export function buildToolDenialLedger(
   db: DenialDb,
   taskId: string,
   opts: { premature?: boolean } = {},
-): string | null {
+): ToolDenialLedger {
   const summary = summarizeToolDenials(db, taskId);
   let steps: StepsLedger | null = null;
   try {
@@ -198,17 +207,31 @@ export function recordToolDenialLedger(
     steps = readStepsLedger(JSON.parse(row?.context_json || '{}'));
   } catch { /* 步数读不到 ⇒ 只报拒绝 */ }
   const line = buildDenialCheckLine(summary, steps, opts.premature === true);
-  if (summary.total > 0) {
+  return { line, tool_denials: summary.total > 0 ? summary : null, steps_ledger: steps };
+}
+
+/**
+ * 落账 + 返回收口行：写 `$.tool_denials` 与 `$.steps_ledger`（`json_set` 单格，不动兄弟键）。
+ * 无内容 ⇒ 不写、返回 `null`。`zx_20261219_4 S3` 起与 `buildToolDenialLedger` 同一份算法
+ * （finalize 路径改为把两键合入内存 `ctxJson` 随最终整列写回，防被旧 `ctxJson` 覆写抹掉）。
+ */
+export function recordToolDenialLedger(
+  db: DenialDb,
+  taskId: string,
+  opts: { premature?: boolean } = {},
+): string | null {
+  const built = buildToolDenialLedger(db, taskId, opts);
+  if (built.tool_denials) {
     try {
       db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.tool_denials', json(?)) WHERE id = ?")
-        .run(JSON.stringify(summary), taskId);
+        .run(JSON.stringify(built.tool_denials), taskId);
     } catch { /* 记账失败不阻断收口 */ }
   }
-  if (steps) {
+  if (built.steps_ledger) {
     try {
       db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.steps_ledger', json(?)) WHERE id = ?")
-        .run(JSON.stringify(steps), taskId);
+        .run(JSON.stringify(built.steps_ledger), taskId);
     } catch { /* 同上 */ }
   }
-  return line;
+  return built.line;
 }

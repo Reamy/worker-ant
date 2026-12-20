@@ -28,6 +28,7 @@ import { InjectionBillBody, useInjectionBill } from './TaskInjectionBillCard';
 import { totalLedgerOf } from '../../lib/context-total-ledger';
 // zx_20261218_12 S1「任务记忆回执」：回执姿态纯判据（终态才自动展开账单卡，让回执默认可见）。
 import { isTaskMemoryReceiptStatus } from '../../../../src/main/core/memory-receipt.js';
+import { formatCostCacheLine, type CostCacheView } from '../../../../src/main/core/cost-cache-view.js';
 
 export type { ContextLedgerView };
 
@@ -80,6 +81,7 @@ export default function TaskContextLedger({
   compress,
   entryFold,
   taskStatus,
+  costCache,
 }: {
   /** 任务 id：总账卡内嵌「注入账单明细」的读取键（S5）。 */
   taskId: string;
@@ -98,6 +100,8 @@ export default function TaskContextLedger({
   entryFold?: { mode?: string; folded?: number; foldedChars?: number } | null;
   /** zx_20261218_12 S1：任务状态——终态（completed/failed）才呈记忆回执姿态并默认展开。 */
   taskStatus?: string | null;
+  /** zx_20261219_3 S5：成本与缓存一行视图（由任务 context_json 经纯函数派生）；缺省不渲染。 */
+  costCache?: CostCacheView | null;
 }) {
   const [open, setOpen] = useState(false);
   // zx_20261218_12 S1：任务进入终态（completed / failed）时自动展开这张卡（回执默认可见）；
@@ -148,6 +152,9 @@ export default function TaskContextLedger({
         <span className="text-micro font-normal text-ink-mute">上下文与成本 · 注入账单</span>
         <span className="text-micro font-normal text-ink-mute">{summary}</span>
       </button>
+      {costCache && (
+        <p className="text-micro text-ink-mute mt-1" data-cost-cache-line="">{formatCostCacheLine(costCache)}</p>
+      )}
       {open && <div className="mt-2 space-y-2">
         {/* S5：一张总账的「一行合计」——注入合计 = 预算 − 余量；三枚计数各取各的真源。 */}
         {totals ? (

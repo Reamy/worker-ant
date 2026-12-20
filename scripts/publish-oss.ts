@@ -8,7 +8,7 @@
  *
  * 本脚本用 `git archive HEAD`（**只取已提交内容**，工作区脏文件不进）+ 路径排除，
  *   产出一个干净的 tar.gz，并**当场自证**：
- *     ① 归档内**无** `apps/_archive/`、`business-plan/`、`plans/`、`data/`、`CLAUDE.md`、`.gitleaksignore`；
+ *     ① 归档内**无** `apps/_archive/`、`apps/_local-admin/`、`business-plan/`、`plans/`、`data/`、`CLAUDE.md`、`.gitleaksignore`；
  *     ② 归档内**无**被跟踪的 `.env`（唯一允许 `.env.example`）；
  *     ③ 归档内 LICENSE / README.md / README.en.md / CONTRIBUTING.md / COMMERCIAL_LICENSE.md **在场**；
  *     ④ 解包后扫**私钥**（`BEGIN … PRIVATE KEY`）与签名密钥文件名 ⇒ 命中即失败。
@@ -61,7 +61,7 @@ import path from 'node:path';
  *  `docs/im_run.md` / `docs/task_run.md` 出局：它们是内部实现笔记，且点名了私有下游项目（a-stock-advisor / DSA / tickflow）
  *    与私有脚本路径；产品仓的交付面是「这系统怎么造」，不是内务运行手册。
  *  ⚠ **本行须保持单行**：`scripts/oss-secret-scan.sh` 用 sed 按 `^const EXCLUDE_PREFIXES = \[(.*)\];$` 解析它；换行即令扫面**静默塌缩**。 */
-const EXCLUDE_PREFIXES = ['apps/_archive/', 'business-plan/', 'plans/', 'data/', 'CLAUDE.md', '.gitleaksignore', 'docs/im_run.md', 'docs/task_run.md'];
+const EXCLUDE_PREFIXES = ['apps/_archive/', 'apps/_local-admin/', 'business-plan/', 'plans/', 'data/', 'CLAUDE.md', '.gitleaksignore', 'docs/im_run.md', 'docs/task_run.md'];
 /** 排除后**必须仍在场**的关键文件（M17/M18 交付物 + 项目入口）。 */
 const MUST_HAVE = ['LICENSE', 'README.md', 'README.en.md', 'CONTRIBUTING.md', 'COMMERCIAL_LICENSE.md'];
 /** 归档内允许存在的 `.env*`（其余 `.env` / `.env.*` 一律视为泄漏）。 */

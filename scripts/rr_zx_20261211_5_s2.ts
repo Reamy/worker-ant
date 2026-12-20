@@ -73,14 +73,14 @@ function main(): void {
   const usCount = rawPg.split('\n').filter((l) => l.includes('useState')).length;
   ok(usCount <= 109, 'C-1a useState 行数 ≤ 109', `count=${usCount}`);
 
-  console.log('\n【F-1】首屏三问条保留（不重造 FirstScreenBar）');
-  ok(/<FirstScreenBar answer=\{firstScreen\}/.test(pg), 'F-1a FirstScreenBar 仍渲染三问');
+  console.log('\n【F-1】首屏状态卡保留三问（zx_20261220_1 S6 起由 TaskHeadlineCard 承接）');
+  ok(/<TaskHeadlineCard\s+view=\{taskHeadline\}/.test(pg), 'F-1a TaskHeadlineCard 渲染首屏三问/关键字段（单一投影）');
 
   console.log('\n【A-1】需用户操作卡片首屏可见（三问条/暂停横幅在结论段前，动作条段外常显）');
   const conclusionIdx = pg.indexOf('id="stage-conclusion"');
   const conclusionCloseIdx = pg.indexOf('</TaskStageSection>', conclusionIdx);
   const execIdx = pg.indexOf('id="stage-exec"');
-  const firstScreenIdx = pg.indexOf('<FirstScreenBar');
+  const firstScreenIdx = pg.indexOf('<TaskHeadlineCard');
   const pauseBannerIdx = pg.indexOf('{pauseBanner}');
   const waitIdx = pg.indexOf('<div id="stage-wait"');
   ok(firstScreenIdx > 0 && firstScreenIdx < conclusionIdx, 'A-1a 三问条在结论段之前（首屏可见）', `firstScreen=${firstScreenIdx} conclusion=${conclusionIdx}`);

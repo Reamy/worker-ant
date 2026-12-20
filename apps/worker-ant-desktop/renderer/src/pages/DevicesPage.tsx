@@ -1501,11 +1501,15 @@ export default function DevicesPage() {
         </div>
       )}
 
-      {/* 把"发现是显式动作 + 未授权只读"如实声明——不让用户误以为设备已被自动纳管/已可随意控制。 */}
-      <div className="mb-4 rounded-control border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
-        「开始发现」才会在**局域网**内扫描（mDNS + SSDP + 米家 miIO + 已配置的 MQTT）；发现**不等于授权**——须逐设备打开「允许控制」才能真正下发命令。
-        门锁/安防类高危设备本轮**不开放写操作**（只读状态）。
-      </div>
+      {/* 把"发现是显式动作 + 未授权只读"如实声明——不让用户误以为设备已被自动纳管/已可随意控制。
+          zx_20261219_1 S4：常驻提示收成一行可展开摘要（默认折叠长解释，不删任何边界句）。 */}
+      <details className="mb-3 rounded-control border border-line bg-paper px-3 py-1.5 text-xs text-ink-soft">
+        <summary className="cursor-pointer text-mini text-ink-soft">发现 ≠ 授权：发现后须逐设备打开「允许控制」；门锁/安防只读（点开看扫描方式）</summary>
+        <p className="mt-1 text-ink-mute">
+          「开始发现」才会在**局域网**内扫描（mDNS + SSDP + 米家 miIO + 已配置的 MQTT）；发现**不等于授权**——须逐设备打开「允许控制」才能真正下发命令。
+          门锁/安防类高危设备本轮**不开放写操作**（只读状态）。
+        </p>
+      </details>
 
       {/* zx_20261022_3 批三: 发现过程的 MQTT 告警——一条汇总 + 可展开的去重明细（不吞第一条也不刷屏）。 */}
       {discoveryErr.count > 0 && (
@@ -1663,10 +1667,10 @@ export default function DevicesPage() {
 
       {/* zx_20261115_2: 接入与渠道**默认折叠**——台账是第一眼，配置只在"控不了 / 没接上"时才要找。
           四块配置 + 局域网说明 + 意图演练整体收进来（顺序与内容原样保留）。 */}
-      <details className="mt-6 rounded-control border bg-surface px-3 py-2">
+      <details className="mt-6 rounded-control border bg-surface px-3 py-2" data-devices-advanced>
         <summary className="cursor-pointer text-sm font-medium text-ink-soft">
-          接入与渠道
-          <span className="ml-2 text-mini font-normal text-ink-mute">控不了 / 没接上时在这里配（MQTT、Home Assistant、设备云账号、局域网直连、意图演练）</span>
+          高级接入与自动化
+          <span className="ml-2 text-mini font-normal text-ink-mute">控不了 / 没接上时在这里配（MQTT、Home Assistant、设备云账号、局域网直连、意图演练、联动规则）</span>
         </summary>
         <div className="mt-3">
           <MqttConfigBlock locked={discoveryLocked} />

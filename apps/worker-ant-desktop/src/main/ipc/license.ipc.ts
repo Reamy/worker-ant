@@ -8,12 +8,15 @@
  * ⚠ 激活必须走 `license:activate`（验签通过才落库）；**不要**用通用 `settings:set` 直接写
  *   `license.key`——那样能塞进一把坏 key，绕过校验（M6-27 的正面反证即防此）。
  */
-import { app, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import { resolveLicenseState, resolveLicenseTier, activateLicense, licenseDeviceCap, type LicenseState } from '../core/license.js';
 import { recordAudit, type AuditDb } from '../core/audit-log.js';
 import { seatUsage, type SeatUsage } from '../core/seat-quota.js';
 import { pricingRows, EARLY_BIRD, PURCHASE_URL, type PricingPayload } from '../core/pricing.js';
+import { PURCHASE_SKUS, skuById, type PurchaseSku } from '../core/purchase-skus.js';
+import { claimAndActivate, normalizeOrderNo, type LicenseClaimStatus } from '../core/license-claim.js';
+import { openPurchaseWindow, openExternalCheckout } from '../purchase-window.js';
 import { tierCatalog, type TierCatalogPayload } from '../core/tier-catalog.js';
 import {
   PRO_FEATURES,
@@ -40,6 +43,22 @@ export interface LicenseStatusPayload extends LicenseState {
   seats: SeatUsage;
   /** 本档一份许可最多绑几台（`licenseDeviceCap` 一处派生；界面不写死 3/20，换档即变）。 */
   deviceCap: number;
+}
+
+/** `license:pricing` 的返回形状 = 既有定价载荷 + 5 个在售 SKU（唯一真源 `core/purchase-skus.ts`）。 */
+export interface LicensePricingPayload extends PricingPayload {
+  skus: readonly PurchaseSku[];
+}
+
+/** 桌面端自助取件（提交/轮询）回执；`issued` 且验签激活成功时另带 `license`（与 status 同形）。 */
+export interface LicenseClaimResponse {
+  status: LicenseClaimStatus;
+  message: string;
+  orderNo: string;
+  claimId?: number;
+  tier?: string | null;
+  expiresAt?: string | null;
+  license?: LicenseStatusPayload;
 }
 
 /**
@@ -173,8 +192,95 @@ export function initLicenseIpc(db: Database.Database): void {
    */
   ipcMain.handle('license:pricing', async () => {
     try {
-      const payload: PricingPayload = { tiers: pricingRows(), earlyBird: EARLY_BIRD, purchaseUrl: PURCHASE_URL };
+      const payload: LicensePricingPayload = { tiers: pricingRows(), earlyBird: EARLY_BIRD, purchaseUrl: PURCHASE_URL, skus: PURCHASE_SKUS };
       return { data: payload };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
+  /**
+   * zx_20261220_1 S2：提交/轮询云许可取件（同一幂等入口；取到已签发文本后**本地验签激活**）。
+   * 参数：`{ orderNo, sku? }`；失败/待签/拒绝均以 `data.status` 如实回，不抛假成功。
+   */
+  async function handleClaimRequest(args: { orderNo?: unknown; sku?: unknown } | undefined) {
+    const input = args && typeof args === 'object' ? args : {};
+    const norm = normalizeOrderNo(input.orderNo);
+    if (!norm.ok) return { error: { code: 'BAD_REQUEST', message: norm.message } };
+    let sku: PurchaseSku | null = null;
+    if (input.sku !== undefined && input.sku !== null && input.sku !== '') {
+      sku = skuById(input.sku);
+      if (!sku) return { error: { code: 'BAD_REQUEST', message: '未知的购买方案' } };
+    }
+    const res = await claimAndActivate(db, {
+      orderNo: norm.value,
+      ...(sku ? { sku: sku.id } : {}),
+    });
+    if (res.activated && res.licenseState) {
+      recordAudit(db as unknown as AuditDb, {
+        actorKind: 'local',
+        action: 'license.activate',
+        targetType: 'license',
+        targetId: res.licenseState.tier,
+        detail: { tier: res.licenseState.tier, kind: res.licenseState.kind, expiresAt: res.licenseState.expiresAt, via: 'claim', orderNo: res.orderNo },
+      });
+      void import('../core/node-heartbeat.js')
+        .then(({ reconcileNodeParticipation }) => reconcileNodeParticipation(db as never))
+        .catch((e: unknown) => console.warn('[license] 参与回补未成：', (e as Error)?.message || String(e)));
+      const payload: LicenseStatusPayload = { ...res.licenseState, seats: seatUsage(db, resolveLicenseTier(db)), deviceCap: licenseDeviceCap(res.licenseState.tier) };
+      const data: LicenseClaimResponse = {
+        status: 'issued',
+        message: res.message,
+        orderNo: res.orderNo,
+        ...(res.claimId !== undefined ? { claimId: res.claimId } : {}),
+        tier: res.tier ?? null,
+        expiresAt: res.expiresAt ?? null,
+        license: payload,
+      };
+      return { data };
+    }
+    const data: LicenseClaimResponse = {
+      status: res.status,
+      message: res.message,
+      orderNo: res.orderNo,
+      ...(res.claimId !== undefined ? { claimId: res.claimId } : {}),
+      tier: res.tier ?? null,
+      expiresAt: res.expiresAt ?? null,
+    };
+    return { data };
+  }
+
+  ipcMain.handle('license:claim_submit', async (_event, args?: { orderNo?: unknown; sku?: unknown }) => {
+    try { return await handleClaimRequest(args); }
+    catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  ipcMain.handle('license:claim_poll', async (_event, args?: { orderNo?: unknown; sku?: unknown }) => {
+    try { return await handleClaimRequest(args); }
+    catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
+  /** 打开桌面内受控收银台窗口（仅 mbd.pub https；见 `purchase-window.ts`）。 */
+  ipcMain.handle('license:open_checkout', async (_event, args?: { sku?: unknown }) => {
+    try {
+      const sku = skuById(args?.sku);
+      if (!sku) return { error: { code: 'BAD_REQUEST', message: '未知的购买方案' } };
+      const r = openPurchaseWindow(BrowserWindow.getFocusedWindow(), sku.checkoutUrl);
+      if (!r.ok) return { error: { code: r.code ?? 'OPEN_FAILED', message: r.message ?? '打开收银台失败' } };
+      return { data: { ok: true, sku: sku.id } };
+    } catch (err) {
+      return { error: { code: 'INTERNAL', message: (err as Error).message } };
+    }
+  });
+
+  /** 系统浏览器打开同一商品页（兜底）。 */
+  ipcMain.handle('license:checkout_fallback', async (_event, args?: { sku?: unknown }) => {
+    try {
+      const sku = skuById(args?.sku);
+      if (!sku) return { error: { code: 'BAD_REQUEST', message: '未知的购买方案' } };
+      const r = await openExternalCheckout(sku.checkoutUrl);
+      if (!r.ok) return { error: { code: r.code ?? 'OPEN_FAILED', message: r.message ?? '打开浏览器失败' } };
+      return { data: { ok: true, sku: sku.id } };
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };
     }

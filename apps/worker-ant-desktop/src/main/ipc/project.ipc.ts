@@ -39,6 +39,8 @@ import { resolveImagePreview } from '../core/image-preview.js';
 import { resolvePage } from '../core/pagination.js';
 // zx_20261108_1 B6: 产出物取数/筛选/排序/分页收进 core（rr 可直跑）；导出 CSV 与列表同一次装配。
 import { queryDeliverables, type DeliverableListParams } from '../core/deliverable-query.js';
+// zx_20261220_5 S2：版本目录只取元数据、单版正文按需取（不再 `SELECT *` 整本版本账过 IPC）。
+import { listDeliverableVersionMeta, getDeliverableVersionContent } from '../core/deliverable-version-view.js';
 // zx_20261111_3「显」：产出物第一行的计数——判据在纯模块，取数与列表同一 scope。
 import { countUnverified } from '../core/deliverable-attention.js';
 import { resolveDeliverableFsPath } from '../core/deliverable-path.js';
@@ -111,7 +113,7 @@ import { sanitizeModelSelection } from '../core/model-selection.js';
 // 项目级模型覆盖与全局默认——读/写同一份键（`model-preference.ts`），三处落点优先级也在那里裁定。
 import { readDefaultModel, readProjectModelOverride, readTaskModelOverride, resolvePinnedModel, writeProjectModelOverride, writeTaskModelOverride } from '../core/model-preference.js';
 // zx_20261217_2 S6：建单前的任务类别预览——与执行侧同一分类器（不在渲染层手抄关键词表）。
-import { classifyArchetypeDetailed } from '../core/task-archetype.js';
+import { classifyArchetypeDetailed, resolvePlanningDocCorrection } from '../core/task-archetype.js';
 // zx_20261022_2 批二: 「近 N 天」类统计须对两种时刻写法用同一把尺（ISO 行此前恒被排除）。
 import { utcSql } from '../core/sql-time.js';
 // zx_20261029_1「知」：项目创建后按目录是否非空自动排队生成「项目须知」；作业与落库在 core 一处。
@@ -884,7 +886,9 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
   ipcMain.handle('task:archetype_preview', async (_event, { title, description }: { title?: string; description?: string }) => {
     try {
       const decide = classifyArchetypeDetailed(`${String(title ?? '')}\n${String(description ?? '')}`);
-      return { data: decide };
+      // zx_20261219_2 S3：与执行侧同一判据补 `planProfile`（规划子档 ⇒ 建单推荐按 planning 类别取强模型）。
+      const plan = resolvePlanningDocCorrection(title, description, decide.archetype, decide);
+      return { data: { ...decide, planProfile: plan.planProfile } };
     } catch (err) {
       return { error: { code: 'INTERNAL', message: (err as Error).message } };
     }
@@ -2966,8 +2970,9 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       const deliv = db.prepare('SELECT * FROM wa_deliverables WHERE id = ?').get(id) as Record<string, unknown> | undefined;
       if (!deliv) return { error: { code: 'NOT_FOUND', message: '产出物不存在' } };
       const version = db.prepare('SELECT * FROM wa_deliverable_versions WHERE deliverable_id = ? ORDER BY version DESC LIMIT 1').get(id) as Record<string, unknown> | undefined;
-      // 修复：返回完整版本历史列表（前端版本历史面板数据通路）
-      const versions = db.prepare('SELECT * FROM wa_deliverable_versions WHERE deliverable_id = ? ORDER BY version DESC').all(id) as Array<Record<string, unknown>>;
+      // zx_20261220_5 S2：版本列表只回**元数据**（含实算字节/截断标，零正文出库）；
+      //   需要哪版正文由 `deliverable:versionContent` 单版按需取（点哪版取哪版）。
+      const versions = listDeliverableVersionMeta(db as never, id);
       const delivType = deliv.type as string;
       const filePath = (deliv.file_path as string) || '';
       // zx_20260906_1 3d: 溯源诚实——显式标记磁盘文件是否存在(缺失时快照为"历史版本"而非"当前")，杜绝静默回退冒充当前版
@@ -3090,6 +3095,17 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
    * 拒绝与成功都走 `data`(不是 `error`)，因为"ctx 未核验"是**合法的业务结果**而非故障——
    * 渲染层据此显示具体原因(夏克特·七宗罪·信息失落)，而不是一句笼统的"操作失败"。
    */
+  // zx_20261220_5 S2：按需取单版正文（版本历史/抽屉点哪版取哪版；diff 才取相邻两版）。
+  ipcMain.handle('deliverable:versionContent', async (_event, { id, version }: { id?: string; version?: number } = {}) => {
+    try {
+      const did = String(id ?? '');
+      const deliv = db.prepare('SELECT id FROM wa_deliverables WHERE id = ?').get(did) as { id?: string } | undefined;
+      if (!deliv) return { error: { code: 'NOT_FOUND', message: '产出物不存在' } };
+      const v = getDeliverableVersionContent(db as never, did, Number(version));
+      return { data: v };
+    } catch (err) { return { error: { code: 'INTERNAL', message: (err as Error).message } }; }
+  });
+
   ipcMain.handle('deliverable:accept', async (_event, { id }: { id: string }) => {
     try {
       // 总门控与列表/预览**同键同判据**：deliverable.show_acceptance 关着时不放行(不自造第二个开关)。

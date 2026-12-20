@@ -44,6 +44,7 @@ import { hasFinalCause } from './four-causes.js';
 // zx_20261120_3 M1「职·全」：模板拆解子任务继承父岗位并落来源（与其它建单路径同一把尺）。
 import { chooseAutoMatchPosition, chooseFormFallbackPosition, resolveDispatchPosition, positionContextFields, suggestPositionsForTask, type PositionSuggestion } from './positions.js';
 import { auxModelRequest } from './model-request.js';
+import { reportAuxLlmUsage, type AuxPricing, type BillingPostClient } from './aux-llm-usage.js';
 import { ansSignedRequest, ansFailureNote, type AnsCreds } from './ans-signed-request.js';
 import { extractExpectedOutputPaths, normalizeOutputPath } from './output-paths.js';
 import { describeExecutionError } from './exec-error.js';
@@ -207,6 +208,20 @@ export interface DecomposeEndpoint {
   url: string;
   api_key: string;
   model_name?: string;
+  /** zx_20261220_3 S1：回包价格（每 1k tokens）；缺省不编价（成本记 0）。 */
+  input_price_per_1k?: number;
+  output_price_per_1k?: number;
+  cache_read_price_per_1k?: number | null;
+}
+
+/** 端点价格 → 统一 AuxPricing（缺 in/out 价 ⇒ undefined）。 */
+export function auxPricingOfDecomposeEndpoint(ep: DecomposeEndpoint): AuxPricing | undefined {
+  const input = Number(ep.input_price_per_1k);
+  const output = Number(ep.output_price_per_1k);
+  if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) return undefined;
+  const cacheRaw = ep.cache_read_price_per_1k;
+  const cache = cacheRaw !== null && cacheRaw !== undefined && Number.isFinite(Number(cacheRaw)) && Number(cacheRaw) >= 0 ? Number(cacheRaw) : null;
+  return { inputPricePer1k: input, outputPricePer1k: output, cacheReadPricePer1k: cache, ...(ep.model_name ? { modelName: ep.model_name } : {}) };
 }
 
 /**
@@ -222,7 +237,9 @@ export interface DecomposeDeps {
     endpoint: DecomposeEndpoint,
     prompt: string,
     timeoutMs: number,
-  ): Promise<{ ok: true; text: string } | { ok: false; detail: string }>;
+  ): Promise<{ ok: true; text: string; usage?: unknown } | { ok: false; detail: string }>;
+  /** zx_20261220_3 S1：每次 chat 成功回包后上报 usage（可选；缺省不报，旧依赖零改动）。 */
+  reportUsage?(endpoint: DecomposeEndpoint, usage: unknown): void;
 }
 
 export const DECOMPOSE_MODEL_TIMEOUT_MS = 5_000;
@@ -532,6 +549,7 @@ export async function decomposeTask(
   try {
     const model = await opts.deps.resolveModel();
     if (!model?.url || !model?.api_key) return failed('未取到可用的 chat 模型端点');
+    const reportUsage = (usage: unknown) => { try { opts.deps.reportUsage?.(model, usage); } catch { /* 记账失败不阻断拆解 */ } };
     let r = await opts.deps.chat(model, prompt, DECOMPOSE_CHAT_TIMEOUT_MS);
     // zx_20261201_2 B6：超时/网络错误**只重试一次**；无端点/鉴权类立即按单任务。
     let retried = false;
@@ -540,6 +558,7 @@ export async function decomposeTask(
       r = await opts.deps.chat(model, prompt, DECOMPOSE_RETRY_TIMEOUT_MS);
     }
     if (!r.ok) return failed(`${retried ? '重试一次后仍失败：' : ''}模型调用失败：${r.detail}`);
+    reportUsage(r.usage);
     let template = parseDecomposition(r.text, taskDescription);
     if (template.length >= 2) {
       // ① 有界补写一次：只补空判据条目；失败/超时不阻断拆解（补不上就走派生）。
@@ -551,7 +570,7 @@ export async function decomposeTask(
             buildAcceptanceRepairPrompt(missing.map((t) => ({ title: t.title, description: t.description }))),
             DECOMPOSE_CHAT_TIMEOUT_MS,
           );
-          if (rr.ok) template = mergeRepairedAcceptance(template, rr.text);
+          if (rr.ok) { reportUsage(rr.usage); template = mergeRepairedAcceptance(template, rr.text); }
         } catch { /* 补写失败不阻断：走派生 */ }
       }
       // ② 仍空 ⇒ 派生并**如实标来源**；模型给出的标 `model`。
@@ -576,7 +595,7 @@ export async function postDecomposeChat(
   endpoint: DecomposeEndpoint,
   prompt: string,
   timeoutMs: number,
-): Promise<{ ok: true; text: string } | { ok: false; detail: string }> {
+): Promise<{ ok: true; text: string; usage?: unknown } | { ok: false; detail: string }> {
   try {
     const res = await fetch(resolveChatCompletionsUrl(endpoint.url), {
       method: 'POST',
@@ -590,8 +609,8 @@ export async function postDecomposeChat(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
-    const data = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
-    return { ok: true, text: data.choices?.[0]?.message?.content?.trim() || '' };
+    const data = await res.json() as { choices?: Array<{ message?: { content?: string } }>; usage?: unknown };
+    return { ok: true, text: data.choices?.[0]?.message?.content?.trim() || '', ...(data.usage !== undefined ? { usage: data.usage } : {}) };
   } catch (e) {
     return { ok: false, detail: (e as Error)?.message || String(e) };
   }
@@ -617,16 +636,29 @@ export function makeEnvDecomposeDeps(creds: AnsCreds): DecomposeDeps {
       // 注：`creds` 在**调用时**由调用方现取（不是模块加载时定）——与原实现"调用时才读 env"同一时机。
       const r = await ansSignedRequest(creds, '/api/v1/models/optimal', {
         method: 'POST',
-        body: { capabilities: ['chat'], strategy: 'cost-optimal' },
+        body: auxModelRequest(),
         timeoutMs: DECOMPOSE_MODEL_TIMEOUT_MS,
       });
       if (!r.ok) {
         logger.warn({ detail: ansFailureNote(r) }, '取模型失败（ANS）— 拆解退回规则路');
         return null;
       }
-      const modelData = await r.response!.json() as { url?: string; api_key?: string; model_name?: string };
+      const modelData = await r.response!.json() as { url?: string; api_key?: string; model_name?: string; input_price_per_1k?: number; output_price_per_1k?: number; cache_read_price_per_1k?: number | null };
       if (!modelData.url || !modelData.api_key) return null;
-      return { url: modelData.url, api_key: modelData.api_key, model_name: modelData.model_name };
+      return {
+        url: modelData.url, api_key: modelData.api_key, model_name: modelData.model_name,
+        input_price_per_1k: modelData.input_price_per_1k, output_price_per_1k: modelData.output_price_per_1k,
+        cache_read_price_per_1k: modelData.cache_read_price_per_1k,
+      };
+    },
+    reportUsage(endpoint, usage) {
+      const client: BillingPostClient = {
+        post: (path, body) => ansSignedRequest(creds, path, { method: 'POST', body, timeoutMs: DECOMPOSE_MODEL_TIMEOUT_MS }).then((rr) => {
+          if (!rr.ok) logger.warn({ detail: ansFailureNote(rr) }, '辅助记账上报失败（ANS）');
+          return {};
+        }),
+      };
+      reportAuxLlmUsage(client, endpoint.model_name || DECOMPOSE_DEFAULT_MODEL, usage, undefined, auxPricingOfDecomposeEndpoint(endpoint));
     },
     chat: postDecomposeChat,
   };
@@ -635,6 +667,7 @@ export function makeEnvDecomposeDeps(creds: AnsCreds): DecomposeDeps {
 /** 生产传进来的选型口形状（`ansClient.getOptimalModel`）——只取这一个方法，不把整个客户端拖进来 */
 export interface OptimalModelClient {
   getOptimalModel(params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  post?(path: string, body: unknown): Promise<unknown>;
 }
 
 /**
@@ -649,7 +682,16 @@ export function makeAnsDecomposeDeps(ansClient: OptimalModelClient): DecomposeDe
       const api_key = typeof m?.api_key === 'string' ? m.api_key : '';
       const model_name = typeof m?.model_name === 'string' ? m.model_name : '';
       if (!url || !api_key) return null;
-      return { url, api_key, model_name };
+      return {
+        url, api_key, model_name,
+        input_price_per_1k: typeof m.input_price_per_1k === 'number' ? m.input_price_per_1k : undefined,
+        output_price_per_1k: typeof m.output_price_per_1k === 'number' ? m.output_price_per_1k : undefined,
+        cache_read_price_per_1k: typeof m.cache_read_price_per_1k === 'number' ? m.cache_read_price_per_1k : null,
+      };
+    },
+    reportUsage(endpoint, usage) {
+      if (typeof ansClient.post !== 'function') return;
+      reportAuxLlmUsage(ansClient as BillingPostClient, endpoint.model_name || DECOMPOSE_DEFAULT_MODEL, usage, undefined, auxPricingOfDecomposeEndpoint(endpoint));
     },
     chat: postDecomposeChat,
   };

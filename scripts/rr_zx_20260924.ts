@@ -1510,9 +1510,11 @@ CREATE TABLE wa_jobs (
     // zx_20261205_2：目标偏离判定器搬到 exec-deviation.ts（agent-executor 2→1、新文件 1）⇒ 文件数 12→13。
     // zx_20261209_1 S4：flash 档解析调用 `auxModelRequest()`，接线层抽到 `core/exec-step-routing.ts`
     //   （agent-executor 2→1、新文件 +1）⇒ 调用 23→24、文件数 13→14；**"零手写 exclude"不变**。
-    crit('M6', totalHits === 25 && defHits === 1 && callFiles.length === 14 && handWritten.length === 0,
-      'M6-4 **档的唯一真源**：去注释面 `auxModelRequest(` 全 `src/main` 恰 **25** 处 = **1 定义 + 24 调用**，'
-      + '调用点落在 **14 个文件**（agent-executor 1 / exec-step-routing 1 / exec-deviation 1 / exec-acceptance 1 / memory-consolidation 2 / memory-kg 1 / memory-manager 10 / output-validator 1 / jobs 1 / task-decompose 1 / project-brief-job 1 / intent-model-plan 1 / im-router 1 / self-evolve-propose-job 1），'
+    // zx_20261220_3 S1：IM 拆解的 `makeEnvDecomposeDeps` 也改走本档（此前手写 `{capabilities,strategy}` 绕过辅助档
+    //   ⇒ task-decompose 1→2）⇒ 调用 24→25、总量 25→26、文件数仍 14；**"零手写 exclude"不变**。
+    crit('M6', totalHits === 26 && defHits === 1 && callFiles.length === 14 && handWritten.length === 0,
+      'M6-4 **档的唯一真源**：去注释面 `auxModelRequest(` 全 `src/main` 恰 **26** 处 = **1 定义 + 25 调用**，'
+      + '调用点落在 **14 个文件**（agent-executor 1 / exec-step-routing 1 / exec-deviation 1 / exec-acceptance 1 / memory-consolidation 2 / memory-kg 1 / memory-manager 10 / output-validator 1 / jobs 1 / task-decompose 2 / project-brief-job 1 / intent-model-plan 1 / im-router 1 / self-evolve-propose-job 1），'
       + '且**除档自身外零处**手写 `excludeCapabilities: [\'reasoning\']`——病根正是这些调用处曾各写一份、'
       + '与主路口径互斥；**数字是钉**：新加调用点会让此处变红，逼人回来确认它确实走了本档',
       `扫描面 ${m6src.length} 个 .ts；总命中 ${totalHits}（定义 ${defHits} + 调用 ${totalHits - defHits}）；`

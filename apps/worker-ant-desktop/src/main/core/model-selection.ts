@@ -87,6 +87,10 @@ export interface ModelSelection {
   /** 币种代码（`USD`/`CNY`…）；未知 ⇒ `null`（不默认 CNY）。 */
   currency: string | null;
   pinned: ModelSelectionPinned | null;
+  /** zx_20261219_2 S2：任务类别契合（四类任务才有；旧账无此键 ⇒ 缺省/undefined）。 */
+  categoryFit?: { category: 'planning' | 'code' | 'ui' | 'design'; strength: number | null; preferred: boolean } | null;
+  /** zx_20261219_2 S2：成本护栏决策（`swapped`/`skipped_pinned`/`skipped_weaker_category`/`not_needed`）。 */
+  cost_guardrail?: 'swapped' | 'skipped_pinned' | 'skipped_weaker_category' | 'not_needed';
 }
 
 function finiteOrNull(v: unknown): number | null {
@@ -166,6 +170,19 @@ export function sanitizeModelSelection(raw: unknown): ModelSelection | null {
   };
   const reason = typeof o.reason === 'string' && o.reason ? o.reason : formatModelSelectionReason(base);
   const currency = typeof o.currency === 'string' && o.currency ? o.currency : null;
+  const cfRaw = o.categoryFit as { category?: unknown; strength?: unknown; preferred?: unknown } | null | undefined;
+  const cfCat = cfRaw && typeof cfRaw.category === 'string' && ['planning', 'code', 'ui', 'design'].includes(cfRaw.category)
+    ? (cfRaw.category as 'planning' | 'code' | 'ui' | 'design') : null;
+  const categoryFit = cfCat && cfRaw
+    ? {
+        category: cfCat,
+        strength: typeof cfRaw.strength === 'number' && Number.isFinite(cfRaw.strength) ? cfRaw.strength : null,
+        preferred: cfRaw.preferred === true,
+      }
+    : undefined;
+  const cgRaw = typeof o.cost_guardrail === 'string' ? o.cost_guardrail : '';
+  const costGuardrail = ['swapped', 'skipped_pinned', 'skipped_weaker_category', 'not_needed'].includes(cgRaw)
+    ? (cgRaw as ModelSelection['cost_guardrail']) : undefined;
   return {
     ...base,
     reason,
@@ -177,6 +194,8 @@ export function sanitizeModelSelection(raw: unknown): ModelSelection | null {
     outputPricePer1k: finiteOrNull(o.outputPricePer1k),
     currency,
     pinned: o.pinned === null || o.pinned === undefined ? null : sanitizePinned(o.pinned),
+    ...(categoryFit ? { categoryFit } : {}),
+    ...(costGuardrail ? { cost_guardrail: costGuardrail } : {}),
   };
 }
 

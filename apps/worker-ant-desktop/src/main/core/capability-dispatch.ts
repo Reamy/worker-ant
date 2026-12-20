@@ -13,7 +13,7 @@
  *
  * ⚠ 纯函数、零 IO / 零时钟：ready/local/peers/attempts/cooldown/now 由调用方查好再喂。
  */
-import { isNodeCardCategory, isNodeOnline, type AnsNode, type NodeCardCategory } from '@worker-ant/shared-types';
+import { isNodeCardCategory, isNodeOnline, scaleRankWeight, type AnsNode, type NodeCardCategory } from '@worker-ant/shared-types';
 import { DEVICE_KIND_CLASSES, type DeviceKindClass } from './device-kind.js';
 import { normalizeOrchestrateMode, type OrchestrateMode } from './node-orchestrate.js';
 import { beatsLocal, matchNode, type NodeMatchProfile, type NodeReliability, type NodeResources } from './node-match.js';
@@ -65,6 +65,8 @@ export interface PlanCapabilityDispatchInput {
   cooldownUntil: Map<string, number>;
   now: number;
   maxPerTick?: number;
+  /** zx_20261220_3 S3：项目分工权重倍率（按对端+类目取；缺省 ⇒ 不缩放，旧行为不变）。 */
+  weightScaleFor?: (peerNodeId: string, category: NodeCardCategory) => number | undefined;
 }
 
 /**
@@ -92,7 +94,11 @@ export function planCapabilityDispatch(input: PlanCapabilityDispatchInput): Capa
       if (peer.nodeId === localId) continue;
       const until = input.cooldownUntil.get(peer.nodeId);
       if (until !== undefined && until > input.now) continue;
-      const result = matchNode(peer, req);
+      // zx_20261220_3 S3：项目权重倍率真正进入能力模式评分（同一把 `scaleRankWeight`）。
+      const reqCat = req.categories.find((c) => peer.categories.includes(c)) ?? req.categories[0]!;
+      const scale = input.weightScaleFor?.(peer.nodeId, reqCat);
+      const effPeer = scale !== undefined && scale !== null ? { ...peer, weight: scaleRankWeight(peer.weight, scale) } : peer;
+      const result = matchNode(effPeer, req);
       if (!beatsLocal(result, localResult, CAPABILITY_MARGIN)) continue;
       const margin = result.score - localResult.score;
       if (!best || margin > best.margin) best = { peer, result, margin };
@@ -239,6 +245,7 @@ export function peerProfileOf(
     intents: cardIntentsOf(card),
     deviceClasses: cardDeviceClassesOf(card),
     freeRatio: freeRatioOfStatus(node.status),
+    role: node.role,
     weight: typeof node.weight === 'number' && Number.isFinite(node.weight) ? node.weight : 5,
     reliability,
     // B10a：资源面取自**最近一次心跳快照**；从未心跳/缺字段 ⇒ 各项 null（未知，不补零）。

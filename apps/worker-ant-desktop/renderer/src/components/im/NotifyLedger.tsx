@@ -8,6 +8,7 @@
  * 与出站补发账**各开各的折叠**（两本账问的不是一件事，展开一个不该翻出另一个）。
  */
 import { useState } from 'react';
+import { useAppEvent, useAppEventRefresher } from '../../lib/useAppEvents';
 import { Section } from '../ui/Card';
 import { invoke } from '../../lib/ipc';
 import { formatDbTime } from '../../lib/deliverable-view';
@@ -32,6 +33,9 @@ export function NotifyLedger() {
     finally { setNotifyLoading(false); }
   }
   function toggleNotify() { const next=!notifyOpen; setNotifyOpen(next); if(next) void loadNotifyLog(); }
+  // zx_20261220_3 S5：展开态订阅 IM 收发事件 + 全局 60s 兜底（保留手动刷新）。
+  useAppEvent('nodes', (env) => { if (notifyOpen && (env.payload.type === 'im.message_outbound' || env.payload.type === 'im.message_inbound')) void loadNotifyLog(); });
+  useAppEventRefresher(() => { if (notifyOpen) void loadNotifyLog(); });
 
   return (
     /* zx_20261106_1 M7(海德格尔·在场 / 维特根斯坦·意义即使用): 通知意图账——回答「这条任务**到底有没有**尝试通知我」。

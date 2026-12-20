@@ -149,6 +149,8 @@ node scripts/ans-ads.mjs stats --since 2026-12-18
   ```
   - 顶层 `enabled:false` = 全局停投（所有客户端不出广告）；单条 `enabled:false` = 暂停该条；`surfaces` 空/缺省 = 全部位；`starts_at/ends_at` 可空（桌面端按当前时间过滤）。
 - **统一匿名事件上报**：桌面端把曝光/点击/关闭（白名单五字段 `event_id/campaign_id/surface/kind/occurred_at`，**不含用户/任务/IP/UA 等任何标识**）POST 到 `https://workerant.cn/api/ads/events`（可用 `ads.events_url` 覆盖）；静态端点失败且本机配置了 ANS 凭据时回退 ANS `/api/v1/ads/events`；都失败则保留本地待报（最多 1000 行，下次刷新重试）。
+  - **点击即时上报（zx_20261219_1 S1 修复）**：`ads:open` 记录 click 后立即触发 flush，不再等下一次曝光/30 分钟 feed 刷新才顺带上报（此前点完即关应用会丢 click）。`ads:tick` 在档位/开关早退**之前**若发现本地待报事件也会补报，断网/503 遗留事件在应用可见时每 30s 有一次重试机会；停用广告或换档不吞已发生事件。
+  - 核对：部署并绑定 D1 后，`node scripts/ads-publish.mjs stats` 看按 campaign 的曝光/点击/关闭/CTR；或 Cloudflare 控制台 → D1 `worker-ant-ads` → `SELECT kind, COUNT(*) FROM ad_events GROUP BY kind`。若只有 impression 无 click：确认桌面端为含本修复的构建，并检查 D1 绑定与 `ad_events` 表已建。
 
 ### 8.2 如何更新广告（所有者操作）
 
@@ -241,7 +243,9 @@ node scripts/ads-publish.mjs deploy
 > **2026-12-18 已由维护者完成一次真部署核验（本机 wrangler 登录态）**：
 > `node scripts/ads-publish.mjs db-init`（D1 `worker-ant-ads` 建表成功）→ `node scripts/ads-publish.mjs deploy`（Worker bundle + `_routes.json` + `_headers` + `ads.json` 上传成功，`wrangler.toml` 中 `ADS_DB` 生效）→
 > `GET https://workerant.cn/ads.json` 返回 200 且 `cache-control: no-cache`；`POST https://workerant.cn/api/ads/events` 返回 `{"data":{"accepted":1,…}}`；同 `event_id` 重放返回 `ignored:1`；`GET` 返回 405；`node scripts/ads-publish.mjs stats` 正常列出 D1 聚合；冒烟行已删除（`ad_events` 记 0 行）。
-> 当时 `site/ads.json` 为空（`campaigns: []`）故线上此刻无广告展示；GitHub 备用源仍需把 `site/ads.json` 提交推送到公开仓 `main`（本机未自动 push）。
+> **2026-12-18 晚 v0.13.0 发版时复核**：`site/ads.json` 已由所有者配置 5 条 CPS campaign（`ads-publish.mjs validate` 通过）；`node scripts/ads-publish.mjs deploy` 重新部署官网（含 v0.13.0 落地页与 Worker），`GET https://workerant.cn/ads.json` 返回 5 条且 `cache-control: no-cache`；`GET/POST` 非法样本与 `OPTIONS` 复核（405 / invalid=1 / 204）；GitHub 备用源 `site/ads.json` 已随公开提交 `41ad7913` 同步（`contents` API sha = `be8e23f9…` 与本地一致）。
+
+> **zx_20261219_1 S2 补充**：同一 `site/_worker.js` 另提供桌面端基本信息匿名上报 `POST /api/desktop/usage`（`_routes.json` 已 include `/api/desktop/*`），D1 新表 `desktop_installs` / `desktop_usage_days` 见 `scripts/desktop-usage-d1.sql`；部署、隐私边界与看数（`node scripts/desktop-stats.mjs init/stats`）见 `docs/desktop-usage-reporting.md`。
 
 ### 8.4 回退/关闭
 
@@ -249,3 +253,10 @@ node scripts/ads-publish.mjs deploy
 - 桌面端用户侧：设置 → 许可与系统 →「显示赞助内容（社区版）」关闭（`ads.enabled=false`）。
 - 临时切源：在客户端 DB `wa_settings` 设 `ads.feed_url`（如 `https://worker-ant.pages.dev/ads.json`）或 `ads.events_url`；清空即回内置默认。
 - 端点故障：桌面端无弹窗；事件留在本地待报队列（最多 1000 条），恢复后自动补报。
+
+> **zx_20261220_1 补充**：同一 Worker/D1 新增云许可取件柜与 `/api/admin/overview` 统计端点；工蚁管理端（`pnpm admin`）的总览/广告与运营页数据与 `scripts/ads-publish.mjs stats`、`scripts/desktop-stats.mjs stats` 同表同口径（详见 `docs/license-cloud.md`）。
+
+## 9. v0.14.0 补充
+
+- 广告点击现在**即时触发**待报事件 flush，并保留周期补报；仍是匿名五字段（`event_id / campaign_id / surface / kind / occurred_at`），不读 IP / UA / Cookie。
+- 管理端（所有者本机独立 Electron 应用，`apps/_local-admin/`，不进公开仓）新增「广告管理」页签可读写 `site/ads.json` 并触发部署；公开仓只包含本目录的静态 `ads.json` 与 `_worker.js`。

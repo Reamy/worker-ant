@@ -217,6 +217,37 @@ function updateScheduleRunStatus(db: ScheduleDb, runId: string, status: string, 
   }
 }
 
+/**
+ * zx_20261220_4 S2：启动对账——把上一个进程遗留的 `created + command_dispatched` 运行行收口。
+ *
+ * 病根：`project_command` 先落 `created` 行，再靠 `runProjectCommand` 的 Promise `.then/.catch`
+ * 回写终态（`dispatchAction`）。主进程退出/崩溃时 exec 子进程随主进程结束、Promise 永不 settle ⇒
+ * 行永久停在 `created`（真库已有 2 行）。启动瞬间本进程尚未派发任何命令，故遗留行对应的执行体
+ * 必已不在；如实记 `failed` + `reason='interrupted_on_restart'`（复用既有状态词表，不新增枚举）。
+ * `olderThanMs` 仅用于回归/受限场景；缺省 0 = 清理全部遗留行。表缺失/异常返回 0（不阻断启动）。
+ */
+export function reconcileInterruptedCommandRuns(
+  db: ScheduleDb,
+  opts?: { olderThanMs?: number },
+): number {
+  const olderThanMs = Math.max(0, Number(opts?.olderThanMs ?? 0) || 0);
+  try {
+    if (olderThanMs > 0) {
+      const minutes = Math.max(1, Math.ceil(olderThanMs / 60_000));
+      const r = db.prepare(
+        "UPDATE wa_schedule_runs SET status = 'failed', reason = 'interrupted_on_restart' WHERE status = 'created' AND reason = 'command_dispatched' AND created_at <= datetime('now', ?)",
+      ).run(`-${minutes} minutes`);
+      return Number(r.changes) || 0;
+    }
+    const r = db.prepare(
+      "UPDATE wa_schedule_runs SET status = 'failed', reason = 'interrupted_on_restart' WHERE status = 'created' AND reason = 'command_dispatched'",
+    ).run();
+    return Number(r.changes) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** 项目模板建单（原 main/index.ts runCronHandler 的 cron_create_task 分支，M-06 迁入统一动作）。 */
 function insertProjectCronTask(db: ScheduleDb, row: DueRow, deps: ScheduleTriggerDeps): string {
   const projectId = String(row.project_id ?? '').trim();

@@ -6,7 +6,7 @@
  */
 import { createSafeProvider } from './ai-provider.js';
 import { auxModelRequest } from './model-request.js';
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal, auxCostFromUsage } from './aux-llm-usage.js';
 import { ARTIFACT_WRITE_TOOLS } from './readonly-evidence.js';
 import { addSideUsage, usagePairOf, type SideUsage } from './usage-accounting.js';
 
@@ -70,9 +70,10 @@ export async function checkGoalDeviation(
       abortSignal: AbortSignal.timeout(15_000),
       prompt,
     });
-    reportAuxLlmResult(ansClient as { post(p: string, b: unknown): Promise<unknown> }, m.model_name, result);
+    const devPricing = auxPricingFromOptimal(m);
+    reportAuxLlmResult(ansClient as { post(p: string, b: unknown): Promise<unknown> }, m.model_name, result, undefined, devPricing);
     const text = result.text || '';
-    addSideUsage(acc, usagePairOf(result as unknown as { usage?: { promptTokens?: number; completionTokens?: number; outputTokens?: number }; text?: string }, prompt));
+    addSideUsage(acc, usagePairOf(result as unknown as { usage?: { promptTokens?: number; completionTokens?: number; outputTokens?: number }; text?: string }, prompt), auxCostFromUsage(result.usage, devPricing, m.model_name));
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return null;
     const parsed = JSON.parse(jsonMatch[0]) as { deviated?: boolean; reason?: string };

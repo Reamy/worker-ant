@@ -182,7 +182,7 @@ export async function runCloseSection(o: {
       const results = await validateOutputs(ansClient as never, missTargets, { breaker: sufficiencyBreaker, budgetMs: LLM_VALIDATION_BUDGET_MS });
       results.forEach((r, k) => {
         // 省耗账实(1a): 收口内容校验(未命中缓存)为旁路子 LLM——usage 记入执行期账本（逐条累加）
-        addSideUsage(ctx, usagePairOf({ usage: r.usage as { promptTokens?: number; completionTokens?: number } | undefined }));
+        if ((r as { usagePair?: { input: number; output: number } }).usagePair) addSideUsage(ctx, (r as { usagePair: { input: number; output: number } }).usagePair, (r as { costCny?: number }).costCny); else addSideUsage(ctx, usagePairOf({ usage: r.usage as { promptTokens?: number; completionTokens?: number } | undefined }));
         const sig = fileSig(r.file);
         // zx_20260911_1 M2: 快检诊断(issues) 一并落库——此前唯一有用的判据被算出来却丢弃，拒收文案成了空话
         ov[missAt[k]!] = { file: r.file, archetype: r.archetype, status: r.status, sufficient: r.sufficient, confidence: r.confidence, issues: r.quickCheck?.issues ?? [], missingAspects: r.llmCheck?.missingAspects ?? [], suggestion: r.llmCheck?.suggestion ?? '', reason: r.reason, criteriaVersion, size: sig?.size ?? null, mtimeMs: sig?.mtimeMs ?? null };

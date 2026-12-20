@@ -67,6 +67,8 @@ function deleteOneTask(db: TaskJobDb, id: string): void {
     'DELETE FROM wa_task_runtime_evidence WHERE task_id = ?',
     'DELETE FROM wa_task_files WHERE task_id = ?',
     'DELETE FROM wa_context_injections WHERE task_id = ?',
+    // zx_20261220_5 S3：世界快照随任务删除（真库曾留 47 行 / 3.4 MB 孤儿；删任务不再只清一半账）。
+    'DELETE FROM wa_world_snapshots WHERE task_id = ?',
   ]) {
     try { db.prepare(sql).run(id); } catch { /* 缺表/缺列 ⇒ 跳过该本账 */ }
   }

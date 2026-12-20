@@ -57,6 +57,8 @@ export interface TaskCompletionDigestProps {
   qualityScore?: number | null;
   /** zx_20261204_9 S3：分值来路（finalize_task=收口自评）；缺键 ⇒ null ⇒ 按“质量”显示。 */
   qualityVia?: string | null;
+  /** zx_20261219_4 S4：效率与浪费步一行（`context_json.completion_efficiency` 派生；缺 ⇒ null 不显示）。 */
+  efficiencyText?: string | null;
   costText?: string | null;
   /** 下一步：打开产出物列表 */
   onOpenDeliverables: () => void;
@@ -94,6 +96,8 @@ export interface CompletionDigestInput {
   tokens: number;
   qualityScore?: number | null;
   qualityVia?: string | null;
+  /** zx_20261219_4 S4：`context_json.completion_efficiency`（效率 + waste 子账；旧任务缺 waste 键不补 0）。 */
+  completionEfficiency?: unknown;
   /** zx_20261214_1 B14（M27）：结论 / 目标达成——并入完成态**唯一**一块（StateCoreInfo 的 completed 桶不再渲染）。 */
   conclusion?: string | null;
   goal?: string | null;
@@ -130,6 +134,7 @@ export function completionDigestProps(input: CompletionDigestInput): TaskComplet
     tokens: input.tokens,
     qualityScore: input.qualityScore ?? null,
     qualityVia: input.qualityVia ?? null,
+    efficiencyText: efficiencyTextOf(input.completionEfficiency),
     costText: input.cost != null ? `¥${input.cost.toFixed(4)}` : null,
     onOpenDeliverables: input.onOpenDeliverables,
     onOpenFirstDeliverable: input.onOpenFirstDeliverable,
@@ -139,11 +144,36 @@ export function completionDigestProps(input: CompletionDigestInput): TaskComplet
   };
 }
 
+/**
+ * zx_20261219_4 S4：完成效率一行（只读 `completion_efficiency`，不重算、不补 0）。
+ * 形如 `效率：步数 107/55（1.95×） · 撞墙 5 步（拒绝 5 · 错误 0 · 构建失败 0 · 重复 0）`；
+ * 旧任务无 waste 子键 ⇒ 只写步数/估算；无 stepsUsed ⇒ null（不渲染）。
+ */
+export function efficiencyTextOf(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const e = raw as { stepsUsed?: unknown; estimateSteps?: unknown; ratio?: unknown; toolDenials?: unknown; waste?: Record<string, unknown> | null };
+  const used = Number(e.stepsUsed);
+  if (!Number.isFinite(used) || used <= 0) return null;
+  const est = Number(e.estimateSteps);
+  const ratio = typeof e.ratio === 'number' && Number.isFinite(e.ratio) ? e.ratio : null;
+  let text = `效率：步数 ${Math.floor(used)}${Number.isFinite(est) && est > 0 ? `/${Math.floor(est)}` : ''}${ratio != null ? `（${ratio}×）` : ''}`;
+  const w = e.waste;
+  if (w && typeof w === 'object') {
+    const n = (k: string): number => { const v = Number(w[k]); return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0; };
+    const total = n('denied') + n('tool_error') + n('build_failed') + n('repeat_call');
+    if (total > 0) text += ` · 撞墙 ${n('wastedSteps') || total} 步（拒绝 ${n('denied')} · 错误 ${n('tool_error')} · 构建失败 ${n('build_failed')} · 重复 ${n('repeat_call')}）`;
+  } else {
+    const d = Number(e.toolDenials);
+    if (Number.isFinite(d) && d > 0) text += ` · 工具拒绝 ${Math.floor(d)}`;
+  }
+  return text;
+}
+
 export default function TaskCompletionDigest(props: TaskCompletionDigestProps): ReactElement {
   const {
     deliverables, deliverablesTotal, acceptance,
     conversationCount, stepCount, elapsedText,
-    tokens, qualityScore, qualityVia, costText,
+    tokens, qualityScore, qualityVia, costText, efficiencyText,
     onOpenDeliverables, onOpenFirstDeliverable, onOpenProcess,
     conclusion, goal,
   } = props;
@@ -249,6 +279,7 @@ export default function TaskCompletionDigest(props: TaskCompletionDigestProps): 
         <span className="tnum">{tokens.toLocaleString()} tokens</span>
         {/* zx_20261204_9 S3：finalize_task 写入的是收口自评，文案冠「自评」；数值不动。 */}
         {qualityScore != null && <span>质量分 {qualityLabel(qualityScore, qualityVia)}</span>}
+        {efficiencyText && <span id="completion-efficiency-line">{efficiencyText}</span>}
         {costText && <span>{costText}</span>}
         <span className="text-ink-mute">（明细见下方「成本」与「上下文账」两块）</span>
       </p>

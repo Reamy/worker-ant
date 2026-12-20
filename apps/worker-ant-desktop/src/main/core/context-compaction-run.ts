@@ -17,7 +17,7 @@ import { sanitizeLoneSurrogates } from './tool-guards.js';
 import { estimateTokensFromChars } from './token-estimate.js';
 import { planSummaryChunks, buildRuleDigest, mergeCompactionSummaries, COMPACTION_BUDGET_MS, compactionBudgetMs } from './context-compaction.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult, type BillingPostClient } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxUsageDetail, auxCostFromUsage, type AuxPricing, type BillingPostClient } from './aux-llm-usage.js';
 
 const logger = createLogger('compaction');
 
@@ -192,14 +192,33 @@ export function readTaskInvariantBlock(db: Database.Database, taskId: string): s
  *  改为按 maxRows 分段、逐段摘要后合并（`planSummaryChunks`）——"被遮蔽 ⟺ 进入摘要输入"成立；
  *  任一段未产出摘要即整体失败（fail-closed，返回 ''），边界不推进——宁可本轮不压缩，也不静默丢历史。
  *  规则回退分支同样如实（`buildRuleDigest` 逐条覆盖全部行，不再虚报省略行数）。 */
+export interface CompactionUsage {
+  input: number;
+  output: number;
+  cacheReadTokens: number | null;
+  /** 按传入 pricing 折算的 CNY 成本（无价/无 usage ⇒ null）。 */
+  estimated?: boolean;
+}
+
 export async function compressConversations(
   apiKey: string, baseUrl: string, modelName: string,
   conversations: Array<{ role: string; content: string }>,
   maxRows: number = 40,
   // zx_20261110_2 B5「损」: 总预算截止时刻 + 本 run 的中止信号（用户按暂停即中止压缩）。
   // zx_20261204_1 S5「账」: client 可选——有则把每段压缩的真实 token 记入 ANS（不把辅助调用留成暗账）。
-  opts?: { deadlineAt?: number; signal?: AbortSignal; budgetMs?: number; invariantText?: string; client?: BillingPostClient },
-): Promise<{ ok: boolean; summary: string; degraded?: 'budget' | 'aborted' | 'error' }> {
+  // zx_20261220_3 S1: pricing 可选——有则 ANS 账折算真实成本；返回累计 usage 供任务 side 账并入。
+  opts?: { deadlineAt?: number; signal?: AbortSignal; budgetMs?: number; invariantText?: string; client?: BillingPostClient; pricing?: AuxPricing | null },
+): Promise<{ ok: boolean; summary: string; degraded?: 'budget' | 'aborted' | 'error'; usage?: CompactionUsage; costCny?: number | null }> {
+  const acc = { input: 0, output: 0, cacheReadTokens: null as number | null, costCny: 0 as number, priced: 0 };
+  const usageOf = (): { usage: CompactionUsage; costCny: number | null } => ({
+    usage: {
+      input: acc.input,
+      output: acc.output,
+      cacheReadTokens: acc.cacheReadTokens,
+      ...(opts?.pricing && acc.priced === 0 && acc.input + acc.output > 0 ? { estimated: true } : {}),
+    },
+    costCny: opts?.pricing && acc.priced > 0 ? Math.round(acc.costCny * 1_000_000) / 1_000_000 : null,
+  });
   try {
     const { generateText } = await import('ai');
     const provider = createSafeProvider({ apiKey, baseURL: baseUrl });
@@ -207,9 +226,9 @@ export async function compressConversations(
     const parts: string[] = [];
     for (const chunk of planSummaryChunks(conversations, maxRows)) {
       // 总预算/中止**在每段起问前**判一次：已到点或已中止 ⇒ 不再起问，如实回因由（调用方据此不推进边界）。
-      if (opts?.signal?.aborted) return { ok: false, summary: '', degraded: 'aborted' };
+      if (opts?.signal?.aborted) return { ok: false, summary: '', degraded: 'aborted', ...usageOf() };
       const leftMs = opts?.deadlineAt != null ? opts.deadlineAt - Date.now() : 30_000;
-      if (leftMs <= 0) return { ok: false, summary: '', degraded: 'budget' };
+      if (leftMs <= 0) return { ok: false, summary: '', degraded: 'budget', ...usageOf() };
       // zx_20260911_3 M3-5: 落单半代理会让 JSON.stringify 产出非法转义 ⇒ 请求体 400（E13）。
       // 仅在**发送前**净化，落库原文不动。
       const convText = sanitizeLoneSurrogates(chunk.map(c => `[${c.role}] ${(c.content || '').slice(0, 500)}`).join('\n'));
@@ -239,27 +258,33 @@ ${convText}
           ? AbortSignal.any([opts.signal, AbortSignal.timeout(Math.min(30_000, leftMs))])
           : AbortSignal.timeout(Math.min(30_000, leftMs)),
       });
-      reportAuxLlmResult(opts?.client, modelName, result);
+      const detail = auxUsageDetail(result.usage);
+      acc.input += detail.tokensIn;
+      acc.output += detail.tokensOut;
+      if (detail.cacheReadTokens !== null) acc.cacheReadTokens = (acc.cacheReadTokens ?? 0) + detail.cacheReadTokens;
+      const chunkCost = auxCostFromUsage(result.usage, opts?.pricing, modelName);
+      if (chunkCost !== null) { acc.costCny += chunkCost; acc.priced += 1; }
+      reportAuxLlmResult(opts?.client, modelName, result, undefined, opts?.pricing);
       const part = (result.text || '').trim();
-      if (part.length < 20) return { ok: false, summary: '' };
+      if (part.length < 20) return { ok: false, summary: '', ...usageOf() };
       parts.push(part);
     }
     const summary = parts.join('\n').trim();
-    if (!summary) return { ok: false, summary: '' };
+    if (!summary) return { ok: false, summary: '', ...usageOf() };
     logger.info({ convCount: conversations.length, chunks: parts.length, summaryLen: summary.length }, '上下文压缩完成');
-    return { ok: true, summary };
+    return { ok: true, summary, ...usageOf() };
   } catch (err) {
     // 因由三分：用户中止 > 总预算用尽 > 其它（其它沿用旧的规则摘要回退，调用方照旧持久化边界）。
     if (opts?.signal?.aborted) {
       logger.info({ convCount: conversations.length }, '上下文压缩因任务中止而放弃（本轮不推进压缩边界）');
-      return { ok: false, summary: '', degraded: 'aborted' };
+      return { ok: false, summary: '', degraded: 'aborted', ...usageOf() };
     }
     if (opts?.deadlineAt != null && Date.now() >= opts.deadlineAt) {
       logger.warn({ convCount: conversations.length, budgetMs: opts?.budgetMs ?? COMPACTION_BUDGET_MS }, '上下文压缩超出总预算，本轮不推进压缩边界');
-      return { ok: false, summary: '', degraded: 'budget' };
+      return { ok: false, summary: '', degraded: 'budget', ...usageOf() };
     }
     logger.warn({ err }, '上下文压缩失败，回退到规则压缩');
-    return { ok: false, summary: buildRuleDigest(conversations), degraded: 'error' };
+    return { ok: false, summary: buildRuleDigest(conversations), degraded: 'error', ...usageOf() };
   }
 }
 
@@ -296,8 +321,8 @@ export async function compactTaskConversations(
   contextWindow: number,
   // zx_20261110_2 B5「损」: 总预算 + 本 run 的中止信号——压缩不再是无界关键路径。
   // zx_20261204_1 S5「账」: client 透传给底层压缩，逐段记真实 token。
-  opts?: { signal?: AbortSignal; budgetMs?: number; client?: BillingPostClient },
-): Promise<{ summary: string; recentConversations: Array<{ role: string; content: string }>; degraded?: 'budget' | 'aborted' }> {
+  opts?: { signal?: AbortSignal; budgetMs?: number; client?: BillingPostClient; pricing?: AuxPricing | null },
+): Promise<{ summary: string; recentConversations: Array<{ role: string; content: string }>; degraded?: 'budget' | 'aborted'; usage?: CompactionUsage; costCny?: number | null }> {
   const { summary: existingSummary, rows } = deriveConversationRows(db, taskId);
   const invariantText = readTaskInvariantBlock(db, taskId);
   const cw = Number(contextWindow) > 0 ? Number(contextWindow) : 128_000;
@@ -329,6 +354,7 @@ export async function compactTaskConversations(
     budgetMs,
     invariantText,
     client: opts?.client,
+    pricing: opts?.pricing,
   });
   // 预算用尽 / 用户中止 ⇒ **回退规则摘要但绝不推进边界**：本轮模型看的是这份临时摘要，
   //   下一轮仍会从同一 boundary 重试压缩（"压了一半就当作压完"会把没进摘要的行永久遮蔽）。
@@ -339,11 +365,12 @@ export async function compactTaskConversations(
       summary: appendTaskInvariant(transient || existingSummary, invariantText),
       recentConversations: rows.slice(boundary).map(r => ({ role: r.role, content: r.content })),
       degraded: comp.degraded,
+      ...(comp.usage ? { usage: comp.usage, costCny: comp.costCny ?? null } : {}),
     };
   }
   const newSummary = comp.summary;
   if (!newSummary) {
-    return { summary: existingSummary, recentConversations: rows.map(r => ({ role: r.role, content: r.content })) };
+    return { summary: existingSummary, recentConversations: rows.map(r => ({ role: r.role, content: r.content })), ...(comp.usage ? { usage: comp.usage, costCny: comp.costCny ?? null } : {}) };
   }
 
   // 持久化：边界（最后被遮蔽行 rowid）+ 摘要（context_json）+ [压缩] 会话行（UI/审计可见）
@@ -364,5 +391,5 @@ export async function compactTaskConversations(
     .run(crypto.randomUUID(), taskId, `[压缩] ${mergedSummary}`);
   logger.info({ taskId: taskId.slice(0, 8), shadowed: older.length, kept: rows.length - boundary, summaryLen: mergedSummary.length, merged: !!existingSummary?.trim() }, '上下文压缩完成并持久化');
 
-  return { summary: mergedSummary, recentConversations: rows.slice(boundary).map(r => ({ role: r.role, content: r.content })) };
+  return { summary: mergedSummary, recentConversations: rows.slice(boundary).map(r => ({ role: r.role, content: r.content })), ...(comp.usage ? { usage: comp.usage, costCny: comp.costCny ?? null } : {}) };
 }

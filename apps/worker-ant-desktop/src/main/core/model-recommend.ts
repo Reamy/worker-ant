@@ -21,6 +21,16 @@
 import type { TaskArchetype } from './task-archetype.js';
 import { CAPABILITY_DEMAND, compareModelCapabilities, deriveModelCapabilities } from './model-request.js';
 import { parseModelCapabilities } from './model-availability.js';
+import { categoryStrengthOf, TASK_FIT_CATEGORY_LABEL, type TaskFitCategory } from '@worker-ant/shared-types';
+import { taskCategoryOf } from './model-category-fit.js';
+
+/** zx_20261219_2 S3：类别契合人话（唯一成文处）：`规划首选（强 5）` / `编码可用（强 3）` / `视觉设计·未评估`。 */
+export function categoryFitText(category: TaskFitCategory, strength: number | null): string {
+  const label = TASK_FIT_CATEGORY_LABEL[category];
+  if (strength === null) return `${label}·未评估`;
+  const tier = strength >= 5 ? '首选' : strength >= 3 ? '可用' : '兜底';
+  return `${label}${tier}（强 ${strength}）`;
+}
 
 /** 推荐条数上限（米勒 7±2：候选固定 3 个；不展示全目录长表）。 */
 export const RECOMMEND_LIMIT = 3;
@@ -106,8 +116,10 @@ export interface ModelRecommendation {
   outputPricePer1k: number | null;
   /** 币种代码（`USD`/`CNY`…）；未知 ⇒ `null`（不默认 CNY）。 */
   currency: string | null;
-  /** 一行理由（能力匹配 + 价格；不含换行）。 */
+  /** 一行理由（能力匹配 + 价格 + 类别契合；不含换行）。 */
   reason: string;
+  /** zx_20261219_2 S3：四类任务的类别契合（非四类任务无此键）。 */
+  categoryFit?: { category: TaskFitCategory; label: string; strength: number | null };
 }
 
 export interface RecommendModelsInput {
@@ -117,6 +129,8 @@ export interface RecommendModelsInput {
   limit?: number;
   /** 有图片族附件 ⇒ 硬需 `vision`（与执行侧 `deriveModelCapabilities(archetype, { hasMedia })` 同参）。 */
   hasMedia?: boolean;
+  /** zx_20261219_2 S3：规划子档（true ⇒ 类别按 planning 排序；缺省 false）。 */
+  planProfile?: boolean;
 }
 
 function finiteNumberOrNull(v: unknown): number | null {
@@ -174,6 +188,8 @@ interface Scored {
   weighted: number | null;
   /** `true` = ANS 目录明说可用；`null`（未声明）排在其后。 */
   avail: boolean | null;
+  /** zx_20261219_2 S3：类别强度（未评估 ⇒ -1，排在已评估之后；非四类恒 -1 ⇒ 旧次序不变）。 */
+  categoryStrength: number;
 }
 
 /**
@@ -185,6 +201,7 @@ export function recommendModels(input: RecommendModelsInput): ModelRecommendatio
   const rows = Array.isArray(input.catalog) ? (input.catalog as RecommendCatalogRow[]) : [];
   const rawLimit = Number(input.limit);
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : RECOMMEND_LIMIT;
+  const category = taskCategoryOf({ archetype: input.archetype, planProfile: input.planProfile });
 
   const scored: Scored[] = [];
   for (const row of rows) {
@@ -203,6 +220,7 @@ export function recommendModels(input: RecommendModelsInput): ModelRecommendatio
     const inputPricePer1k = finiteNumberOrNull(row.input_price_per_1k);
     const outputPricePer1k = finiteNumberOrNull(row.output_price_per_1k);
     const currency = trimmedString(row.provider_currency) || null;
+    const strength = category ? categoryStrengthOf(model, category) : null;
     const rec: ModelRecommendation = {
       model,
       modelId: trimmedString(row.id),
@@ -213,18 +231,23 @@ export function recommendModels(input: RecommendModelsInput): ModelRecommendatio
       outputPricePer1k,
       currency,
       reason: '',
+      ...(category ? { categoryFit: { category, label: TASK_FIT_CATEGORY_LABEL[category], strength } } : {}),
     };
     const absent = softMissing.length > 0 ? `（缺 ${softMissing.join('、')}）` : '';
-    rec.reason = `能力匹配 ${rec.capabilityMatch}${absent} · 价格 ${priceSummaryText({ inputPricePer1k, outputPricePer1k, currency })}`;
+    const fitTxt = category ? ` · 类别契合：${categoryFitText(category, strength)}` : '';
+    rec.reason = `能力匹配 ${rec.capabilityMatch}${absent} · 价格 ${priceSummaryText({ inputPricePer1k, outputPricePer1k, currency })}${fitTxt}`;
     scored.push({
       rec,
       softMissing: softMissing.length,
       weighted: weightedPriceOf(inputPricePer1k, outputPricePer1k),
       avail: row.available === true ? true : null,
+      categoryStrength: strength === null ? -1 : strength,
     });
   }
 
   scored.sort((a, b) => {
+    // ⓪ zx_20261219_2 S3：四类任务先按类别强度降序（已评估在前；非四类/全未评估 ⇒ 恒等，旧次序不变）
+    if (a.categoryStrength !== b.categoryStrength) return b.categoryStrength - a.categoryStrength;
     // ① 能力匹配：软需缺项少者优先
     if (a.softMissing !== b.softMissing) return a.softMissing - b.softMissing;
     // ② 有价优先（价格未知不是 0 价，不冒充最便宜）

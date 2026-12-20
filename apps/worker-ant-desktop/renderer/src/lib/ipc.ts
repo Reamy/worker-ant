@@ -16,6 +16,9 @@ import type { ProjectExperience } from '../../../src/main/core/project-experienc
 import type { ImprovementCard } from '../../../src/main/core/improvement-cards.js';
 // zx_20261130_5 S3：后台作业形状取 main 侧真源（仅类型引用）。
 import type { BackgroundJobView } from '../../../src/main/core/background-jobs.js';
+// zx_20261220_5 S2：产出物版本目录/单版正文形状取 main 侧真源（仅类型，打包期擦除）。
+import type { DeliverableVersionMeta, DeliverableVersionContent } from '../../../src/main/core/deliverable-version-view.js';
+export type { DeliverableVersionMeta, DeliverableVersionContent };
 export type { ProjectExperience };
 // zx_20261016_3 批四（M34）：自产提案的形状与**决策词表**同取自 main 侧真源（`core/self-evolve.ts`，
 //   该模块刻意做成零运行期 import 正是为了 renderer 能引它的值——见其头注释）。手抄一份会漂的镜像不行。
@@ -88,7 +91,8 @@ import type { TierCatalogPayload } from '../../../src/main/core/tier-catalog.js'
 // zx_20261022_3 批九: 档位用量形状同引 main 真源（`core/tier-usage.ts`），不手抄镜像。
 import type { TierUsagePayload } from '../../../src/main/core/tier-usage.js';
 // zx_20261023_5 批五: 云端权益上屏形状同引 main IPC 真源（仅类型，打包期擦除——该文件运行期 import electron）。
-import type { CloudEntitlementPayload, ProFeatureGatePayload } from '../../../src/main/ipc/license.ipc.js';
+import type { CloudEntitlementPayload, LicenseClaimResponse, LicensePricingPayload, ProFeatureGatePayload } from '../../../src/main/ipc/license.ipc.js';
+export type { LicenseClaimResponse, LicensePricingPayload } from '../../../src/main/ipc/license.ipc.js';
 // zx_20261029_2 M6: 单项 Pro 能力的键（词表只在 main 落一处；渲染层只传键名，不手抄档位判断）。
 import type { ProFeature } from '../../../src/main/core/pro-gate.js';
 // zx_20261108_1 B6: 产出物筛选/排序参数与 main 侧**共用同一份定义**（仅类型，打包期擦除）——
@@ -1130,6 +1134,10 @@ export interface LocalSkillRow {
 }
 
 export const skills = {
+  /** zx_20261220_2 S2：技能「注入→调用→成败」只读漏斗（main 侧 `querySkillFunnel` 同源结果）。 */
+  funnel: (input?: { projectId?: string; days?: number }) =>
+    ipcCall<import('../../../src/main/core/skill-usage-stats.js').SkillFunnelResult>('skills:funnel', input),
+
   listDrafts: (projectId?: string) =>
     ipcCall<{ drafts: SkillDraftRow[] }>('skills:listDrafts', { projectId }),
 
@@ -1243,6 +1251,10 @@ export const deliverables = {
   // zx_20260914 M2-2: 图片成果就地预览（主进程读盘转 data URL；三种失败各自有 reason）
   previewImage: (id: string) =>
     ipcCall<{ dataUrl?: string; size?: number; mime?: string; unsupported?: boolean; reason?: string; limit?: number }>('deliverable:previewImage', { id }),
+
+  // zx_20261220_5 S2：按需取单版正文（版本目录元数据随 `deliverable:preview` 下发，点哪版取哪版）
+  versionContent: (id: string, version: number) =>
+    ipcCall<DeliverableVersionContent | null>('deliverable:versionContent', { id, version }),
 };
 
 /** `deliverable:accept` 的 `reason` → 用户看得懂的说明（**一处映射**，列表行与抽屉共用）。 */
@@ -1475,9 +1487,18 @@ export const nodes = {
   // zx_20261218_14 S5：跨机派单接收端管理员确认——判定写口与本机三态模式设置。
   relayDecide: (input: { requestId: string; stage: 'accept' | 'clarify' | 'complete'; decision: 'approved' | 'rejected'; text?: string }) =>
     ipcCall<{ ok: boolean }>('nodes:relayDecide', input),
-  getRelayConfirm: () => ipcCall<{ mode: 'off' | 'accept' | 'full'; modes: string[] }>('nodes:getRelayConfirm'),
-  setRelayConfirm: (mode: 'off' | 'accept' | 'full') => ipcCall<{ ok: boolean; mode: string }>('nodes:setRelayConfirm', { mode }),
+  getRelayConfirm: () => ipcCall<{ mode: RelayConfirmMode; modes: string[]; views: RelayConfirmModeView[] }>('nodes:getRelayConfirm'),
+  setRelayConfirm: (mode: RelayConfirmMode) => ipcCall<{ ok: boolean; mode: string }>('nodes:setRelayConfirm', { mode }),
 };
+
+/** zx_20261219_1 S3：值守方式（本机设置；视图词表由 main `node-relay-approval.ts` 经 IPC 下发）。 */
+export type RelayConfirmMode = 'off' | 'accept' | 'full';
+export interface RelayConfirmModeView {
+  value: RelayConfirmMode;
+  label: string;
+  summary: string;
+  description: string;
+}
 
 // ===== External（「门」·外部 AI 终端接入，zx_20261014_4 批二/批三）=====
 // 形状取 main 侧真源（`core/external-terminals.ts` / `core/external-calls.ts` / `ipc/external.ipc.ts`），
@@ -1819,7 +1840,17 @@ export const license = {
   /** 激活：main 侧**验签通过才落库**；坏件抛 `IpcError('LICENSE_INVALID')`，`message` 即如实原因。 */
   activate: (licenseText: string) => ipcCall<LicenseStatus>('license:activate', licenseText),
   /** 定价与权益（zx_20261005 M11）——真源 `core/pricing.ts`（与 `feature-limits.ts` 同一把尺）；渲染层不自带价格。 */
-  pricing: () => ipcCall<PricingPayload>('license:pricing'),
+  pricing: () => ipcCall<LicensePricingPayload>('license:pricing'),
+  /** zx_20261220_1 S2：提交云许可取件（含 sku）；待签/拒绝/已激活均回 status + message（不抛假成功）。 */
+  claimSubmit: (orderNo: string, sku: string) =>
+    ipcCall<LicenseClaimResponse>('license:claim_submit', { orderNo, sku }),
+  /** 轮询同一订单取件（幂等；已签发时自动本地验签激活并带 license 状态）。 */
+  claimPoll: (orderNo: string) =>
+    ipcCall<LicenseClaimResponse>('license:claim_poll', { orderNo }),
+  /** 桌面内受控收银台窗口（仅 https://*.mbd.pub；main 校验）。 */
+  openCheckout: (sku: string) => ipcCall<{ ok: boolean; sku: string }>('license:open_checkout', { sku }),
+  /** 系统浏览器兜底打开同一商品页。 */
+  checkoutFallback: (sku: string) => ipcCall<{ ok: boolean; sku: string }>('license:checkout_fallback', { sku }),
   /** 档位能力对照（zx_20261018_2 批五）——真源 `core/tier-catalog.ts`；`included` 与真实软闸同一判据。 */
   catalog: () => ipcCall<TierCatalogPayload>('license:catalog'),
   /** 档位用量（zx_20261022_3 批九）——真源 `core/tier-usage.ts`；项目/席位/并发复用既有计数。 */
@@ -1859,6 +1890,17 @@ export const ads = {
     ipcCall<{ ok: boolean; reason?: string }>('ads:dismiss', { campaignId, mode }),
   getState: () => ipcCall<AdsStatePayload>('ads:getState'),
   setEnabled: (enabled: boolean) => ipcCall<{ ok: boolean; enabled: boolean }>('ads:setEnabled', { enabled }),
+};
+
+// zx_20261219_1 S2：桌面端基本信息匿名上报（设置页开关 + 状态）。
+export interface UsageReportStatePayload {
+  enabled: boolean;
+  lastReportedAt: string | null;
+  endpoint: string;
+}
+export const usageReport = {
+  getState: () => ipcCall<UsageReportStatePayload>('usage:getState'),
+  setEnabled: (enabled: boolean) => ipcCall<{ ok: boolean; enabled: boolean }>('usage:setEnabled', { enabled }),
 };
 
 // ===== ANS 端口/托管（zx_20261005 M21 / K-11）=====

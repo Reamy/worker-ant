@@ -146,6 +146,22 @@ export function reapEndActions(
   return out;
 }
 
+/**
+ * zx_20261220_4 S2：当前是否有**已到期**待收割的端动作（与 `reapEndActions` 同一判据/同一 SQL 谓词）。
+ * 供后台作业的 30s 轮询做空转闸：没有到期动作就不入 `wa_jobs` 队列（此前每 30s 无条件落一行，
+ * 真库 `end-action-reaper` 26,151 行而 `wa_end_actions` 实查 0 行）。表缺失/异常 ⇒ false（不编造）。
+ */
+export function hasDueEndActions(db: EndDispatchDb): boolean {
+  try {
+    const row = db.prepare(
+      "SELECT 1 AS hit FROM wa_end_actions WHERE status IN ('pending','delivered') AND expires_at <= datetime('now') LIMIT 1",
+    ).get();
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
 /** 端拉取自己的待办（`pending` → `delivered`；只认本端）。 */
 export function claimEndActions(db: EndDispatchDb, terminalId: string, nowMs: number): EndActionRow[] {
   const now = dbUtc(new Date(nowMs));

@@ -344,14 +344,17 @@ ok(gStart >= 0 && guardSeg.includes("controller.abort(new Error('goal_deviation_
 ok((pip.match(/grantGoalDeviationQuota\(ctx\)/g) || []).length === 2, '★GUI 两处恢复入口均返还额度（搭 settlePause 同一次 ctxJson 写）');
 // IM 恢复入口：统一走 resumeWithQuota，且仓内再无裸置 pending 的恢复写法。
 // zx_20261112_1 B3 增第 7 个入口（IM「继续/恢复」）——逐成员在册，不是把计数放宽。
+// zx_20261220_3 S6：新增「审批 <序号> <选项>」与「重放失败任务」两处（7→9）——逐成员在册。
 const imQuotaSites: Array<[string, string]> = [
   ['resumeWithQuota(ctx.db, taskId);', 'IM「暂停/继续」（B3 新增）'],
-  ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'confirm', ...(isOptionMatch ? { value: msgText } : {}) } });", '审批确认'],
+  ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: isOptionMatch ? 'option' : 'confirm', ...(isOptionMatch ? { value: replyValue } : {}) } });", '审批确认'],
   ['resumeWithQuota(ctx.db, r.taskId, { answer:', '回退路径选项/确认'],
   ['resumeWithQuota(db, task.id);', '编号启动'],
   ["resumeWithQuota(db, task.id, { answer: { source: 'im', decision: 'reply' } });", '直接回复'],
   ['resumeWithQuota(ctx.db, task.id);', '启动指令·指定任务'],
   ['resumeWithQuota(ctx.db, t.id);', '启动指令·唯一任务自动'],
+  ["resumeWithQuota(ctx.db, taskId, { answer: { source: 'im', decision: isOption ? 'option' : 'confirm', ...(isOption ? { value } : {}) } });", '审批 <序号> <选项>（S6 新增）'],
+  ['resumeWithQuota(ctx.db, t.id);', '重放失败任务（S6 新增）'],
 ];
 const imQuotaCount = (imr.match(/resumeWithQuota\(/g) || []).length;
 ok(imQuotaCount === imQuotaSites.length, `★IM ${imQuotaSites.length} 处恢复入口均返还额度（统一写法）`, `命中 ${imQuotaCount} 处`);

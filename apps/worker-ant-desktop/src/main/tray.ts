@@ -16,6 +16,9 @@ let _handlers: { onNavigate: (taskId: string) => void; onPause: (taskId: string)
 let _imUnread = 0;
 // zx_20260912 M3(管子·度量衡): 出站最终未送达(dead)条数——账不只躺在 IM 页里, 不在 IM 页也要看得见。
 let _outboxDead = 0;
+// zx_20261220_5 S1：出站待送达（pending + blocked_quota）条数——「在等配额恢复」也要到场，
+//   否则用户只看到 dead=0，不知道关键通知正排在补发账里。
+let _outboxWaiting = 0;
 
 function fmt(s: number): string {
   return s >= 60 ? `${Math.floor(s / 60)}m${s % 60 ? `${Math.round(s % 60)}s` : ''}` : `${s}s`;
@@ -27,6 +30,7 @@ function syncTooltip(): void {
   if (_runningCount > 0) parts.push(`执行中 ${_runningCount}`);
   if (_imUnread > 0) parts.push(`IM 未读 ${_imUnread}`);
   if (_outboxDead > 0) parts.push(`出站未送达 ${_outboxDead}`);
+  if (_outboxWaiting > 0) parts.push(`出站待送达 ${_outboxWaiting}`);
   tray.setToolTip(parts.length > 0 ? `${_engineTooltip} · ${parts.join(' · ')}` : _engineTooltip);
 }
 
@@ -47,6 +51,11 @@ function rebuildMenu(): void {
   // zx_20260912 M3: 未送达到场——同一通道(main 注入 onOpenOutbox)，落页即自动展开补发账明细。
   if (_outboxDead > 0) {
     template.push({ label: `出站未送达 ${_outboxDead} 条 →`, click: () => _handlers.onOpenOutbox?.() });
+    template.push({ type: 'separator' });
+  }
+  // zx_20261220_5 S1: 待送达（待补发 + 等待配额恢复）同样到场——同一跳转通道，落页即展开明细。
+  if (_outboxWaiting > 0) {
+    template.push({ label: `出站待送达 ${_outboxWaiting} 条 →`, click: () => _handlers.onOpenOutbox?.() });
     template.push({ type: 'separator' });
   }
   if (_menuTasks.length > 0) {
@@ -145,6 +154,17 @@ export function updateTrayOutboxDead(n: number, onOpenOutbox?: () => void): void
   if (changed) rebuildMenu();
 }
 
+/** zx_20261220_5 S1：出站待送达（pending + blocked_quota）条数叠加进 tooltip + 菜单项（与 updateTrayOutboxDead 同构）。
+ *  数字与 20s 补发扫描**同源同尺**（同一 `outboxStats`）；n 未变时不重建菜单。 */
+export function updateTrayOutboxWaiting(n: number, onOpenOutbox?: () => void): void {
+  const next = Math.max(0, Number(n) || 0);
+  const changed = next !== _outboxWaiting || (!!onOpenOutbox && _handlers.onOpenOutbox !== onOpenOutbox);
+  _outboxWaiting = next;
+  if (onOpenOutbox) _handlers.onOpenOutbox = onOpenOutbox;
+  syncTooltip();
+  if (changed) rebuildMenu();
+}
+
 /** D2(2026-09-08_1 事上磨练): 以在场快照重建托盘菜单——运行任务直达/暂停；空数组恢复基础菜单 */
 export function setTrayRunningMenu(tasks: Array<{ taskId: string; title: string; elapsedSec: number; stale: boolean }>, handlers?: { onNavigate: (taskId: string) => void; onPause: (taskId: string) => void }): void {
   _menuTasks = tasks || [];
@@ -162,5 +182,6 @@ export function destroyTray(): void {
   _runningCount = 0;
   _imUnread = 0;
   _outboxDead = 0;
+  _outboxWaiting = 0;
   _menuTasks = [];
 }

@@ -10,9 +10,9 @@
  * （`tier-catalog` / `pricing` / `tier-usage`）——本组件只上屏，不自行加档、不重算容量。
  */
 import { Package, RefreshCw, Monitor, Cpu, ListTree } from 'lucide-react';
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Button } from '../ui';
-import { ads as adsApi, type AdsStatePayload } from '../../lib/ipc';
+import { ads as adsApi, license as licenseApi, usageReport as usageReportApi, type AdsStatePayload, type UsageReportStatePayload } from '../../lib/ipc';
 import { Section } from '../ui/Card';
 import Switch from './Switch';
 import UsageBar from './UsageBar';
@@ -26,9 +26,8 @@ import {
 } from '../../lib/settings-options';
 import { formatDbTime } from '../../lib/deliverable-view';
 import { seatText } from '../../lib/seat-view';
-import type { LicenseStatus, FounderModeState } from '../../lib/ipc';
+import type { LicenseClaimResponse, LicensePricingPayload, LicenseStatus, FounderModeState } from '../../lib/ipc';
 import type { CloudEntitlementPayload } from '../../../../src/main/ipc/license.ipc.js';
-import type { PricingPayload } from '../../../../src/main/core/pricing.js';
 import type { TierCatalogPayload } from '../../../../src/main/core/tier-catalog.js';
 import type { TierUsagePayload } from '../../../../src/main/core/tier-usage.js';
 
@@ -45,7 +44,7 @@ export interface LicenseSectionProps {
   cloudBusy: boolean;
   cloudMsg: string;
   refreshCloudEntitlement: () => Promise<void>;
-  pricing: PricingPayload | null;
+  pricing: LicensePricingPayload | null;
   catalog: TierCatalogPayload | null;
   usage: TierUsagePayload | null;
   founder: FounderModeState | null;
@@ -62,6 +61,8 @@ export interface LicenseSectionProps {
   handleCheckUpdate: () => Promise<void>;
   advBool: Record<string, boolean>;
   toggleAdvancedBool: (key: string, on: boolean) => Promise<void>;
+  /** zx_20261220_1 S2：自助取件激活成功后把新许可状态交给设置页（刷新档位/用量）。 */
+  onClaimActivated?: (next: LicenseStatus) => void;
 }
 
 export default function LicenseSection(p: LicenseSectionProps) {
@@ -75,6 +76,120 @@ export default function LicenseSection(p: LicenseSectionProps) {
       .then((r) => setAdsState((s) => (s ? { ...s, enabled: r.enabled } : s)))
       .catch(() => { void adsApi.getState().then(setAdsState).catch(() => { /* 回读失败保持乐观态 */ }); });
   };
+  // zx_20261219_1 S2：匿名使用统计开关（真源 main `usage_report.enabled`，缺省开；仅打包版实际上报）。
+  const [usageState, setUsageState] = useState<UsageReportStatePayload | null>(null);
+  useEffect(() => { usageReportApi.getState().then(setUsageState).catch(() => { /* 读不到不显示该栏 */ }); }, []);
+  const toggleUsageReport = (v: boolean): void => {
+    setUsageState((s) => (s ? { ...s, enabled: v } : s));
+    void usageReportApi.setEnabled(v)
+      .then((r) => setUsageState((s) => (s ? { ...s, enabled: r.enabled } : s)))
+      .catch(() => { void usageReportApi.getState().then(setUsageState).catch(() => { /* 回读失败保持乐观态 */ }); });
+  };
+  // zx_20261220_1 S2：桌面内购买 SKU 选择 + 受控收银台 + 订单号取件 + 轮询自动激活（本地验签由 main 完成）。
+  const skus = p.pricing?.skus ?? [];
+  const [pickedSku, setPickedSku] = useState('pro-monthly');
+  const effectiveSku = skus.some((s) => s.id === pickedSku) ? pickedSku : (skus[0]?.id ?? '');
+  const [purchaseBusy, setPurchaseBusy] = useState(false);
+  const [purchaseMsg, setPurchaseMsg] = useState('');
+  const [orderNo, setOrderNo] = useState('');
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimPhase, setClaimPhase] = useState<'idle' | 'waiting' | 'done' | 'failed'>('idle');
+  const [claimMsg, setClaimMsg] = useState('');
+  const [claimWaitSec, setClaimWaitSec] = useState(0);
+  const pollTimerRef = useRef<number | undefined>(undefined);
+  const pollOrderRef = useRef('');
+  const pollStartedRef = useRef(0);
+  const stopPolling = (): void => {
+    if (pollTimerRef.current !== undefined) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = undefined;
+    }
+  };
+  useEffect(() => () => stopPolling(), []);
+  const finishClaim = (r: LicenseClaimResponse): boolean => {
+    if (r.status === 'issued' && r.license) {
+      stopPolling();
+      setClaimBusy(false);
+      setClaimPhase('done');
+      setClaimMsg(r.message || '已激活');
+      p.onClaimActivated?.(r.license);
+      return true;
+    }
+    if (r.status === 'pending') {
+      setClaimPhase('waiting');
+      setClaimMsg(r.message || '已提交取件，等待签发中…');
+      return false;
+    }
+    stopPolling();
+    setClaimBusy(false);
+    setClaimPhase('failed');
+    setClaimMsg(r.message || '取件失败');
+    return true;
+  };
+  const startPolling = (order: string): void => {
+    stopPolling();
+    pollOrderRef.current = order;
+    pollStartedRef.current = Date.now();
+    setClaimWaitSec(0);
+    // 递归 setTimeout（不新增 setInterval 真源，守 G4 全局定时器纪律）
+    const tick = (): void => {
+      const elapsed = Math.floor((Date.now() - pollStartedRef.current) / 1000);
+      setClaimWaitSec(elapsed);
+      if (elapsed >= 300) {
+        stopPolling();
+        setClaimBusy(false);
+        setClaimPhase('failed');
+        setClaimMsg('等待签发超时（5 分钟）——订单已提交，稍后可再次点「获取授权」查询');
+        return;
+      }
+      void licenseApi.claimPoll(pollOrderRef.current)
+        .then((r) => { if (!finishClaim(r)) pollTimerRef.current = window.setTimeout(tick, 5000); })
+        .catch((e) => { setClaimMsg(`查询中：${(e as Error).message}`); pollTimerRef.current = window.setTimeout(tick, 5000); });
+    };
+    pollTimerRef.current = window.setTimeout(tick, 5000);
+  };
+  async function submitClaim(): Promise<void> {
+    const o = orderNo.trim();
+    if (!o) { setClaimPhase('failed'); setClaimMsg('请先填写面包多订单号'); return; }
+    stopPolling();
+    setClaimBusy(true);
+    setClaimPhase('waiting');
+    setClaimMsg('正在提交取件…');
+    setClaimWaitSec(0);
+    try {
+      const r = await licenseApi.claimSubmit(o, effectiveSku);
+      const terminal = finishClaim(r);
+      if (!terminal && r.status === 'pending') startPolling(o);
+    } catch (e) {
+      stopPolling();
+      setClaimBusy(false);
+      setClaimPhase('failed');
+      setClaimMsg(`提交失败：${(e as Error).message}`);
+    }
+  }
+  async function openCheckout(useFallback: boolean): Promise<void> {
+    if (!effectiveSku) return;
+    setPurchaseBusy(true);
+    setPurchaseMsg('');
+    try {
+      if (useFallback) await licenseApi.checkoutFallback(effectiveSku);
+      else await licenseApi.openCheckout(effectiveSku);
+      setPurchaseMsg(useFallback ? '已在系统浏览器打开面包多商品页；支付后回到此处填订单号' : '已打开面包多收银台；支付后回到此处填订单号');
+    } catch (e) {
+      if (!useFallback) {
+        try {
+          await licenseApi.checkoutFallback(effectiveSku);
+          setPurchaseMsg('桌面窗口打开失败，已改用系统浏览器');
+        } catch (e2) {
+          setPurchaseMsg(`打开失败：${(e2 as Error).message}`);
+        }
+      } else {
+        setPurchaseMsg(`打开失败：${(e as Error).message}`);
+      }
+    } finally {
+      setPurchaseBusy(false);
+    }
+  }
   /** 高级区一行：中文名 + 键名 + 开关（键全部由白名单派生，新增键自动进区）。 */
   const advRow = (key: string) => (
     <div key={key} className="flex items-center justify-between gap-3 sm:gap-4">
@@ -170,15 +285,67 @@ export default function LicenseSection(p: LicenseSectionProps) {
             </span>
           </div>
           <p className="text-xs text-ink-mute">
-            购买/续期时把「本机指纹」发给签发方（每台机器一个{p.lic?.deviceCap != null ? `，当前档位一份许可最多绑 ${p.lic.deviceCap} 台` : ''}）。
+            购买/自助取件会自动提交本机指纹（每台机器一个{p.lic?.deviceCap != null ? `，当前档位一份许可最多绑 ${p.lic.deviceCap} 台` : ''}）；如需人工签发可复制上方指纹。
           </p>
           <p className="text-xs text-ink-mute/80">指纹取自本机硬件标识，换网络、改机器名不会变；仅在本机读不到硬件标识时才退回合成指纹。</p>
-          <div className="flex justify-between">
-            <span className="text-ink-mute">购买 / 升级</span>
-            {p.pricing?.purchaseUrl ? (
-              <a href={p.pricing.purchaseUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">
-                前往购买
-              </a>
+          <div className="pt-3 border-t mt-3" data-license-purchase>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-ink-soft">购买 / 升级</span>
+              <span className="text-mini text-ink-mute">支付在面包多完成 · 工蚁不采集支付信息</span>
+            </div>
+            {skus.length > 0 ? (
+              <>
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2" data-license-skus>
+                  {skus.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      data-license-sku={s.id}
+                      aria-pressed={effectiveSku === s.id}
+                      onClick={() => setPickedSku(s.id)}
+                      className={`text-left px-3 py-2 rounded-control border ${effectiveSku === s.id ? 'border-accent bg-accent-soft' : 'border-line bg-surface hover:bg-paper'}`}
+                    >
+                      <span className="block text-sm font-medium">{s.label}</span>
+                      <span className="block text-xs text-ink-mute">¥{s.priceCny}{s.perpetual ? ' · 永久' : ` · ${s.termDays} 天`}</span>
+                      <span className="block text-mini text-ink-mute mt-0.5">{s.summary}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 mt-2">
+                  <Button size="sm" onClick={() => void openCheckout(false)} loading={purchaseBusy} loadingText="打开中…">
+                    在桌面内去支付
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => void openCheckout(true)}>
+                    在系统浏览器打开
+                  </Button>
+                </div>
+                {purchaseMsg && <p className="text-xs text-ink-mute mt-1" data-license-purchase-msg>{purchaseMsg}</p>}
+                <div className="mt-3 pt-2 border-t" data-license-claim>
+                  <label className="block text-xs text-ink-mute mb-1" htmlFor="license-order-no">支付完成后填写面包多订单号</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="license-order-no"
+                      value={orderNo}
+                      onChange={(e) => setOrderNo(e.target.value)}
+                      placeholder="面包多订单号"
+                      className="flex-1 px-2 py-1 border rounded text-xs font-mono"
+                    />
+                    <Button size="sm" variant="secondary" onClick={() => void submitClaim()} loading={claimBusy && claimPhase !== 'waiting'} loadingText="提交中…" disabled={claimBusy && claimPhase === 'waiting'}>
+                      获取授权
+                    </Button>
+                  </div>
+                  {claimMsg && (
+                    <p data-license-claim-status={claimPhase} className={`text-xs mt-1 ${claimPhase === 'done' ? 'text-ok' : claimPhase === 'failed' ? 'text-warn' : 'text-ink-mute'}`}>
+                      {claimPhase === 'waiting' ? `${claimMsg}（已等待 ${claimWaitSec} 秒）` : claimMsg}
+                    </p>
+                  )}
+                </div>
+              </>
+            ) : p.pricing?.purchaseUrl ? (
+              <div className="flex justify-between mt-1">
+                <span className="text-ink-mute">购买渠道</span>
+                <a href={p.pricing.purchaseUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">前往购买</a>
+              </div>
             ) : (
               <span className="text-ink-mute">购买渠道筹备中（入口即将开放）</span>
             )}
@@ -200,6 +367,24 @@ export default function LicenseSection(p: LicenseSectionProps) {
               ) : (
                 <p className="text-xs text-ink-mute">当前档位不展示赞助内容。</p>
               )}
+            </div>
+          )}
+
+          {/* zx_20261219_1 S2：桌面端基本信息匿名上报开关与字段说明（隐私透明；可随时关闭） */}
+          {usageState && (
+            <div className="pt-3 border-t mt-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm text-ink-soft">匿名使用统计</p>
+                  <p className="text-xs text-ink-mute mt-0.5">
+                    仅上报：随机安装 ID、版本、系统/架构、许可档位；不含账号、任务、文件内容；每次启动与每 6 小时一次；仅安装版上报，开发环境不上报。
+                  </p>
+                  {usageState.lastReportedAt && (
+                    <p className="text-micro text-ink-mute mt-0.5">上次成功：{formatDbTime(usageState.lastReportedAt) || usageState.lastReportedAt}</p>
+                  )}
+                </div>
+                <Switch on={usageState.enabled} onToggle={toggleUsageReport} label="匿名使用统计" />
+              </div>
             </div>
           )}
 
@@ -365,21 +550,24 @@ export default function LicenseSection(p: LicenseSectionProps) {
               </p>
             </div>
           )}
-          <div className="pt-3 border-t mt-3">
-            <textarea
-              value={p.licInput}
-              onChange={(e) => p.setLicInput(e.target.value)}
-              rows={3}
-              placeholder="粘贴许可文本（WA-LICENSE-v1.…）"
-              className="w-full px-2 py-1 border rounded text-xs font-mono"
-            />
-            <div className="flex items-center gap-2 mt-2">
-              <Button variant="secondary" size="sm" onClick={p.handleActivateLicense} loading={p.licBusy} loadingText="激活中…">
-                激活
-              </Button>
-              {p.licMsg && <span className="text-xs text-ink-mute">{p.licMsg}</span>}
+          <details className="pt-3 border-t mt-3" data-license-manual-activate>
+            <summary className="cursor-pointer text-xs text-ink-mute select-none">已有许可文本？手动激活</summary>
+            <div className="mt-2">
+              <textarea
+                value={p.licInput}
+                onChange={(e) => p.setLicInput(e.target.value)}
+                rows={3}
+                placeholder="粘贴许可文本（WA-LICENSE-v1.…）"
+                className="w-full px-2 py-1 border rounded text-xs font-mono"
+              />
+              <div className="flex items-center gap-2 mt-2">
+                <Button variant="secondary" size="sm" onClick={p.handleActivateLicense} loading={p.licBusy} loadingText="激活中…">
+                  激活
+                </Button>
+                {p.licMsg && <span className="text-xs text-ink-mute">{p.licMsg}</span>}
+              </div>
             </div>
-          </div>
+          </details>
         </div>
       </div>
 

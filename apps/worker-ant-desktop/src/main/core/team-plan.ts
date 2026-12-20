@@ -131,14 +131,22 @@ export function buildTeamPlan(input: TeamPlanInput): TeamPlan {
   // ---- 角色 / 权重建议（逐节点） ----
   for (const { node, profile, reliability } of profiles) {
     const applicable = node.node_id === input.localNodeId || canChangePeer;
+    const st = node.status && typeof node.status === 'object' ? node.status as Record<string, unknown> : {};
+    const basis = st.capacity_basis && typeof st.capacity_basis === 'object' ? st.capacity_basis as Record<string, unknown> : {};
+    const bnRaw = basis.bottleneck;
+    const bottleneck = bnRaw === 'cpu' || bnRaw === 'mem' || bnRaw === 'slot' || bnRaw === 'disk' ? bnRaw : null;
+    const fsRaw = st.free_slots;
+    const freeSlots = typeof fsRaw === 'number' && Number.isFinite(fsRaw) && fsRaw >= 0 ? Math.floor(fsRaw) : null;
     const advice = suggestNodeRole({
       online: profile.online,
       currentRole: node.role,
       weight: profile.weight,
       capacityFreeRatio: profile.freeRatio,
-      bottleneck: null,
-      freeSlots: null,
+      bottleneck,
+      freeSlots,
       reliability,
+      capabilities: profile.categories,
+      positions: profile.positions ?? [],
     });
     if (advice.suggested !== node.role && advice.confidence !== 'low') {
       roleChanges.push({

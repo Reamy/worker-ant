@@ -15,6 +15,7 @@
  *
  * 跑法：`apps/worker-ant-desktop/node_modules/.bin/tsx scripts/rr_zx_20261207_1_s6_baseline.ts`
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -31,6 +32,10 @@ const root = path.resolve(__dirname, '..');
 const dbPath = path.join(root, 'data', 'worker-ant-server.db');
 if (!fs.existsSync(dbPath)) {
   console.log(`SKIP：找不到 ${dbPath}（本机无运行库，无法复跑基线）`);
+  process.exit(0);
+}
+if (!liveDbAccessAllowed()) {
+  console.log(liveDbSkipLine('基线统计需读 data/worker-ant-server.db'));
   process.exit(0);
 }
 const db = new DatabaseSync(dbPath, { readOnly: true });

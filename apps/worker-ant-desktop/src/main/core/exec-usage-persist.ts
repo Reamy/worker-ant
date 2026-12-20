@@ -4,7 +4,7 @@
  * 只做一件事：把真值/旧值、四源分账、全口径费用、预算比例与迁移 WARN 写到 `ctxJson`。
  * 两个收口出口（正常 run_close / finalize 提前终止）共用同一实现，避免两处各拼一份。
  */
-import { buildUsageBreakdown, priceUsage, usagePairFromRaw, type UsagePair } from './usage-accounting.js';
+import { buildUsageBreakdown, rollupAllInCost, usagePairFromRaw, type UsagePair } from './usage-accounting.js';
 import { readCacheReadings } from './fold-cache-math.js';
 
 /**
@@ -40,11 +40,13 @@ export interface UsagePersistInput {
   main: { prompt: number; completion: number; tokens: number; cost: number };
   side?: UsagePair;
   sideTokens?: number;
+  /** zx_20261220_3 S1：旁路已记录的真实成本（CNY）；缺省 ⇒ 全口径按主模型价回退估算。 */
+  sideCostCny?: number;
   legacy: { prompt: number; completion: number; tokens: number; cost: number };
   accountingV2: boolean;
   tokenGateOnReal: boolean;
   usageReconciled: 'ok' | 'mismatch' | 'fallback';
-  pricing: { inputPricePer1k: number; outputPricePer1k: number; cnyRate: number; inUsd: boolean };
+  pricing: { inputPricePer1k: number; outputPricePer1k: number; cnyRate: number; inUsd: boolean; cacheReadPricePer1k?: number | null };
   modelName: string;
   maxTokens: number;
   maxCost: number;
@@ -59,12 +61,9 @@ export function persistMainUsage(input: UsagePersistInput): void {
   const accPrompt = input.accountingV2 ? input.main.prompt : input.legacy.prompt;
   const accComp = input.accountingV2 ? input.main.completion : input.legacy.completion;
   const accTokens = input.accountingV2 ? input.main.tokens : input.legacy.tokens;
-  const accCost = input.accountingV2 ? input.main.cost : input.legacy.cost;
   // zx_20261212_1 P2（A-F10，用户拍板「对齐逐步真值」）：`cost_estimate.cost` 改用**逐步真实入账** `input.main.cost`
   //   （Σ 各步按各步模型价累加的 CNY），不再用"累计 token × 末模型单价"重算——换模型时后者把便宜模型跑的 token
   //   也按末模型价算，偏高 10–31%（真标本 S1 68.19 vs 52.16、75d9203b 114.02 vs 100.89）。与 `cost_used`（硬闸读它）同源。
-  const rawCost = (accPrompt / 1000) * pricing.inputPricePer1k + (accComp / 1000) * pricing.outputPricePer1k; // 仅作单价/旁路分解
-  const costCny = rawCost * pricing.cnyRate;
   const trueCny = Number(input.main.cost) || 0;
   const ce: Record<string, unknown> = {
     cost: Math.round(trueCny * 1_000_000) / 1_000_000,
@@ -88,6 +87,11 @@ export function persistMainUsage(input: UsagePersistInput): void {
   ce.cache_write_tokens = cacheReadings.cache_write_tokens;
   ce.cache_hit_rate = cacheReadings.cache_hit_rate;
   ce.cache_readings_source = cacheReadings.cache_readings_source;
+  // zx_20261219_3 S3：成本已按缓存折扣计价（exec-step/model-cost 同源）；记录所用缓存单价供核对（缺省不写）。
+  if (pricing.cacheReadPricePer1k !== undefined) {
+    ce.cache_read_price_per_1k = pricing.cacheReadPricePer1k;
+    ce.cache_pricing_source = pricing.cacheReadPricePer1k !== null ? 'catalog:cache_read_price_per_1k' : 'list-price-fallback';
+  }
   const breakdown = buildUsageBreakdown({
     main: { input: accPrompt, output: accComp },
     side: input.side ?? { input: 0, output: 0 },
@@ -95,10 +99,20 @@ export function persistMainUsage(input: UsagePersistInput): void {
     bg_review: usagePairFromRaw(ctxJson.bg_review_usage),
   });
   ce.all_in_tokens = breakdown.total.input + breakdown.total.output;
-  // zx_20261212_1 P2（A-F10）：主账已对齐 trueCny；旁路/预演/后台成本仍是估算（无逐步真值），
-  //   故全口径成本 = 逐步真值主账 + 「旧全口径 − 旧主账估算」的旁路部分，避免把主账又按末模型单价重算回去。
-  const allInOld = priceUsage(breakdown.total, pricing.inputPricePer1k, pricing.outputPricePer1k, pricing.cnyRate);
-  ce.all_in_cost = Math.round((trueCny + Math.max(0, allInOld - costCny)) * 1_000_000) / 1_000_000;
+  // zx_20261220_3 S1「同账」：全口径成本统一由 `rollupAllInCost` 合成——各项有真实记录成本就用真实值
+  //   （sideCostCny / prelude_usage.cost_cny / bg_review_usage.cost_cny），缺省回退主模型价估算并标 estimated
+  //   （与旧公式逐值一致：旧数据数值不漂移）。旧 `usage_breakdown` 形状不变，分项成本纯追加到 `cost_breakdown`。
+  const rollup = rollupAllInCost({
+    mainCostCny: trueCny,
+    mainPricing: { inputPricePer1k: pricing.inputPricePer1k, outputPricePer1k: pricing.outputPricePer1k, cnyRate: pricing.cnyRate },
+    breakdown,
+    sideCostCny: input.sideCostCny,
+    preludeRaw: ctxJson.prelude_usage,
+    bgReviewRaw: ctxJson.bg_review_usage,
+  });
+  ce.all_in_cost = rollup.allInCostCny;
+  ce.cost_breakdown = rollup;
+  ce.cost_breakdown_estimated = rollup.anyEstimated;
   ctxJson.cost_estimate = ce;
   ctxJson.usage_breakdown = breakdown;
   ctxJson.last_model = input.modelName;

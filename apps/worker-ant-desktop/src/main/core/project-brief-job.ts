@@ -16,7 +16,7 @@ import { createLogger } from './logger.js';
 import { auxModelRequest } from './model-request.js';
 import { estimateTokensFromChars } from './token-estimate.js';
 // zx_20261204_1 S5「账」: 辅助 LLM 调用统一记入 ANS。
-import { reportAuxLlmResult } from './aux-llm-usage.js';
+import { reportAuxLlmResult, auxPricingFromOptimal } from './aux-llm-usage.js';
 import {
   BRIEF_INPUT_MAX_CHARS, PROJECT_BRIEF_MAX_TOKENS, composeBriefSourceHash,
   buildProjectBriefPrompt, collectProjectBriefInputs, decideAutoInit, loadProjectBrief,
@@ -290,7 +290,7 @@ export async function runProjectBriefInit(deps: RunProjectBriefInitDeps): Promis
     }
 
     // zx_20261204_1 S5「账」: 有真 usage 才报（`readUsage` 的估算不进 ANS 账——不把「不知道」伪装成「知道」）。
-    reportAuxLlmResult(ansClient, usedModel, result, projectId);
+    reportAuxLlmResult(ansClient, usedModel, result, projectId, auxPricingFromOptimal(current));
     const { tokensIn, tokensOut } = readUsage(result.usage, prompt.length, String(result.text || '').length);
     saveBriefReady(db, projectId, {
       brief,

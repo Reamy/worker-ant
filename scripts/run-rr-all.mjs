@@ -28,6 +28,7 @@
  *   node scripts/run-rr-all.mjs 2026091        # 只跑名字含该子串的（可给多个）
  *   node scripts/run-rr-all.mjs --keep         # 保留日志目录并在结束时报出路径
  *   node scripts/run-rr-all.mjs --fail-fast    # 首次失败后不再调度新脚本（在跑者跑完）
+ *   node scripts/run-rr-all.mjs --allow-live-db # 允许真库旁证段打开活库（须先停桌面；缺省 RR_ALLOW_LIVE_DB=0）
  *
  * 输出：每个脚本一份完整日志落在系统临时目录；失败脚本就地打印
  *   `✗` 断言行（最多 20 行）→ 汇总账上下文 → 尾部 30 行（补充）。
@@ -64,6 +65,8 @@ let jobs = AUTO_JOBS;
 // zx_20261210_1 S6：**真实模型夹具默认不跑**（它们真调 ANS + 真模型，慢且会被上游配额/端点拖住）。
 //   需要证据时显式 `--include-real`（或 RR_INCLUDE_REAL=1）。
 let includeReal = process.env.RR_INCLUDE_REAL === '1';
+/** zx_20261219_2 S6：默认**禁止**子进程打开活库（防 WAL -shm SIGBUS）；显式 --allow-live-db 且先停桌面才放行。 */
+let allowLiveDb = false;
 {
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
@@ -72,6 +75,7 @@ let includeReal = process.env.RR_INCLUDE_REAL === '1';
     else if (a === '--fail-fast') failFast = true;
     else if (a === '--skip-env') { skipEnv = true; explicitSkipEnv = true; }
     else if (a === '--include-real') includeReal = true;
+    else if (a === '--allow-live-db') allowLiveDb = true;
     else if (a === '--jobs') {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 1) {
@@ -234,7 +238,7 @@ function runOne(name) {
       //   这样本机是否开着 dev 桌面（会把共享 better-sqlite3 切成 Electron ABI）**不再影响回归**。
       // zx_20261214_3 B5（M15）：同步日志模式——rr 不建 pino.transport worker（无 exit flush 钩子），
       //   避免满载并发下 `_flushSync took too long (10s)` 把 0 失败的进程退出码翻成 1。
-      env: { ...process.env, WA_LOG_FILE_PREFIX: 'rr', WA_DB_DRIVER: 'node-sqlite', WA_LOG_SYNC_ONLY: '1' },
+      env: { ...process.env, WA_LOG_FILE_PREFIX: 'rr', WA_DB_DRIVER: 'node-sqlite', WA_LOG_SYNC_ONLY: '1', RR_ALLOW_LIVE_DB: allowLiveDb ? '1' : '0' },
     });
     const timeoutTimer = setTimeout(() => {
       timedOut = true;
@@ -270,6 +274,11 @@ function runOne(name) {
 }
 
 console.log(`rr 全量：${scripts.length}/${all.length} 个脚本，并发 ${jobs}${skipEnv ? '，--skip-env' : ''}${includeReal ? '，含真实模型夹具' : ''}，tsx=${path.relative(ROOT, TSX)}`);
+if (allowLiveDb) {
+  console.warn('⚠ --allow-live-db：允许脚本打开活库旁证——请确认桌面已退出（防 WAL -shm SIGBUS）；默认不打开活库（RR_ALLOW_LIVE_DB=0）。');
+} else {
+  console.log('  活库旁证已默认跳过（RR_ALLOW_LIVE_DB=0；需 --allow-live-db 且先停桌面）。');
+}
 if (realSuites.length > 0 && !includeReal) {
   console.log(`· 真实模型夹具 ${realSuites.length} 个默认不跑：${realSuites.join('、')}（需要证据时加 --include-real）`);
 }

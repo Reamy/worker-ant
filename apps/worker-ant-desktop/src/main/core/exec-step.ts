@@ -73,6 +73,13 @@ import { clearModelAvoidForTask } from './model-avoid.js';
 import { contextWaterOf } from './usage-accounting.js';
 // zx_20261216_4 S3「步级上下文瘦身」：步级归因——五源占比 + 折叠命中，落**既有** `injection_bill.step_attribution`。
 import { recordStepAttribution } from './injection-bill.js';
+import type { StepContextSummary } from './step-context-ledger.js';
+import { readingsFromProviderMetadata } from './provider-usage.js';
+import { stepCostWithCache } from './model-cost.js';
+import { isOutputTruncated } from './output-budget.js';
+// zx_20261219_4 S5：同参只读重复提示 + 步数节奏提示（两条有界软提示，不改上限/不暂停）。
+import { observeRepeatRead, repeatReadRunKey, repeatReadNote, fingerprintOfCall } from './repeat-read.js';
+import { stepPaceVerdict, stepReserveStepsOf, type StepPaceState } from './step-pace.js';
 import { stepFoldSnapshotOf } from './tool-result-fold-wire.js';
 import {
   BUDGET_HARD_STOP_TOOLS,
@@ -277,6 +284,12 @@ export function noteAbortedCallEstimated(db: Database.Database, taskId: string, 
 interface StepFinishEvent {
   readonly text?: string;
   readonly usage?: { promptTokens?: number; completionTokens?: number; outputTokens?: number };
+  /** zx_20261219_2 S4：run-stream-sdk 挂在步事件上的本步上下文来源快照（legacy 分支无此键）。 */
+  readonly __ctxSnapshot?: StepContextSummary;
+  /** zx_20261219_3 S1/S3：SDK StepResult 的 providerMetadata（取本步 cacheReadTokens 用于缓存折扣计价）。 */
+  readonly providerMetadata?: unknown;
+  /** zx_20261219_3 S4：SDK StepResult 的 finishReason（'length' ⇒ 输出截断）。 */
+  readonly finishReason?: unknown;
 }
 
 /**
@@ -300,6 +313,8 @@ export interface StepScope {
   readonly modelId?: string;
   get inputPricePer1k(): number;
   get outputPricePer1k(): number;
+  /** zx_20261219_3 S3：输入缓存命中价（每 1k，同 input_price 币种；缺省/null ⇒ 全价）。 */
+  readonly cacheReadPricePer1k?: number | null;
   get ctxWindowForWater(): number;
   get taskGoal(): { goal: string; success_criteria: string; investigate: string[]; } | null;
   get maxTokens(): number;
@@ -617,15 +632,29 @@ export function createStepHandler(d: StepScope) {
         promptTokens: stepPrompt, promptEstimated: stepDelta.estimated,
         ctxChars: d.ctxAssembledChars, completionTokens: d.totalCompletionTokens,
         foldTotal: stepFoldSnapshotOf(d.toolMap),
+        sources: event.__ctxSnapshot ?? null,
+        outputTruncated: isOutputTruncated(event.finishReason),
       });
     } catch { /* 步级归因 best-effort，不阻断步回调 */ }
+    // zx_20261219_3 S4：输出被 length 截断 —— 如实落一行会话提示（不静默当正常结束；不改循环/步数语义）。
+    if (isOutputTruncated(event.finishReason)) {
+      try {
+        d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+          .run(crypto.randomUUID(), d.taskId, '[输出截断] 本步输出达到单步上限（finishReason=length，可能不完整）；请核对产出后继续或收口。');
+      } catch { /* 记不上不阻断执行 */ }
+    }
     const hasToolsNow = ((event as { toolCalls?: Array<unknown> }).toolCalls?.length || 0) > 0;
     // zx_20260904_7 统一记账 (2026-09-04): 每步调用增量写入 ANS billing（与"按模型/趋势"同源；异步失败不阻塞）
     if (stepTokens > 0) {
       try {
-        const stepCost = (stepPrompt / 1000) * d.inputPricePer1k + (stepComp / 1000) * d.outputPricePer1k;
+        // zx_20261219_3 S3：有真实缓存读数与缓存价时按缓存折扣计价（否则逐字旧公式）；与 step-model-router 共用 model-cost 一处实现。
+        const stepCacheReadings = readingsFromProviderMetadata(event.providerMetadata);
+        const stepCostCny = stepCostWithCache(
+          { promptTokens: stepPrompt, completionTokens: stepComp, cacheReadTokens: stepCacheReadings.cacheReadTokens },
+          { input: d.inputPricePer1k, output: d.outputPricePer1k, cacheRead: d.cacheReadPricePer1k ?? null },
+          cnyFactor, d.modelName,
+        ) ?? 0;
         // zx_20260910_5 M1: 费用闸累计——复用与 ANS 记账完全相同的折算与舍入，保证闸内累计与账单账实相符
-        const stepCostCny = Math.round(stepCost * cnyFactor(d.modelName) * 1_000_000) / 1_000_000;
         d.totalCostUsed += stepCostCny;
         // zx_20261205_2 A5：旧口径费用（与旧 token 同一差分尺），只供宽限期闸。
         const legacyStepCost = (legacyPrompt / 1000) * d.inputPricePer1k + (legacyComp / 1000) * d.outputPricePer1k;
@@ -921,6 +950,8 @@ export function createStepHandler(d: StepScope) {
     let pushedThisStep = false;
     // zx_20260922 M2: **本步**非探索调用的指纹（去重交给 `advanceLoopRun`，此处不预判）。
     const stepFps: string[] = [];
+    // zx_20261219_4 S5：探索类只读调用的完整指纹（仅用于同参重复提示，不入 A3 游程/配额）。
+    const exploreFps: string[] = [];
     for (const tc of toolCalls) {
       if (d.disabledTools.has(tc.toolName)) continue;
       // 只读探索工具(含只读型 bash)不参与"同工具循环"检测（连续读不同文件属正常探索）
@@ -931,6 +962,8 @@ export function createStepHandler(d: StepScope) {
         pushedThisStep = true;
         if (d.recentToolNames.length > 8) d.recentToolNames.shift();
         stepFps.push(toolCallFingerprint(tc.toolName, tc.args));
+      } else {
+        exploreFps.push(fingerprintOfCall(tc.toolName, tc.args));
       }
       // zx_20260909 #7a: D3 闸的输入（判据 `isExplorationCall`，与上面配额账的尺同向不同源，见声明处注释）
       // zx_20260917 M5b·病根④: 工具的"混合类"由 `MIXED_SHELL_TOOLS` 出——**不再手写字面量**。
@@ -970,6 +1003,20 @@ export function createStepHandler(d: StepScope) {
     // zx_20260922 M2: 游程按**步**推进——一步一次，本步内并行了几条都只算一步；窗口由阈值派生，
     //   此处**无上限**（旧实现硬编码 8，见 `advanceLoopRun` 的 ⚠）。
     d.loopRun = advanceLoopRun(stepFps, d.loopRun);
+    // zx_20261219_4 S5：同参只读重复提示（不改 A3 游程/配额、不暂停；每指纹一次）。
+    try {
+      const repeatHit = observeRepeatRead(repeatReadRunKey(d.taskId, d.runId), d.stepCount, exploreFps);
+      if (repeatHit) {
+        d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+          .run(crypto.randomUUID(), d.taskId, repeatReadNote(repeatHit));
+        const rrow = d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json?: string } | undefined;
+        const rctx = JSON.parse(rrow?.context_json || '{}') as { repeat_read_notes?: unknown };
+        const prevNotes = Array.isArray(rctx.repeat_read_notes) ? rctx.repeat_read_notes : [];
+        const nextNotes = [...prevNotes, { step: repeatHit.step, firstStep: repeatHit.firstStep, call: repeatHit.fp.slice(0, 160) }].slice(-8);
+        d.db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.repeat_read_notes', json(?)) WHERE id = ?")
+          .run(JSON.stringify(nextNotes), d.taskId);
+      }
+    } catch { /* 重复只读提示 best-effort */ }
     const continuousSame = d.loopRun.len;
     const toolLoopWarn = d.projectThresholds.toolLoopWarn;
     const toolLoopHard = d.projectThresholds.toolLoopHard;
@@ -1332,7 +1379,7 @@ export function createStepHandler(d: StepScope) {
     // A7: 末步强制产出——剩余步数≤预留线且无产出物时，真正移除探索类工具，强制产出
     // zx_20261104_1 M4：固定 3 步对 60+ 步预算太薄（收尾可能要跑测试/补产出），改按上限派生
     //   `max(3, ceil(maxSteps*0.1))`；10 步以内仍为 3，与旧行为一致。
-    const reserveSteps = Math.max(3, Math.ceil(d.maxSteps * 0.1));
+    const reserveSteps = stepReserveStepsOf(d.maxSteps);
     if (d.maxSteps - d.stepCount <= reserveSteps && d.stepCount > 0) {
       const delivCount = (d.db.prepare('SELECT COUNT(*) as c FROM wa_deliverables WHERE task_id = ?').get(d.taskId) as { c: number }).c;
       if (delivCount === 0 && d.writeToolCount === 0) {
@@ -1545,6 +1592,21 @@ export function createStepHandler(d: StepScope) {
           insertBudgetMsg(`[分段检查点] 本 run 已用 ${d.stepCount} 步 / ${d.totalTokensUsed.toLocaleString()} token（${verdict.label}）。已禁用: ${removed.join(', ') || '无'}；请先把当前原子目标收口并 finalize_task，剩余工作按里程碑/子任务继续，不要一次跑满 ${d.maxSteps} 步。`);
         }
       } catch { /* 分段提示 best-effort，不阻断执行 */ }
+      // zx_20261219_4 S5：步数节奏提示（按开工估算 1.0×/1.5× 各一次；只提示不改上限不暂停；开关缺省开）。
+      try {
+        if (readBoolSetting(d.db, 'engine.step_pace_advice')) {
+          const estSteps = Number((ctxJson.task_estimate as { steps?: unknown } | undefined)?.steps) || 0;
+          const pv = stepPaceVerdict({
+            stepCount: d.stepCount, estimateSteps: estSteps, maxSteps: d.maxSteps,
+            state: (ctxJson.step_pace as StepPaceState | undefined) ?? null,
+          });
+          if (pv.hit) {
+            ctxJson.step_pace = pv.nextState;
+            d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+              .run(crypto.randomUUID(), d.taskId, pv.text);
+          }
+        }
+      } catch { /* 步数节奏提示 best-effort，不阻断执行 */ }
       d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctxJson), d.taskId);
     } catch {}
   };

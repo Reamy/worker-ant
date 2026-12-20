@@ -40,7 +40,7 @@ import type { LicenseStatus, FounderModeState } from '../lib/ipc';
 import type { CloudEntitlementPayload } from '../../../src/main/ipc/license.ipc.js';
 // zx_20261208_1 S1：`seatText` / `formatDbTime` 只服务许可卡，随许可卡搬进 `components/settings/LicenseSection.tsx`。
 // zx_20261005 M11: 定价与权益同引 main 侧**唯一真源**（`core/pricing.ts`）——渲染层不自带价格字面量。
-import type { PricingPayload } from '../../../src/main/core/pricing.js';
+import type { LicensePricingPayload } from '../../../src/main/ipc/license.ipc.js';
 // zx_20261018_2 批五: 档位对照形状取 main 侧真源（`core/tier-catalog.ts`），不手抄镜像。
 import type { TierCatalogPayload } from '../../../src/main/core/tier-catalog.js';
 // zx_20261022_3 批九: 用量形状同引 main 侧真源（`core/tier-usage.ts`）；本页只上屏，不自行数库/猜上限。
@@ -341,7 +341,7 @@ export default function SettingsPage() {
   const [sampleBusy, setSampleBusy] = useState(false);
   const [appVersion, setAppVersion] = useState('');
   // zx_20261005 M11: 定价与权益（真源 main `core/pricing.ts`）；读不到就整块不显示，不摆空壳价。
-  const [pricing, setPricing] = useState<PricingPayload | null>(null);
+  const [pricing, setPricing] = useState<LicensePricingPayload | null>(null);
   // zx_20261018_2 批五: 档位能力对照（真源 main `core/tier-catalog.ts`，`included` 与真实软闸同一判据）。
   const [catalog, setCatalog] = useState<TierCatalogPayload | null>(null);
   // zx_20261022_3 批九: 档位用量（真源 main `core/tier-usage.ts`）；读不到就整块不显示，不摆假 0。
@@ -1105,7 +1105,7 @@ export default function SettingsPage() {
     refreshCloudEntitlement,
     pricing,
     catalog,
-    usage,
+    usage, onClaimActivated: (next) => { setLic(next); licenseApi.usage().then(setUsage).catch(() => {}); },
     founder,
     founderMsg,
     toggleFounder,

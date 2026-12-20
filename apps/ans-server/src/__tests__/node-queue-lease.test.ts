@@ -42,7 +42,9 @@ describe('zx_20261129_3 A 组 中转队列租约', () => {
 
     addNode(NODE_A, workerA.apiKey, 'worker');
     addNode(NODE_B, workerB.apiKey, 'worker');
-    addNode(NODE_REQ, requester.apiKey, 'primary');
+    // zx_20261220_3 S3：primary 现在有层内偏好（×1.1）；请求方只需能派发（observer canDispatch=true），
+    //   不作为可承接派单的候选（否则它会因 primary 偏好抢走本组里 A/B 之间的积压择机对照）。
+    addNode(NODE_REQ, requester.apiKey, 'observer');
   });
 
   afterAll(() => {

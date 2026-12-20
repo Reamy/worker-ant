@@ -31,6 +31,7 @@
  *
  * 纪律：判据文案不含失败字形；不新增表、不另造真源；旧行为逐字不变（字段为可选新增）。
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -416,6 +417,8 @@ CREATE TABLE wa_event_log (
     const ansDbPath = path.join(ROOT, 'data', 'ans-server.db');
     if (!fs.existsSync(ansDbPath)) {
       console.log('  note data/ans-server.db 不存在，跳过 ANS 目录清点');
+    } else if (!liveDbAccessAllowed()) {
+      console.log(liveDbSkipLine('G ANS 目录清点'));
     } else {
       const adb = new DatabaseSync(ansDbPath, { readOnly: true });
       try {

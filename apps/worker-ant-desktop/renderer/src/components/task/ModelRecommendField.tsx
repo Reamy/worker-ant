@@ -68,6 +68,7 @@ export function ModelRecommendField({
   const choice = value ?? inner;
 
   const [arch, setArch] = useState<TaskArchetype | ''>('');
+  const [planProfile, setPlanProfile] = useState(false);
   const [models, setModels] = useState<AnsModelRow[]>([]);
   const [providers, setProviders] = useState<AnsProviderRow[]>([]);
   const [err, setErr] = useState('');
@@ -82,11 +83,17 @@ export function ModelRecommendField({
           const raw = (await invoke('task:archetype_preview', {
             title: title ?? '',
             description: description ?? '',
-          })) as { archetype?: string; data?: { archetype?: string } } | undefined;
+          })) as { archetype?: string; planProfile?: boolean; data?: { archetype?: string; planProfile?: boolean } } | undefined;
           const a = raw?.archetype ?? raw?.data?.archetype ?? '';
-          if (alive) setArch(a as TaskArchetype | '');
+          if (alive) {
+            setArch(a as TaskArchetype | '');
+            setPlanProfile((raw?.planProfile ?? raw?.data?.planProfile) === true);
+          }
         } catch {
-          if (alive) setArch('');
+          if (alive) {
+            setArch('');
+            setPlanProfile(false);
+          }
         }
       })();
     }, 250);
@@ -153,11 +160,12 @@ export function ModelRecommendField({
   const recs = useMemo<ModelRecommendation[]>(() => {
     if (!arch) return [];
     try {
-      return recommendModels({ archetype: arch as TaskArchetype, catalog, limit: RECOMMEND_LIMIT });
+      // zx_20261219_2 S3：分类器同一次预览带回 planProfile（规划子档 ⇒ planning 类别强模型优先）。
+      return recommendModels({ archetype: arch as TaskArchetype, catalog, limit: RECOMMEND_LIMIT, planProfile });
     } catch {
       return [];
     }
-  }, [arch, catalog]);
+  }, [arch, catalog, planProfile]);
 
   const top1 = recs[0] ?? null;
   const picked = recs.find((r) => r.model === choice) ?? null;

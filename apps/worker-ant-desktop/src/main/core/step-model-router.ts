@@ -39,6 +39,8 @@
  *   · 任务级重试（ai-task 重排队）沿用既有「本次重试不换模型」口径（zx_20260922_1 M4），本模块只管步级。
  */
 import type { LanguageModel, LanguageModelV1CallOptions, LanguageModelV1Prompt, LanguageModelV1StreamPart } from 'ai';
+import { readingsFromProviderMetadata } from './provider-usage.js';
+import { stepCostWithCache } from './model-cost.js';
 import type Database from 'better-sqlite3';
 import { isQuotaExhaustedError } from './exec-error.js';
 
@@ -108,13 +110,22 @@ export const MECHANICAL_TOOLS: ReadonlySet<string> = new Set<string>([
 
 // ── 路由决策（纯函数）───────────────────────────────────────────────────────────────────────
 
-export type StepRouteReason = 'hard_default' | 'mechanical' | 'retry_upgrade' | 'first_step';
+export type StepRouteReason = 'hard_default' | 'mechanical' | 'retry_upgrade' | 'first_step' | 'sticky_keep' | 'flash_keep' | 'mechanical_downgrade';
+
+/** zx_20261220_3 S2：降档 flash 所需连续机械步数（含当前步；先验 streak + 1）。 */
+export const STICKY_DOWNGRADE_MIN_CONSECUTIVE_MECHANICAL = 2;
 
 export interface StepRouteInput {
   /** 本步是否机械步（接线处用 `classifyStepKind(prompt)` 判定后传入；rr 直跑真实现）。 */
   mechanical: boolean;
   /** 本步第几次模型调用：1＝首试；≥2＝SDK 层重试（同一 prompt 再次 doStream）。 */
   attempt: number;
+  /** zx_20261220_3 S2：粘滞路由状态（缺省 ⇒ 旧逐步裁决逐字不变）。上一步实际执行档位。 */
+  prevTier?: StepTier;
+  /** 先验连续已结算机械步数（不含当前步）。 */
+  mechanicalStreak?: number;
+  /** 上一步输入缓存命中 tokens（null/缺省/0 ⇒ 无暖缓存证据，可降档）。 */
+  prevCacheReadTokens?: number | null;
 }
 
 export interface StepRouteDecision {
@@ -123,22 +134,58 @@ export interface StepRouteDecision {
   /** 相对首试基档是否升了档（只有重试升档为 true）。 */
   upgraded: boolean;
   reason: StepRouteReason;
+  /** 粘滞模式下：实际档位相对上一步是否切换（旧调用不传状态 ⇒ 本键不出现）。 */
+  switched?: boolean;
 }
 
 /**
  * 步级路由（纯函数，S4 的决策唯一真源）：
  *   · 首试：机械步 → flash；难步（含首步拆解/方案）→ pro（hard_default）；
  *   · 重试（attempt ≥ 2）：`RETRY_UPGRADE[基档]`——档位恒不低于原步（映射表单调，构造保证）。
+ *   · zx_20261220_3 S2（粘滞，仅当传入 `prevTier` 时生效）：当前 pro 且机械 → 需
+ *     `先验机械步数 + 1 >= 2` 且上一步无缓存命中才降 flash（避免单步来回切破坏前缀缓存）；
+ *     已在 flash 且机械 → 保持；难步随时回 pro。
  */
 export function routeStepModel(input: StepRouteInput): StepRouteDecision {
-  const base: StepTier = input.mechanical ? 'flash' : 'pro';
-  if (Math.floor(Number(input.attempt) || 1) >= 2) {
-    const upgradedTier = RETRY_UPGRADE[base];
-    return { tier: upgradedTier, upgraded: upgradedTier !== base, reason: 'retry_upgrade' };
+  const attempt = Math.floor(Number(input.attempt) || 1);
+  const hasState = input.prevTier !== undefined || input.mechanicalStreak !== undefined || input.prevCacheReadTokens !== undefined;
+  if (!hasState) {
+    const base: StepTier = input.mechanical ? 'flash' : 'pro';
+    if (attempt >= 2) {
+      const upgradedTier = RETRY_UPGRADE[base];
+      return { tier: upgradedTier, upgraded: upgradedTier !== base, reason: 'retry_upgrade' };
+    }
+    return input.mechanical
+      ? { tier: 'flash', upgraded: false, reason: 'mechanical' }
+      : { tier: 'pro', upgraded: false, reason: 'hard_default' };
   }
-  return input.mechanical
-    ? { tier: 'flash', upgraded: false, reason: 'mechanical' }
-    : { tier: 'pro', upgraded: false, reason: 'hard_default' };
+  const prev = input.prevTier;
+  if (attempt >= 2) {
+    const base: StepTier = prev ?? (input.mechanical ? 'flash' : 'pro');
+    const upgradedTier = RETRY_UPGRADE[base];
+    return {
+      tier: upgradedTier,
+      upgraded: upgradedTier !== base,
+      reason: 'retry_upgrade',
+      ...(prev !== undefined ? { switched: upgradedTier !== prev } : {}),
+    };
+  }
+  if (!input.mechanical) {
+    return { tier: 'pro', upgraded: false, reason: 'hard_default', ...(prev !== undefined ? { switched: prev !== 'pro' } : {}) };
+  }
+  if (prev === 'flash') {
+    return { tier: 'flash', upgraded: false, reason: 'flash_keep', switched: false };
+  }
+  if (prev === 'pro') {
+    const currentStreak = (Math.max(0, Math.floor(Number(input.mechanicalStreak) || 0))) + 1;
+    const warmCache = Number(input.prevCacheReadTokens) > 0;
+    if (currentStreak >= STICKY_DOWNGRADE_MIN_CONSECUTIVE_MECHANICAL && !warmCache) {
+      return { tier: 'flash', upgraded: false, reason: 'mechanical_downgrade', switched: true };
+    }
+    return { tier: 'pro', upgraded: false, reason: 'sticky_keep', switched: false };
+  }
+  // prevTier 未知（仅 streak 在场）：机械步从 pro 起步更稳（不单步切）
+  return { tier: 'flash', upgraded: false, reason: 'mechanical' };
 }
 
 // ── 步分类（从 prompt 结构判机械/难，可 rr 直跑）────────────────────────────────────────────
@@ -193,8 +240,12 @@ export interface StepRouteRecord {
   tier: StepTier;
   /** 实际执行本步的模型名（落账对得上账单，不写「请求了谁」）。 */
   model: string;
-  /** 路由理由：hard_default / mechanical / retry_upgrade（fellBack 时意图与实行的差异看 fellBack）。 */
+  /** 路由理由：hard_default / mechanical / retry_upgrade / sticky_keep / flash_keep / mechanical_downgrade（fellBack 时意图与实行的差异看 fellBack）。 */
   reason: StepRouteReason;
+  /** zx_20261220_3 S2：粘滞模式下本步实际档位相对上一步是否切换（旧调用/旧账无此键）。 */
+  switched?: boolean;
+  /** 同 `reason`（只读别名，便于对账按名字取）。 */
+  switchReason?: StepRouteReason;
   /** true ＝ 想走 flash 但 flash 档不可得，实际换到非 flash 族的 pro 模型执行（pro 本身即 flash 族时不算回落）。 */
   fellBack: boolean;
   /**
@@ -211,6 +262,14 @@ export interface StepRouteRecord {
   promptTokens: number | null;
   /** 本步输出 token（同上）。 */
   completionTokens: number | null;
+  /** zx_20261219_3 S1：本步输入缓存命中 tokens（provider 返回 `cached_tokens` 才在场；旧记录无此键）。 */
+  cacheReadTokens?: number | null;
+  /** zx_20261219_3 S1：本步未命中输入 tokens（= prompt − cacheRead；派生，两者有效才在场）。 */
+  cacheMissTokens?: number | null;
+  /** zx_20261219_3 S1：本步推理输出 tokens（provider 返回 reasoning_tokens 才在场）。 */
+  reasoningTokens?: number | null;
+  /** zx_20261219_3 S4：本步因输出上限被 `length` 截断（true 才在场；旧记录缺键=未截断）。 */
+  outputTruncated?: boolean;
   /** 本步成本（CNY：`(pt/1000)×in + (ct/1000)×out` × `cnyFactor`；价格或用量缺 ⇒ null，不编数）。 */
   cost: number | null;
   /** 落账时刻（ISO）。 */
@@ -268,17 +327,17 @@ export function appendStepModelRecord(
   }
 }
 
-/** 步成本（CNY）：用量或价格缺 ⇒ null（不编数）。round 到 6 位（与 legacyCostUsed 同尺）。 */
+/**
+ * 步成本（CNY）：用量或价格缺 ⇒ null（不编数）。round 到 6 位（与 legacyCostUsed 同尺）。
+ * zx_20261219_3 S3：委托 `model-cost.stepCostWithCache`（有缓存读数 + 缓存价时按折扣计价；否则逐字旧公式）。
+ */
 export function stepCostCny(
-  usage: { promptTokens: number | null; completionTokens: number | null },
-  price: { input: number | null; output: number | null },
+  usage: { promptTokens: number | null; completionTokens: number | null; cacheReadTokens?: number | null },
+  price: { input: number | null; output: number | null; cacheRead?: number | null },
   cnyFactorOf: (modelName: string) => number,
   modelName: string,
 ): number | null {
-  const { promptTokens: pt, completionTokens: ct } = usage;
-  if (pt === null || ct === null || price.input === null || price.output === null) return null;
-  const usd = (pt / 1000) * price.input + (ct / 1000) * price.output;
-  return Math.round(usd * cnyFactorOf(modelName) * 1_000_000) / 1_000_000;
+  return stepCostWithCache(usage, { input: price.input, output: price.output, cacheRead: price.cacheRead ?? null }, cnyFactorOf, modelName);
 }
 
 // ── 既有账 SQL 复算（判据 4 的**查询命令本身**；S6 复算引用同一条 SQL，一处真源）─────────────
@@ -323,6 +382,7 @@ export function stepModelCheckLine(db: Database.Database, taskId: string): strin
   let retryUpgrades = 0;
   let costSum: number | null = null;
   let costUnknown = false;
+  let promptSum = 0; let cacheReadSum = 0; let cacheSeen = false; let truncatedSteps = 0;
   for (const s of rec.steps) {
     const family: StepTier = isFlashModelName(s.model) ? 'flash' : 'pro';
     tiers[family] += 1;
@@ -330,12 +390,22 @@ export function stepModelCheckLine(db: Database.Database, taskId: string): strin
     if (s.reason === 'retry_upgrade') retryUpgrades += 1;
     if (s.cost === null || !Number.isFinite(s.cost)) costUnknown = true;
     else costSum = (costSum ?? 0) + s.cost;
+    if (typeof s.promptTokens === 'number' && Number.isFinite(s.promptTokens) && s.promptTokens > 0) promptSum += s.promptTokens;
+    if (typeof s.cacheReadTokens === 'number' && Number.isFinite(s.cacheReadTokens) && s.cacheReadTokens >= 0) {
+      cacheReadSum += s.cacheReadTokens; cacheSeen = true;
+    }
+    if (s.outputTruncated === true) truncatedSteps += 1;
   }
   const costPart = costUnknown && costSum === null
     ? '步成本：有步未知价（不补 0）'
     : `步成本合计 ¥${(costSum ?? 0).toFixed(6)}${costUnknown ? '（另有未知价步未计入）' : ''}`;
+  // zx_20261219_3 S3/S4/S5：有读数才追加缓存命中/截断句（无读数 ⇒ 旧行逐字不变）。
+  const fmt = (n: number): string => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(Math.round(n));
+  const cachePart = cacheSeen && promptSum > 0
+    ? `；缓存命中 ${fmt(cacheReadSum)}/${fmt(promptSum)}（${((cacheReadSum / promptSum) * 100).toFixed(1)}%）` : '';
+  const truncPart = truncatedSteps > 0 ? `；输出截断 ${truncatedSteps} 步` : '';
   return `[INFO] 步级模型：flash ${tiers.flash} / pro ${tiers.pro}`
-    + `（模型 ${models.size} 种；重试升档 ${retryUpgrades} 步；${costPart}）`;
+    + `（模型 ${models.size} 种；重试升档 ${retryUpgrades} 步；${costPart}${cachePart}${truncPart}）`;
 }
 
 // ── 包装器：步级路由的 LanguageModel（接线处唯一改动点）──────────────────────────────────────
@@ -345,8 +415,8 @@ export interface StepTierModelSpec {
   model: LanguageModel | null;
   /** 模型名（落账用）。 */
   name: string | null;
-  /** 价格（USD/1k，与既有 input_price_per_1k 同口径）；未知 ⇒ null（成本记 null，不编 0）。 */
-  price: { input: number | null; output: number | null } | null;
+  /** 价格（每 1k，与既有 input_price_per_1k 同口径）；`cacheRead` 为缓存命中价（S3，缺省⇒全价）；未知 ⇒ null，成本记 null。 */
+  price: { input: number | null; output: number | null; cacheRead?: number | null } | null;
   /**
    * zx_20261216_4 S4：flash 档不可用的**可读原因**（接线层 `describeFlashUnavailable` 给出；可用/缺省 ⇒ null）。
    * 仅当本步请求 flash 而 flash 档没有模型时，写进落账 `fallbackReason`。
@@ -380,6 +450,8 @@ export interface StepRoutedModelOpts {
   onCallError?: (info: { step: number; attempt: number; error: string }) => void;
   /** 时刻源（可注入，rr 定账用；缺省 ISO now）。 */
   now?: () => string;
+  /** zx_20261220_3 S2：启用粘滞路由（状态在场才改判据；缺省 false ⇒ 旧调用/旧 rr 逐字不变）。 */
+  stickyTier?: boolean;
   /**
    * zx_20261214_3 B2（M10）：本 run 起跑前的累计步数基线（跨 resume 续号）。
    * 缺省 0 ⇒ 步号从 1 起（旧行为逐字不变）；`reset()` 也回到该基线。
@@ -407,6 +479,8 @@ function stepSignature(prompt: LanguageModelV1Prompt): string {
 }
 
 function finiteOr(v: unknown): number | null {
+  // ⚠ Number(null) === 0：null/undefined/空串是「没有这个数」，不是 0（zx_20261219_3 S1 就正撞上）。
+  if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
@@ -429,15 +503,28 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
   let step = stepOffset;
   let attempt = 0;
   let lastSig = '';
+  // zx_20261220_3 S2：粘滞状态（仅 stickyTier；在 settle 后推进，故 doStream 与 settle 重放同一决策）。
+  let stickyPrevTier: StepTier | null = null;
+  let stickyMechStreak = 0;
+  let stickyLastCacheRead: number | null = null;
 
   /** 决策 + 选实际执行目标（含 flash 回落闸）。 */
   const decide = (prompt: LanguageModelV1Prompt, attemptNow: number): {
     tier: StepTier; target: LanguageModel; modelName: string;
-    price: { input: number | null; output: number | null } | null;
+    price: { input: number | null; output: number | null; cacheRead?: number | null } | null;
     reason: StepRouteReason; fellBack: boolean; fallbackReason: string | null; upgraded: boolean;
+    switched?: boolean;
   } => {
     const kind = classifyStepKind(prompt);
-    const decision = routeStepModel({ mechanical: kind.mechanical, attempt: attemptNow });
+    const decision = opts.stickyTier
+      ? routeStepModel({
+          mechanical: kind.mechanical,
+          attempt: attemptNow,
+          ...(stickyPrevTier !== null ? { prevTier: stickyPrevTier } : {}),
+          mechanicalStreak: stickyMechStreak,
+          prevCacheReadTokens: stickyLastCacheRead,
+        })
+      : routeStepModel({ mechanical: kind.mechanical, attempt: attemptNow });
     const flashReady = opts.flash.model != null && opts.flash.name != null;
     // zx_20261216_4 S4：请求 flash 却走不了 flash 时，落**可读原因**（接线层由 pro 能力/ANS 取档结果给出）；
     //   真走 flash、非机械步、重试升档（请求档位本就是 pro）都不是回落 ⇒ null。
@@ -449,6 +536,7 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
       return {
         tier: 'flash', target: opts.flash.model as LanguageModel, modelName: String(opts.flash.name),
         price: opts.flash.price, reason: decision.reason, fellBack: false, fallbackReason: null, upgraded: decision.upgraded,
+        ...(decision.switched !== undefined ? { switched: decision.switched } : {}),
       };
     }
     // zx_20261214_3 B3（M2′）：主模型本身即 flash 族（如 deepseek-v4-flash）时，虽走了 pro 槽位，
@@ -461,23 +549,42 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
       fellBack: decision.tier === 'flash' && !isFlashModelName(String(opts.pro.name ?? '')),
       fallbackReason: flashFallbackReason,
       upgraded: decision.upgraded,
+      ...(decision.switched !== undefined ? { switched: decision.switched } : {}),
     };
   };
 
   const settle = (
     prompt: LanguageModelV1Prompt, attemptNow: number,
-    usage: { promptTokens: number | null; completionTokens: number | null },
+    usage: {
+      promptTokens: number | null; completionTokens: number | null;
+      cacheReadTokens?: number | null; reasoningTokens?: number | null;
+    },
+    outputTruncated?: boolean,
   ): StepRouteRecord => {
     // 结算时用「这笔调用当时的签名对应的尝试号」重放决策——与 doStream 时刻同一输入，同一决策（纯函数保证）。
     const d = decide(prompt, attemptNow);
+    const cacheRead = finiteOr(usage.cacheReadTokens);
+    const cacheMiss = cacheRead !== null && usage.promptTokens !== null && cacheRead <= usage.promptTokens
+      ? usage.promptTokens - cacheRead : null;
+    const reasoning = finiteOr(usage.reasoningTokens);
     const rec: StepRouteRecord = {
       step, attempt: attemptNow, tier: d.tier, model: d.modelName, reason: d.reason,
+      ...(opts.stickyTier ? { switched: d.switched === true, switchReason: d.reason } : {}),
       fellBack: d.fellBack, fallbackReason: d.fallbackReason, upgraded: d.upgraded,
       promptTokens: usage.promptTokens, completionTokens: usage.completionTokens,
+      ...(cacheRead !== null ? { cacheReadTokens: cacheRead } : {}),
+      ...(cacheMiss !== null ? { cacheMissTokens: cacheMiss } : {}),
+      ...(reasoning !== null ? { reasoningTokens: reasoning } : {}),
+      ...(outputTruncated === true ? { outputTruncated: true } : {}),
       cost: stepCostCny(usage, d.price ?? { input: null, output: null }, cnyFactorOf, d.modelName),
       at: now(),
     };
     ledger.push(rec);
+    if (opts.stickyTier) {
+      stickyPrevTier = d.tier;
+      stickyMechStreak = classifyStepKind(prompt).mechanical ? stickyMechStreak + 1 : 0;
+      stickyLastCacheRead = cacheRead;
+    }
     try { opts.onDecision?.(rec); } catch { /* 落账回调失败不影响执行 */ }
     return rec;
   };
@@ -527,9 +634,16 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
           if (!settled && chunk.type === 'finish') {
             settled = true;
             const u = (chunk as { usage?: { promptTokens?: unknown; completionTokens?: unknown } }).usage;
+            const meta = (chunk as { providerMetadata?: unknown }).providerMetadata;
+            const cr = readingsFromProviderMetadata(meta);
+            const finishReason = (chunk as { finishReason?: unknown }).finishReason;
             settle(
               options.prompt, attemptNow,
-              { promptTokens: finiteOr(u?.promptTokens), completionTokens: finiteOr(u?.completionTokens) },
+              {
+                promptTokens: finiteOr(u?.promptTokens), completionTokens: finiteOr(u?.completionTokens),
+                cacheReadTokens: cr.cacheReadTokens, reasoningTokens: cr.reasoningTokens,
+              },
+              String(finishReason ?? '').trim() === 'length',
             );
           }
         },
@@ -549,9 +663,15 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
         const res = await d.target.doGenerate(options);
         try { opts.onFirstChunk?.(); } catch { /* 记账失败不影响执行 */ }
         const u = (res as { usage?: { promptTokens?: unknown; completionTokens?: unknown } }).usage;
+        const cr = readingsFromProviderMetadata((res as { providerMetadata?: unknown }).providerMetadata);
+        const finishReason = (res as { finishReason?: unknown }).finishReason;
         settle(
           options.prompt, attemptNow,
-          { promptTokens: finiteOr(u?.promptTokens), completionTokens: finiteOr(u?.completionTokens) },
+          {
+            promptTokens: finiteOr(u?.promptTokens), completionTokens: finiteOr(u?.completionTokens),
+            cacheReadTokens: cr.cacheReadTokens, reasoningTokens: cr.reasoningTokens,
+          },
+          String(finishReason ?? '').trim() === 'length',
         );
         return res;
       } finally {
@@ -563,6 +683,6 @@ export function createStepRoutedModel(opts: StepRoutedModelOpts): StepRoutedMode
   return {
     model,
     ledger,
-    reset: () => { step = stepOffset; attempt = 0; lastSig = ''; ledger.length = 0; },
+    reset: () => { step = stepOffset; attempt = 0; lastSig = ''; stickyPrevTier = null; stickyMechStreak = 0; stickyLastCacheRead = null; ledger.length = 0; },
   };
 }

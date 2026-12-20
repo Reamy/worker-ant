@@ -101,6 +101,35 @@ export function parseTaskPauseResume(msgText: string): { action: 'pause' | 'resu
 // 建任务判定（zx_20261110_1 B1）：已收进 `core/im-intent-rules.ts` 的 `classifyImText`，
 //   本文件不再保留第二套 `CREATE_REGEX`——帮助表的「创建任务」行与路由器共用同一份词表。
 
+// ====== zx_20261220_3 S6：任务查看 / 待审批 / 重放 / 审批 谓词（唯一真源）======
+
+/** 「查看任务+任务名/短码」——把查询下钻到具体任务（不是全局计数）。 */
+export const VIEW_TASK_REGEX = /^(?:查看任务|任务详情|查任务)(?:[:：\s+]+)(.+)$/;
+export function parseViewTaskQuery(msgText: string): string | null {
+  const m = VIEW_TASK_REGEX.exec(String(msgText ?? '').trim());
+  return m && m[1] ? m[1].trim() : null;
+}
+
+/** 「待审批 / 待回复 / 待我审批 / 待审批任务」整句。 */
+export const PENDING_APPROVAL_REGEX = /^(?:待审批|待回复|待我审批|待审批任务)[?？。！!\s]*$/;
+export function isPendingApprovalListCommand(msgText: string): boolean {
+  return PENDING_APPROVAL_REGEX.test(String(msgText ?? '').trim());
+}
+
+/** 「重放/重跑/重试/重新执行 + 任务名/短码」。 */
+export const REPLAY_TASK_REGEX = /^(?:重放|重跑|重试|重新执行)(?:[:：\s+]+)(.+)$/;
+export function parseReplayTaskQuery(msgText: string): string | null {
+  const m = REPLAY_TASK_REGEX.exec(String(msgText ?? '').trim());
+  return m && m[1] ? m[1].trim() : null;
+}
+
+/** 「审批/处理 + 序号或短码 + 选项/是/否」。 */
+export const TASK_APPROVAL_REGEX = /^(?:审批|处理)[\s:：]+(\S+)[\s]+([\s\S]+)$/;
+export function parseTaskApprovalCommand(msgText: string): { target: string; reply: string } | null {
+  const m = TASK_APPROVAL_REGEX.exec(String(msgText ?? '').trim());
+  return m && m[1] && m[2] ? { target: m[1].trim(), reply: m[2].trim() } : null;
+}
+
 // ====== 偏好类谓词（**唯一一份**；`handleRememberPreference` 与本表共用）======
 
 /**
@@ -244,6 +273,27 @@ export const BUILTIN_IM_COMMANDS: readonly BuiltinImCommand[] = [
     example: '「授权待办」（含待接入终端 / 待授权设备 / 待答问题 / 待确认跨机派单）；「允许设备 …」/「拒绝设备 …」/「回答 … …」/「接单 <码> [补充]」/「拒单 <码>」/「回单 <码> <答复>」/「交单 <码>」/「退回 <码>」/「待接单」',
     probe: '授权待办',
     match: (s) => parseApprovalCommand(s) !== null,
+  },
+  {
+    // zx_20261220_3 S6：把「查看」下钻到具体任务（标题/编号/短码）——回答进度、等待原因与最近一步。
+    name: '查看任务',
+    example: '「查看任务 周报」',
+    probe: '查看任务 周报',
+    match: (s) => parseViewTaskQuery(s) !== null,
+  },
+  {
+    // zx_20261220_3 S6：列本渠道待审批任务（标题 + 问题 + 选项 + 序号），配合「审批 <序号> <选项>」。
+    name: '待审批任务',
+    example: '「待审批」（另可用「审批 1 选项」处理指定待审批任务）',
+    probe: '待审批',
+    match: (s) => isPendingApprovalListCommand(s) || parseTaskApprovalCommand(s) !== null,
+  },
+  {
+    // zx_20261220_3 S6：「重放」= 重启失败任务（保留对话，等价于人工恢复入口；不新建任务）。
+    name: '重放失败任务',
+    example: '「重放 周报」',
+    probe: '重放 周报',
+    match: (s) => parseReplayTaskQuery(s) !== null,
   },
 ];
 

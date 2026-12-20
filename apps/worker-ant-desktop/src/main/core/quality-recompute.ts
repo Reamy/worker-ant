@@ -142,3 +142,22 @@ export function deriveQualityPair(
     : (reading.score !== null && !isSelfAssessedQualityVia(reading.via) ? reading : qualityReadingOf(null));
   return readQualityPair({ self: reading, engine });
 }
+
+/**
+ * zx_20261219_4 S2：从 `context_json.engine_quality`（或已解析对象）取引擎复算读数（双栏第二把尺）。
+ *
+ * 形状校验走 `qualityReadingOf` 一处真源：`score` 非数/越界或 `via` 缺失 ⇒ `null`（不补 0、不借 band 反推）。
+ * 入参可传 `context_json` 字符串（task-notice 路的既有形态）或已解析对象；坏 JSON/缺键 ⇒ null。
+ */
+export function engineReadingFromContext(ctx: unknown): QualityReadingInput | null {
+  let parsed: unknown = ctx;
+  if (typeof ctx === 'string') {
+    try { parsed = JSON.parse(ctx); } catch { return null; }
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const raw = (parsed as Record<string, unknown>).engine_quality;
+  if (!raw || typeof raw !== 'object') return null;
+  const reading = qualityReadingOf(raw as QualityReadingInput);
+  if (reading.score === null || reading.via === null) return null;
+  return { score: reading.score, via: reading.via };
+}

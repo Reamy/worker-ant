@@ -52,6 +52,7 @@
  * ⚠ 本文件**不打开真库**，不改变任何生产行为（复核用的真库实测见 `plans/improve/zx_20260917.md` §1.3）。
  * ⚠ 末尾 build 钉读 `dist` ⇒ **tsup 必须先于本脚本**（P6 取产物内 build 值本身，而非会被注释骗过的子串匹配）。
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1278,6 +1279,8 @@ async function main(): Promise<void> {
     const SPEC_M0 = '9eb927bf-f1c0-4eea-8062-247e69f0de3e';
     if (!fs.existsSync(realDbPath)) {
       console.log('  ⚠ 跳过 E-真标本：真库不在（`data/worker-ant-server.db` 是 dev 本机数据）');
+    } else if (!liveDbAccessAllowed()) {
+      console.log(liveDbSkipLine('E-真标本只读回放'));
     } else {
       const rdb = new DatabaseSync(realDbPath, { readOnly: true }) as unknown as AnyDb;
       try {

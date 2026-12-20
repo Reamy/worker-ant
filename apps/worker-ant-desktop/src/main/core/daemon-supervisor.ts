@@ -226,6 +226,29 @@ export function adoptMCPOrphans(db: Database.Database): void {
   console.log(`[MCP] 孤儿收养扫描已排程 (候选: ${mcpDeliverables.length} 个MCP deliverable)`);
 }
 
+/**
+ * zx_20261220_4 S1：刷新一台守护进程的心跳时刻（`updated_at` 即心跳，仅 `type='daemon'`）。
+ * 为什么需要独立写口：`setDeliverableStatus` 同值不写库（`same && !forceEmit` 直接返回），
+ * 开机自启对原本就是 `running` 的 6 台守护**不会刷新 updated_at**，而自愈首扫（~35s）早于
+ * 健康检查首个 tick（60s）⇒ 每次重启都把刚拉起的进程误判成陈旧。spawn 成功后立即调用本函数。
+ */
+export function touchDaemonHeartbeat(db: Database.Database, id: string): void {
+  try {
+    db.prepare("UPDATE wa_deliverables SET updated_at = datetime('now') WHERE id = ? AND type = 'daemon'").run(id);
+  } catch { /* 心跳刷新失败不阻断开机自启 */ }
+}
+
+/** 健康检查的一拍：清已退出条目 + 刷新活进程心跳（`startDaemonHealthCheck` 启动时立即跑一次）。 */
+export function tickDaemonHeartbeats(db: Database.Database): void {
+  for (const [id, entry] of runtimeProcesses) {
+    if (entry.process && entry.process.exitCode !== null && entry.process.exitCode !== undefined) {
+      if (runtimeProcesses.has(id)) runtimeProcesses.delete(id);
+    } else {
+      touchDaemonHeartbeat(db, id);
+    }
+  }
+}
+
 /** 开机自动启动守护进程 */
 export function autoStartDaemons(db: Database.Database): void {
   setTimeout(async () => {
@@ -244,6 +267,8 @@ export function autoStartDaemons(db: Database.Database): void {
           proc.on('exit', (code: number | null) => handleDaemonExit(db, d.id as string, d.name as string, code, filePath));
           runtimeProcesses.set(d.id as string, { process: proc, startedAt: Date.now() });
           setDeliverableStatus(db, d.id as string, 'running', 'auto_start');
+          // zx_20261220_4 S1：spawn 即写心跳——不依赖 60s 后的首个健康检查 tick（自愈 30s 首扫会先到）。
+          touchDaemonHeartbeat(db, d.id as string);
           console.log(`[IPC] 守护进程自动启动: ${d.name}`);
         } catch (e) { console.error(`[IPC] 守护进程启动失败: ${d.name}`, (e as Error).message); }
       }
@@ -253,16 +278,9 @@ export function autoStartDaemons(db: Database.Database): void {
 
 /** D2: 守护进程健康检查心跳（每分钟；清死进程 + 刷新 updated_at 防 self-healing-monitor 误判 stale） */
 export function startDaemonHealthCheck(db: Database.Database): void {
-  _healthCheckTimer = setInterval(() => {
-    for (const [id, entry] of runtimeProcesses) {
-      if (entry.process && entry.process.exitCode !== null && entry.process.exitCode !== undefined) {
-        if (runtimeProcesses.has(id)) runtimeProcesses.delete(id);
-      } else {
-        // 心跳: 每分钟刷新 updated_at，避免 self-healing-monitor 误判为 stale（对齐原 daemon-manager）
-        try { db.prepare("UPDATE wa_deliverables SET updated_at = datetime('now') WHERE id = ? AND type = 'daemon'").run(id); } catch {}
-      }
-    }
-  }, 60_000);
+  // zx_20261220_4 S1：启动即跑一拍（首个 interval tick 原在 60s 后，晚于自愈首扫 ~35s）。
+  tickDaemonHeartbeats(db);
+  _healthCheckTimer = setInterval(() => tickDaemonHeartbeats(db), 60_000);
 }
 
 /** 停止所有运行中的进程（退出时调用） */

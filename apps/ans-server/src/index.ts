@@ -177,6 +177,9 @@ const hmacApi = new Elysia()
         minContextWindow: t.Optional(t.Number()),
         // zx_20261111_1 B2: 远端优先（不传则行为与旧版逐字一致）
         preferRemote: t.Optional(t.Boolean()),
+        // zx_20261219_2 S2: 任务类别与指定模型偏好（纯追加；不传则行为与旧版逐字一致）
+        taskCategory: t.Optional(t.String()),
+        preferredModels: t.Optional(t.Array(t.String())),
       }),
     },
   );

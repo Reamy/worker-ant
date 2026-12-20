@@ -227,13 +227,28 @@ export function loadApprovedProjectSkills(db: Database.Database): number {
   } catch { return 0; }
 }
 
-/** 注入块/列表用：该项目 approved 技能名（最多 40 个；不读步骤正文）。 */
-export function approvedProjectSkillNames(db: ProjectSkillDb, projectId: string): string[] {
+/** 注入块/列表用：该项目 approved 技能（最多 40 条；只带名称/描述/使用次数，不读步骤正文）。 */
+export function approvedProjectSkillsForInjection(
+  db: ProjectSkillDb,
+  projectId: string,
+): Array<{ name: string; description: string; useCount: number }> {
   try {
-    const rows = db.prepare("SELECT name FROM wa_project_skills WHERE project_id = ? AND status = 'approved' ORDER BY name LIMIT 40")
-      .all(String(projectId ?? '').trim()) as Array<{ name?: unknown }>;
-    return rows.map((r) => String(r.name ?? '')).filter(Boolean);
+    const rows = db.prepare(
+      "SELECT name, description, use_count FROM wa_project_skills WHERE project_id = ? AND status = 'approved' ORDER BY name LIMIT 40",
+    ).all(String(projectId ?? '').trim()) as Array<{ name?: unknown; description?: unknown; use_count?: unknown }>;
+    return rows
+      .map((r) => ({
+        name: String(r.name ?? ''),
+        description: String(r.description ?? ''),
+        useCount: Number(r.use_count ?? 0) || 0,
+      }))
+      .filter((s) => s.name.length > 0);
   } catch { return []; }
+}
+
+/** 注入块/列表用：该项目 approved 技能名（最多 40 个；不读步骤正文）——兼容旧调用方。 */
+export function approvedProjectSkillNames(db: ProjectSkillDb, projectId: string): string[] {
+  return approvedProjectSkillsForInjection(db, projectId).map((s) => s.name);
 }
 
 /**

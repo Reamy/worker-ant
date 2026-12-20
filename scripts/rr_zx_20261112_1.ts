@@ -582,10 +582,11 @@ async function sectionC(): Promise<void> {
     ok((r[0] ?? '').includes('创建任务') && !(r[0] ?? '').includes('👋'), 'C11 帮助内容与欢迎互不重复');
   }
 
-  // C12–C15 帮助表十条 + 欢迎逐行取表（文案与谓词同源）。
+  // C12–C15 帮助表 + 欢迎逐行取表（文案与谓词同源）。
+  // zx_20261220_3 S6：新增 查看任务 / 待审批任务 / 重放失败任务 三条 → 10→13（逐成员回填）。
   {
     const names = BUILTIN_IM_COMMANDS.map((c) => c.name);
-    eq(names.length, 10, 'C12 帮助表恰十条');
+    eq(names.length, 13, 'C12 帮助表恰十三条');
     ok(names.indexOf('暂停任务') === names.indexOf('启动任务') + 1
       && names.indexOf('继续任务') === names.indexOf('启动任务') + 2,
       'C13 暂停/继续紧跟启动（帮助顺序 = 谓词判定顺序）');

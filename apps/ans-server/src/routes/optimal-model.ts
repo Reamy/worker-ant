@@ -22,7 +22,12 @@ import {
   type EndpointRow,
   type MatchStrategy,
 } from '../services/resource-matcher.js';
-import { getRecommendedConfig, providerCurrencyOf, providerNameOf } from '../services/recommended-config.js';
+import {
+  getRecommendedConfig,
+  providerCurrencyOf,
+  providerNameOf,
+  cacheReadPriceOf,
+} from '../services/recommended-config.js';
 import { decryptApiKey } from '../utils/security.js';
 
 /** 请求体（与路由的 `t.Object` 校验同形；此处只管类型，不重复校验）。 */
@@ -40,6 +45,10 @@ export interface OptimalModelBody {
   minContextWindow?: number;
   /** zx_20261111_1 B2: 远端优先；未传 ⇒ 排序与改动前逐字一致。 */
   preferRemote?: boolean;
+  /** zx_20261219_2 S2: 任务类别（planning/code/ui/design）；纯追加，未传 ⇒ 行为逐字不变。 */
+  taskCategory?: string;
+  /** zx_20261219_2 S2: 指定模型优先列表（有序模型名，≤16）；纯追加，未传 ⇒ 行为逐字不变。 */
+  preferredModels?: string[];
 }
 
 /** 降级链上的一跳（已解密）。 */
@@ -73,6 +82,8 @@ export interface OptimalModelEndpoint {
   provider_currency?: string | null;
   /** zx_20261213_4 B2（F1）：供应商人话名（纯追加；目录查不到 ⇒ null）。 */
   provider_name?: string | null;
+  /** zx_20261219_3 S3：本跳输入缓存命中价（每 1k tokens，同币种）；目录无 ⇒ null。 */
+  cache_read_price_per_1k?: number | null;
 }
 
 /** 出不来模型时的如实回话。`diagnostics` 为**纯追加**（zx_20260921_1 M2）。 */
@@ -104,6 +115,8 @@ export interface OptimalModelSuccess {
    * ⚠ 旧 ANS 不带本键 ⇒ 读到 `undefined`，按 `'full'` 语义（与改动前一致）处理。
    */
   capabilityMatch: 'full' | 'partial';
+  /** zx_20261219_3 S3：**纯追加**——本跳模型的输入缓存命中价（每 1k tokens，同 input_price 币种）；目录无 ⇒ null。 */
+  cache_read_price_per_1k?: number | null;
   /** zx_20261212_2 B12（F9/F32）：`'exclude'` = 排除能力零命中后放宽回退选中的模型（纯追加）。 */
   capabilityFallback?: 'exclude';
   /** zx_20261213_2 B3（F9）：`true` = 端点避让把候选筛空后放宽避让选中的模型。 */
@@ -122,6 +135,8 @@ export interface OptimalModelSuccess {
    * `true` = 池中没有远端候选，只能用本地端点（如实降级，不是"无模型"）。
    */
   usedLocalFallback?: boolean;
+  /** zx_20261219_2 S2: **纯追加**——请求带有效 `taskCategory` 且选到主模型时才有本键。 */
+  categoryFit?: { category: 'planning' | 'code' | 'ui' | 'design'; strength: number | null; preferred: boolean };
 }
 
 /** 降级链一跳的解密。解不开返回 `null`（一跳坏不该把整条回包打掉）。 */
@@ -144,6 +159,7 @@ function decryptEndpoint(e: EndpointRow | null): OptimalModelEndpoint | null {
       provider_currency: providerCurrencyOf(getRecommendedConfig(), e.provider_id),
       // zx_20261213_4 B2（F1）：供应商人话名（纯追加；目录查不到 ⇒ null，不拿 id 冒充名字）。
       provider_name: providerNameOf(getRecommendedConfig(), e.provider_id),
+      cache_read_price_per_1k: cacheReadPriceOf(getRecommendedConfig(), e.model_name),
     };
   } catch {
     return null;
@@ -171,6 +187,8 @@ export function resolveOptimalModel(
       allowExcludeFallback: body.allowExcludeFallback,
       minContextWindow: body.minContextWindow,
       preferRemote: body.preferRemote,
+      taskCategory: body.taskCategory,
+      preferredModels: body.preferredModels,
     },
     resourceGroups,
   );
@@ -198,12 +216,15 @@ export function resolveOptimalModel(
       provider_currency: providerCurrencyOf(getRecommendedConfig(), result.primary.provider_id),
       // zx_20261213_4 B2（F1）：供应商人话名（纯追加；旧客户端不读不受影响）。
       provider_name: providerNameOf(getRecommendedConfig(), result.primary.provider_id),
+      cache_read_price_per_1k: cacheReadPriceOf(getRecommendedConfig(), result.primary.model_name),
       // 8.4: 三级降级链
       sameProviderFallback: decryptEndpoint(result.sameProviderFallback),
       crossProviderFallback: decryptEndpoint(result.crossProviderFallback),
       fallback: decryptEndpoint(result.crossProviderFallback), // 向后兼容
       // zx_20261111_1 B2: 只在请求了 preferRemote 时回报，旧调用方回包形状不变。
       ...(body.preferRemote ? { usedLocalFallback: result.usedLocalFallback === true } : {}),
+      // zx_20261219_2 S2: 任务类别契合（仅请求带有效 taskCategory 时在场；旧回包形状逐字不变）。
+      ...(result.categoryFit ? { categoryFit: result.categoryFit } : {}),
     };
   } catch {
     return { error: { code: 'DECRYPT_FAILED', message: 'API Key解密失败' } };

@@ -20,6 +20,7 @@ import { ansProxy, tasks, type TaskModelOverridePayload } from '../../lib/ipc';
 import { ActionFeedback, useActionFeedback, messageOf } from '../../lib/action-feedback';
 import { formatModelSelectionReason, pinnedSourceLabel, type ModelSelection } from '../../../../src/main/core/model-selection.js';
 import { availableUniqueModelRows, recommendWhyText } from '../../../../src/main/core/model-recommend.js';
+import { categoryStrengthOf } from '../../../../../../packages/shared-types/src/models.js';
 
 export interface TaskModelOverrideCardProps {
   /** 当前任务 id（读写 `wa_tasks.context_json.model_override`）。 */
@@ -194,68 +195,78 @@ export function TaskModelOverrideCard({ taskId, recorded }: TaskModelOverrideCar
           </span>
         )}
       </div>
-      <div className="flex gap-1 mt-1">
-        {/* 有可用候选，或目录里有行但全被可用性判据过滤（此时也出下拉：只有「不指定」+ 如实提示，不出空 option 列表）
-            ⇒ 出下拉；加载中 / 目录读不到 / 目录为空 ⇒ 仍走手动输入兜底（不编候选）。 */}
-        {catalogOptions.length > 0 || catalogHidden > 0 ? (
-          <select
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            className="flex-1 min-w-0 border rounded px-2 py-1 text-xs bg-surface"
-            aria-label="任务指定模型"
-            title="从 ANS 模型目录选择模型（写本任务 context_json.model_override 一个键）；留空=跟随项目/全局默认/自动"
-            data-model-override-select=""
-          >
-            <option value="">不指定（跟随项目/全局默认/自动）</option>
-            {catalogOptions.map((m) => (
-              <option key={`${m.name}|${m.provider}`} value={m.name}>
-                {`${m.name}${m.provider ? ` · ${m.provider}` : ''}`}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder={catalogLoading ? '模型目录加载中…（可手动输入模型名）' : '本任务指定模型（留空=跟随项目/全局/自动）'}
-            className="flex-1 min-w-0 border rounded px-2 py-1 text-xs"
-            aria-label="任务指定模型"
-          />
-        )}
-        <button
-          type="button"
-          onClick={() => void saveOverride()}
-          disabled={saving || unchanged}
-          className="px-2 py-1 text-xs bg-accent text-paper rounded disabled:opacity-50"
-          title={unchanged ? '未更改（留空=不指定；请先选择模型或已做出的更改）' : '只写本任务 context_json.model_override 一个键（兄弟键原样保留）'}
-        >
-          指定模型
-        </button>
-        {ov?.task_override && (
+      {/* zx_20261219_1 S4：卡片默认只留「当前来源 + 选型理由」一行；指定/清除控件与说明收进折叠（点开即改，写口不变）。 */}
+      <details className="mt-1">
+        <summary className="cursor-pointer text-mini text-ink-mute select-none">指定 / 清除本任务模型<span className="ml-1 text-micro">（留空跟随项目/全局/自动；点开调整）</span></summary>
+        <div className="flex gap-1 mt-1">
+          {/* 有可用候选，或目录里有行但全被可用性判据过滤（此时也出下拉：只有「不指定」+ 如实提示，不出空 option 列表）
+              ⇒ 出下拉；加载中 / 目录读不到 / 目录为空 ⇒ 仍走手动输入兜底（不编候选）。 */}
+          {catalogOptions.length > 0 || catalogHidden > 0 ? (
+            <select
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              className="flex-1 min-w-0 border rounded px-2 py-1 text-xs bg-surface"
+              aria-label="任务指定模型"
+              title="从 ANS 模型目录选择模型（写本任务 context_json.model_override 一个键）；留空=跟随项目/全局默认/自动"
+              data-model-override-select=""
+            >
+              <option value="">不指定（跟随项目/全局默认/自动）</option>
+              {catalogOptions.map((m) => {
+                // zx_20261219_2 S3：类别契合前缀由 shared-types 强度表派生（未评估不加前缀，不手抄强度表）。
+                const cat = recorded?.categoryFit?.category;
+                const st = cat ? categoryStrengthOf(m.name, cat) : null;
+                const prefix = st === null ? '' : (st >= 5 ? '[首选]' : st >= 3 ? '[强]' : '[兜底]');
+                return (
+                  <option key={`${m.name}|${m.provider}`} value={m.name}>
+                    {`${prefix}${m.name}${m.provider ? ` · ${m.provider}` : ''}`}
+                  </option>
+                );
+              })}
+            </select>
+          ) : (
+            <input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={catalogLoading ? '模型目录加载中…（可手动输入模型名）' : '本任务指定模型（留空=跟随项目/全局/自动）'}
+              className="flex-1 min-w-0 border rounded px-2 py-1 text-xs"
+              aria-label="任务指定模型"
+            />
+          )}
           <button
             type="button"
-            onClick={() => void saveOverride(null)}
-            disabled={saving}
-            className="px-2 py-1 text-xs border rounded disabled:opacity-50"
-            title="清除本任务指定（删 context_json.model_override 一个键），回落项目指定 > 全局默认 > 自动"
+            onClick={() => void saveOverride()}
+            disabled={saving || unchanged}
+            className="px-2 py-1 text-xs bg-accent text-paper rounded disabled:opacity-50"
+            title={unchanged ? '未更改（留空=不指定；请先选择模型或已做出的更改）' : '只写本任务 context_json.model_override 一个键（兄弟键原样保留）'}
           >
-            清除指定
+            指定模型
           </button>
+          {ov?.task_override && (
+            <button
+              type="button"
+              onClick={() => void saveOverride(null)}
+              disabled={saving}
+              className="px-2 py-1 text-xs border rounded disabled:opacity-50"
+              title="清除本任务指定（删 context_json.model_override 一个键），回落项目指定 > 全局默认 > 自动"
+            >
+              清除指定
+            </button>
+          )}
+        </div>
+        {catalogHidden > 0 && (
+          <p className="text-micro text-ink-mute mt-1" data-model-override-hidden={catalogHidden}>
+            {`已隐藏 ${catalogHidden} 个不可用模型（未启用或无可用端点）`}
+          </p>
         )}
-      </div>
-      {catalogHidden > 0 && (
-        <p className="text-micro text-ink-mute mt-1" data-model-override-hidden={catalogHidden}>
-          {`已隐藏 ${catalogHidden} 个不可用模型（未启用或无可用端点）`}
+        {catalogErr && (
+          <p className="text-micro text-bad mt-1" title={catalogErr}>
+            模型目录读不到（可手动输入模型名）：{catalogErr}
+          </p>
+        )}
+        <p className="text-micro text-ink-mute mt-1">
+          优先级：恢复路（续跑沿用）&gt; 任务指定 &gt; 项目指定 &gt; 全局默认；指定模型不在本次可用池时如实回落自动选型（applied=false），并记入任务选型记录。
         </p>
-      )}
-      {catalogErr && (
-        <p className="text-micro text-bad mt-1" title={catalogErr}>
-          模型目录读不到（可手动输入模型名）：{catalogErr}
-        </p>
-      )}
-      <p className="text-micro text-ink-mute mt-1">
-        优先级：恢复路（续跑沿用）&gt; 任务指定 &gt; 项目指定 &gt; 全局默认；指定模型不在本次可用池时如实回落自动选型（applied=false），并记入任务选型记录。
-      </p>
+      </details>
       <ActionFeedback note={fb.note} onClose={() => fb.setNote(null)} />
     </div>
   );

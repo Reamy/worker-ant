@@ -41,6 +41,9 @@ export interface RoleAdviceInput {
   bottleneck: AdviceBottleneck | null;
   freeSlots: number | null;
   reliability: NodeReliability | null;
+  /** zx_20261220_3 S3：能力卡类目 / 公示岗位（可选；有则在理由里给出依据，无则旧输出不变）。 */
+  capabilities?: readonly string[];
+  positions?: readonly string[];
 }
 
 export interface RoleAdvice {
@@ -109,6 +112,9 @@ export function suggestNodeRole(input: RoleAdviceInput): RoleAdvice {
     };
   }
 
+  const extra: string[] = [];
+  if (input.capabilities && input.capabilities.length > 0) extra.push(`能力类目：${input.capabilities.join(' / ')}`);
+  if (input.positions && input.positions.length > 0) extra.push(`公示岗位 ${input.positions.length} 个`);
   const relHealthy = rel !== null && rel.samples >= MIN_RELIABILITY_SAMPLES && rel.successRate >= 0.7;
   const capAmple = isNum(capacityFreeRatio) && capacityFreeRatio >= 0.5;
   const slotsFree = isNum(freeSlots) && freeSlots >= 1;
@@ -118,6 +124,7 @@ export function suggestNodeRole(input: RoleAdviceInput): RoleAdvice {
     const reasons = [`近 ${rel.samples} 单成功率 ${pct(rel.successRate)}`];
     if (isNum(capacityFreeRatio)) reasons.push(capText(capacityFreeRatio, bottleneck));
     if (slotsFree) reasons.push(`空闲槽位 ${Math.trunc(freeSlots)}`);
+    reasons.push(...extra);
     reasons.push('余力与可靠性都够——建议作为主节点（可派单亦可承接）');
     return { suggested: NODE_ROLE.primary, reasons, confidence: capAmple ? 'high' : 'medium' };
   }
@@ -129,6 +136,7 @@ export function suggestNodeRole(input: RoleAdviceInput): RoleAdvice {
     reasons.push(rel !== null && rel.samples >= MIN_RELIABILITY_SAMPLES
       ? `近 ${rel.samples} 单成功率 ${pct(rel.successRate)}`
       : '样本不足，按中性建议');
+    reasons.push(...extra);
     reasons.push('适合作为工作节点接活');
     return { suggested: NODE_ROLE.worker, reasons, confidence: relHealthy || capAmple ? 'medium' : 'low' };
   }

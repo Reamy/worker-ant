@@ -6,7 +6,7 @@
     <title>工蚁 Worker Ant —— 跑在你机器上、用手机就能指挥的私有 AI 打工队</title>
     <meta
       name="description"
-      content="工蚁是一支跑在你自己机器上的私有 AI 打工队：对着手机说一句或发条微信就能派活，它在本机改文件、跑命令、提交 git，产出登记成可交付资产；任务可以定时到点自己跑，评价标准与模型选择看得见，记忆有回执、岗位经验能带走；更新断了能续，token / 费用按真实累计；团队包把工作流装进项目，跨机成果物校验后落库。执行在你机器上，代码不经过我们的服务器。开源 · AGPL-3.0。"
+      content="工蚁是一支跑在你自己机器上的私有 AI 打工队：对着手机说一句或发条微信就能派活，它在本机改文件、跑命令、提交 git，产出登记成可交付资产；桌面里就能选方案、去面包多支付、填订单号取件并本地验签激活；按任务类别选对模型，输入缓存命中、折后成本、输出截断与完成质量都上屏；任务可以定时到点自己跑，评价标准与模型选择看得见，记忆有回执、岗位经验能带走；更新断了能续，token / 费用按真实累计。执行在你机器上，代码不经过我们的服务器。开源 · AGPL-3.0。"
     />
     <meta name="theme-color" content="#faf8f5" />
     <meta property="og:type" content="website" />
@@ -21,7 +21,7 @@
     <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="stylesheet" href="/styles.css?v=0.13.0" />
+    <link rel="stylesheet" href="/styles.css?v=0.14.0" />
   </head>
   <body>
     <header class="nav">
@@ -59,7 +59,7 @@
           <div class="cta-row">
             <a
               class="btn btn-primary"
-              href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-mac-arm64.dmg"
+              href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-mac-arm64.dmg"
               rel="noopener"
               >下载 macOS 版</a
             >
@@ -70,7 +70,7 @@
 
           <p class="trust">
             开源（AGPL-3.0）· 引擎跑在你本机 · BYO Key，我们不碰你的模型账单 · macOS / Windows / Linux 安装包均已发布 ·
-            v0.13.0：到点自己干 · 标准看得见 · 记忆有回执
+            v0.14.0：桌面里买好就激活 · 按任务类别选对模型 · 每一步都算得清
           </p>
 
           <figure class="hero-demo">
@@ -85,45 +85,63 @@
         </div>
       </section>
 
-      <!-- ============ 0.5 新能力（v0.13.0） ============ -->
+      <!-- ============ 0.5 新能力（v0.14.0） ============ -->
       <section id="new" class="band band-alt">
         <div class="wrap">
           <h2>这一版补的三件事</h2>
           <div class="cards-3">
             <article class="card">
-              <h3>到点自己干：定时任务闭环</h3>
+              <h3>桌面里买好就激活</h3>
               <p>
-                新建任务就能勾<strong>定时执行</strong>（一次性 / 每天 / 工作日 / 每周 / 每月 / 自定义
-                cron）；发条微信也能建计划——先确认，后启用。
+                设置 → 许可与激活：5 张 SKU 卡，<strong>受控收银台</strong>去面包多支付，回来填订单号
+                <strong>「获取授权」</strong>；签发后桌面自动取回文本，本地验签 + 到期 + 设备绑定通过才激活。
               </p>
               <p>
-                统一一套调度引擎；<strong>到点才落任务、错过不补跑</strong>、同计划至多触发一次、连续失败自动停用。高危内容只建草稿待授权。
+                团队版每台机器用<strong>同一订单号自助取件</strong>（逐机签发，上限 20
+                台，服务端拦超发），不用再交指纹表单。 签发仍由人工完成，不是自动发货；旧「粘贴许可文本」保留折叠兜底。
               </p>
-            </article>
-            <article class="card">
-              <h3>标准看得见，模型选得准</h3>
-              <p>
-                8 类任务 × 5 维<strong>评价标准卡</strong>（正确性 / 完整性 / 可追溯 / 效率 /
-                可靠性）；开关缺省关，先影子落账、不改既有分数。
-              </p>
-              <p>
-                建单给模型 <strong>top-3 推荐</strong>（一个推荐 + 一行理由 +
-                价格）；任务级指定模型，下拉只列可用模型；推荐目录对齐 2026-12。
+              <p class="note">
+                边界：Cloudflare
+                只做已签好文本的取件柜（不存私钥、不验签、不联网校验）；吊销只停云端取件，已激活离线许可不能远程失效。
               </p>
             </article>
             <article class="card">
-              <h3>记忆有回执，经验能带走</h3>
-              <p>任务收口问一句「记忆帮上忙了吗」——<strong>回执效果上屏</strong>，零回执显示「尚无回执」。</p>
+              <h3>按任务类别选对模型</h3>
               <p>
-                岗位经验可一键生成<strong>技能草案</strong>（须人批）；团队共享库与团队包支持技能；技能管理分页、总览技能使用
-                Top 10。
+                规划 / 编码 / 界面交互 / 设计各有<strong>模型类别强度表</strong>（单一真源）；自动选型按类别强度取器，
+                <strong>指定模型必达</strong>，不被成本护栏换弱。
+              </p>
+              <p>
+                建单给 <strong>top-3 推荐</strong>（一行理由带「类别契合」+ 价格）；下拉
+                <code>[首选]/[强]/[兜底]</code> 前缀同源派生；目录 2.4.0（15 供应商 / 93 模型）。
+              </p>
+              <p class="note">
+                边界：推荐按规则排序，不宣称「最优」；缺价如实 <code>null</code>；类别判型可误判，可手动指定覆盖。
+              </p>
+            </article>
+            <article class="card">
+              <h3>每一步都算得清</h3>
+              <p>
+                采集 provider 真实<strong>输入缓存命中</strong>与推理读数，缓存友好折叠 + 折后成本；
+                输出上限有界、<strong>截断可见</strong>；步级上下文来源账 + 按步龄折叠（可回取）+ 浪费步账。
+              </p>
+              <p>
+                完成质量并列<strong>自评与引擎复算</strong>；同参重复与步数节奏只提示不封禁；技能按需召回 + 技能体检；
+                偏好只落待确认候选；IM 与桌面实时一致、配额受阻不丢信。
+              </p>
+              <p class="note">
+                边界：不承诺通用「省 X%」（只报真实读数，缺读数如实说不可得）；<code
+                  >engine.run_compact=shadow/off</code
+                >
+                可回退；<code>engine.quality_rubric</code> 仍缺省关（影子落账），缺必需维度不编分。
               </p>
             </article>
           </div>
           <p class="band-foot">
-            上一版（v0.12.0）的<strong>更新续传 / 真实用量账 / 一屏看清</strong>， v0.11.0 的<strong
-              >一句话派活 / 团队包 / 跨机成果物</strong
-            >仍在；本版不重复占位。
+            上一版（v0.13.0）的<strong>定时任务 / 评价标准与模型 / 记忆回执与岗位技能</strong>仍在；v0.12.0 的<strong
+              >更新续传 / 真实用量账 / 一屏看清</strong
+            >、v0.11.0 的<strong>一句话派活 / 团队包 / 跨机成果物</strong>仍可演示。打包版自带匿名使用统计（5
+            字段、可关、实例数 ≠ 下载数）。
           </p>
         </div>
       </section>
@@ -270,10 +288,16 @@
                 版本暂未提供。
               </p>
               <p class="muted">
-                <strong>v0.13.0 新增</strong>：定时任务闭环（新建任务 / IM 一句话 / Agent 工具面都能排班；错过不补跑、
-                连续失败 3 次自动停用）；评价标准卡（8 类任务 × 5 维，开关缺省关、先影子落账）；任务级模型指定与建单
-                top-3 推荐（下拉只列可用模型）；记忆回执与岗位技能草案、团队共享库 / 团队包技能；启动加载动画；
-                社区版赞助位（可关闭、仅匿名五字段）。<br />
+                <strong>v0.14.0 新增</strong>：桌面内购买与自助激活（5 SKU + 受控收银台 + 订单号取件 +
+                本地验签；团队同订单号逐机取件免指纹表单；签发仍人工）；按任务类别选模型（规划 / 编码 / 界面交互 /
+                设计强度单一真源，指定模型必达，建单 top-3
+                带类别契合）；每一步都算得清（输入缓存命中、折后成本、输出截断、步级上下文与步龄折叠、浪费步账、完成质量自评与引擎复算双栏）。其他：技能按需召回与技能体检、自省提案终态去重与证据时效、偏好证据化候选、协同值守三档与角色权重真生效、IM↔桌面实时一致与审批命令、IM
+                配额受阻不丢信、自愈归真、懒加载失效自恢复、产出物版本按需取正文、打包版匿名使用统计（5
+                字段、缺省开、可关；实例数 ≠ 下载数）。<br />
+                <strong>v0.13.0 起已有</strong>：定时任务闭环（新建任务 / IM 一句话 / Agent
+                工具面都能排班；错过不补跑、连续失败 3 次自动停用）；评价标准卡（8 类任务 × 5
+                维，开关缺省关、先影子落账）；任务级模型指定与建单 top-3 推荐；记忆回执与岗位技能草案、团队共享库 /
+                团队包技能；启动加载动画；社区版赞助位（可关闭、仅匿名五字段）。<br />
                 <strong>v0.12.0 起已有</strong>：自动更新断点续传（跨重启、下完校 sha512；源不可达时仍失败）；
                 真实用量账（累计 N 次调用 / M 次重跑）+ 预算暂停一步抬到建议值并恢复；看门狗随体量放大、端点避让 10
                 分钟、暂停不自启、thinking 混档 400 根治；任务详情首屏三问 + 当前模型 chip。<br />
@@ -281,23 +305,23 @@
                 团队包（工作流模板 + 角色位，导入 ≠ 启用）；跨机成果物（sha1 / 字节校验、缺件说得清）；
                 工具输出折叠与上下文压缩账（shadow，不吹省 X%）。<br />
                 <strong>v0.10.0 起已有</strong>：受控浏览器代发（三闸默认关、每次发布单独确认、验证码 / 实名停手）；
-                自动更新通道（v0.9.0 及更早需手动覆盖一次）；知识随任务走（Team）；模型目录对齐 2026-11
-                与只产建议的配置顾问； 岗位全生命周期。v0.9.0 已交付：模型实绩、自省提案、暗色主题、知识待办四组。v0.8.0
-                起已有： 项目经验有主 / 有数 /
-                可用、外部终端授权边界、设备联动规则、岗位例行、跨机只读代码、按效上下文预算、运维一页看清。 v0.7.0
+                自动更新通道（v0.9.0 及更早需手动覆盖一次）；知识随任务走（Team）；模型目录对齐 2026-12
+                与只产建议的配置顾问；岗位全生命周期。v0.9.0 已交付：模型实绩、自省提案、暗色主题、知识待办四组。v0.8.0
+                起已有：项目经验有主 / 有数 /
+                可用、外部终端授权边界、设备联动规则、岗位例行、跨机只读代码、按效上下文预算、运维一页看清。v0.7.0
                 起已有：岗位能力卡与补派/改派、<code>项目#名称</code>、首启三步、产出物两本账、中继树有界、岗位知识进团队库。
               </p>
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-mac-arm64.dmg"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-mac-arm64.dmg"
                   rel="noopener"
                   >macOS dmg →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-mac-arm64.zip"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-mac-arm64.zip"
                   rel="noopener"
                   >macOS zip</a
                 >
@@ -305,27 +329,27 @@
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-win-x64.exe"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-win-x64.exe"
                   rel="noopener"
                   >Windows 安装包 →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-linux-x86_64.AppImage"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-linux-x86_64.AppImage"
                   rel="noopener"
                   >Linux AppImage</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.13.0/worker-ant-0.13.0-linux-amd64.deb"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-linux-amd64.deb"
                   rel="noopener"
                   >Linux deb</a
                 >
               </p>
               <p>
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.13.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.14.0" rel="noopener"
                   >校验值（SHA-256）与发布说明</a
                 >
               </p>
@@ -429,7 +453,8 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
                   <td>
                     <strong>最多 20 台协同节点（含本机）</strong>、设备发现与控制、AI 终端意图接入、<strong
                       >IM 授权台（设备授权 / 跨机问答 / 终端接入）</strong
-                    >、团队共享库、项目画像共享、<strong>审计视图</strong>与 CSV 导出；人工开通，须带到期日
+                    >、团队共享库、项目画像共享、<strong>审计视图</strong>与 CSV
+                    导出；桌面内购买与自助取件（同订单号逐机取件、免指纹表单）；签发仍人工，须带到期日
                   </td>
                 </tr>
                 <tr>
@@ -454,10 +479,15 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             各档另有八维容量上限（设备登记 / 外部终端 / A2A 服务 / 每项目知识卡 / 团队共享记忆 / IM 渠道 / 任务模板 /
             设备云账号）：社区 5 / 1 / 1 / 8 / 200 / 2 / 5 / 0（需专业版），Pro 30 / 3 / 3 / 24 / 2000 / 5 / 30 /
             2，Team 200 / 20 / 10 / 60 / 不限 / 不限 / 不限 / 不限——<strong>只拦新增，已有记录不受影响</strong>。<br />
+            <strong>怎么买、怎么激活</strong>：桌面端「设置 → 许可与激活」选方案 → 受控收银台去面包多支付 →
+            回来填订单号「获取授权」→
+            签发后自动取回并本地验签激活（旧粘贴许可文本保留折叠兜底）；团队版同订单号逐机取件、免指纹表单、上限 20 台。
+            <strong>签发仍由人工完成，不是自动发货</strong>；Cloudflare
+            只做取件柜，吊销只停云端取件，已激活离线许可不能远程失效。<br />
             <strong>授权与安装包都已就绪</strong>：Pro、早鸟终身与 Team 授权包已在
             <a class="link" href="https://mbd.pub/o/author-bW2ZlHFtZg==/work" rel="noopener">面包多店铺</a>
             开售，企业版暂不售卖；macOS 版已完成 Developer ID 签名与 Apple 公证，Windows 与 Linux 版未签名但可正常安装，
-            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.13.0" rel="noopener"
+            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.14.0" rel="noopener"
               >三平台安装包均已在 GitHub Releases 发布</a
             >。桌面端自带 <strong>14 天团队版试用</strong>。
           </p>
@@ -474,9 +504,25 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
               <p>
                 引擎在你本机执行，文件、命令、git
                 都不经过我们的服务器。需要说准确的是模型调用：请求直达你自己配置的端点——用云端模型时，上下文会发给那家模型厂商；用本地模型或自建网关，内容才完全不出机。你填的模型
-                Key 只在你本机使用。当前版本没有行为遥测；<strong>仅社区版</strong>的赞助位会匿名回传曝光 / 点击 / 关闭
-                事件（五个字段：事件号 / 广告号 / 位 / 类型 /
-                时刻，不含用户、任务、IP、UA、Cookie），可在设置里一键关闭，Pro / Team 不展示赞助位。
+                Key 只在你本机使用。<strong>打包版缺省开启匿名使用统计</strong>（设置 →
+                许可与系统可一键关闭；仅打包版，启动后与每 6 小时一次）， 只上报五个匿名字段：随机
+                <code>install_id</code>（不是主机名 / MAC / 设备指纹 / 许可主体）、版本、系统、架构、许可档位； 不采集
+                IP / UA / Cookie / 主机名 / 许可文本 / 账号 / 项目 / 任务 / 文件内容；实例数 ≠ 下载数。
+                <strong>仅社区版</strong>的赞助位另匿名回传曝光 / 点击 / 关闭事件（五个字段：事件号 / 广告号 / 位 / 类型
+                / 时刻，不含用户、任务、IP、UA / Cookie），可在设置里一键关闭，Pro / Team
+                不展示赞助位；点击即时上报同口径。
+              </p>
+            </details>
+            <details>
+              <summary>怎么购买和激活？不用再填指纹表单了吗？</summary>
+              <p>
+                在「设置 → 许可与激活」选方案（Pro 月 / 年、早鸟终身、Team 月 / 年）→ 桌面内受控收银台去面包多支付 →
+                回来填订单号 →「获取授权」；签发后桌面自动取回许可文本，在本地验签 + 校验到期与设备绑定，通过才激活。
+                团队版每台机器用<strong>同一订单号</strong>逐机取件（上限 20 台，服务端拦截超发），无需再提交指纹表单。
+                <strong>签发仍由所有者/管理端人工完成，不是付款即秒用 / 自动发货</strong>；Cloudflare
+                只做已签好文本的取件柜
+                （不存私钥、不验签、不做联网校验）；吊销只停云端取件，已激活的离线许可不能远程失效；
+                旧的「粘贴许可文本」保留在折叠区作兜底。
               </p>
             </details>
             <details>
@@ -542,7 +588,7 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             <details>
               <summary>旧版本会自己更新吗？</summary>
               <p>
-                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.13.0 覆盖安装一次； 从 v0.10.0
+                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.14.0 覆盖安装一次；从 v0.10.0
                 起可在应用内检查更新。v0.12.0 起下载断了会从断点续传，杀进程 /
                 重启应用也能接着下；但源本身不可达时仍会失败，不承诺弱网必成。
               </p>
@@ -580,10 +626,12 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
                   开售</strong
                 >；企业版暂不售卖。<strong>安装包已发布</strong>——macOS 版（Apple Silicon）已完成 Developer ID 签名与
                 Apple 公证；Windows 10/11 与 Linux x86_64 版未做代码签名，首次运行可能被系统提示。均可从
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.13.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.14.0" rel="noopener"
                   >GitHub Releases</a
                 >
-                下载。Intel Mac 版本暂未提供。桌面端自带 14 天团队版试用，可以先试再买。
+                下载。也可在桌面端「设置 → 许可与激活」选方案 → 去面包多支付 → 回桌面填订单号取件 → 签发后本地验签激活
+                （团队版同一订单号逐机取件、免指纹表单；签发仍人工，不是自动发货）。Intel Mac 版本暂未提供。桌面端自带
+                14 天团队版试用，可以先试再买。
               </p>
             </details>
             <details>

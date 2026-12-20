@@ -13,6 +13,7 @@
  *   · `WA_DB_DRIVER=node-sqlite` 免受 better-sqlite3 ABI 影响（dev 桌面开着也能跑）；
  *   · ANS 不可用 / 模型零命中 ⇒ 如实 `no_model` 退出（退出码 2），不编结果。
  */
+import { liveDbAccessAllowed, liveDbSkipLine } from './lib/live-db-guard.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,10 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const REAL_DB = process.env.WA_AB_CREDS_DB || path.join(ROOT, 'data', 'worker-ant-server.db');
 
 function readAnsSettings(): { url?: string; apiKey?: string; secretKey?: string } {
+  if (!liveDbAccessAllowed()) {
+    console.log(liveDbSkipLine('真库 settings 读取（可用 ANS_* 环境变量）'));
+    return {};
+  }
   try {
     const req = createRequire(import.meta.url);
     const { DatabaseSync } = req('node:sqlite') as {
@@ -46,7 +51,7 @@ function readAnsSettings(): { url?: string; apiKey?: string; secretKey?: string 
 async function main(): Promise<void> {
   const creds = readAnsSettings();
   if (!creds.apiKey || !creds.secretKey) {
-    console.log('[跳过] 真库 settings 没有 ans_api_key/ans_secret_key（也可用 ANS_* 环境变量）——真实模型链路证据跳过；受控回归 rr_zx_20261209_1_s4 覆盖路由逻辑。');
+    console.log('[跳过] 未取得 ans_api_key/ans_secret_key（真库未授权时需先停桌面设 RR_ALLOW_LIVE_DB=1；也可用 ANS_* 环境变量）——真实模型链路证据跳过；受控回归 rr_zx_20261209_1_s4 覆盖路由逻辑。');
     process.exitCode = 0;
     return;
   }

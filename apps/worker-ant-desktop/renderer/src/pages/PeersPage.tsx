@@ -18,7 +18,7 @@
 import { Card, Section } from '../components/ui/Card';
 import { useEffect, useState } from 'react';
 import { confirmDialog } from '../lib/dialog';
-import { invoke, nodes as nodesApi, external as externalApi, type NodesClusterPayload, type ClusterNode, type TerminalGrant } from '../lib/ipc';
+import { invoke, nodes as nodesApi, external as externalApi, type NodesClusterPayload, type ClusterNode, type TerminalGrant, type RelayConfirmMode, type RelayConfirmModeView } from '../lib/ipc';
 import { useLiveQuery } from '../lib/useLiveQuery';
 // S6（方案 §4.3.4「一条事件通道替代 9 处轮询」）：本页三处定时器全部收编——
 //   秒针走 `useNowTick` 共用钟，派单读回与终端面兜底走 `nodes` / `devices` 键订阅。
@@ -31,12 +31,12 @@ import { FreshnessPill } from '../components/FreshnessPill';
 // zx_20261115_2 M5：读失败 ≠ 没有——五路查询各自带因由与重试，不再退化成「暂无」。
 import LoadFailure from '../components/LoadFailure';
 import { TeamPlanPanel } from '../components/team/TeamPlanPanel';
-import { readNodeEnv, readNodeBacklog, isNodeOnline, seenAgo, snapshotAgo, isSnapshotStale, dispatchFillView, slotFillView, fillColor, capacityView, capacityColor, diskUsageView, bottleneckView, adviceReliabilityOf, CALL_STATUS_LABEL, DISPATCH_STATUS_LABEL, nodeCategories, nodePositions, classLoadView, canRemovePeer, canEditNode, selectionReasonOf, type NodeEnvView } from '../lib/node-view';
+import { readNodeEnv, readNodeBacklog, isNodeOnline, seenAgo, snapshotAgo, isSnapshotStale, dispatchFillView, slotFillView, fillColor, capacityView, capacityColor, diskUsageView, bottleneckView, adviceReliabilityOf, CALL_STATUS_LABEL, DISPATCH_STATUS_LABEL, nodeCategories, nodePositions, classLoadView, canRemovePeer, canEditNode, selectionReasonOf, parseNodeWeightInput, nodeDispatchState, type NodeEnvView } from '../lib/node-view';
 import { formatBytes, formatDbTime, parseDbTime } from '../lib/deliverable-view';
 import { resultBrief } from '../lib/result-brief';
 import { Network, RefreshCw, Cpu, HardDrive, MemoryStick, Check, Send, Trash2, DoorOpen, Gauge, RotateCcw, GitBranch } from 'lucide-react';
 // 角色枚举/人话名/可派单判据**一律取自共享真源**（M5「一处真源」）——此处不写第二份字符串表。
-import { NODE_ROLES, NODE_ROLE_LABEL, isDispatchable, NODE_CARD_DISPATCH_CATEGORIES, NODE_CARD_CATEGORY_LABEL, type AnsNode, type NodeRole, type NodeCardCategory } from '../../../../../packages/shared-types/src/nodes.js';
+import { NODE_ROLES, NODE_ROLE_LABEL, NODE_ROLE_DESC, NODE_RELAY_CONFIRM_LABEL, isDispatchable, NODE_CARD_DISPATCH_CATEGORIES, NODE_CARD_CATEGORY_LABEL, type AnsNode, type NodeRole, type NodeCardCategory } from '../../../../../packages/shared-types/src/nodes.js';
 // M13 调用记录的形状取自 main 侧真源（`node-call-log.ts`）——不手抄镜像。仅类型引用，打包期擦除。
 import type { NodeCallRecord } from '../../../src/main/core/node-call-log.js';
 // zx_20261011 M4 出站记录的形状取自 main 侧真源（`node-dispatch-log.ts`）——不手抄镜像。仅类型引用，打包期擦除。
@@ -606,6 +606,8 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
   const online = isNodeOnline(node.last_seen_at, nowMs);
   // zx_20261115_2 M5：徽标与派活下拉同一个判据（此前徽标不含在线 ⇒ 同一词两套意思）。
   const canDispatch = canDispatchNow(node, nowMs);
+  // zx_20261219_1 S3：设置区「当前生效」预览——只经共享判据派生（含具体不可派原因）。
+  const dispatchState = nodeDispatchState(node, nowMs);
   // zx_20261017_1 批四: 可否改档的唯一判据（本机行恒可编；他机须本机 primary/observer）——不在此内联。
   const editable = canEditNode(localRole, node, localNodeId);
   const [role, setRole] = useState<NodeRole>(node.role);
@@ -622,24 +624,26 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
   const [participateOutBusy, setParticipateOutBusy] = useState(local);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
-  // zx_20261218_14 S5：跨机派来的任务确认模式（本机设置 `node.relay_confirm_mode`，内部值 off/accept/full）。
-  const [relayMode, setRelayMode] = useState<'off' | 'accept' | 'full'>('off');
+  // zx_20261218_14 S5 → zx_20261219_1 S3：本机值守方式（`node.relay_confirm_mode` off/accept/full）。
+  //   视图词表由 main `node-relay-approval.ts` 经 `nodes:getRelayConfirm` 的 `views` 下发——本页不写第二份字面量表。
+  const [relayMode, setRelayMode] = useState<RelayConfirmMode>('off');
+  const [relayViews, setRelayViews] = useState<RelayConfirmModeView[]>([]);
   const [relayBusy, setRelayBusy] = useState(false);
   useEffect(() => {
     if (!local) return;
     let alive = true;
     nodesApi.getRelayConfirm()
-      .then((r) => { if (alive) setRelayMode(r.mode); })
-      .catch(() => { /* 读不到保持 off 占位（保存前不会写） */ });
+      .then((r) => { if (alive) { setRelayMode(r.mode); setRelayViews(Array.isArray(r.views) ? r.views : []); } })
+      .catch(() => { /* 读不到保持 off 占位（保存前不会写）；视图区如实显示读取中/不可用 */ });
     return () => { alive = false; };
   }, [local]);
-  async function changeRelayMode(mode: 'off' | 'accept' | 'full') {
+  async function changeRelayMode(mode: RelayConfirmMode) {
     setRelayMode(mode); setRelayBusy(true); setSaveErr(null);
     try {
       await nodesApi.setRelayConfirm(mode);
     } catch (e) {
       setSaveErr((e as Error)?.message || '保存失败');
-      try { const r = await nodesApi.getRelayConfirm(); setRelayMode(r.mode); } catch { /* 回读失败保持原值 */ }
+      try { const r = await nodesApi.getRelayConfirm(); setRelayMode(r.mode); if (Array.isArray(r.views)) setRelayViews(r.views); } catch { /* 回读失败保持原值 */ }
     } finally { setRelayBusy(false); }
   }
 
@@ -687,8 +691,14 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
   async function save() {
     setSaving(true); setSaveErr(null);
     try {
+      // zx_20261219_1 S3：权重先做 0–10 前端校验（非法不发 PATCH，行内报因）。
+      const parsedWeight = parseNodeWeightInput(weight);
+      if (!parsedWeight.ok) {
+        setSaveErr(parsedWeight.reason);
+        return;
+      }
       // 名字留空即**不改名**（不把空串 PATCH 上去把台账名清掉）——其余三键恒发。
-      const patch = { role, weight: Number(weight), participate, ...(name.trim() ? { name: name.trim() } : {}) };
+      const patch = { role, weight: parsedWeight.value, participate, ...(name.trim() ? { name: name.trim() } : {}) };
       await nodesApi.update(node.node_id, patch);
       // 本机行另存"派出去"开关（本地设置，不入 ANS）。
       // 未读到当前值 ⇒ 保存前先重取；仍读不到就**不写**（绝不把未知当"开"写回）。
@@ -725,7 +735,7 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
         <span className="text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft">{NODE_ROLE_LABEL[node.role]}</span>
         <span className="text-micro text-ink-mute tnum">权重 {node.weight}</span>
         {/* zx_20261115_2 M5：与派活下拉同一个判据——离线机不再被写成「可派单」。 */}
-        <span className={`text-micro px-1.5 py-0.5 rounded ${canDispatch ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`}>{canDispatch ? '可派单' : online ? '不派单' : '离线（不可派）'}</span>
+        <span className={`text-micro px-1.5 py-0.5 rounded ${canDispatch ? 'bg-ok-soft text-ok' : 'bg-paper text-ink-mute'}`} title="按当前节点档位与在线状态实时派生">{dispatchState.label}</span>
         <OnlineDot online={online} />
         <span className="text-mini text-ink-mute ml-auto tnum">心跳 {seenAgo(node.last_seen_at, nowMs)}</span>
       </div>
@@ -751,68 +761,93 @@ function NodeRow({ node, local, localRole, localNodeId, nowMs, reliability, onSa
       )}
       {/* zx_20261108_1 B2：一屏回答"它该当什么角色"——只建议；采纳走既有改档口（见 `adoptRole`）。 */}
       <RoleAdviceCard advice={advice} currentRole={node.role} editable={editable} busy={saving} onAdopt={(r) => void adoptRole(r)} />
-      {saveErr && <p className="mt-1 text-mini text-bad">{saveErr}</p>}
       {editable ? (
-        <div className={`mt-2 pt-2 border-t flex items-center gap-3 flex-wrap ${local ? 'border-accent/15' : 'border-line'}`}>
-          <label className="text-mini text-ink-mute inline-flex items-center gap-1">名称
-            <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="节点名（留空即不改）"
-              className="w-40 px-1.5 py-0.5 border rounded text-xs" />
-          </label>
-          <label className="text-mini text-ink-mute inline-flex items-center gap-1">角色
-            <select value={role} onChange={e => setRole(e.target.value as NodeRole)} className="px-1.5 py-0.5 border rounded text-xs bg-surface">
-              {NODE_ROLES.map(r => <option key={r} value={r}>{NODE_ROLE_LABEL[r]}</option>)}
-            </select>
-          </label>
-          <label className="text-mini text-ink-mute inline-flex items-center gap-1">权重
-            <input type="number" step="0.1" min="0" value={weight} onChange={e => setWeight(e.target.value)} className="w-16 px-1.5 py-0.5 border rounded text-xs" />
-          </label>
-          <label className="text-mini text-ink-mute inline-flex items-center gap-1" title="关掉后这台机器不再接收别人派来的活（存 ANS 台账）">
-            <input type="checkbox" checked={participate} onChange={e => setParticipate(e.target.checked)} />接收派单
-          </label>
-          {local && (
-            participateOutKnown ? (
-              <label className="text-mini text-ink-mute inline-flex items-center gap-1" title="关掉后这台机器把自己的活也只在本机跑，不派给其他工蚁（本地设置）">
-                <input type="checkbox" checked={participateOut} onChange={e => setParticipateOut(e.target.checked)} />允许派给他人
+        <div className={`mt-2 pt-2 border-t space-y-2 ${local ? 'border-accent/15' : 'border-line'}`}>
+          {/* ── 节点档位 · 同步到协同网络（存 ANS 台账） ─────────────────── */}
+          <div>
+            <p className="text-mini font-semibold text-ink-soft">节点档位 <span className="font-normal text-ink-mute">· 同步到协同网络</span></p>
+            <div className="mt-1 flex items-end gap-3 flex-wrap">
+              <label className="text-mini text-ink-mute flex flex-col gap-0.5">名称
+                <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="节点名（留空即不改）"
+                  className="w-40 px-1.5 py-0.5 border rounded text-xs" />
               </label>
-            ) : (
-              // 读不到当前值 ⇒ 如实说"未读到"，不摆一个看似"已允许"的勾；保存前会先重取，仍读不到就不写。
-              <span className="text-mini text-warn inline-flex items-center gap-1" title="本地设置读不到 ⇒ 本次保存不会改动这一项">
-                允许派给他人：{participateOutBusy ? '读取中…' : '未读到当前值'}
-                {!participateOutBusy && (
-                  <button type="button" onClick={() => void readParticipateOut()} disabled={participateOutBusy}
-                    className="px-1.5 py-0.5 border border-warn/30 rounded hover:bg-warn-soft disabled:opacity-50">
-                    重试读取
-                  </button>
+              <label className="text-mini text-ink-mute flex flex-col gap-0.5">角色
+                <select value={role} onChange={e => setRole(e.target.value as NodeRole)} className="px-1.5 py-0.5 border rounded text-xs bg-surface">
+                  {NODE_ROLES.map(r => <option key={r} value={r}>{NODE_ROLE_LABEL[r]}</option>)}
+                </select>
+              </label>
+              <label className="text-mini text-ink-mute flex flex-col gap-0.5">权重（0–10）
+                <input type="number" step="0.1" min="0" max="10" value={weight} onChange={e => setWeight(e.target.value)} className="w-20 px-1.5 py-0.5 border rounded text-xs" />
+              </label>
+              <label className="text-mini text-ink-mute inline-flex items-center gap-1 pb-1" title="关掉后这台机器不再接收别人派来的活（存 ANS 台账）">
+                <input type="checkbox" checked={participate} onChange={e => setParticipate(e.target.checked)} />接收派单（接收其他工蚁派来的任务）
+              </label>
+              <button onClick={save} disabled={saving} className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
+                <Check className="w-3 h-3" />{saving ? '保存中…' : '保存节点设置'}
+              </button>
+            </div>
+            <p className="mt-1 text-micro text-ink-mute">{NODE_ROLE_DESC[role]}</p>
+            <p className="mt-0.5 text-micro text-ink-mute">权重 0 = 不参与协同；1–10 越高越优先接单。当前生效：<span className={dispatchState.dispatchable ? 'text-ok' : 'text-ink-soft'}>{dispatchState.label}</span></p>
+          </div>
+
+          {/* ── 本机协同设置 · 只在本机生效（即时保存） ─────────────────── */}
+          {local && (<>
+            <hr className="my-2 border-0 border-t border-line" />
+            <div className="pt-1 space-y-1.5">
+              <p className="text-mini font-semibold text-ink-soft">本机协同设置 <span className="font-normal text-ink-mute">· 只在本机生效</span></p>
+              <div className="flex items-center gap-3 flex-wrap">
+                {participateOutKnown ? (
+                  <label className="text-mini text-ink-mute inline-flex items-center gap-1" title="关掉后这台机器把自己的活也只在本机跑，不派给其他工蚁（本地设置）">
+                    <input type="checkbox" checked={participateOut} onChange={e => setParticipateOut(e.target.checked)} />允许派给他人（把本机任务派给其他工蚁；随「保存节点设置」写入）
+                  </label>
+                ) : (
+                  // 读不到当前值 ⇒ 如实说"未读到"，不摆一个看似"已允许"的勾；保存前会先重取，仍读不到就不写。
+                  <span className="text-mini text-warn inline-flex items-center gap-1" title="本地设置读不到 ⇒ 本次保存不会改动这一项">
+                    允许派给他人：{participateOutBusy ? '读取中…' : '未读到当前值'}
+                    {!participateOutBusy && (
+                      <button type="button" onClick={() => void readParticipateOut()} disabled={participateOutBusy}
+                        className="px-1.5 py-0.5 border border-warn/30 rounded hover:bg-warn-soft disabled:opacity-50">
+                        重试读取
+                      </button>
+                    )}
+                  </span>
                 )}
-              </span>
-            )
-          )}
-          {local && (
-            <label className="text-mini text-ink-mute inline-flex items-center gap-1" title="跨机派来的任务是否先由本机管理员确认（本地设置，缺省不拦截）">
-              跨机派来的任务
-              <select
-                value={relayMode}
-                disabled={relayBusy}
-                onChange={(e) => void changeRelayMode(e.target.value as 'off' | 'accept' | 'full')}
-                className="px-1.5 py-0.5 border rounded text-xs bg-surface"
-              >
-                <option value="off">不拦截（默认）</option>
-                <option value="accept">接单前问我</option>
-                <option value="full">接单/提问/完成都问我</option>
-              </select>
-            </label>
-          )}
-          <button onClick={save} disabled={saving} className="inline-flex items-center gap-1 text-mini px-2 py-0.5 bg-accent text-paper rounded hover:bg-accent/90 disabled:opacity-50">
-            <Check className="w-3 h-3" />{saving ? '保存中…' : '保存'}
-          </button>
-          <span className="text-micro text-ink-mute">
-            {local ? '改的是本机名称与档位（存 ANS，供派单选目标）' : '改的是对端节点的名称与档位（存 ANS，立即影响派单选目标）'}
-          </span>
+              </div>
+              <div>
+                <p className="text-mini text-ink-mute">值守方式 <span className="text-micro">（跨机派来的任务如何确认；选择即保存；读不到时仅显示读取中，不写入）</span></p>
+                {relayViews.length > 0 ? (
+                  <div className="mt-1 grid grid-cols-1 gap-1.5" role="radiogroup" aria-label="值守方式">
+                    {relayViews.map(v => (
+                      <label key={v.value}
+                        className={`flex items-start gap-2 rounded-control border px-2 py-1.5 cursor-pointer ${relayMode === v.value ? 'border-accent/40 bg-surface' : 'border-line bg-paper/60 hover:bg-paper'}`}>
+                        <input type="radio" name={`relay-mode-${node.node_id}`} value={v.value}
+                          checked={relayMode === v.value} disabled={relayBusy}
+                          onChange={() => void changeRelayMode(v.value)} className="mt-0.5" />
+                        <span className="min-w-0">
+                          <span className="text-mini font-medium text-ink">{v.label}</span>
+                          <span className="text-micro text-ink-mute"> · {v.summary}</span>
+                          <span className="block text-micro text-ink-mute">{v.description}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-1 text-micro text-ink-mute">值守方式读取中…</p>
+                )}
+                <p className="mt-1 text-micro text-ink-mute">企业场景：主节点派单；有人值守节点先由本机管理员确认；无人值守节点直接接单执行，需要拍板时问派单方。</p>
+              </div>
+            </div>
+          </>)}
+          {saveErr && <p className="text-mini text-bad">{saveErr}</p>}
+          <p className="text-micro text-ink-mute">
+            {local ? '「节点档位」改本机名称与档位（存 ANS，供派单选目标）；「本机协同设置」只影响本机。' : '改的是对端节点的名称与档位（存 ANS，立即影响派单选目标）。'}
+          </p>
         </div>
       ) : !local ? (
         // zx_20261017_1 批四: 只读不是"坏了"——如实说明是哪一道闸，并给出唯一可行动作。
-        <div className="mt-2 pt-2 border-t border-line text-micro text-ink-mute">
-          只读：本机是工作节点（只接不分），不能改他机档位。把本机角色改为主节点或观察者后即可编辑他机。
+        <div className="mt-2 pt-2 border-t border-line">
+          <p className="text-micro text-ink-mute">{NODE_ROLE_DESC[node.role]}</p>
+          <p className="mt-1 text-micro text-ink-mute">只读：本机是工作节点（只接不分），不能改他机档位。把本机角色改为主节点或观察者后即可编辑他机。</p>
         </div>
       ) : null}
       {/* zx_20261011_3（老子·知止）: **只删他机 ∧ 离线**——本机行不删（删自己=退出协同网络）、在线行不删
@@ -1643,7 +1678,7 @@ function ClusterNodeRow({ n, probeBusy, probeResult, onProbe }: {
         <span className={`w-2 h-2 rounded-full shrink-0 ${n.online ? 'bg-ok' : 'bg-line-strong'}`} />
         <span className="font-medium text-ink truncate max-w-[14rem]" title={n.name}>{n.name}</span>
         {n.local && <span className="text-micro px-1 rounded bg-accent-soft text-accent">本机</span>}
-        <span className="text-ink-mute">{NODE_ROLE_LABEL[n.role]}{n.tier ? ` · ${TIER_LABEL[n.tier]}` : ''}</span>
+        <span className="text-ink-mute">{NODE_ROLE_LABEL[n.role]}{n.tier ? ` · ${TIER_LABEL[n.tier]}` : ''}{n.relayConfirmMode ? ` · ${NODE_RELAY_CONFIRM_LABEL[n.relayConfirmMode]}` : ''}</span>
         {!n.online && <span className="text-ink-mute">离线</span>}
         {n.atCapacity && <span className="text-warn font-medium">满载</span>}
       </div>
@@ -1652,7 +1687,7 @@ function ClusterNodeRow({ n, probeBusy, probeResult, onProbe }: {
         <span>CPU {n.cpu != null ? `${n.cpu}%` : '—'} · 内存 {pct(n.mem)} · 磁盘 {pct(n.disk)}</span>
         {/* zx_20261115_2 M5：样本窗口写明——集群成功率取最近 200 条，与出站台账的 50 条上限不是同一本账。 */}
         <span title="按最近 200 条派单样本计算">成功率 {pct(n.successRate)}（最近 200 条）· 延迟 {latencyText(n.latency)}</span>
-        <span className="text-ink-mute">能力：{caps}</span>
+        <span className="text-ink-mute">节点能力卡（ANS 台账）：{caps}</span>
       </div>
       {/* zx_20261217_4 S2「免手填」：台账地址直接上屏 + 一键按需拉卡（免手填；手填输入框仍留作兜底）。 */}
       <div className="mt-1 flex items-center gap-2 flex-wrap text-mini">
@@ -1662,7 +1697,7 @@ function ClusterNodeRow({ n, probeBusy, probeResult, onProbe }: {
         {!n.local && (
           <>
             <button type="button" disabled={!canProbe || probeBusy} onClick={onProbe}
-              title={canProbe ? '按台账地址问一次该节点此刻的能力卡（只读；5 分钟内复用结果，不轮询）' : NO_PROBE_ADDR_REASON}
+              title={canProbe ? '按台账地址问一次该节点此刻的 A2A 门牌（只读；5 分钟内复用结果，不轮询；节点能力卡以上方 ANS 台账为准）' : NO_PROBE_ADDR_REASON}
               className="text-mini px-2 py-0.5 border border-accent/40 text-accent rounded hover:bg-accent-soft disabled:opacity-50">
               {probeBusy ? '拉卡中…' : '按需拉卡'}
             </button>
@@ -1680,6 +1715,7 @@ function ClusterNodeRow({ n, probeBusy, probeResult, onProbe }: {
             {probeResult.fromCache && <span className="text-micro text-ink-mute">（5 分钟内问过，复用结果）</span>}
             <span className="text-micro text-ink-mute ml-auto font-mono">{probeResult.endpoint}</span>
           </div>
+          <div className="mt-0.5 text-micro text-ink-mute">A2A 门牌（按需探测，不是节点能力卡）：{probeResult.endpoint}</div>
           <div className="mt-0.5 text-micro text-ink-mute">
             技能：{probeResult.card.skills.length ? probeResult.card.skills.map(s => s.name).join(' / ') : '（未自述）'}
             {probeResult.card.intents.length ? ` · 意图：${probeResult.card.intents.join(' / ')}` : ''}

@@ -10,6 +10,7 @@ import { currentUserId } from '../lib/current-user';
 import { Link } from 'react-router-dom';
 import { Settings, Save, Plus, Trash2, RefreshCw, Brain, Wand2, Edit, Sparkles, Scan, AlertCircle, UserX, NotebookText, Lightbulb } from 'lucide-react';
 import { formatDbTime, parseDbTime } from '../lib/deliverable-view';
+import { PREFERENCE_SOURCE_LABEL as SOURCE_LABELS, preferenceConflictSummary, preferenceEvidenceDetail, preferenceEvidenceSummary } from '../../../src/main/core/preference-evidence-view.js';
 
 interface Preference {
   id: string;
@@ -21,6 +22,8 @@ interface Preference {
   importance: number;
   created_at: string;
   updated_at?: string;
+  /** zx_20261220_2 S6：主进程 prefView 原样带的证据对象（自动提取的来源/次数/冲突）。 */
+  evidence?: Record<string, unknown>;
 }
 
 /** 注入总字符预算——与 main 的 `USER_PREFERENCE_MAX_CHARS` 同值（本页只做提示，不参与裁剪）。 */
@@ -61,11 +64,6 @@ const UI_PREF_KEYS: Record<string, { label: string; options: Array<{ value: stri
 const UI_PREF_SNAPSHOT_KEY = 'wa_preferences';
 /** 习惯"忽略"只记本地（不写库、不影响别的设备）。 */
 const HABIT_IGNORED_KEY = 'wa_habit_ignored';
-
-const SOURCE_LABELS: Record<string, string> = {
-  user_instruction: 'Agent记录', user_manual: '手动添加', auto_extract: '自动提取',
-  user_correction: '用户修正', agent_execution: '任务执行', user_onboarding: '引导采集',
-};
 
 const STALE_DAYS = 30;
 function getStaleDays(prefs: Preference[]): number {
@@ -109,10 +107,6 @@ function readIgnoredHabits(): string[] {
   } catch { return []; }
 }
 
-function writeIgnoredHabits(ids: string[]): void {
-  try { localStorage.setItem(HABIT_IGNORED_KEY, JSON.stringify(ids)); } catch { /* 存不了就不记 */ }
-}
-
 export default function PreferencesPage() {
   const [uiPrefs, setUiPrefs] = useState<Record<string, string>>(() => normalizeUiPrefs(readSnapshot()));
   const [uiSaved, setUiSaved] = useState(false);
@@ -132,7 +126,6 @@ export default function PreferencesPage() {
   const [userResolved, setUserResolved] = useState(false);
   const [legacyCount, setLegacyCount] = useState(0);
   const [habits, setHabits] = useState<HabitSuggestion[]>([]);
-  const [ignoredHabits, setIgnoredHabits] = useState<string[]>(() => readIgnoredHabits());
   const [userLedger, setUserLedger] = useState<ScopeLedger | null>(null);
 
   // zx_20261129_3 B5：已生效 / 待确认两区（候选不注入，须点「采纳」）。
@@ -169,10 +162,24 @@ export default function PreferencesPage() {
 
   const loadHabits = async (id: string | null) => {
     try {
+      // zx_20261220_2 S6：main 侧 preferences:habits 已按服务端忽略清单过滤（跨端一致）。
       const list = await fetchHabitSuggestions(id ?? '');
-      const ignored = readIgnoredHabits();
-      setHabits((Array.isArray(list) ? list : []).filter(h => !ignored.includes(h.id)));
+      setHabits(Array.isArray(list) ? list : []);
     } catch { setHabits([]); }
+  };
+
+  /** 旧 localStorage 忽略列表 → 一次性迁移到服务端（幂等；全部成功才删本地键）。 */
+  const migrateLocalIgnoredHabits = async (uid: string | null) => {
+    const ids = readIgnoredHabits();
+    if (ids.length === 0) return;
+    let allOk = true;
+    for (const habitId of ids) {
+      try { await invoke('preferences:ignoreHabit', { userId: uid ?? undefined, habitId }); }
+      catch { allOk = false; }
+    }
+    if (allOk) {
+      try { localStorage.removeItem(HABIT_IGNORED_KEY); } catch { /* 清不掉下次再试（幂等） */ }
+    }
   };
 
   const loadUserLedger = async (id: string) => {
@@ -203,6 +210,7 @@ export default function PreferencesPage() {
       setUserId(id);
       setUserResolved(true);
       await loadUiPrefs();
+      await migrateLocalIgnoredHabits(id);
       // zx_20261129_3 B5：无登录 id 也能读（main 侧按三轮次序解析）；总账仍按用户 id 取。
       await Promise.all([
         load(id),
@@ -283,11 +291,13 @@ export default function PreferencesPage() {
     } catch (e) { notifyDialog({ title: '记住失败', tone: 'error', body: (e as Error).message }); }
   }
 
-  function ignoreHabit(h: HabitSuggestion) {
-    const next = [...new Set([...ignoredHabits, h.id])];
-    setIgnoredHabits(next);
-    writeIgnoredHabits(next);
-    setHabits(prev => prev.filter(x => x.id !== h.id));
+  async function ignoreHabit(h: HabitSuggestion) {
+    try {
+      await invoke('preferences:ignoreHabit', { userId: userId ?? undefined, habitId: h.id });
+      setHabits(prev => prev.filter(x => x.id !== h.id));
+    } catch (e) {
+      notifyDialog({ title: '忽略失败', tone: 'error', body: (e as Error).message });
+    }
   }
 
   return (
@@ -386,21 +396,25 @@ export default function PreferencesPage() {
           <h3 className="text-sm font-medium text-ink-soft flex items-center gap-1 mb-1"><Scan className="w-4 h-4 text-warn"/>待确认偏好 ({pending.length})</h3>
           <p className="text-xs text-ink-mute mb-3">自动学习只产候选，不会直接改变执行；点「采纳」后才进入系统提示。</p>
           <div className="space-y-2">
-            {pending.map(p => (
+            {pending.map(p => {
+              const conflict = preferenceConflictSummary(p, prefs);
+              return (
               <div key={p.id} className="flex items-start justify-between gap-3 border rounded-control px-3 py-2">
                 <div className="min-w-0">
                   <p className="text-sm text-ink">{p.content}</p>
                   <p className="text-xs text-ink-mute mt-0.5">
-                    {SOURCE_LABELS[p.source] || p.source}
+                    {preferenceEvidenceSummary(p)}
                     {p.reasoning ? ` · ${p.reasoning}` : ''}
                   </p>
+                  {conflict && <p className="text-xs text-warn mt-0.5">{conflict}</p>}
                 </div>
                 <div className="flex gap-1 shrink-0">
                   <button onClick={() => handleAccept(p)} className="text-xs px-2 py-1 bg-accent-soft text-accent rounded hover:bg-accent/10">采纳</button>
                   <button onClick={() => handleRetire(p)} className="text-xs px-2 py-1 border rounded text-ink-mute hover:bg-paper">忽略</button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </Section>
       )}
@@ -437,7 +451,10 @@ export default function PreferencesPage() {
               <button onClick={() => setShowAdd(true)} className="text-xs px-2 py-1 bg-accent text-paper rounded hover:bg-accent/90 flex items-center gap-1"><Plus className="w-3 h-3"/>添加偏好</button>
               <button onClick={handleAutoExtract} disabled={extracting} className="text-xs px-2 py-1 bg-accent-soft text-accent rounded hover:bg-accent/90 disabled:opacity-50 flex items-center gap-1"><Wand2 className="w-3 h-3"/>{extracting ? '提取中...' : '自动提取'}</button>
             </div>
-            {accepted.map(p => (
+            {accepted.map(p => {
+              const conflict = preferenceConflictSummary(p, accepted);
+              const evidenceDetail = preferenceEvidenceDetail(p);
+              return (
               <Section padded={false} className="p-4 flex items-start justify-between gap-3 sm:gap-4 hover:bg-paper group">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-ink-soft">{p.content}</p>
@@ -446,13 +463,16 @@ export default function PreferencesPage() {
                     <span className={`text-micro px-1.5 py-0.5 rounded bg-paper text-ink-soft`}>{SOURCE_LABELS[p.source] || p.source}</span>
                     <span className="text-xs text-ink-mute">{formatDbTime(p.created_at)}</span>
                   </div>
+                  {evidenceDetail && <p className="text-xs text-ink-mute mt-1">{evidenceDetail}</p>}
+                  {conflict && <p className="text-xs text-warn mt-0.5">{conflict}</p>}
                 </div>
                 <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
                   <button aria-label="编辑" onClick={() => { setEditing(p); setEditContent(p.content); setEditReasoning(p.reasoning || ''); }} className="p-1 hover:bg-accent-soft rounded"><Edit className="w-3 h-3 text-accent"/></button>
                   <button aria-label="删除" onClick={() => handleDelete(p.id)} className="p-1 hover:bg-bad-soft rounded"><Trash2 className="w-3 h-3 text-bad"/></button>
                 </div>
               </Section>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

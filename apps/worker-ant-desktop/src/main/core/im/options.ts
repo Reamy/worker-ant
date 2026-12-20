@@ -198,7 +198,37 @@ export function formatAwaitingInputMessage(question: string, options: readonly s
 export type ApprovalReply =
   | { kind: 'confirm' }
   | { kind: 'reject' }
-  | { kind: 'option'; index: number; text: string };
+  | { kind: 'option'; index: number; text: string }
+  /** zx_20261220_3 S6：多选 ask_user——仅在调用方声明 multiSelect=true 时可能返回。 */
+  | { kind: 'multi'; selections: Array<{ index: number; text: string }> };
+
+/** zx_20261220_3 S6：多选 token 解析（支持编号/字母/「选项N」）。 */
+function parseSelectionToken(tok: string, opts: readonly string[]): number | null {
+  const s = tok.trim();
+  if (!s) return null;
+  const direct = parseOptionPrefix(s, opts.length);
+  if (direct !== null) return direct;
+  const m = /^(?:选项|option)\s*([A-Za-z]|\d{1,2})$/i.exec(s);
+  if (m) return parseOptionPrefix(m[1]!, opts.length);
+  const idx = opts.findIndex((o) => o === s || (s.length >= 2 && (o.includes(s) || s.includes(o))));
+  return idx >= 0 ? idx : null;
+}
+
+/** zx_20261220_3 S6：多选回复（"1、3" / "1,3" / "A+C" / "选项A 选项B"）→ 多选裁决；不合法整体不猜。 */
+function parseMultiSelect(msg: string, opts: readonly string[]): ExtractionResult {
+  const parts = msg.split(/\s*[、,，;；+]\s*|\s+/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const idxs: number[] = [];
+  for (const part of parts) {
+    const i = parseSelectionToken(part, opts);
+    if (i === null) return null;
+    if (!idxs.includes(i)) idxs.push(i);
+  }
+  if (idxs.length === 1) return { kind: 'option', index: idxs[0]!, text: opts[idxs[0]!]! };
+  if (idxs.length < 2) return null;
+  return { kind: 'multi', selections: idxs.map((index) => ({ index, text: opts[index]! })) };
+}
+type ExtractionResult = ApprovalReply | null;
 
 const CONFIRM_RE = /^(是|yes|y|可以|确认|approve|同意|运行|ok|好|批准|批准执行|执行|确定)[!！。.]*$/i;
 const REJECT_RE = /^(否|no|n|不|不行|不可以|取消|cancel|拒绝|别|stop)[!！。.]*$/i;
@@ -219,7 +249,11 @@ function parseOptionPrefix(msg: string, count: number): number | null {
  * 回退又只认选项文字且对确认一票否决，两条路对同一条回复给出不同答案。
  * 判定次序：确认 → 拒绝 → 编号/字母前缀 → 选项文本（长选项整句仍可命中）。
  */
-export function matchApprovalReply(options: readonly string[], msgText: string): ApprovalReply | null {
+export function matchApprovalReply(
+  options: readonly string[],
+  msgText: string,
+  replyOpts: { multiSelect?: boolean } = {},
+): ApprovalReply | null {
   const msg = (msgText || '').trim();
   if (!msg) return null;
   if (CONFIRM_RE.test(msg)) return { kind: 'confirm' };
@@ -228,6 +262,12 @@ export function matchApprovalReply(options: readonly string[], msgText: string):
   if (opts.length === 0) return null;
   const idx = parseOptionPrefix(msg, opts.length);
   if (idx !== null) return { kind: 'option', index: idx, text: opts[idx]! };
+  if (replyOpts.multiSelect === true) {
+    const exact = opts.findIndex((o) => o === msg);
+    if (exact >= 0) return { kind: 'option', index: exact, text: opts[exact]! };
+    const multi = parseMultiSelect(msg, opts);
+    if (multi) return multi;
+  }
   const hit = opts.findIndex((o) => msg.includes(o) || o.includes(msg));
   if (hit >= 0) return { kind: 'option', index: hit, text: opts[hit]! };
   return null;

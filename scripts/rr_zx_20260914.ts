@@ -323,6 +323,9 @@ const offenders = (hits: RawHit[]): RawHit[] => hits.filter((h) => !RAW_WHITELIS
     `enqueueJob(ctx.db, 'ai-task', { taskId, projectId, source: 'im'`,                // Intent 路建单即派
     // zx_20261115_4 M2「岗」：岗位追问的编号回复后建单即派（与上面两路同一形状、同一作业类型）。
     `enqueueJob(db, 'ai-task', { taskId, projectId: pendingPos.projectId, source: 'im'`,
+    // zx_20261220_3 S6：审批 <序号> <选项> 恢复入队 + 重放失败任务入队（10→12）——逐成员在册。
+    `enqueueJob(ctx.db, 'resume-ai-task', { taskId, projectId, message: marker, initiator: 'user' })`,
+    `message: '[IM重放] 重启失败任务（保留对话）'`,
   ];
   const imRouterSrc = stripComments(RD(`${A}/src/main/services/im-router.ts`));
   eq(imEnqueueSites.filter((s) => imRouterSrc.includes(s)).length, imEnqueueSites.length,
@@ -332,8 +335,8 @@ const offenders = (hits: RawHit[]): RawHit[] => hits.filter((h) => !RAW_WHITELIS
   //   **一个**统一注入点（createScheduleTrigger 的 enqueueJob 依赖，项目任务/例行共用）。
   eq(countIn(`${A}/src/main/index.ts`), 1, 'index.ts enqueueJob 恰 1 次（统一定时调度注入点：项目任务/例行共用）');
   eq(perEngineFile.reduce((n, h) => n + h.n, 0)
-    + countIn(`${A}/src/main/services/im-router.ts`) + countIn(`${A}/src/main/index.ts`), 19,
-    '三处调用点合计 enqueueJob 恰 19 次（8+10+1）');
+    + countIn(`${A}/src/main/services/im-router.ts`) + countIn(`${A}/src/main/index.ts`), 21,
+    '三处调用点合计 enqueueJob 恰 21 次（8+12+1）');
   // D4 专项：核实收口建修复任务的那一段不得再入队（否则又与父任务并发改文件）
   eq(countIn(`${A}/src/main/core/tools/control-finalize.ts`), 0,
     'control-finalize.ts enqueueJob 0 处（D4：改为 depends_on 由调度器接续）');

@@ -226,6 +226,23 @@ describe('M1 节点注册表 + 自助注册', () => {
       data: { role: string; weight: number; participate: boolean; name: string };
     };
     expect([data.role, data.weight, data.participate, data.name]).toEqual(['observer', 2.5, false, 'renamed']);
+
+    // zx_20261220_3 S3：weight 校验 0..10（脏值 400，不再静默收下）。
+    for (const w of [11, -1, 10.5]) {
+      const wText = JSON.stringify({ weight: w });
+      const wr = await call(guardedApp, 'PATCH', '/api/v1/nodes/n-patch', nodeHeaders(api_key, secret, wText), wText);
+      expect(wr.status).toBe(400);
+      expect(wr.text).toContain('Invalid node weight');
+    }
+    const w10Text = JSON.stringify({ weight: 10 });
+    const w10 = await call(
+      guardedApp,
+      'PATCH',
+      '/api/v1/nodes/n-patch',
+      nodeHeaders(api_key, secret, w10Text),
+      w10Text,
+    );
+    expect(w10.status).toBe(200);
   });
 
   it('未知 node_id 改档 ⇒ 404（以已入网节点身份）', async () => {
@@ -899,8 +916,9 @@ describe('M11/M12 能力卡曝光 + 中转队列', () => {
   });
 
   it('M12-⑫c zx_20261027_3 M1：已知满负荷（ratio=0）恒排在有/未知余力之后', async () => {
-    // 满负荷机权重再高（100）也不该抢走派单：先让位给已知有闲的，再让位给未知的。
-    await enrollNode('n-full', card('n-full', ['text']), { weight: 100 }, { os: 't', capacity_free_ratio: 0 });
+    // 满负荷机权重再高（合法上限 10）也不该抢走派单：先让位给已知有闲的，再让位给未知的。
+    // zx_20261220_3 S3：PATCH weight 现校验 0..10（原用 100 属脏值），改用上限 10。
+    await enrollNode('n-full', card('n-full', ['text']), { weight: 10 }, { os: 't', capacity_free_ratio: 0 });
     await enrollNode('n-unknown2', card('n-unknown2', ['text']), { weight: 1 }, { os: 't' });
     const r1 = await submit('text', { prompt: 'a' });
     expect((await r1.json()).data.target_node_id).toBe('n-unknown2');
@@ -911,7 +929,7 @@ describe('M11/M12 能力卡曝光 + 中转队列', () => {
     );
     const r2 = await submit('text', { prompt: 'b' });
     const data2 = (await r2.json()).data;
-    expect(data2.target_node_id).toBe('n-full'); // 权重 100 vs 1，双方都归 unknown ⇒ 高权重胜
+    expect(data2.target_node_id).toBe('n-full'); // 权重 10 vs 1，双方都归 unknown ⇒ 高权重胜
     expect(data2.selection?.group).toBe('unknown');
   });
 

@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'node:crypto';
-import { createTray, destroyTray, updateTrayStatus, updateTrayPresence, setTrayRunningMenu, updateTrayImUnread, updateTrayOutboxDead } from './tray.js';
+import { createTray, destroyTray, updateTrayStatus, updateTrayPresence, setTrayRunningMenu, updateTrayImUnread, updateTrayOutboxDead, updateTrayOutboxWaiting } from './tray.js';
 import { setImUnreadSink, refreshImUnread } from './core/im/im-unread.js';
 import { imChannelEnabledSql } from './core/im/im-channel-status.js';
 import { getAnsClient, registerIpcHandlers, setAnsDb } from './ipc-handlers.js';
@@ -16,7 +16,7 @@ import { initImprovementIpc } from './ipc/improvement.ipc.js';
 // zx_20261215_2 S2（主线一·定时任务）：计划管理面 IPC（schedule:list/create/toggle/delete）
 //   + 到点促发扫描器（扫 wa_schedules → 落 source='cron' 任务行，执行复用既有 task-scheduler）。
 import { initScheduleIpc } from './ipc/schedule.ipc.js';
-import { SCHEDULE_SCAN_INTERVAL_MS, createScheduleTrigger } from './core/schedule-trigger.js';
+import { SCHEDULE_SCAN_INTERVAL_MS, createScheduleTrigger, reconcileInterruptedCommandRuns } from './core/schedule-trigger.js';
 import type { ScheduleDb } from './core/schedule-store.js';
 import { initOpsIpc } from './ipc/ops.ipc.js';
 import { initImIpc, stopAllImAdapters } from './ipc/im.ipc.js';
@@ -27,6 +27,9 @@ import { initAnsIpc } from './ipc/ans.ipc.js';
 import { initSetupIpc } from './ipc/setup.ipc.js';
 import { initNodesIpc } from './ipc/nodes.ipc.js';
 import { initAdsIpc } from './ipc/ads.ipc.js';
+// zx_20261219_1 S2：桌面端基本信息匿名上报 IPC（usage:getState / usage:setEnabled）。
+import { initUsageReportIpc } from './ipc/usage-report.ipc.js';
+import { startDesktopUsageReporting } from './core/desktop-usage-report.js';
 import { initDevicesIpc } from './ipc/devices.ipc.js';
 // zx_20261104_3 M3「联」: 授权台一屏（待接入终端 / 待授权设备 / 待答跨机问题；只读）。
 import { initApprovalIpc } from './ipc/approval.ipc.js';
@@ -66,7 +69,7 @@ import { createPairingPort, buildPairNotice, type PairingPort } from './core/ext
 import { pushImOwnerNotice, pushImNotify, pushPrimaryDeliverables, resolveImNotifyTargets } from './core/im/im-notify.js';
 import { sendImText } from './core/im/im-send.js';
 import { recordNotifyIntent } from './core/im/im-notify-log.js';
-import { enqueueImOutbox, outboxStats, retryImOutbox } from './core/im/im-outbox.js';
+import { enqueueImOutbox, outboxStats, retryImOutbox, reviveQuotaBlockedOutboxAll } from './core/im/im-outbox.js';
 import { createLogger } from './core/logger.js';
 import { createExternalCapabilityPort, recordExternalCall } from './core/external-calls.js';
 // zx_20261201_1 S2（F3 感官上行）：装配感知端口——落盘在 `data/sense/`，审计走同一本外部调用账。
@@ -123,6 +126,7 @@ import { eventBus } from './core/event-bus.js';
 // S6（方案 §4.3.4）：main → preload 的**唯一一条**事件通道（白名单归类 + 单一 sink）。
 //   通道名与白名单都只在 `app-event-channel.ts` 一处定义，本文件只负责"把事件喂给它"。
 import { APP_EVENT_CHANNEL, createAppEventForwarder } from './core/app-event-channel.js';
+import { recordNotification } from './core/notification-core.js';
 // zx_20261121_2 M5：联动规则运行留痕（失败不影响执行；`recordAudit` 永不抛）。
 import { recordAudit } from './core/audit-log.js';
 import { boolSetting, readBoolSetting, readBoolSettingDefaultOff, normalizeBooleanSettingValues } from './core/settings-bool.js';
@@ -214,6 +218,8 @@ let _devRebuildWatch: { stop(): void } | null = null;
 let _stopDeviceAutomation: (() => void) | null = null;
 // zx_20261004 M12: 中转队列消费者（**不自起时钟**——由心跳 `onTick` 每跳驱动一轮，见下面的接线）。
 let _nodeRequestWorker: { poll(): Promise<number> } | null = null;
+// zx_20261219_1 S2：匿名使用上报调度句柄（仅打包版启动；退出时停）。
+let _usageReporter: { stop(): void } | null = null;
 
 // zx_20261011 M7: 集中登记本进程创建的周期/延迟定时器，退出时一并清除。
 // 起因：`stopCore()` 是 async，其间事件循环仍在跑；未清的定时器到点触发并写日志，撞上随退出
@@ -245,6 +251,9 @@ async function startCore(): Promise<void> {
 
 async function stopCore(): Promise<void> {
   updateTrayStatus('stopped');
+  // zx_20261219_1 S2：先停匿名使用上报调度（未起即空操作）。
+  try { _usageReporter?.stop(); } catch { /* 已停/无效 */ }
+  _usageReporter = null;
   // zx_20261106_1 M6: 先停 dev 护栏（自带定时器，不在 shutdownTimers 名单里）。
   try { _devRebuildWatch?.stop(); } catch { /* 未起/已停，忽略 */ }
   _devRebuildWatch = null;
@@ -476,6 +485,17 @@ app.whenReady().then(async () => {
   initNodesIpc(db);
   // zx_20261218_14 S2：社区版广告位 IPC（ads:tick / ads:open / ads:dismiss / ads:getState / ads:setEnabled）。
   initAdsIpc(db);
+  // zx_20261219_1 S2：桌面端基本信息匿名上报（仅打包版上报；dev 不报；设置页可关）。
+  initUsageReportIpc(db);
+  if (app.isPackaged && process.env.WA_USAGE_REPORT !== '0') {
+    _usageReporter = startDesktopUsageReporting({
+      db,
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      log: (event, detail) => console.log(`[工蚁] ${event}`, detail ? JSON.stringify(detail) : ''),
+    });
+  }
   // zx_20261017_1 批二: 审计视图（只读；Team 闸在 core 一处判，锁定不查库）。
   // zx_20261018_3 批七: 新增 `audit:export`（Team `audit_export`），落 `<dataDir>/exports/`。
   initAuditIpc(db, dataDir);
@@ -1253,8 +1273,9 @@ app.whenReady().then(async () => {
 
   // zx_20260915 P0-5(a): 答复记账的事件出口注入（pause-settlement 保持零 electron 依赖，由装配处接线）
   try {
-    const { setAnswerEmitter } = await import('./core/pause-settlement.js');
+    const { setAnswerEmitter, setStatusEmitter } = await import('./core/pause-settlement.js');
     setAnswerEmitter((type, data) => eventBus.emit(type, data));
+    setStatusEmitter((type, data) => eventBus.emit(type, data));
   } catch {}
 
   // zx_20260914 M0.5-1: 作业入队的**一处真源**——抽 core/job-enqueuer.ts，全仓调用点一律改调它。
@@ -1266,7 +1287,7 @@ app.whenReady().then(async () => {
   // L2: 注册后台作业（embed-memory + background-review + consolidate-memories）
   if (memory && ansClientForJobs) {
     registerAllJobs({
-      db, ansClient: ansClientForJobs, scheduler, memory,
+      db, ansClient: ansClientForJobs, scheduler, memory, dataDir,
       senseCleanup: () => sensePort.cleanup(),
       // zx_20261201_3 C5：端动作超时 ⇒ 用同一个任务端口建一条**桌面任务**（不建“端上的子任务”）。
       endActionFallback: async (a) => {
@@ -1390,11 +1411,14 @@ app.whenReady().then(async () => {
           }
         },
       });
+      let latestHeartbeatEnv: Record<string, unknown> | null = null;
       _nodeHeartbeat = startNodeHeartbeat(db, {
         send: makeAnsHeartbeatSend(db),
+        dataDir,
         // M4：每跳结束发**瞬态** `node.heartbeat`（仅内存，不落事件表——高频噪声）——协同面板据此
         //   在本机负载/成败变化的当口即时刷新，不必等下一拍 ANS 台账（`node.presence_changed` 只管档位）。
         onTick: (info) => {
+          latestHeartbeatEnv = info.env as unknown as Record<string, unknown>;
           // zx_20261022_3 M1: 面板的"槽位"须与执行闸**同一把尺**——随拍捎上 `slotFillRatio/runningTasks/
           //   machineLimit`（快照里已算好，此处不重算；`dispatchFillRatio` 仍是"派单作业填充"，两件事）。
           void eventBus.emitTransient('node.heartbeat', { nodeId: info.nodeId, ok: info.ok, dispatchFillRatio: info.env.dispatch_fill_ratio, cpuUsagePercent: info.env.cpu_usage_percent, jobsRunning: info.env.jobs_running, slotFillRatio: info.env.slot_fill_ratio, runningTasks: info.env.running_tasks, machineLimit: info.env.machine_limit, lastError: info.state.lastError });
@@ -1418,6 +1442,7 @@ app.whenReady().then(async () => {
             io: dispatchIo,
             // zx_20261108_1 B1：本机资源画像取盘按**真实数据目录**算（与心跳同一块盘）。
             dataDir,
+            localEnvOf: () => latestHeartbeatEnv,
             readyTasks: (projectId) => _scheduler?.getReadyTasks(projectId) ?? [],
           });
         },
@@ -1588,6 +1613,14 @@ app.whenReady().then(async () => {
         else if (e.type === 'skipped') log.info({ scheduleId: e.scheduleId, detail: e.detail }, '定时计划跳过');
       },
     });
+    // zx_20261220_4 S2：启动对账——上一个进程遗留的 command_dispatched 运行行收口为
+    // failed/interrupted_on_restart（在首轮扫描之前执行；本进程此时尚未派发任何命令）。
+    try {
+      const reconciled = reconcileInterruptedCommandRuns(db as unknown as ScheduleDb);
+      if (reconciled > 0) log.info({ reconciled }, '定时运行账启动对账：中断的命令运行已收口');
+    } catch (e) {
+      log.warn({ error: (e as Error).message }, '定时运行账启动对账跳过');
+    }
     const runScheduleScan = () => {
       try {
         const r = scheduleTrigger.scanOnce();
@@ -1637,11 +1670,25 @@ app.whenReady().then(async () => {
   const reconcileOutboxDead = () => {
     if (!db) return;
     try {
-      updateTrayOutboxDead(outboxStats(db).dead, onOpenOutbox);
+      const stats = outboxStats(db);
+      updateTrayOutboxDead(stats.dead, onOpenOutbox);
+      // zx_20261220_5 S1：待送达（pending + blocked_quota）同源上屏——等待配额恢复也要看得见。
+      updateTrayOutboxWaiting(stats.pending + stats.blocked_quota, onOpenOutbox);
     } catch (err) {
       log.error({ error: (err as Error).message || String(err) }, '出站未送达对账失败');
     }
   };
+
+  // zx_20261220_5 S1：启动时把上次进程遗留的 blocked_quota 行复活一次（本地配额 Map 已随重启清零）。
+  //   仍受阻会在首轮补发落回 blocked_quota（不烧 attempts）；不循环探活。
+  if (db) {
+    try {
+      const revived = reviveQuotaBlockedOutboxAll(db);
+      if (revived > 0) log.info({ revived }, 'IM 配额受阻出站行启动复活');
+    } catch (err) {
+      log.warn({ error: (err as Error).message || String(err) }, 'IM 配额受阻行启动复活失败');
+    }
+  }
 
   // zx_20260909_1 M2(A3 空性·无常 / 道德经·知止): IM 出站失败补发——每 20s 扫 wa_im_outbox 到期 pending 短窗退避重发
   // (im.outbox_retry_min 分钟窗口, 0=关; 次数有界默认 3、退避 1/2/4 min; 成功 sent/超窗超次 dead)。不碰 F3 文件目录契约。
@@ -1707,6 +1754,8 @@ app.whenReady().then(async () => {
   eventBus.on('task.completed', async (e) => { forwardToRenderer('task.completed', e.data as Record<string, unknown>); });
   eventBus.on('task.failed', async (e) => { forwardToRenderer('task.failed', e.data as Record<string, unknown>); });
   eventBus.on('task.status_changed', async (e) => { forwardToRenderer('task.status_changed', e.data as Record<string, unknown>); });
+  // zx_20261220_3 S5：IM 答复事件转发桌面（任务详情/待办即时刷新）。
+  eventBus.on('task.answer_recorded', async (e) => { forwardToRenderer('task.answer_recorded', e.data as Record<string, unknown>); });
   // zx_20261120_1 M2: 例行运行账随任务终态回填（一处旁路，覆盖完成/失败/归档三条出口）。
   const backfillRoutineByTask = (data: Record<string, unknown>) => {
     if (!db) return;
@@ -1838,11 +1887,29 @@ app.whenReady().then(async () => {
     }), 'remote_question');
   });
   eventBus.on('node.request_answered', async (e) => { forwardToRenderer('node.request_answered', e.data as Record<string, unknown>); });
+  // zx_20261220_3 S4：跨机派单待本机管理员确认 → 渲染层即时（approval.needed）+ 通知中心落行 + 系统通知（失败不阻断）。
+  eventBus.on('node.request_pending_admin', async (e) => {
+    const d = e.data as Record<string, unknown>;
+    forwardToRenderer('node.request_pending_admin', d);
+    try {
+      if (!db) return;
+      const sc = String(d.requestId ?? '').slice(0, 8);
+      const stage = String(d.stage ?? 'accept');
+      const title = stage === 'clarify' ? `跨机派单执行中提问（码 ${sc}）` : `跨机派单待你确认（码 ${sc}）`;
+      const summary = String(d.title || d.summary || d.question || '').trim().slice(0, 120);
+      const body = `${stage === 'accept' ? '待接单' : stage === 'clarify' ? '执行中提问' : '待交单'}${summary ? `：${summary}` : ''} —— 在待办或 IM 回复处理`;
+      recordNotification(db, { type: 'node.relay_pending', title, body });
+      const { showSystemNotification } = await import('./core/notification-service.js');
+      showSystemNotification(title, body, 'node.relay_pending');
+    } catch { /* 通知失败不影响审批与派单流程 */ }
+  });
   // zx_20261018_2 批六「见新」：三类**瞬态**事件（不进 `EVENT_AGGREGATE_MAP`）——交付物运行态、
   //   门态、门内一次调用。交付物页/协同页据此即时刷新；轮询只作崩溃兜底（`lib/refresh.ts`）。
   eventBus.on('deliverable.runtime_changed', async (e) => { forwardToRenderer('deliverable.runtime_changed', e.data as Record<string, unknown>); });
   eventBus.on('external.status_changed', async (e) => { forwardToRenderer('external.status_changed', e.data as Record<string, unknown>); });
   eventBus.on('external.call_recorded', async (e) => { forwardToRenderer('external.call_recorded', e.data as Record<string, unknown>); });
+  // zx_20261220_3 S5：IM 审批设备计划决定 → 桌面待办/终端页即时刷新。
+  eventBus.on('external.intent_decided', async (e) => { forwardToRenderer('external.intent_decided', e.data as Record<string, unknown>); });
 
   // A2 (2026-09-03): 原生系统通知（关键事态 + 聚焦/当前页判定 + 点击跳转任务详情）
   const { setupTaskNativeNotifications, showSystemNotification } = await import('./core/notification-service.js');
