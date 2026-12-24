@@ -21,6 +21,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { searchSettings, SETTINGS_NO_MATCH_TEXT } from '../apps/worker-ant-desktop/renderer/src/lib/settings-search.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

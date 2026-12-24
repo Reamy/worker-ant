@@ -25,6 +25,9 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/cost-cache-view.js';
 import { stepModelCheckLine } from '../apps/worker-ant-desktop/src/main/core/step-model-router.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  PASS ${label}${detail ? ` — ${detail}` : ''}`); }

@@ -55,6 +55,9 @@ import {
   PAUSE_REASON_USER_INTERRUPT,
 } from '../apps/worker-ant-desktop/src/main/core/pause-reason.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 type AnyDb = import('better-sqlite3').Database;
 
 let pass = 0; let fail = 0;

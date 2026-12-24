@@ -42,6 +42,9 @@ import { ARCHETYPE_VALIDATION, ARCHETYPE_LABELS } from '../apps/worker-ant-deskt
 import { MODEL_CAPABILITY_META } from '../packages/shared-types/src/models.js';
 import { matchOptimalModel } from '../apps/ans-server/src/services/resource-matcher.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 

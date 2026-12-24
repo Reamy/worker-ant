@@ -11,6 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
@@ -54,7 +57,9 @@ function groupG2(): void {
   ok(countOcc(page, 'data-budget-water') === 1, 'G2-1 首屏 Token 水位徽标恰一处', String(countOcc(page, 'data-budget-water')));
   ok(!page.includes('%预算'), 'G2-2 不再有第二个「%预算」Token 徽标（合并为一处主读数）');
   ok(!page.includes('💰'), 'G2-3 不再有独立 💰 费用徽标（已并入预算席位）');
-  ok(!page.includes('TaskCost') && !/<TaskCost\b/.test(page), 'G2-4 页面不再挂载/引用 TaskCost');
+  // zx_20261221_1 S1：详情面拆块后新增「每步成本明细」占位块 `TaskCostSection`（新载体，不是旧 TaskCost 折叠卡）；
+  //   判据仍钉「旧 TaskCost 组件不得挂载/引用」——按符号（JSX 标签/import 路径）判，不按子串误伤新块。
+  ok(!/<TaskCost\b/.test(page) && !/from\s+['"][^'"]*\/TaskCost['"]/.test(page), 'G2-4 页面不再挂载/引用 TaskCost');
   ok(!fs.existsSync(rel(COST)), 'G2-5 TaskCost.tsx 已并入删除（单一真源，无死代码）');
   // 反证：页面仍挂载统一席位
   ok(page.includes('<TaskBudgetSeat'), 'G2-6 反证：统一预算席位仍在页面挂载');

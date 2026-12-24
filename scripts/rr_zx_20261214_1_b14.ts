@@ -16,6 +16,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stripKeepingLines } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const ROOT = path.join(__dirname, '..');
 
 let pass = 0;

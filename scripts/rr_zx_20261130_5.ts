@@ -25,6 +25,9 @@ import * as sb from '../apps/worker-ant-desktop/src/main/core/step-budget.js';
 import * as ic from '../apps/worker-ant-desktop/src/main/core/improvement-cards.js';
 import { checkParentTaskAfterChildDone } from '../apps/worker-ant-desktop/src/main/core/jobs/ai-task.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: new (p?: string) => { exec: (s: string) => void } };
 

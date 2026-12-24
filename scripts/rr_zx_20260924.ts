@@ -59,6 +59,9 @@ import { routeImMessage, STORM_WINDOW_MS } from '../apps/worker-ant-desktop/src/
 import { toAttachmentOutcomeViews, parseAttachmentOutcomeViews, ATTACHMENT_OUTCOME_STATUSES, ATTACHMENT_STATUS_LABEL }
   from '../apps/worker-ant-desktop/src/main/core/attachment-outcome.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0; let pending = 0;
 
 function ok(cond: boolean, label: string, detail?: string): void {

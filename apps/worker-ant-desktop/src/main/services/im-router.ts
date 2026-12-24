@@ -59,7 +59,7 @@ import { formatOptions, matchApprovalReply, parseOptions } from '../core/im/opti
 import type { ApprovalReply } from '../core/im/options.js';
 // zx_20260924_1 M1: 内置指令的**唯一真源**——四条路由谓词 + 偏好谓词 + 帮助文案，都从这一处来。
 // zx_20261112_1 B3「答」: 暂停/继续谓词、任务名解析与首聊欢迎文案也从同一张表派生。
-import { BUILTIN_IM_COMMANDS, START_REGEX, HELP_REGEX, matchRememberPreference, parseTaskPauseResume, buildWelcomeText, parseViewTaskQuery, isPendingApprovalListCommand, parseReplayTaskQuery, parseTaskApprovalCommand } from './im-commands.js';
+import { BUILTIN_IM_COMMANDS, START_REGEX, HELP_REGEX, matchRememberPreference, parseTaskPauseResume, buildWelcomeText, parseViewTaskQuery, isPendingApprovalListCommand, parseReplayTaskQuery, parseTaskApprovalCommand, matchProjectImCommandKeyword } from './im-commands.js';
 // zx_20261112_1 B3「答」: 暂停/继续的目标解析与状态合法性在 core 一处判（路由不写第二套）。
 import {
   buildDisambiguation, isDisambiguationExpired, pickDisambiguation, expiredDisambiguationText,
@@ -746,6 +746,23 @@ function checkPendingApproval(ctx: ImContext, fromUser: string, msgText: string)
  * 标记亦同形（`[用户确认执行]` / `[用户选择: …]`），使事件流不因「走了哪条路」而分歧。
  * 歧义（多个候选）时如实询问编号，不再静默穿到自由回复去猜。
  */
+/**
+ * zx_20261222_1 W2（M-19）：当前活跃项目里是否存在「整句匹配」的项目自配 IM 命令。
+ * 命中 ⇒ 路由层在审批答复之前先把规范命令交给 `tryImCommand`（命令词不会因恰好是某选项子串被吞）。
+ */
+function hasExactProjectImCommand(db: Database.Database, msgText: string): boolean {
+  try {
+    const projects = db.prepare("SELECT context_json FROM wa_projects WHERE status = 'active'").all() as Array<{ context_json?: string | null }>;
+    for (const p of projects) {
+      let c: Record<string, unknown> = {};
+      try { c = JSON.parse(p.context_json || '{}'); } catch { continue; }
+      const im = c.im_commands as Record<string, { script?: string }> | undefined;
+      if (matchProjectImCommandKeyword(im, msgText)) return true;
+    }
+  } catch { /* 读不到项目表 ⇒ 不抢先（退回原次序） */ }
+  return false;
+}
+
 function checkDbApprovalFallback(ctx: ImContext, fromUser: string, msgText: string): boolean {
   const r = resolveDbApproval(ctx.db, msgText, ctx.channelType, fromUser);
   if (r.kind === 'none') return false;
@@ -2086,6 +2103,16 @@ export async function routeImMessage(
     if (await handleApprovalInbox(ctx, fromUser, routeText, chatType)) {
       markInboundRoute(ctx.db, inboundId, 'approval', '命中 IM 授权台指令——按设备/问答审批处理');
       return;
+    }
+
+    // ====== zx_20261222_1 W2：规范项目 IM 命令**先于**审批答复匹配 ======
+    //   病根（M-19）：暂停任务的 ask_user 选项文案里含「A股今日计划」时，用户手动发的同一句
+    //   项目命令会被 matchApprovalReply 的子串匹配吃成「用户选择」；规范命令不得被审批选项吞掉。
+    if (hasExactProjectImCommand(ctx.db, routeText)) {
+      if (await tryImCommand(ctx, fromUser, routeText)) {
+        markInboundRoute(ctx.db, inboundId, 'command', '命中项目自配 IM 命令（先于审批答复）——直接执行');
+        return;
+      }
     }
 
     // ====== 步骤0: 审批队列检查（须先于自由回复路由）======

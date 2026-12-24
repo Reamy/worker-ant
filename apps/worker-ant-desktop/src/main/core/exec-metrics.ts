@@ -363,6 +363,9 @@ export function reconcileExecutionTokens(
  * 处置（保守、不编数）：
  *   · `cost_estimate` 缺且确有 cost_used/tokens_used ⇒ 以已落账真值补出（标 `source: manual_updateStatus_backfill`，
  *     不冒充引擎估值；已有 `cost_estimate` 一律不动）；
+ *   · zx_20261221_1 S3（修 M-03）：`cost_estimate` **在场但 `cost` 非有限数**且 `cost_used>0`
+ *     （18_12 S6/S7 真标本：人工完成的任务只有 `inputTokens/outputTokens`）⇒ **只补** `cost/currency/model/source`，
+ *     既有 `inputTokens`/`outputTokens` 等字段一字不动；已有有限 `cost` ⇒ 不覆盖（幂等）；
  *   · 两口径不等且 >0 ⇒ 落 `token_accounting` 说明（tokens_used=主账；execution_metrics.totalTokens 含附属调用），不悄悄改数。
  * 幂等：第二次调用无变化返回 filledCost=false。
  */
@@ -378,8 +381,16 @@ export function backfillManualCompletionAccounting(
     const costUsed = Number(ctx.cost_used) || 0;
     let filledCost = false;
     let tokenViewsDiffer = false;
+    const ms = ctx.model_selection as { model?: unknown } | undefined;
+    /** 非有限数（null/undefined/空串/NaN/'abc'）⇒ null；0 是合法有限数（不覆盖）。 */
+    const finiteCost = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    /** 只补缺键：已有非空串就不覆盖（不悄悄改别人写的账）。 */
+    const missingStr = (v: unknown): boolean => !(typeof v === 'string' && v.trim() !== '');
     if (!ctx.cost_estimate && (costUsed > 0 || tokensUsed > 0)) {
-      const ms = ctx.model_selection as { model?: unknown } | undefined;
       ctx.cost_estimate = {
         cost: costUsed,
         currency: 'CNY',
@@ -388,6 +399,16 @@ export function backfillManualCompletionAccounting(
         source: 'manual_updateStatus_backfill',
       };
       filledCost = true;
+    } else if (ctx.cost_estimate && typeof ctx.cost_estimate === 'object' && !Array.isArray(ctx.cost_estimate)) {
+      // zx_20261221_1 S3（M-03）：cost_estimate 在场但 cost 非有限数 + cost_used>0 ⇒ 只补 cost 及缺失的身份键。
+      const ce = ctx.cost_estimate as Record<string, unknown>;
+      if (finiteCost(ce.cost) === null && costUsed > 0) {
+        ce.cost = costUsed;
+        if (missingStr(ce.currency)) ce.currency = 'CNY';
+        if (missingStr(ce.model)) ce.model = typeof ms?.model === 'string' ? ms.model : null;
+        if (missingStr(ce.source)) ce.source = 'manual_updateStatus_backfill_cost';
+        filledCost = true;
+      }
     }
     const em = ctx.execution_metrics as { totalTokens?: unknown } | undefined;
     const emTotal = Number(em?.totalTokens);

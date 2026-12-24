@@ -20,6 +20,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { engineExecSideFiles } from './lib/rr-engine-src.js';
 import { isDuplicatePauseResponse, settlePause, persistTurnMessage, REPEAT_SUBMIT_WINDOW_MS, type PauseDb } from '../apps/worker-ant-desktop/src/main/core/pause-settlement.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }

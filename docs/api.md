@@ -1,6 +1,6 @@
 # API 文档
 
-> **现行形态（2026-12-20，v0.14.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
+> **现行形态（2026-12-24，v0.15.0）**：**Electron 桌面端（引擎在 main 进程内）+ ANS（`:27183`）**。
 > 桌面端**不暴露 HTTP API**；桌面与 ANS 之间是进程内的 `ans-client` 调用。
 > 本文只描述 ANS 的 HTTP 接口。旧的 `worker-ant-server`（`:9411`）已于 2026-08-08 归档到
 > `apps/_archive/`，其接口不再提供，本文不再列出。
@@ -140,7 +140,7 @@ POST   /api/v1/ads/events              # { events: [{ event_id, campaign_id, sur
 > `POST https://workerant.cn/api/ads/events`（Cloudflare Pages `_worker.js` + D1 `ADS_DB`，五字段同名白名单，
 > 不读 IP/UA/Cookie）；ANS 以上两条路由保留兼容。
 
-## 官网 Worker（Cloudflare Pages，`workerant.cn`，v0.13.0 / v0.14.0）
+## 官网 Worker（Cloudflare Pages，`workerant.cn`，v0.13.0 / v0.14.0 / v0.15.0）
 
 官网 `site/_worker.js` + D1 `worker-ant-ads` 提供匿名统计与许可取件；除以下端点外，`/api/admin/*` 均要求
 `Authorization: Bearer <LICENSE_ADMIN_TOKEN>`：
@@ -165,3 +165,9 @@ GET  /api/admin/overview?days=30        # claims 四态计数、订单、广告�
 
 具体字段以 `http://localhost:27183/docs` 的 Swagger 为准，或以源码
 `apps/ans-server/src/routes/` 为准。
+
+## v0.15.0 变更（2026-12-24）
+
+- 桌面端内部 IPC / 工具面新增推广运营能力（`promotion_ledger` 增 `update` 指标回写、`promotion_metrics` 模板、`promotion_check` 预检）；ANS HTTP API 契约不变。
+- 任务详情 / 总览性能优化不影响既有 IPC 返回形状（`admin:health` 报告 DB 面交互档依据写 `quick_check=ok`）。
+- 浏览器代发工具 `browser_read selector` 追加 `found/tag/matches/text_length`；`browser_act click` 遮挡时返回 `covered_by` 且不点击；`upload` 支持 `files:[…]`；`fill` 支持 `format:"markdown"`；`browser_open` 支持多标签安全导航。

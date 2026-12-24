@@ -33,6 +33,10 @@ import { utcSql } from './sql-time.js';
 // zx_20261110_2 B4「恒」: 回收**必须真断**——只置 paused 不动执行体，是本轮事故的根：
 //   界面写着已暂停，执行体还在跑（每步判据要到下一步才看状态词），于是"停了"是个空词。
 import { abortTaskRun } from './task-run-registry.js';
+// zx_20261223_1 S1「等待可见与轻提醒」：两档提醒的阈值与判据取**唯一真源** `core/awaiting-clock.ts`
+//   （零依赖纯模块，renderer 的「已等 N 分钟」格式化同引它）；开关读口同 `settings-bool`（缺省即开）。
+import { AWAIT_REMIND_SECOND_MS, awaitRemindTierOf } from './awaiting-clock.js';
+import { readBoolSetting } from './settings-bool.js';
 
 const logger = createLogger('healing');
 
@@ -274,9 +278,10 @@ export function runHealthScan(db: Database.Database): void {
       }
     }
 
-    // 4.7（zx_20261127_4 B4-b）：**待答过久提醒一次**。等人不是卡死（`awaiting_input` 属"等人"），
-    //   自愈扫描此前对它一句话都没有 ⇒ 真标本 `079b84af` 从 15:43 挂到用户发现为止，整棵任务树静默停摆。
-    //   只提醒、**不自动恢复**（答什么必须由人决定）；每笔等待只提醒一次（标记按 `asked_at` 去重）。
+    // 4.7（zx_20261127_4 B4-b + zx_20261223_1 S1）：**待答提醒**（两档：30 分钟轻提醒 / 4 小时沿用旧文案）。
+    //   等人不是卡死（`awaiting_input` 属"等人"），自愈扫描此前对它一句话都没有 ⇒ 真标本 `079b84af`
+    //   从 15:43 挂到用户发现为止，整棵任务树静默停摆。
+    //   只提醒、**不自动恢复**（答什么必须由人决定）；每笔等待每档只提醒一次（幂等键按 `asked_at` 计档）。
     {
       const rec = noticeStaleAwaitingInput(db);
       for (const id of rec.notified) {
@@ -804,18 +809,29 @@ export function reconcileStaleChildrenFailedReasons(db: Database.Database): { re
   return { repaired };
 }
 
-export const AWAIT_REMIND_AFTER_MS = 4 * 60 * 60_000;
+/** 旧单档阈（4 小时）——与 `awaiting-clock` 的二档阈**同值同源**（字面量只留一处）。 */
+export const AWAIT_REMIND_AFTER_MS = AWAIT_REMIND_SECOND_MS;
+
+/** 两档轻提醒开关（`settings-bool` 白名单在册，缺省即开；关 ⇒ 逐字回 4 小时单档旧行为）。 */
+export const AWAIT_REMIND_EARLY_SETTING_KEY = 'engine.await_remind_early';
 
 /**
- * zx_20261127_4 B4-b「洁」：**待答过久提醒一次**（不自动恢复）。
+ * zx_20261127_4 B4-b「洁」+ zx_20261223_1 S1「轻提醒」：**待答提醒**（不自动恢复）。
  *
  * 病根（真标本 `5816c0c7` 树）：父 `paused(children_incomplete)`、子 `paused(awaiting_input)`，
  * `awaiting_input` 被判为"等人"而非"卡死"，自愈扫描不报；只有事件当刻那条推送，
  * 用户过了几小时回来，看不出来"还有一件事在等我"。
  *
- * 判据：`status='paused'` ∧ `pause_reason='awaiting_input'` ∧ `awaiting_input.asked_at` 距今 ≥ `afterMs`。
- * 去重：`context_json.await_expired_notified` 存**那一次的 asked_at**——同一次等待只提醒一次；
- *   任务恢复后再次暂停属于**新的一笔等待**（asked_at 变了），会再提醒。
+ * 判据：`status='paused'` ∧ `pause_reason='awaiting_input'` ∧ `awaiting_input.asked_at` 距今到档。
+ * **两档（缺省，zx_20261223_1 S1 新增首档）**：
+ *   - 首档 30 分钟（`AWAIT_REMIND_FIRST_MS`）⇒「有一条在等你，已等 N 分钟」（轻声说一句，**不含状态词**）；
+ *   - 二档 4 小时（`AWAIT_REMIND_SECOND_MS`）⇒ 沿用既有「有一个问题等了你 N 小时」文案原文。
+ *   每笔等待最多 2 次（知止不殆：提醒是有次数的，多喊就是骚扰）。
+ * 去重（幂等键）：`context_json.await_remind_tier`（0/1/2）+ `await_remind_asked_at`（那一次的 asked_at）——
+ *   同一笔等待每档只提醒一次；换 `asked_at`（新的一笔等待）⇒ 重新计档；
+ *   旧键 `await_expired_notified` 仍可读（等于本次 asked_at ⇒ 视为已到二档，不重复提醒）。
+ * **兼容**：入参显式带 `afterMs` ⇒ 只按旧语义走（一刀 afterMs，幂等键仍用 `await_expired_notified`）；
+ *   开关 `engine.await_remind_early=false` ⇒ 缺省路径也逐字回这条旧语义（只有 4 小时档）。
  * 幂等可直跑：`now` 可注入，受控回归不依赖墙钟。
  */
 export function noticeStaleAwaitingInput(
@@ -824,35 +840,70 @@ export function noticeStaleAwaitingInput(
 ): { notified: string[] } {
   const notified: string[] = [];
   const now = Number.isFinite(opts.now) ? (opts.now as number) : Date.now();
-  const afterMs = Number.isFinite(opts.afterMs) && (opts.afterMs as number) > 0 ? (opts.afterMs as number) : AWAIT_REMIND_AFTER_MS;
+  const explicitAfterMs = Number.isFinite(opts.afterMs) && (opts.afterMs as number) > 0 ? (opts.afterMs as number) : null;
+  // 显式 afterMs ⇒ 只按旧语义走（不看开关）；缺省 ⇒ 两档（开关关 ⇒ 退回旧单档 4 小时）。
+  const earlyOn = explicitAfterMs === null ? readBoolSetting(db, AWAIT_REMIND_EARLY_SETTING_KEY) : false;
+  const legacyAfterMs = explicitAfterMs !== null ? explicitAfterMs : (earlyOn ? null : AWAIT_REMIND_AFTER_MS);
   try {
     const rows = db.prepare(
       `SELECT id, project_id, title, context_json FROM wa_tasks
         WHERE status = 'paused' AND json_extract(context_json, '$.pause_reason') = 'awaiting_input'`,
     ).all() as Array<{ id: string; project_id?: string | null; title?: string | null; context_json?: string | null }>;
+    /** 落一条 `task.awaiting_input` 通知（通知表缺失 ⇒ 只留标记，不发）。 */
+    const pushNotification = (r: (typeof rows)[number], title: string, body: string): void => {
+      try {
+        db.prepare(
+          "INSERT INTO wa_notifications (id, type, task_id, project_id, title, body, created_at) VALUES (?,?,?,?,?,?,datetime('now'))",
+        ).run(randomUUID(), 'task.awaiting_input', r.id, r.project_id ?? null, title, body);
+      } catch { /* 通知表缺失 ⇒ 只留标记，不发 */ }
+    };
     for (const r of rows) {
       let ctx: Record<string, unknown> = {};
       try { ctx = JSON.parse(String(r.context_json ?? '{}')) as Record<string, unknown>; } catch { continue; }
       const ai = ctx.awaiting_input as { question?: unknown; asked_at?: unknown } | undefined;
       const askedAt = String(ai?.asked_at ?? '').trim();
       if (!askedAt) continue;
-      if (String(ctx.await_expired_notified ?? '') === askedAt) continue;
       const t = Date.parse(askedAt);
-      if (!Number.isFinite(t) || now - t < afterMs) continue;
-      const hours = Math.max(1, Math.round((now - t) / 3_600_000));
-      try {
-        db.prepare(
-          "INSERT INTO wa_notifications (id, type, task_id, project_id, title, body, created_at) VALUES (?,?,?,?,?,?,datetime('now'))",
-        ).run(
-          randomUUID(), 'task.awaiting_input', r.id, r.project_id ?? null,
-          `有一个问题等了你 ${hours} 小时`,
-          `任务「${r.title ?? r.id.slice(0, 8)}」仍停在等待回复，未自动处理。问题：${String(ai?.question ?? '').slice(0, 200)}`,
-        );
-      } catch { /* 通知表缺失 ⇒ 只留标记，不发 */ }
-      try {
-        db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.await_expired_notified', json_quote(?)) WHERE id = ?")
-          .run(askedAt, r.id);
-      } catch { /* 标记失败 ⇒ 下轮再提醒一次（宁可多提醒，不可永不提醒） */ }
+      if (!Number.isFinite(t)) continue;
+      const name = r.title ?? r.id.slice(0, 8);
+      const question = String(ai?.question ?? '').slice(0, 200);
+
+      // ── 旧语义（显式 afterMs / 开关关）：一刀 afterMs，幂等键 await_expired_notified ──
+      if (legacyAfterMs !== null) {
+        if (String(ctx.await_expired_notified ?? '') === askedAt) continue;
+        if (now - t < legacyAfterMs) continue;
+        const hours = Math.max(1, Math.round((now - t) / 3_600_000));
+        pushNotification(r, `有一个问题等了你 ${hours} 小时`, `任务「${name}」仍停在等待回复，未自动处理。问题：${question}`);
+        try {
+          db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.await_expired_notified', json_quote(?)) WHERE id = ?")
+            .run(askedAt, r.id);
+        } catch { /* 标记失败 ⇒ 下轮再提醒一次（宁可多提醒，不可永不提醒） */ }
+        notified.push(r.id);
+        continue;
+      }
+
+      // ── 两档（缺省）：首档 30 分钟 / 二档 4 小时；幂等键 await_remind_tier + await_remind_asked_at ──
+      const sameAsked = String(ctx.await_remind_asked_at ?? '') === askedAt;
+      let notifiedTier = sameAsked ? Number(ctx.await_remind_tier) : 0;
+      if (String(ctx.await_expired_notified ?? '') === askedAt && !(notifiedTier >= 2)) notifiedTier = 2;
+      const due = awaitRemindTierOf({ askedAt, nowMs: now, notifiedTier });
+      if (due <= notifiedTier) continue;
+      if (due === 1) {
+        const mins = Math.max(1, Math.round((now - t) / 60_000));
+        pushNotification(r, `有一条在等你，已等 ${mins} 分钟`, `任务「${name}」在等你回一句，不着急，方便时回即可。问题：${question}`);
+        try {
+          db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.await_remind_tier', ?, '$.await_remind_asked_at', json_quote(?)) WHERE id = ?")
+            .run(1, askedAt, r.id);
+        } catch { /* 标记失败 ⇒ 下轮再提醒一次（宁可多提醒，不可永不提醒） */ }
+      } else {
+        const hours = Math.max(1, Math.round((now - t) / 3_600_000));
+        pushNotification(r, `有一个问题等了你 ${hours} 小时`, `任务「${name}」仍停在等待回复，未自动处理。问题：${question}`);
+        try {
+          // 二档同时写旧键（`await_expired_notified` 保留可读，兼容既有行与旧读口）。
+          db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json,'{}'), '$.await_remind_tier', ?, '$.await_remind_asked_at', json_quote(?), '$.await_expired_notified', json_quote(?)) WHERE id = ?")
+            .run(2, askedAt, askedAt, r.id);
+        } catch { /* 标记失败 ⇒ 下轮再提醒一次（宁可多提醒，不可永不提醒） */ }
+      }
       notified.push(r.id);
     }
   } catch { /* 读不到 ⇒ 无提醒 */ }

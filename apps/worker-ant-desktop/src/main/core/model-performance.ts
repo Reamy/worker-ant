@@ -5,7 +5,8 @@
  * 数据源（不新增表、不双写）：
  *   · `wa_tasks.context_json.last_model` —— 每次执行结束时写下的真实模型名；
  *   · `context_json.execution_metrics.totalTokens` —— 同一把 token 尺；
- *   · `context_json.cost_estimate.cost` —— 同一份成本账。
+ *   · `context_json.cost_estimate.cost` —— 同一份成本账；**旧账缺 `cost` 时读侧回退
+ *     `context_json.cost_used`**（zx_20261221_1 S3·M-03：只让旧账可读，不改新写口径）。
  *
  * 三条纪律：
  *   ① **相关非因果**：不同模型的单子不是随机分组；建议只标「相关」，不承诺「换模型省 X%」；
@@ -109,7 +110,8 @@ export function collectModelPerformance(db: Database.Database, opts: ModelPerfOp
       `SELECT json_extract(context_json, '$.last_model') AS model,
               status,
               json_extract(context_json, '$.execution_metrics.totalTokens') AS tokens,
-              json_extract(context_json, '$.cost_estimate.cost') AS cost,
+              COALESCE(json_extract(context_json, '$.cost_estimate.cost'),
+                       json_extract(context_json, '$.cost_used')) AS cost,
               updated_at
          FROM wa_tasks
         WHERE ${where.join(' AND ')}

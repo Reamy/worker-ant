@@ -22,6 +22,9 @@ import type Database from 'better-sqlite3';
 import { checkBuildPins, buildNotOlderThan } from './lib/rr-pins.js';
 import { initDatabase } from '../apps/worker-ant-desktop/src/main/database.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 let skipped = 0;

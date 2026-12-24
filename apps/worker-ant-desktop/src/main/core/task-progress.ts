@@ -75,7 +75,7 @@ export function readProgressAt(
   let conversationAt: unknown = null;
   let jobStartedAt: unknown = null;
   try {
-    eventAt = (db.prepare('SELECT MAX(occurred_at) AS t FROM wa_event_log WHERE aggregate_id = ?').get(taskId) as { t?: unknown } | undefined)?.t ?? null;
+    eventAt = (db.prepare("SELECT MAX(occurred_at) AS t FROM wa_event_log WHERE aggregate_type = 'task' AND aggregate_id = ?").get(taskId) as { t?: unknown } | undefined)?.t ?? null;
   } catch { /* 缺表 ⇒ 空账 */ }
   try {
     conversationAt = (db.prepare('SELECT MAX(created_at) AS t FROM wa_task_conversations WHERE task_id = ?').get(taskId) as { t?: unknown } | undefined)?.t ?? null;

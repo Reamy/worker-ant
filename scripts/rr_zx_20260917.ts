@@ -97,6 +97,9 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/task-chain.js';
 import { EXEC_JOB_TYPES } from '../apps/worker-ant-desktop/src/main/core/task-jobs.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }
@@ -1176,9 +1179,12 @@ async function main(): Promise<void> {
     ok(callAt > 0, '★ 前置：找得到 `checkGoalDeviation` 调用点（下方断言的扫描面）');
     const argsSrc = callArgs(body.slice(callAt), 'await checkGoalDeviation') ?? '';
     const args = topLevelArgs(argsSrc);
-    eq(args.length, 9, `★ 接线：实参**恰 9 个**（前 7 位一位未动，两个新事实为第 8/9 参）`);
+    eq(args.length, 10, `★ 接线：实参**恰 10 个**（前 9 位一位未动，zx_20261221_1 S2 的阶段事实为第 10 参）`);
     ok(/^\s*completedItems\s*$/.test(args[7] ?? '') && /^\s*userDirective\s*$/.test(args[8] ?? ''),
       '★ 接线：第 8/9 参分别传 `completedItems`/`userDirective`（与上一行**同批**新事实）');
+    // zx_20261221_1 S2（M-02）：第 10 参传阶段事实 `phase`（第 N/M 步 · 尚未写入/已写入）。
+    ok(/^\s*phase\s*$/.test(args[9] ?? ''),
+      '★ 接线：第 10 参传 `phase`（阶段事实：第 N/M 步 · 尚未写入/已写入 —— 判定器此前看不见「还没到写的时候」）');
     // 门控：两个变量的**声明**各自以 `fullDeviationInput ?` 起、以 `: ''` 收 —— 关 ⇒ 逐字回到本轮前
     for (const [name, decl] of [['completedItems', 'const completedItems ='], ['userDirective', 'const userDirective =']] as const) {
       const i = body.indexOf(decl);

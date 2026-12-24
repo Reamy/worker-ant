@@ -592,17 +592,20 @@ function main(): void {
     //   不删不断言，而是把尺子钉成**更强**的形状：GLOB 只允许是「已宣告标记 + 1–2 位数字前缀」这 6 条，
     //   任何以 `test_`/`?`/裸关键词为形态的 GLOB 一律为红。
     const globs = [...ruler.matchAll(/NOT GLOB '([^']+)'/g)].map((m) => m[1]!);
-    ok(globs.length === 6
-      && globs.every((g) => /^\*\/\[0-9\](?:\[0-9\])?_(?:verify|probe|tmp)\*$/.test(g)),
-      'B ★ 形状 GLOB 仍被禁止：留下的 GLOB 只许是「已宣告标记 `_verify/_probe/_tmp` + 1–2 位数字前缀」恰 6 条', globs.join(' / '));
+    // zx_20261223_2 B2（M-16）：新增「`_probe` token」已宣告形态（`*_<1–2位轮次>_probe<0–2位编号>.*` 共 6 条），
+    //   供 `zx_YYYYMMDD_N_probe*.py` 命名命中；仍禁止 `test_`/`?`/裸关键词等按长相推断的 GLOB。
+    const isDeclaredGlob = (g: string) => /^\*\/\[0-9\](?:\[0-9\])?_(?:verify|probe|tmp)\*$/.test(g)
+      || /^\*_\[0-9\](?:\[0-9\])?_probe(?:\[0-9\](?:\[0-9\])?)?\.\*$/.test(g);
+    ok(globs.length === 12 && globs.every(isDeclaredGlob),
+      'B ★ 形状 GLOB 仍被禁止：留下的 GLOB 只许是「已宣告标记 `_verify/_probe/_tmp` + 1–2 位数字前缀」6 条 + 「`_probe` token」6 条（zx_20261223_2 B2）', globs.join(' / '));
     const clauses = [...ruler.matchAll(/NOT LIKE|NOT GLOB/g)].map((m) => m[0]);
     // zx_20261119_1 M5「名」：新增 2 条**已宣告**前缀（`tools/probe-*` / `tools/probe_*`）——
     //   与 3 条 `_verify/_probe/_tmp` 同性质（显式目录+前缀，不是按文件名长相推断）。
     //   断言随之改钉为 5+6，并补一条正面断言：新增的两条必须**逐字**是 tools 前缀。
-    ok(clauses.length === 12
+    ok(clauses.length === 18
       && clauses.filter((c) => c === 'NOT LIKE').length === 6
-      && clauses.filter((c) => c === 'NOT GLOB').length === 6,
-      'B ★ 判据恰 **6 条 NOT LIKE（3 宣告标记 + 2 tools 前缀 + 1 reasoning-probe 目录）+ 6 条数字前缀 NOT GLOB**——"被宣告的标记"仍是唯一事实源',
+      && clauses.filter((c) => c === 'NOT GLOB').length === 12,
+      'B ★ 判据恰 **6 条 NOT LIKE（3 宣告标记 + 2 tools 前缀 + 1 reasoning-probe 目录）+ 12 条 NOT GLOB（6 数字前缀 + 6 `_probe` token）**——"被宣告的标记"仍是唯一事实源',
       clauses.join(' / '));
     ok(/NOT LIKE '%\/tools\/probe-%'/.test(ruler) && /NOT LIKE '%\/tools\/probe\\_%' ESCAPE '\\'/.test(ruler),
       'B ★ tools 下的 `probe-*` / `probe_*` 是新增的**已宣告**前缀（非按文件名长相推断）');

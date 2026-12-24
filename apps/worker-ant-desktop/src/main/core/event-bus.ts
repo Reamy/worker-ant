@@ -46,7 +46,10 @@ export type EventType = 'task.completed' | 'task.failed' | 'task.remote_redispat
   // zx_20261209_1 S6「评估维度与判据」：评估域四笔账（低频——维度变更一版本一条、双栏偏差
   //   超阈值一轮一条、反馈触发的降权/退役候选一规则一条，均不属瞬态洪泛）。
   //   ⚠ 只加 union 不加下方映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默），两处必须同步。
-  | 'self_evolve.dimensions_changed' | 'self_evolve.candidate' | 'self_evolve.feedback_demoted' | 'self_evolve.feedback_retire_candidate';
+  | 'self_evolve.dimensions_changed' | 'self_evolve.candidate' | 'self_evolve.feedback_demoted' | 'self_evolve.feedback_retire_candidate'
+  // zx_20261222_2 S2「生效后到期复盘」：复盘判负向（同类拒绝频率未降或回升）⇒ 只陈述事实的降权候选。
+  //   ⚠ 只加 union 不加下方聚合映射 ⇒ emit() 走「无聚合映射，跳过持久化」，事件一行都不落库（静默），两处必须同步。
+  | 'self_evolve.impact_demote_candidate';
 
 export interface AppEvent {
   type: EventType;
@@ -76,6 +79,8 @@ const EVENT_AGGREGATE_MAP: Record<string, { aggregate_type: string; idField: str
   'self_evolve.candidate': { aggregate_type: 'self_evolve', idField: 'candidateKey' },
   'self_evolve.feedback_demoted': { aggregate_type: 'self_evolve', idField: 'proposalId' },
   'self_evolve.feedback_retire_candidate': { aggregate_type: 'self_evolve', idField: 'proposalId' },
+  // zx_20261222_2 S2：到期复盘判负向 ⇒ 降权候选（聚合根 = 提案 `proposalId`；只陈述事实，降权仍由人拍板）。
+  'self_evolve.impact_demote_candidate': { aggregate_type: 'self_evolve', idField: 'proposalId' },
   // zx_20261101_2 M4：确认失败后被改派给另一台——任务史实的一环（谁替谁、第几次）。
   //   ⚠ 只加 union 不加本映射 ⇒ 事件一行都不落库（静默）。
   'task.remote_redispatched': { aggregate_type: 'task', idField: 'taskId' },

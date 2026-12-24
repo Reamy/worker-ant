@@ -323,3 +323,39 @@ export function buildWelcomeText(): string {
   lines.push('回复「帮助」查看全部指令。');
   return lines.join('\n');
 }
+
+/**
+ * zx_20261222_1 W2（M-19）：**规范项目 IM 命令词**的判定（纯函数，零 DB）。
+ *
+ * 病根：项目自配命令「A股今日计划」在用户手动发送时，被一个暂停任务的 `ask_user` 选项
+ * （选项文案里恰好含「A股今日计划」）经 `matchApprovalReply` 的**子串**匹配吃掉
+ * （`options.ts:271` `o.includes(msg)`），成为「用户选择: A股今日计划」——命令从未执行。
+ * 路由次序把审批队列/回退排在 `tryImCommand` 之前，于是"命令词=某选项的子串"时必被抢。
+ *
+ * 本函数从 `context_json.im_commands` 取**当前活跃关键词**，只认**整句去空白后与关键词相等**
+ * （不做短串包含：`A股`/`计划` 这类片段不命中；`tryImCommand` 自己的包含匹配仍留作命令分发）。
+ * 路由层在步骤 0 审批检查之前先用它判断，命中即先分发规范命令。
+ */
+export interface ProjectImCommandSpec {
+  script?: string;
+  label?: string;
+  hidden?: boolean;
+  timeout_seconds?: number;
+}
+
+export function matchProjectImCommandKeyword(
+  imCommands: Record<string, ProjectImCommandSpec> | undefined | null,
+  msgText: string,
+): string | null {
+  const raw = String(msgText ?? '').trim();
+  if (!raw || !imCommands) return null;
+  const keys = Object.keys(imCommands)
+    .filter((k) => String(imCommands[k]?.script ?? '').trim().length > 0)
+    .map((k) => k.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  for (const k of keys) {
+    if (raw === k) return k;
+  }
+  return null;
+}

@@ -30,6 +30,9 @@ import { DingtalkAdapter } from '../apps/worker-ant-desktop/src/main/services/di
 import { WecomAdapter } from '../apps/worker-ant-desktop/src/main/services/wecom-adapter.js';
 import { QqbotAdapter } from '../apps/worker-ant-desktop/src/main/services/qqbot-adapter.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }

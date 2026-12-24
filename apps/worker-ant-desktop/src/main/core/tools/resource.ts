@@ -562,7 +562,7 @@ export function resourceTools(deps: ToolDeps) {
       },
     },
     list_skills: {
-      description: '列出当前可用的AI技能（含名称/说明/来源分类/作用域 scope），再用 skill 工具按名称调用。技能来源：内置(code_review/security_check) + ANS服务端插件技能 + .agents目录技能 + 本项目经验技能 + 岗位技能。同名按 岗位 > 项目 > 全局 取更具体的一条。',
+      description: '列出当前可用的AI技能（含名称/说明/来源分类/作用域 scope），再用 skill 工具按名称调用。技能来源：内置(code_review/security_check/promotion_ops) + ANS服务端插件技能 + .agents目录技能 + 本项目经验技能 + 岗位技能。同名按 岗位 > 项目 > 全局 取更具体的一条。',
       parameters: jsonSchema({ type: 'object' as const, properties: {}, required: [] }),
       execute: async () => {
         try {
@@ -577,7 +577,7 @@ export function resourceTools(deps: ToolDeps) {
       },
     },
     skill: {
-      description: '调用已注册的AI技能执行专项任务。技能来源：内置(code_review/security_check) + ANS服务端插件技能 + .agents目录技能 + 本项目经验技能 + 岗位技能；同名按 岗位 > 项目 > 全局。可用技能清单用 list_skills 查询。',
+      description: '调用已注册的AI技能执行专项任务。技能来源：内置(code_review/security_check/promotion_ops) + ANS服务端插件技能 + .agents目录技能 + 本项目经验技能 + 岗位技能；同名按 岗位 > 项目 > 全局。可用技能清单用 list_skills 查询。',
       parameters: jsonSchema({
         type: 'object' as const,
         properties: {

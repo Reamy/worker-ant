@@ -212,6 +212,9 @@ import { KNOWLEDGE_INJECT_MAX_TOKENS, knowledgeInjectionStats, previewProjectKno
 import { estimateTokensFromChars, TOKEN_CHARS_PER_UNIT } from '../apps/worker-ant-desktop/src/main/core/token-estimate.js';
 import type { AnsNodeRequest } from '@worker-ant/shared-types';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 
 function ok(cond: boolean, label: string, detail?: string): void {

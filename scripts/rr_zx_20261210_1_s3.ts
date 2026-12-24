@@ -11,6 +11,9 @@ import path from 'node:path';
 import { checkBuildPins } from './lib/rr-pins.js';
 import { elapsedMsBetweenDbTimes } from '../apps/worker-ant-desktop/src/main/core/task-first-screen.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
@@ -36,7 +39,9 @@ function main(): void {
 
   console.log('\n【I2】执行耗时口径');
   ok(/execStartedAt/.test(ipc) && /new_status'\) = 'executing'/.test(ipc), 'task:get 回传首个 executing 时刻');
-  ok(/execStartedAt \?\? task\.created_at/.test(page), '页面以执行起点为准，无起点才回落建单时刻');
+  // zx_20261221_1 S1：开始时刻派生下沉到 `hooks/useTaskDetailState`（同一文件经详情面合并读取器返回），
+  //   TS strict 下 `task` 可能为 null ⇒ 写法为 `task!.created_at`；判据语义（执行起点优先、回落建单时刻）不变。
+  ok(/execStartedAt \?\? task!?\.created_at/.test(page), '页面以执行起点为准，无起点才回落建单时刻');
   // 真标本：15:14 建单 / 16:04 开跑 / 16:11 查看 ⇒ 执行约 7 分钟，总历时约 57 分钟。
   const created = '2026-12-09 07:14:35'; // UTC（15:14 CST）
   const exec = '2026-12-09 08:04:50';    // UTC（16:04 CST）

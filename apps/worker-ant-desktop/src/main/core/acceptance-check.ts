@@ -188,8 +188,10 @@ export const UNVERIFIED_REASON_LABEL: Record<AcceptanceUnverifiedReason, string>
   //   与上五码都不同名：既不是没模型/没吐 JSON/异常，也不是"无人许诺判据"（判据可能就是有的，只是这轮没走到）。
   output_insufficient: '产出内容不充分，未进入验收判定',
   // zx_20261109_1 B4：判据引用了工作目录中不存在的路径（真库标本 `b8310097`：判据写 `.wxml`，
-  //   仓库实为 Vue `.vue`）。这是**判据缺陷**，不是交付缺陷——不冒充通过，也不冒充未达成。
-  criteria_path_missing: '判据引用的路径在仓库中不存在（判据缺陷，不是交付缺陷）',
+  //   仓库实为 Vue `.vue`）。不冒充通过，也不冒充未达成。
+  // zx_20261221_2 B6（M-17）：文案不再武断判据缺陷——可能是判据路径笔误（如写 `main/index.ts`），
+  //   也可能是交付尚未产出该文件（如 S1 首轮 rr 脚本未创建）；两可如实说，判卷仍按未核记账。
+  criteria_path_missing: '判据引用的路径在仓库中不存在（可能是判据路径笔误，或交付尚未产出该文件）',
   // zx_20261109_1 B5：模型回了核对项，但没给判据文本、又无法按输入判据次序一一回填（真库标本
   //   `d75a21ae`：`criteria_total=5`、`passed_total=5` 而 `passed:[]`——计数与明细打架）。
   //   与 `empty_checks` 的区别：那边**一条都没有**，这边有结论但说不清对应哪条判据。
@@ -1596,6 +1598,32 @@ export function acceptanceVerdictOf(ac: unknown): AcceptanceVerdict {
   //   明细仍由 `waived_total` 单独可见（verdict 只答"能不能收口"）。
   const waived = Number(ac.waived_total) || 0;
   return passed + waived < total ? 'failed' : 'passed';
+}
+
+/**
+ * zx_20261221_2 B8（M-28）：**验收结论 × 用户覆盖（completion_override）读侧统一**——展示/统计/复盘
+ * 只认本函数，不在各处自行拼「verified + override」。
+ *
+ * 病根：已完成任务的 `acceptance_check` 与 `completion_override` 并存——S2 `verified:false/0 条` +
+ *   `acceptance_unjudged`；S_final `passed 2/4 failed 2` + `acceptance_failed_user_accepted`；
+ *   下游只读 `acceptance_check.verified/passed/failed` 会把已完成任务误报为「未验收/验收失败」。
+ * 规则：用户明确接受（两种 override）⇒ 读侧结论为 `user_accepted_unjudged` / `user_accepted_failed`；
+ *   无 override ⇒ 与 `acceptanceVerdictOf` 逐字一致（passed/failed/unjudged/not_checked）。
+ *   不改写账形状、不改写入路径。
+ */
+export type AcceptanceDisplayVerdict = AcceptanceVerdict | 'user_accepted_unjudged' | 'user_accepted_failed';
+
+export function acceptanceDisplayVerdict(ac: unknown, override: unknown): AcceptanceDisplayVerdict {
+  const k = (override && typeof override === 'object' ? (override as { kind?: unknown }).kind : undefined);
+  if (k === 'acceptance_unjudged') return 'user_accepted_unjudged';
+  if (k === 'acceptance_failed_user_accepted') return 'user_accepted_failed';
+  return acceptanceVerdictOf(ac);
+}
+
+/** 用户是否已明确接受本轮验收结果（未判成 / 已判未达）——读侧布尔便捷判据。 */
+export function acceptanceAcceptedByUser(override: unknown): boolean {
+  const k = (override && typeof override === 'object' ? (override as { kind?: unknown }).kind : undefined);
+  return k === 'acceptance_unjudged' || k === 'acceptance_failed_user_accepted';
 }
 
 /**

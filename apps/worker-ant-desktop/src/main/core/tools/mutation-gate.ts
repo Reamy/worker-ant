@@ -31,6 +31,8 @@ export const WORLD_MUTATING_TOOLS = [
   'create_deliverable',
   'register_deliverable',
   'mark_exemplar',
+  // zx_20261222_4 B3：写推广账本/周账（落 dataDir/promotion/*.jsonl）——属变更类，暂停态须拒。
+  'promotion_ledger',
   // control —— 任务树 / 收口 / 计划模式 / 跨任务消息
   'complete_investigation',
   'finalize_task',
@@ -71,6 +73,20 @@ export const WORLD_MUTATING_TOOLS = [
   'device_control',
   'device_intent',
 ] as const;
+
+/**
+ * zx_20261221_2 B2（M-13）：**计划模式内仍须可用的计划类工具白名单**——`status==='planning'` 时放行。
+ *
+ * 病根（S1 实证）：`enter_plan_mode` 把状态置 `planning` 后，本闸只放行 `executing/preparing/running`
+ *   ⇒ `exit_plan_mode` / `create_task` 自身也被拒（`status_planning`），任务永久卡在 planning。
+ *   只放行计划类工具；`write_file`/`bash` 等变更类工具在 planning 下仍拒（不扩大可写面）。
+ */
+export const PLAN_MODE_TOOLS = ['exit_plan_mode', 'create_task', 'send_message_to_task'] as const;
+
+/** 是否属于「计划模式白名单」工具（planning 态放行依据）。 */
+export function isPlanModeTool(toolName: string): boolean {
+  return (PLAN_MODE_TOOLS as readonly string[]).includes(toolName);
+}
 
 /** 表态类：非只读，但**不改变世界**，暂停期间仍应放行（见本文件头注）。 */
 export const NON_MUTATING_CONTROL_TOOLS = ['ask_user', 'escalate_to_human', 'interrupt', 'decide'] as const;
@@ -113,6 +129,9 @@ export function mutationGateVerdict(status: string | null | undefined, toolName:
   }
   if (!isWorldMutatingTool(toolName)) return { ok: true };
   if (status === 'executing' || status === 'preparing' || status === 'running') return { ok: true };
+  // zx_20261221_2 B2（M-13）：计划模式内计划类工具放行（exit_plan_mode/create_task/send_message_to_task），
+  //   其余变更类工具仍在 planning 下拒（给模型留出退出计划模式的唯一活路，打破死锁）。
+  if (status === 'planning' && isPlanModeTool(toolName)) return { ok: true };
   const reason =
     !status ? 'status_missing'
     : status === 'paused' ? 'status_paused'

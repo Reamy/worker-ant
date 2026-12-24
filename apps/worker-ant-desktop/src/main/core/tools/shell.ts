@@ -15,7 +15,9 @@ import { startBackgroundCommand, waitBackgroundJob, getBackgroundJob, resolveBac
 // zx_20261113_2 M3「通」：网络失败分类与「责任应用」提示（一处真源，零依赖）。
 import { networkNoteFor } from '../network-diagnosis.js';
 
-import { validateReadonlyBashCommand, sanitizeLoneSurrogates, searchPathForPattern, paginateReadFile, shellRejectPayload, shellRejectPayloadForChar, buildToolConstraintBrief, evaluateMultiSegment, SHELL_UNSUPPORTED_FORMS_HINT } from '../tool-guards.js';
+import { validateReadonlyBashCommand, sanitizeLoneSurrogates, searchPathForPattern, paginateReadFile, shellRejectPayload, shellRejectPayloadForChar, buildToolConstraintBrief, evaluateMultiSegment, SHELL_UNSUPPORTED_FORMS_HINT, SHELL_INTERPRETER_MESSAGE_BASE } from '../tool-guards.js';
+// zx_20261223_2 B5（M-20）：命令写盘归因窗口——测试编排命令跳过；窗口前已存在的未跟踪文件快照排除。
+import { isTestOrchestrationCommand, snapshotUntrackedFiles } from '../command-write-queue.js';
 // zx_20261119_2 M6「序」：同仓全仓构建/清理的互斥锁（只锁会"翻锅"的命令）。
 import { isRepoWideBuildCommand, buildLockRoot, acquireBuildLock, releaseBuildLock } from '../repo-build-lock.js';
 // zx_20261029_3 M3：四个工具在**唯一执行口** `runShellCommand` 前后登记后台进程（账不是闸，失败不阻断）。
@@ -152,7 +154,7 @@ export function shellTools(deps: ToolDeps) {
         const cmdName = args.command.trim().split(/\s+/)[0]?.split('/').pop() || '';
         if (['sh', 'bash', 'zsh'].includes(cmdName)) {
           noteDeny('execute_command', args.command, '禁止直接执行 shell 解释器');
-          return JSON.stringify({ requires_privilege: true, command: args.command, message: '禁止直接执行shell解释器。请使用 ask_user 请求用户批准，用户批准后用 run_privileged 执行。' });
+          return JSON.stringify({ requires_privilege: true, command: args.command, message: SHELL_INTERPRETER_MESSAGE_BASE });
         }
         // E2 (2026-09-03): 仅放行分组括号 ( )（find 分组/sed 片段等常用），其余分隔符/替换符仍拦截。
         // zx_20260915 M5/P0-7：裸正则删去，改由真源判定（两处**调用**、一处**实现**）；
@@ -240,6 +242,10 @@ export function shellTools(deps: ToolDeps) {
         }
         // zx_20260917 M4·§6.1-3: 子进程落盘**零登记**是判卷盲的第二个来源。基准时刻取在命令**启动前**，
         // 命令返回后按它盘点——归因窗口＝该条命令自身（不是"最近 N 分钟"，§6.1-3 红线）。
+        // zx_20261223_2 B5（M-20）：测试编排命令（rr:all）不开归因窗口；其余命令启动前快照既有未跟踪文件，
+        // 窗口内只归因新出现文件与 tracked 文件（外部并发编辑不再被算成任务自有）。
+        const skipWriteAttribution = isTestOrchestrationCommand(args.command);
+        const preExistingUntracked = skipWriteAttribution ? [] : snapshotUntrackedFiles(workingDir);
         const writeBaselineMs = Date.now();
         // zx_20260916_2 M1: 改走异步外壳——命令跑多久不再等于事件循环被占多久
         // zx_20261213_2 B4（F8）：提交前后 HEAD 对照，给同名里程碑补提交一句软提示。
@@ -252,7 +258,9 @@ export function shellTools(deps: ToolDeps) {
         })();
         const runRef = noteRun('execute_command', args.command, r);
         // zx_20261109_1 B2：只记窗口（同步 O(1)）；盘点与补登记合并到 run 结束前一次（见 `command-write-queue.ts`）。
-        commandWriteQueue.enqueue({ projectId, taskId, workingDir, sinceMs: writeBaselineMs, via: 'execute_command' });
+        if (!skipWriteAttribution) {
+          commandWriteQueue.enqueue({ projectId, taskId, workingDir, sinceMs: writeBaselineMs, via: 'execute_command', preExistingUntracked });
+        }
         if (!r.ok) {
           const netHint = networkNoteFor(r);
           // zx_20261127_2 B3：超时回执点名后台出口（不自动升级，只把下一手说清）。
@@ -515,6 +523,8 @@ export function shellTools(deps: ToolDeps) {
         // 破坏性/危险删除已在前置步骤拦截，进程隔离沙箱对特权命令不适用。
         // zx_20260917 M4·§6.1-3: 同 `execute_command`——本工具是最能写的一个（pip/git/npm），
         // 而它此前**零登记**。边界如实：写到**工作目录外**的（site-packages 等）本函数看不见（§6.0bis-d）。
+        const skipWriteAttribution = isTestOrchestrationCommand(args.command);
+        const preExistingUntracked = skipWriteAttribution ? [] : snapshotUntrackedFiles(workingDir);
         const writeBaselineMs = Date.now();
         // zx_20261029_3 M3：`run_privileged` 是最能起常驻服务的一路（`npm run dev &` 之类——
         //   shell 秒退、进程组由孙进程持有），同样登记；回话里如实补一句"可在活动页查看/停止"。
@@ -522,7 +532,9 @@ export function shellTools(deps: ToolDeps) {
         const r = await runShellCommand(args.command, { cwd: workingDir, timeoutMs: 60_000, maxBuffer: 2 * 1024 * 1024, ...tracked.hooks });
         const runRef = noteRun('run_privileged', args.command, r);
         // zx_20261109_1 B2：同 `execute_command`——只记窗口，盘点合并到 run 结束前一次。
-        commandWriteQueue.enqueue({ projectId, taskId, workingDir, sinceMs: writeBaselineMs, via: 'run_privileged' });
+        if (!skipWriteAttribution) {
+          commandWriteQueue.enqueue({ projectId, taskId, workingDir, sinceMs: writeBaselineMs, via: 'run_privileged', preExistingUntracked });
+        }
         if (!r.ok) {
           const netHint = networkNoteFor(r);
           return JSON.stringify({ error: r.error, stdout: r.stdout.slice(0, 5000), stderr: r.stderr.slice(0, 5000), ...(netHint ? { network_hint: netHint } : {}), ...(runRef ? { run_id: runRef } : {}) });

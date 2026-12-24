@@ -18,6 +18,9 @@ import { deriveExecMetricsView, liveMetricsOf, budgetWaterOf } from '../apps/wor
 import { estimateBiasOf } from '../apps/worker-ant-desktop/renderer/src/lib/estimate-bias.js';
 import { estBiasToneOf } from '../apps/worker-ant-desktop/renderer/src/lib/format.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

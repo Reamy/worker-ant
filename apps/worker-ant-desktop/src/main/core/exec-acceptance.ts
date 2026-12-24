@@ -3,6 +3,7 @@
  * 行为零变化；执行体保留同名再导出，旧调用点与受控回归脚本不裂。
  */
 import type Database from "better-sqlite3";
+import { resolveModelTemperature } from './model-temperature.js';
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -408,7 +409,7 @@ export async function checkAcceptanceCriteria(
       const acceptanceAddendum = acceptancePromptAddendum(criteria);
       const _once = () => generateText({
         model: provider.chat(m.model_name as string),
-        temperature: 0.1,
+        temperature: resolveModelTemperature(m.model_name as string, 0.1) ?? 0.1,
         maxTokens: (m.max_output_tokens as number | undefined) || 4096,
         // zx_20260910_3 M1b: 补超时——本函数此前**无** abortSignal（可无限挂起），而 checkGoalDeviation 有 15s。
         // 取 30s（对照压缩路径 :30s）：验收提示词含 4 份产出摘录 + 内容校验 + 5 条会话，体量大于 goal-deviation；

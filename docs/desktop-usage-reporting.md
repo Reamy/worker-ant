@@ -41,7 +41,7 @@ node scripts/ads-publish.mjs deploy
 # 3) 冒烟（用一次性 UUID；响应期望 {"data":{"accepted":true}}）
 curl -sS -X POST https://workerant.cn/api/desktop/usage \
   -H 'content-type: application/json' \
-  --data '{"install_id":"00000000-0000-4000-8000-000000000000","app_version":"0.14.0","platform":"darwin","arch":"arm64","license_tier":"community"}'
+  --data '{"install_id":"00000000-0000-4000-8000-000000000000","app_version":"0.15.0","platform":"darwin","arch":"arm64","license_tier":"community"}'
 ```
 
 - 未绑定 D1 ⇒ `503 {"error":{"code":"DESKTOP_DB_UNBOUND",...}}`；写失败 ⇒ `500 {"error":{"code":"DESKTOP_STORE_FAILED",...}}`；非法字段 ⇒ `400`；体过大 ⇒ `413`；`GET` ⇒ `405`；`OPTIONS` ⇒ `204`。

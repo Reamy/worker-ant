@@ -109,6 +109,9 @@ import { relayPosition } from '../apps/worker-ant-desktop/src/main/core/node-req
 // 渲染层同引（岗位标签/六类目条的真源），与页面共用同一份投影。
 import { classLoadView, nodePositions } from '../apps/worker-ant-desktop/renderer/src/lib/node-view.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

@@ -18,6 +18,9 @@ import { buildStepWaste, wasteCheckLine, wasteForTask } from '../apps/worker-ant
 import { recordCompletionEfficiency } from '../apps/worker-ant-desktop/src/main/core/completion-efficiency.js';
 import { efficiencyTextOf } from '../apps/worker-ant-desktop/renderer/src/components/task/TaskCompletionDigest.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

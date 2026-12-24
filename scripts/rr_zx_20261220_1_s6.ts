@@ -3,7 +3,7 @@
  *
  * 判据：
  *   C 首屏合并：TaskHeadlineCard / TaskToolsFold 各恰一处；旧三卡不再页面挂载；完成态 onlyKeys 只留 what/where；
- *     动作/预算/模型/证据/四段/锚点全保留；行数不高于基线 2768、useState ≤109；
+ *     动作/预算/模型/证据/四段/锚点全保留；行数不高于基线 2768、useState ≤110（zx_20261222_2 S1 加 liveWaste 一枚，棘轮 109 → 110）；
  *   R 渲染：running/paused/failed/completed 四态 SSR：状态标签恰 1 次，进度/预算水位/模型/暂停原因/失败原因
  *     各 1 次，无「暂停因由」，动作按钮带 data-task-headline-action，字段行数 ≤7；onlyKeys 过滤生效；
  *   T 详情区收口：TaskConversationCard 超 3000 字转「展开全文」details（不丢内容）；TaskLogs 最近 3 步仅执行中；
@@ -18,6 +18,9 @@ import { TaskHeadlineCard } from '../apps/worker-ant-desktop/renderer/src/compon
 import { TaskToolsFold } from '../apps/worker-ant-desktop/renderer/src/components/task/TaskToolsFold.js';
 import { buildTaskHeadline, type TaskHeadlineInput } from '../apps/worker-ant-desktop/src/main/core/task-headline.js';
 import type { FirstScreenAnswer } from '../apps/worker-ant-desktop/src/main/core/task-first-screen.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 
 (globalThis as unknown as { React?: typeof React }).React ??= React;
 
@@ -85,8 +88,10 @@ function main(): void {
     ok(page.includes('handleTaskNextAction') && page.includes('data-task-action="primary"') && page.includes('data-task-action-secondary') && page.includes('data-task-action-danger'), 'C-15 下一步与三组动作条保留');
     const lines = rawPage.split('\n').length - 1;
     ok(lines <= 2768, 'C-16 页面行数不高于基线 2768（旧棘轮 2777 只降不升）', `实测 ${lines}`);
+    // zx_20261222_2 S1 改钉（棘轮 +1，仍是硬上限）：任务详情面新增「进行中浪费」状态 `liveWaste`
+    //   （拒绝快照随既有 task.execution_signal=denial_waste 带出，方案 §S1 设计 3 的落点）⇒ 基线 109 → 110。
     const usCount = rawPage.split('\n').filter((l) => l.includes('useState')).length;
-    ok(usCount <= 109, 'C-17 useState 不高于 109', `count=${usCount}`);
+    ok(usCount <= 110, 'C-17 useState 不高于 110', `count=${usCount}`);
   }
 
   console.log('\n【R】TaskHeadlineCard 四态渲染');

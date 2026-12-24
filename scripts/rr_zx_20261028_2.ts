@@ -40,6 +40,9 @@ import { BOOL_SETTING_KEYS } from '../apps/worker-ant-desktop/src/main/core/sett
 // zx_20261112_1 B2: task:list JOIN `wa_positions` 取岗位名 ⇒ 夹具引生产同一份 DDL。
 import { POSITIONS_DDL } from '../apps/worker-ant-desktop/src/main/core/positions.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

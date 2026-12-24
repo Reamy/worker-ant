@@ -45,6 +45,9 @@ import {
 import { buildChildBriefs } from '../apps/worker-ant-desktop/src/main/core/jobs/ai-task.js';
 import { ROUND_RE, checkBuildPins, deriveBuildTag, listStrayPinLiterals, stripKeepingLines } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const ROOT = path.join(__dirname, '..');
 const A = 'apps/worker-ant-desktop';
 // zx_20261113_2：断言 detail 里的失败/通过字形会打红全量汇总器（按字形计数）。

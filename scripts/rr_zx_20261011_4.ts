@@ -66,6 +66,9 @@ import { NODE_SETTING_KEYS } from '../apps/worker-ant-desktop/src/main/core/node
 import { PROJECT_CONCURRENCY_DEFAULT, PROJECT_RUNNING_STATUSES } from '../apps/worker-ant-desktop/src/main/core/task-accounting.js';
 import type { AnsNode, AnsNodeRequest, NodeRequestSubmit } from '../packages/shared-types/src/nodes.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 
 function ok(cond: boolean, label: string, detail?: string): void {

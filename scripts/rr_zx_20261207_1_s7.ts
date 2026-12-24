@@ -247,8 +247,9 @@ ok(ctxSrc.includes('evaluateFoldCost('), 'T6-1 exec-context 折叠前调用 eval
 ok(ctxSrc.includes('stablePrefixChars: opts?.stablePrefixChars'), 'T6-2 稳定前缀经 opts 传入判据');
 const runSrc = read(`${core}/run-stream-sdk.ts`);
 ok(runSrc.includes('noteEntryFoldUsage(input.tools'), 'T6-3 run-stream-sdk 每步把 usage 喂给入口折叠器');
-ok(runSrc.includes('cctx.provider_usage_raw = toProviderUsageRaw(') && runSrc.includes('usagePartOf(stepped.usage)'),
-  'T6-4 provider 原始 usage 留痕到 context_json（zx_20261219_3 S1：经 toProviderUsageRaw 归一，含缓存/推理读数）');
+// zx_20261221_2 B7 改钉（更强）：留痕改为跨轮累计（mergeProviderUsageRaw(prev, stepped.usage)），不再单轮覆盖写
+ok(runSrc.includes('cctx.provider_usage_raw = mergeProviderUsageRaw(cctx.provider_usage_raw, stepped.usage)'),
+  'T6-4 provider 原始 usage 跨轮累计留痕到 context_json（zx_20261221_2 B7 / 原 zx_20261219_3 S1 归一）');
 const persistSrc = read(`${core}/exec-usage-persist.ts`);
 ok(persistSrc.includes('readCacheReadings(ctxJson.provider_usage_raw)'), 'T6-5 收口从 provider_usage_raw 读 cache 读数');
 const wireSrc = read(`${core}/entry-fold-wire.ts`);

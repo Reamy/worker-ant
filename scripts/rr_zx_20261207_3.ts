@@ -10,6 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

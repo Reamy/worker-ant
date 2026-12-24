@@ -54,6 +54,9 @@ import {
   PAUSE_REASON_ACCEPTANCE_FAILED, PAUSE_REASON_ACCEPTANCE_UNJUDGED, PAUSE_REASON_LABEL, isChildrenIncompletePause,
 } from '../apps/worker-ant-desktop/src/main/core/pause-reason.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }

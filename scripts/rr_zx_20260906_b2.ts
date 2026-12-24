@@ -12,6 +12,9 @@ import { randomUUID } from 'node:crypto';
 import { realOutputEvidence, cachedOutputValidation } from '../apps/worker-ant-desktop/src/main/core/agent-executor.js';
 import { engineSrc } from './lib/rr-engine-src.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as {
   DatabaseSync: new (path?: string) => { exec: (sql: string) => void; prepare: (sql: string) => { all: (...p: unknown[]) => unknown[]; get: (...p: unknown[]) => unknown; run: (...p: unknown[]) => { changes: number } } };

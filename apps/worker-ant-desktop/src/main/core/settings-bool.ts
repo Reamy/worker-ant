@@ -122,6 +122,11 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   'im.notify_pause_needed',
   'im.busy_ack',
   'im.notice_single_source',
+  // zx_20261223_1 S2「用户情绪 → 回执语气」：项目级最近反馈（7 天 TTL）→ 回执开场一句
+  //   （**缺省开**，读口 `readBoolSetting`）。开 ⇒ 同项目最近一条反馈为 praise/rework 且 7 天内时，
+  //   通知正文在结论行之后多一句情绪开场；关 ⇒ 逐字回现状（一键回退，非删代码）。
+  //   只改开场语气，**不动状态词**（状态词仍由 `task-notice.ts` 现查 DB）。
+  'im.notice_affect',
   'ui.presence_bar',
   'ui.presence_minimize',
   'ui.tray_presence_menu',
@@ -198,6 +203,18 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   'engine.segment_checkpoint',
   // zx_20261219_4 S5：步数节奏提示（**缺省开**，读口 `readBoolSetting`；显式 false 可关；只提示不改上限不暂停）。
   'engine.step_pace_advice',
+  // zx_20261222_2 S1：执行期同因拒绝熔断与出路提示（**缺省开**，读口 `readBoolSetting`；显式 false 可关；
+  //   只提示不改白名单/评分/步数上限/续额策略，`exploration_limit` 不入表）。
+  'engine.denial_advice',
+  // zx_20261223_1 S1「等待可见与轻提醒」：待答提醒的两档首档（**缺省开**，读口 `readBoolSetting`）。
+  //   开 ⇒ 等满 30 分钟先轻声提醒一次（`wa_notifications`），4 小时二档沿用旧文案；
+  //   关 ⇒ 逐字回 4 小时单档旧行为（一键回退，非删代码）。只发通知、不自动恢复任何等待中的任务。
+  'engine.await_remind_early',
+  // zx_20261223_1 S3「追问质量门」：`ask_user` 的追问质量闸（**缺省开**，读口 `readBoolSetting`）。
+  //   开 ⇒ 追问必带建议（trim ≥4 字）、选项 ≤4（归一化后）、同一次等待内不重复问同一问题；
+  //     不通过即以工具结果回给模型，**不暂停、不写 awaiting_input**（通过才落指纹再照旧暂停）。
+  //   关 ⇒ 全部放行，逐字回现状（一键回退，非删代码）。
+  'engine.ask_gate',
   // zx_20261220_2 S1：项目技能按任务相关性召回（**缺省开**，读口 `readBoolSetting`；显式 false 回退旧「名字列表」）。
   'engine.skill_recall',
   // zx_20261220_2 S5：用户偏好/习惯持续学习（**缺省开**，读口 `readBoolSetting`；只产 pending 候选、不直接生效）。
@@ -218,6 +235,13 @@ export const BOOL_SETTING_KEYS: readonly string[] = [
   // zx_20261204_4 S5：影响复盘判 `worse` 时自动**隔离**已生效提案（**缺省开**）。
   //   关 ⇒ 只出复盘结论与「建议回滚」，一切状态变更都等人点。隔离可解除，回滚仍只由人点。
   'engine.self_evolve_quarantine_on',
+  // zx_20261222_3 B4（M-15）：待决提案预验证作业（**缺省开**；读口 readBoolSetting）。
+  //   开 ⇒ 每 24h 串行最多 3 条 pending(holds) 跑既有 rr 并把结果追加 apply_result（不改状态）；
+  //   关 ⇒ 作业入口直接返回、不跑任何 rr（同 engine.self_evolve_*_on 范式的停用口）。
+  'engine.self_evolve_preverify_on',
+  // zx_20261222_3 B4（M-15）：生效提案到期复盘作业（**缺省开**；读口 readBoolSetting）。
+  //   开 ⇒ 每 24h 对已满 7 天的 applied/unverified 追加 `[复盘 …]` 段、负向只发候选事件；关 ⇒ 不跑。
+  'engine.self_evolve_impact_review_on',
   // zx_20261204_9 S8「界」：任务级写作用域**强制**开关（**缺省关**，读口 `readBoolSettingDefaultOff`）。
   //   关 ⇒ shell 侧写形命令只记 `scope_shadow` 证据、不拒绝（影子期）；开 ⇒ 仅读/仅方案任务的
   //   写形 shell 命令被拒。`write_file`/`edit_file` 的写口本身对显式 scope 恒拒，不受本键影响。

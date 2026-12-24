@@ -24,6 +24,9 @@ import { validateOutput } from '../apps/worker-ant-desktop/src/main/core/output-
 import { acceptancePreflight, classifyVagueQuantifiers } from '../apps/worker-ant-desktop/src/main/core/acceptance-preflight.js';
 import { countsTowardToolQuota, isExplicitSingleFileRead } from '../apps/worker-ant-desktop/src/main/core/exec-strategy.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

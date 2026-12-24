@@ -54,6 +54,9 @@ import { PRO_FEATURES, PRO_FEATURE_LABEL, proUnlocked } from '../apps/worker-ant
 // U 组：真实写口 0→1——构造 MemoryManager（夹具先建表再 new，顺序即纪律）。
 import { MemoryManager } from '../apps/worker-ant-desktop/src/main/core/memory-manager.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

@@ -86,6 +86,46 @@ interface QuickCheck {
   unverifiable?: string;
 }
 
+/**
+ * `maskStringLiterals`（zx_20261221_2 B4 / M-19）：把单引号/双引号/模板字符串的**内容**等长替换为空格
+ * （保留引号、换行与反斜杠转义），供**禁止内容**扫描前调用。注释与代码正文原样保留——真实 TODO 仍命中。
+ *
+ * 病根（S2 实证）：`scripts/rr_zx_20260911_1.ts` 里「禁止项改为真 Unicode：/(?:TODO|FIXME)…/」是**测试
+ *   断言字符串**，不是未完成内容；但禁止词正则扫整份文件 ⇒ 误判「包含禁止内容：TODO未完成」⇒ 收口封顶 45。
+ *   只遮蔽字符串字面量（不动其它规则）即可分清「测试断言字面量」与「真未完成」。
+ */
+export function maskStringLiterals(text: string): string {
+  const src = String(text ?? '');
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += quote;
+      i += 1;
+      while (i < src.length) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < src.length) {
+          // 转义对：保留反斜杠+引号语义等价地用空格占位（换行保留）
+          const next = src[i + 1];
+          out += ' ' + (next === '\n' ? '\n' : ' ');
+          i += 2;
+          continue;
+        }
+        if (c === quote) { out += c; i += 1; break; }
+        if (c === '\n' && quote !== '`') { out += c; i += 1; break; } // 未闭合单行字符串：在行尾收束
+        out += c === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 // ==================== 1.3 上善若水：自适应输出验证 ====================
 
 export interface ArchetypeValidationRule {
@@ -324,8 +364,11 @@ function quickFileCheckAdaptive(filePath: string, archetype: string): QuickCheck
     for (const req of rules.requiredPatterns) {
       if (!req.pattern.test(content)) issues.push(`缺少${req.label}`);
     }
+    // zx_20261221_2 B4（M-19）：禁止词扫描前先遮蔽字符串字面量（测试断言字面量里的 TODO/FIXME 不再误判）；
+    //   注释与代码正文原样保留——真实 TODO 仍命中。
+    const masked = maskStringLiterals(content);
     for (const forbid of rules.forbiddenPatterns) {
-      if (forbid.pattern.test(content)) issues.push(`包含禁止内容：${forbid.label}`);
+      if (forbid.pattern.test(masked)) issues.push(`包含禁止内容：${forbid.label}`);
     }
     hasHeader = /^#\s+.+/m.test(content);
     hasBody = content.length > 200;

@@ -38,6 +38,7 @@ const SCAN_ALLOW: Record<string, { mustContain: string; why: string }> = {
   'rr_zx_20261022_3_two_node.ts': { mustContain: "path.join(tmp, 'ans', 'ans-server.db')", why: '临时目录库，不碰 data/' },
   'rr_zx_20261126_3.ts': { mustContain: "new DatabaseSync(':memory:')", why: '仅 :memory: 库 + 路径字符串断言' },
   'rr_zx_20261218_3_s3.ts': { mustContain: "new DatabaseSync(':memory:')", why: '临时 mkfile + :memory: 库' },
+  'rr_zx_20261222_8.ts': { mustContain: "path.join(tmp, 'worker-ant-server.db')", why: '临时目录库（initDatabase(tmp)），不碰 data/' },
 };
 function scanLiveDbOpeners(): { file: string; guarded: boolean; allowed?: boolean; code: string }[] {
   const dir = path.join(root, 'scripts');

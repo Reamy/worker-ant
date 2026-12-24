@@ -47,6 +47,9 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/context-roi.js';
 import { buildOpsOverview, ansHealthUrl } from '../apps/worker-ant-desktop/src/main/core/ops-overview.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 let skipped = 0;

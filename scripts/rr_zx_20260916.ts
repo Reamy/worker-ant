@@ -40,6 +40,9 @@ import { proposeAcceptanceForTask } from '../apps/worker-ant-desktop/src/main/co
 import { disposeProbeDeliverables, selectProbeDeliverables } from '../apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.js';
 import { isProbeNotifyFile, PROBE_NOTIFY_PREFIXES } from '../apps/worker-ant-desktop/src/main/services/im-router.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }

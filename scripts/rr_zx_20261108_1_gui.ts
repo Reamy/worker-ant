@@ -28,6 +28,9 @@ import { pauseTask } from '../apps/worker-ant-desktop/src/main/core/pause-task.j
 import { PAUSE_REASON_POLICY_PAUSED } from '../apps/worker-ant-desktop/src/main/core/pause-reason.js';
 import { parseTriState } from '../apps/worker-ant-desktop/src/main/core/settings-bool.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const SELF_ROUND = /^rr_(zx_\d{8}(?:_\d+)?)/.exec(path.basename(__filename, '.ts'))?.[1] ?? '';
 const ROOT = path.join(__dirname, '..');
 const PAGES = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src/pages');

@@ -1035,6 +1035,9 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
   //   于是「账上旧结论=未通过 + 本轮 criteria_echo_missing」被当成可复用旧账 ⇒ 改好证据再 finalize
   //   仍按旧失败压 45 分。本轮把这一态显式拦下。
   let currentAccUnjudged = false;
+  // zx_20261221_2 B5（M-22）：用户已确认接受「已判未达」（acceptance_failed_user_accepted）——
+  //   外层声明，供验收块之后的 completionCapFloors 引用（跳过「验收未通过」封顶）。
+  let acceptedFailedDivergence = false;
   // zx_20261218_2 B2（M-18）：本轮设下的**用户豁免** override 须保留入库（真 finalize 才清旧覆盖）。
   let keptUserOverride = false;
   // zx_20261218_13 B2（M-23）：用户此前已在 ask_user 明确裁定「确认未判完成」——
@@ -1082,7 +1085,6 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     }
     // zx_20261217_1 B5（修 M-33）：用户已明确裁定接受「已判未达」偏差时，`confirm_unjudged=true + confirm_reason`
     //   同样放行（与 unjudged 同一把尺，仍不许 agent 无理由自放）；留覆盖完成账。
-    let acceptedFailedDivergence = false;
     if (acceptanceBlock && effectiveConfirmUnjudged && accOutcome.ran && acceptanceVerdictOf(accPayload) === 'failed') {
       const reasonText = effectiveConfirmReason;
       if (!reasonText) {
@@ -1273,6 +1275,7 @@ export async function runFinalizeTask(deps: ToolDeps, args: { summary: string; q
     workingDir,
     archetype: typeof ctxJson.archetype === 'string' ? ctxJson.archetype : undefined,
     acceptanceUnjudged: currentAccUnjudged,
+    acceptanceFailedAccepted: acceptedFailedDivergence,
     // zx_20261116_2 M1：共享成果也算“有产出物”（否则 document 类共享贡献者会被 CAP1 误压）。
     hasDeliverables: (() => {
       const c = taskDeliverableCounts(db, taskId);

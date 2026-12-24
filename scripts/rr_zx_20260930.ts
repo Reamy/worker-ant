@@ -221,6 +221,9 @@ import {
 import { withImSubareas } from './lib/rr-im-surface.js';
 import zlib from 'node:zlib';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 
@@ -3938,8 +3941,13 @@ async function groupKb(): Promise<void> {
 function groupKc(): void {
   console.log('\n【K-c】选型侧：换路收进一处 · ★闸读**换路之后**的清单（读原文 G-5，锚点按符号）');
   const src = RD(`${A}/src/main/core/exec-model-select.ts`);
-  const swap = fnBodyByDecl(src, 'const applySwap = (hop: EndpointHop, apiKeyPolicy:');
-  ok(swap.length > 200, 'K-c-0 ★切片自证：`applySwap` 函数体非空（空切片 ⇒ 下面几条变成"零命中"式假绿）', `${swap.length} 字符`);
+  // zx_20261222_1 W1：换路应用已抽进零依赖纯模块 `model-hop.ts`（applyEndpointHop）；
+  //   本组断言按符号重定向到新真源，强度不降（仍钉「必填 reuse/drop + capabilities 随跳走」）。
+  const hopSrc = RD(`${A}/src/main/core/model-hop.ts`);
+  const swap = fnBodyByDecl(hopSrc, 'export function applyEndpointHop(');
+  ok(swap.length > 200, 'K-c-0 ★切片自证：`applyEndpointHop` 函数体非空（空切片 ⇒ 下面几条变成"零命中"式假绿）', `${swap.length} 字符`);
+  ok(/applyEndpointHop\(modelResult, hop, apiKeyPolicy, opts\)/.test(src),
+    'K-c-0b exec-model-select 的 applySwap 委派到纯函数（无第二份实现）');
 
   ok(/apiKeyPolicy === 'reuse' \? modelResult\.api_key : ''/.test(swap),
     "K-c-1 ★两态差别提成**必填参数**（`'reuse'|'drop'` 在同一行显式分派）。"
@@ -3954,8 +3962,9 @@ function groupKc(): void {
   // zx_20261217_1 B1 新增第五个换路点（硬需能力纠偏 `[选型·纠偏]`）——仍走同一 applySwap 实现，不另写换路。
   eq((src.match(/applySwap\(/g) ?? []).length, 5,
     "K-c-3a **五个换路调用点**（sdk_fallback / 可用性备用 / 上下文升级 / 成本护栏 / 能力纠偏）共走一处实现（`const applySwap = (` 定义不计数）");
-  eq((src.match(/applySwap\([^)]*'drop'\)/g) ?? []).length, 1,
-    "K-c-3b `sdk_fallback` 恰一次 `'drop'`（换的是**另一家** provider，旧钥匙属于那个触发账户级故障的**坏账户**，带过去只会再失败一次）");
+  ok((src.match(/applySwap\(sdkFallbackCfg, 'drop', \{ replaceMeta: true \}\)/g) ?? []).length === 1
+    && (src.match(/applySwap\([^)]*'drop'/g) ?? []).length === 1,
+    "K-c-3b `sdk_fallback` 恰一次 `'drop'` 且带 replaceMeta:true（换的是**另一家** provider，旧身份/价不沿用）");
   eq((src.match(/applySwap\([^)]*'reuse'\)/g) ?? []).length, 3,
     "K-c-3c 可用性路恰两处 `'reuse'`：候选备用（tier2/tier3 合流处）+ 上下文升级");
   ok(/const chosen = capable \?\? cands\[0\];[\s\S]{0,80}applySwap\(chosen\.hop, 'reuse'\)/.test(src),
@@ -5901,7 +5910,9 @@ async function groupMh(): Promise<void> {
   // ── ⑧ 静态：接线形状 + 探针走唯一出路 + 脉冲在提前返回之前 ─────────────────────
   {
     const src = RD('apps/worker-ant-desktop/src/main/ipc/admin.ipc.ts');
-    ok(/await\s+runHealthCheck\(\{/.test(src), 'M-h-37 ★`admin:health` 真的 `await runHealthCheck({`（接线形状，不是"引了就算"）');
+    ok(/runHealthCheck\(\{/.test(src) && /await\s+getHealthReport\(\)/.test(src),
+      'M-h-37 ★`admin:health` 经 getHealthReport 真的调 `runHealthCheck({`（zx_20261224_1 短缓存包装；接线形状不是"引了就算"）');
+    ok(/dbCheckMode:\s*'quick'/.test(src), 'M-h-37d ★交互健康卡走 quick_check 档（2s 全量 integrity_check 留给离线/测试）');
     ok(/status:\s*report\.level/.test(src),
       'M-h-37b ★`status` 改由**真报告**派生（此前按 `runningTasks > 0` 猜业务量）');
     ok(!/runningTasks\.c\s*>\s*0\s*\?\s*'healthy'/.test(src),

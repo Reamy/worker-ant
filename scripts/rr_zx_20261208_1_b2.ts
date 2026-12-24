@@ -19,6 +19,9 @@ import { alignArchetypeToDocumentDeliverable, DOC_SHAPE_NOTICE } from '../apps/w
 import { controlTools } from '../apps/worker-ant-desktop/src/main/core/tools/control.js';
 import { ARCHETYPE_TOOL_CATEGORIES } from '../apps/worker-ant-desktop/src/main/core/task-archetype.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
@@ -100,6 +103,11 @@ async function groupC(): Promise<void> {
   console.log('\n【C】D7 待答建议');
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE wa_tasks (id TEXT PRIMARY KEY, context_json TEXT);');
+  // zx_20261223_1 S3（计划外夹具修正）：C3 要钉的是「未给建议时**原来的**不臆造行为」——
+  //   `engine.ask_gate` 缺省开后，「无建议」会被门直接拒在咽喉之外（`calls[0]` 恒 undefined ⇒ C3 变空断言）。
+  //   此处显式把门关掉，让 C3 仍真跑一遍原语义（门开的那一侧由 rr_zx_20261223_1_s3 覆盖）。
+  db.exec('CREATE TABLE wa_settings (key TEXT PRIMARY KEY, value TEXT);');
+  db.prepare("INSERT INTO wa_settings (key, value) VALUES ('engine.ask_gate', 'false')").run();
   const calls: Array<{ decisionType: string; question: string; options: string[] | null; context: Record<string, unknown>; recommendation?: string | null }> = [];
   const probe = (
     decisionType: string,

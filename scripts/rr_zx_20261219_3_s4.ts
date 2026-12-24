@@ -109,8 +109,8 @@ async function main(): Promise<void> {
       messages: [{ role: 'user', content: 'hi' } as never], maxSteps: 3,
       runStep: async () => ({ newMessages: [], text: 'a', finishReason: 'length', usage: { promptTokens: 10, completionTokens: 5 } }),
     });
-    eq(r.truncatedSteps, 1, 'C-1 finishReason=length ⇒ truncatedSteps=1');
-    eq(r.steps, 1, 'C-2 length 不是 tool-calls ⇒ 立即收口（行为不变）');
+    eq(r.truncatedSteps, 3, 'C-1 finishReason=length 连续 ⇒ 每步计入 truncatedSteps（到 maxSteps=3）');
+    eq(r.steps, 3, 'C-2 length 不再提前收口：续步至 maxSteps（zx_20261221_2 B1 新口径）');
     const r0 = await runSteppedLoop({
       messages: [], maxSteps: 1,
       runStep: async () => ({ newMessages: [], text: 'a', finishReason: 'stop', usage: { promptTokens: 10, completionTokens: 5 } }),

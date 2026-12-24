@@ -212,32 +212,58 @@ export default function DashboardPage() {
     modelAvailability(true).then(setModelProbe).catch(() => setModelProbe(null));
   }, []);
 
+  // zx_20261224_1 性能：同 tab 的 loadAll 合并（事件风暴/聚焦/手动刷新不叠发）；全部只读请求并行发出而非串行 await。
+  const loadInflightRef = useRef<{ tab: string; promise: Promise<void> } | null>(null);
   const loadAll = useCallback(async () => {
-    try { const [h, s] = await Promise.all([admin.health() as unknown as HealthData, admin.stats() as unknown as StatsData]); setHealth(h); setStats(s); } catch(e) { setError((e as Error).message); }
-    try { const d = await invoke<EventItem[]>('admin:events'); setEvents((Array.isArray(d) ? d : []).slice(0, 50)); } catch {}
-    try { const b = await ansProxy.get<Array<{model_name?:string;total_tokens_in:number;total_tokens_out:number;total_cost:number}>>('/api/v1/billing/usage?days=30'); setBilling(b as Array<{model_name?:string;total_tokens_in:number;total_tokens_out:number;total_cost:number}>||[]); } catch {}
-    try { const ts = await invoke<{stats?:Array<{tool_name:string;call_count:number;error_count:number}>}>('admin:toolStats'); setToolStats((ts && ts.stats || []).slice(0, 10)); } catch {}
-    try { const ss = await invoke<{stats?:Array<{skill_name:string;call_count:number;error_count:number}>}>('admin:skillStats'); setSkillStats((ss && ss.stats || []).slice(0, 10)); } catch {}
-    if (tab === 'health') { try { const ph = await invoke<Array<Record<string,unknown>>>('admin:projectHealth'); setProjHealth(Array.isArray(ph) ? ph : []); } catch {} }
-    if (tab === 'stats') { try { const tr = await ansProxy.get<Array<{date:string;total_tokens:number;cost:number;call_count:number}>>('/api/v1/billing/usage/daily?days=30'); setTrends(Array.isArray(tr) ? tr.map((x) => ({ date: x.date, calls: x.call_count ?? 0, tokens: x.total_tokens ?? 0 })) : []); } catch {} }
-    if (tab === 'logs') { try { const lg = await invoke<string[]>('admin:logs', { lines: 200, level: logLevel || undefined }); setLogs(Array.isArray(lg) ? lg : []); } catch {} }
+    const cur = loadInflightRef.current;
+    if (cur && cur.tab === tab) return cur.promise;
+    const run = (fn: () => Promise<void>): Promise<void> => fn().catch(() => {});
+    const jobs: Promise<void>[] = [];
+    jobs.push(run(async () => {
+      try { const [h, s] = await Promise.all([admin.health() as unknown as HealthData, admin.stats() as unknown as StatsData]); setHealth(h); setStats(s); } catch (e) { setError((e as Error).message); }
+    }));
+    jobs.push(run(async () => {
+      try { const d = await invoke<EventItem[]>('admin:events'); setEvents((Array.isArray(d) ? d : []).slice(0, 50)); } catch { /* ignore */ }
+    }));
+    jobs.push(run(async () => {
+      try { const b = await ansProxy.get<Array<{model_name?:string;total_tokens_in:number;total_tokens_out:number;total_cost:number}>>('/api/v1/billing/usage?days=30'); setBilling(b as Array<{model_name?:string;total_tokens_in:number;total_tokens_out:number;total_cost:number}>||[]); } catch { /* ignore */ }
+    }));
+    jobs.push(run(async () => {
+      try { const ts = await invoke<{stats?:Array<{tool_name:string;call_count:number;error_count:number}>}>('admin:toolStats'); setToolStats((ts && ts.stats || []).slice(0, 10)); } catch { /* ignore */ }
+    }));
+    jobs.push(run(async () => {
+      try { const ss = await invoke<{stats?:Array<{skill_name:string;call_count:number;error_count:number}>}>('admin:skillStats'); setSkillStats((ss && ss.stats || []).slice(0, 10)); } catch { /* ignore */ }
+    }));
+    if (tab === 'health') jobs.push(run(async () => { try { const ph = await invoke<Array<Record<string,unknown>>>('admin:projectHealth'); setProjHealth(Array.isArray(ph) ? ph : []); } catch { /* ignore */ } }));
+    if (tab === 'stats') jobs.push(run(async () => { try { const tr = await ansProxy.get<Array<{date:string;total_tokens:number;cost:number;call_count:number}>>('/api/v1/billing/usage/daily?days=30'); setTrends(Array.isArray(tr) ? tr.map((x) => ({ date: x.date, calls: x.call_count ?? 0, tokens: x.total_tokens ?? 0 })) : []); } catch { /* ignore */ } }));
+    if (tab === 'logs') jobs.push(run(async () => { try { const lg = await invoke<string[]>('admin:logs', { lines: 200, level: logLevel || undefined }); setLogs(Array.isArray(lg) ? lg : []); } catch { /* ignore */ } }));
     // zx_20260924_1 M6（F7）: `simplification` / `selfHealing` 由 admin:diagnostics（唯一诊断出口）带出，
     //   类型已并入公共 ipc.ts 的 `admin.diagnostics()`（自 main 侧真源取，不再强转）。
-    if (tab === 'diagnostics') { try {
+    if (tab === 'diagnostics') jobs.push(run(async () => { try {
       const dg = await admin.diagnostics();
       setDiagnostics({ invariants: dg.invariants || [], failureClusters: dg.failureClusters || [], simplification: dg.simplification ?? null, selfHealing: Array.isArray(dg.selfHealing) ? dg.selfHealing : [], proposals: Array.isArray(dg.proposals) ? dg.proposals : [] });
-    } catch {} }
-    try { const ov = await invoke<{bottlenecks:Array<Record<string,unknown>>;recentTasks:Array<Record<string,unknown>>;resourceSummary:Array<Record<string,unknown>>;projectDeps:Array<Record<string,unknown>>;projectOutcomes:Array<Record<string,unknown>>}>('admin:overview'); if (ov) setOverview({bottlenecks:ov.bottlenecks||[],recentTasks:ov.recentTasks||[],resourceSummary:ov.resourceSummary||[],projectDeps:ov.projectDeps||[],projectOutcomes:ov.projectOutcomes||[]}); } catch {}
+    } catch { /* ignore */ } }));
+    jobs.push(run(async () => {
+      try { const ov = await invoke<{bottlenecks:Array<Record<string,unknown>>;recentTasks:Array<Record<string,unknown>>;resourceSummary:Array<Record<string,unknown>>;projectDeps:Array<Record<string,unknown>>;projectOutcomes:Array<Record<string,unknown>>}>('admin:overview'); if (ov) setOverview({bottlenecks:ov.bottlenecks||[],recentTasks:ov.recentTasks||[],resourceSummary:ov.resourceSummary||[],projectDeps:ov.projectDeps||[],projectOutcomes:ov.projectOutcomes||[]}); } catch { /* ignore */ }
+    }));
     // A1 (2026-09-03_1): 调度/队列只读状态
-    try { const st = await invoke<{ counts: Record<string, number>; running: Array<Record<string, unknown>>; scheduled: Array<Record<string, unknown>>; recent: Array<Record<string, unknown>> }>('scheduler:status'); if (st) setScheduler({ counts: st.counts || {}, running: st.running || [], scheduled: st.scheduled || [], recent: st.recent || [] }); } catch {}
+    jobs.push(run(async () => {
+      try { const st = await invoke<{ counts: Record<string, number>; running: Array<Record<string, unknown>>; scheduled: Array<Record<string, unknown>>; recent: Array<Record<string, unknown>> }>('scheduler:status'); if (st) setScheduler({ counts: st.counts || {}, running: st.running || [], scheduled: st.scheduled || [], recent: st.recent || [] }); } catch { /* ignore */ }
+    }));
     // F1: 全局主矛盾（事件驱动 loadAll 一并刷新，实时单条）
-    try {
-      const mi = await invoke<{ issue: { taskId: string; title: string; kind: string; reason: string } | null; total: number }>('tasks:mainIssue');
-      setMainIssue(mi?.issue ?? null);
-      setMainIssueTotal(mi?.total ?? 0);
-    } catch {}
-    setHealthUpdatedAt(Date.now());
-  }, [tab]);
+    jobs.push(run(async () => {
+      try {
+        const mi = await invoke<{ issue: { taskId: string; title: string; kind: string; reason: string } | null; total: number }>('tasks:mainIssue');
+        setMainIssue(mi?.issue ?? null);
+        setMainIssueTotal(mi?.total ?? 0);
+      } catch { /* ignore */ }
+    }));
+    const promise = Promise.all(jobs).then(() => { setHealthUpdatedAt(Date.now()); }).finally(() => {
+      if (loadInflightRef.current?.promise === promise) loadInflightRef.current = null;
+    });
+    loadInflightRef.current = { tab, promise };
+    return promise;
+  }, [tab, logLevel]);
 
   const handleRepairInvariant = useCallback(async (name: string, guidance: string) => {
     if (!(await confirmDialog({ title: `修复「${name}」`, confirmText: '执行修复', body: `${guidance}\n\n只改本机引擎状态，不改任务账。` }))) return;

@@ -22,7 +22,8 @@ import path from 'node:path';
 import { eventBus } from './event-bus.js';
 import { pauseTask } from './pause-task.js';
 import { clearTerminalPauseKeysInDb } from './pause-settlement.js';
-import { PAUSE_REASON_ACCEPTANCE_FAILED, PAUSE_REASON_ACCEPTANCE_UNJUDGED, PAUSE_REASON_AWAITING_INPUT, PAUSE_REASON_CHILDREN_INCOMPLETE } from './pause-reason.js';
+import { PAUSE_REASON_ACCEPTANCE_FAILED, PAUSE_REASON_ACCEPTANCE_UNJUDGED, PAUSE_REASON_AWAITING_INPUT, PAUSE_REASON_CHILDREN_INCOMPLETE, PAUSE_REASON_QUALITY_BELOW_BAR } from './pause-reason.js';
+import { documentDeliverableGate } from './document-deliverable-gate.js';
 import { isTerminalStatus } from './task-jobs.js';
 import { readBoolSetting } from './settings-bool.js';
 import { promoteTaskFileDeliverables, selectProbeDeliverables, disposeProbeDeliverables } from './deliverable-lifecycle.js';
@@ -31,7 +32,7 @@ import { registerClaimedArtifacts, claimedArtifactReceipt } from './task-artifac
 import { unfinishedChildren } from './children-gate.js';
 // zx_20261124_3 批4「收」：已完成但验收未达的子任务闸（判据在 children-gate，动作在独立模块）。
 import { blockUnmetChildrenCompletion } from './unmet-children-gate.js';
-import { buildTaskOutcome } from './task-outcome.js';
+import { buildTaskOutcome, markGoalNotAchieved } from './task-outcome.js';
 import { emitCompletionEvent, verifyCompletionEvent } from './completion-emit.js';
 import { adjustProjectStrategy, recordStrategyOutcome, type ExecutionMetrics } from './feedback-engine.js';
 import { createLogger } from './logger.js';
@@ -236,6 +237,24 @@ export async function finalizeRunClose(o: {
       .run(crypto.randomUUID(), taskId, `[未达交付·验收未判成] 本任务有验收判据，但本轮未取得核对结论（${unjudgedWhy}），完成分 ${qualityScore.score} 分（**未压分**——「没判成」不是「没达成」）。任务未标完成，已暂停待人工：请核验产出后"恢复继续"（模型恢复即会重新判卷）或"标记完成"。`);
     pauseTask(db, { taskId, reason: PAUSE_REASON_ACCEPTANCE_UNJUDGED, note: `有验收判据但本轮未取得核对结论（${unjudgedWhy}），未标完成` });
     logger.warn({ taskId: taskId.slice(0, 8), reason: closeAcceptance?.reason, score: qualityScore.score }, 'run_close 验收未判成，任务暂停而非标完成');
+    return { content: finalContent, steps: stepCount };
+  }
+  // zx_20261221_2 B1（M-20）：文档类任务完成门——题面要求的报告未落成在册 doc 交付物（仅有沙箱 .py 等 code 件）时
+  //   不得只凭验收判卷/中间 JSON 标 completed（A股投顾午盘任务 5d62f204 即由此「无报告却 completed」）。
+  const docGate = documentDeliverableGate(db, taskId, archetype);
+  if (!docGate.ok) {
+    try {
+      const gRow = db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined;
+      const gCtx = JSON.parse(gRow?.context_json || '{}') as Record<string, unknown>;
+      markGoalNotAchieved(gCtx);
+      db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(gCtx), taskId);
+    } catch { /* 账更新 best-effort */ }
+    try {
+      db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+        .run(crypto.randomUUID(), taskId, `[未达交付·缺少文档交付物] ${docGate.reason}，任务未标完成，已暂停待人工：请核验产出（补写报告并登记 doc 交付物）后"恢复继续"或"标记完成"。`);
+    } catch { /* ignore */ }
+    pauseTask(db, { taskId, reason: PAUSE_REASON_QUALITY_BELOW_BAR, note: `文档类任务未登记 doc 型交付物：${docGate.reason}，未标完成` });
+    logger.warn({ taskId: taskId.slice(0, 8) }, 'run_close 文档类任务缺 doc 交付物，任务暂停而非标完成');
     return { content: finalContent, steps: stepCount };
   }
   db.prepare("UPDATE wa_tasks SET status = 'completed', updated_at = datetime('now') WHERE id = ?").run(taskId);

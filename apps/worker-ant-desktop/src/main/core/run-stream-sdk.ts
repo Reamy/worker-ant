@@ -11,6 +11,7 @@
  *   · 步间用 `compactRunHistory` 压缩（`shadow` 不替换，`on` 替换）。
  */
 import { streamText, ToolExecutionError, type CoreMessage, type LanguageModel, type StepResult, type Tool } from 'ai';
+import { isTemperatureConstraintError } from './model-temperature.js';
 import { STREAM_MAX_RETRIES } from './step-model-router.js';
 import { compactRunHistory, type RunCompactMode, type RunCompactStats, type RunCompactStore } from './run-compact.js';
 import { runSteppedLoop, countToolCallsInMessages, isEmptyModelStep, emptyModelResponseError, EMPTY_MODEL_RESPONSE_MAX_RETRIES, EMPTY_MODEL_RESPONSE_RETRY_DELAY_MS, type StepRunResult } from './run-step-loop.js';
@@ -19,7 +20,7 @@ import { getToolFoldRun } from './tool-result-fold-wire.js';
 import { noteEntryFoldUsage } from './entry-fold-run.js';
 import { ToolOutputStore } from './tool-output-store.js';
 import { summarizeStepMessages } from './step-context-ledger.js';
-import { readingsFromProviderMetadata, emptyAccumulatedUsage, mergeUsagePart, usagePartOf, toProviderUsageRaw } from './provider-usage.js';
+import { readingsFromProviderMetadata, emptyAccumulatedUsage, mergeUsagePart, usagePartOf, toProviderUsageRaw, mergeProviderUsageRaw } from './provider-usage.js';
 import { evaluateCacheProtect } from './cache-fold-policy.js';
 import { makeRetrieveTool } from './tools/tool-output.js';
 
@@ -140,6 +141,9 @@ export async function runSteppedStream(input: SteppedStreamInput): Promise<Stepp
         return input.onStepFinish(step);
       };
       // zx_20261215_1 B3：空模型响应显式处置——不当作正常最终答复收口；重试 1 次仍为空则抛出明确错误。
+      // zx_20261221_2 B3（M-18）：供应商报「temperature 只许 1」时兜底改 1 重试一次（不计空响应次数）。
+      let modelTemperature = input.temperature;
+      let tempRetried = false;
       for (let emptyRetry = 0; ; emptyRetry++) {
         // zx_20261209_2 S4「恒」：**每步**各起一次首包窗口——首包宽限按本次调用算，不只看整 run 第一次。
         try { input.onModelCallStart?.(); } catch { /* 记账失败不影响执行 */ }
@@ -150,7 +154,7 @@ export async function runSteppedStream(input: SteppedStreamInput): Promise<Stepp
             messages,
             tools: input.tools,
             maxSteps: 1,
-            temperature: input.temperature,
+            temperature: modelTemperature,
             maxTokens: input.maxOutputTokens,
             maxRetries: STREAM_MAX_RETRIES,
             abortSignal: input.abortSignal,
@@ -204,6 +208,16 @@ export async function runSteppedStream(input: SteppedStreamInput): Promise<Stepp
           };
           // zx_20261219_3 S1/S2：每步把 usage（含真实 cache 读数）喂给入口折叠器，折前算账即时生效。
           try { noteEntryFoldUsage(input.tools, out.usage); } catch { /* 记账失败不影响执行 */ }
+        } catch (err) {
+          // zx_20261221_2 B3（M-18）：温度约束兜底——第一次遇到该错改用 1 再试一次；其余错误原样抛出。
+          const errMsg = (err as { message?: unknown } | null)?.message ?? err;
+          if (!tempRetried && modelTemperature !== 1 && isTemperatureConstraintError(errMsg)) {
+            tempRetried = true;
+            modelTemperature = 1;
+            emptyRetry -= 1;
+            continue;
+          }
+          throw err;
         } finally {
           try { input.onModelCallEnd?.(); } catch { /* 记账失败不影响执行 */ }
         }
@@ -475,7 +489,8 @@ export async function runSteppedBranch(input: SteppedBranchInput): Promise<{
     // zx_20261206_2 S7：provider 原始 usage 留痕（收口 `persistMainUsage` 据此落 cache 三字段；
     //   读不到字段就写 null + 标注，绝不补 0）。同时喂给入口折叠器做"折前算账"。
     // zx_20261219_3 S1：逐 step 汇总的缓存/推理读数归一写入（有读数才加键，旧两键形状零回归）。
-    cctx.provider_usage_raw = toProviderUsageRaw(mergeUsagePart(emptyAccumulatedUsage(), usagePartOf(stepped.usage)));
+    // zx_20261221_2 B7（M-23）：跨轮累计（与前轮合并，不再每轮覆盖写只剩最后一轮 cache 读数）。
+    cctx.provider_usage_raw = mergeProviderUsageRaw(cctx.provider_usage_raw, stepped.usage);
     input.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(cctx), input.taskId);
   } catch { /* 账写失败不阻断执行 */ }
   noteEntryFoldUsage(input.tools, stepped.usage);

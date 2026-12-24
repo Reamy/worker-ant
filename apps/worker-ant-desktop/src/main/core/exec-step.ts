@@ -80,6 +80,10 @@ import { isOutputTruncated } from './output-budget.js';
 // zx_20261219_4 S5：同参只读重复提示 + 步数节奏提示（两条有界软提示，不改上限/不暂停）。
 import { observeRepeatRead, repeatReadRunKey, repeatReadNote, fingerprintOfCall } from './repeat-read.js';
 import { stepPaceVerdict, stepReserveStepsOf, type StepPaceState } from './step-pace.js';
+// zx_20261222_2 S1：执行期同因拒绝熔断与出路提示 + 进行中浪费快照。
+import { denialAdviceVerdict, DenialAdviceLedger, DENIAL_ADVICE_SETTING_KEY } from './denial-advice.js';
+import { buildStepWaste } from './step-waste.js';
+import { summarizeToolDenials } from './tool-denials.js';
 import { stepFoldSnapshotOf } from './tool-result-fold-wire.js';
 import {
   BUDGET_HARD_STOP_TOOLS,
@@ -115,6 +119,10 @@ import {
   type LoopRun,
   type ToolStubLike,
 } from './agent-executor.js';
+// zx_20261221_1 S2（M-02）：调研期偏离豁免 / 终局保护 / 终局提醒尾注（零 electron 纯判据，rr 直跑真实现）；
+// 写类工具名单仍取 `readonly-evidence.ts` 那一份（`hasArtifactWrite`，不抄第二份）。
+import { hasArtifactWrite } from './readonly-evidence.js';
+import { researchPhaseDeviationExempt, goalDeviationSoftRestartAllowed, goalDeviationFinalPhaseSuffix } from './goal-deviation-guard.js';
 
 const logger = createLogger('exec-step');
 
@@ -335,6 +343,8 @@ export interface StepScope {
   /** zx_20261218_4 B7：本 run 身份与旧账清理标记（跨 resume 不沿用上一 run 的 conclude_hint）。 */
   runId?: string;
   concludeHintStaleChecked?: boolean;
+  /** zx_20261222_2 S1：执行期拒绝账本（每 run 新建；懒建在 exec-step 内，跨 resume 新 run 从 0 起）。 */
+  denialAdviceLedger?: DenialAdviceLedger;
   /** zx_20261212_2 B1（F18）：本 run 新增消息的字符量——估算基数随对话增长，不再恒用开局快照。 */
   addAssembledChars?: (n: number) => void;
   /**
@@ -564,6 +574,182 @@ export function guardToolExecutes(tools: Record<string, unknown>): number {
     wrapped++;
   }
   return wrapped;
+}
+
+/**
+ * zx_20261221_1 S2（M-02）：目标偏离判定在步回调里的**调用侧整段**（判定 → 豁免 → 终局提醒 / 软重启）。
+ *
+ * 为什么外移：这段要能被受控回归**用真实现直跑**（喂 in-memory 库 + 桩判定器，断言
+ *   `goal_deviation_restarts` 增/不增、`[目标偏离提醒]` 行写/不写、controller 是否 abort）。
+ *   只在 `createStepHandler` 里内联，则「调研期豁免」只能靠静态字面量自证。
+ *
+ * 语义（逐条对上 `plans/improve/zx_20261221_1.md` §4 S2 设计 1–2，既有行为一字不动的那几条标「既有」）：
+ *   ① `deviationExempt = goalDeviationExempt(既有) ∨ researchPhaseDeviationExempt(本轮新增)`
+ *   ② 豁免 ⇒ **静默忽略**：不写提醒、不发事件、不自增、不 abort（步数仍受 max_steps 约束）
+ *   ③ 非豁免 ∧ 终局（剩余步数 ≤ 5）⇒ **只写一次提醒**（同一步幂等），不 abort、不自增
+ *   ④ 非豁免 ∧ 未到终局 ∧ restarts < cap ⇒ 既有软重启：提醒 + 事件 + 自增 + abort
+ *   ⑤ 非豁免 ∧ restarts 已到 cap ⇒ 既有裁定逐字保留：提醒 + 事件 +（不自增）+ **恒发 abort**（交人工）
+ *   ⑥ 判定器输入补阶段事实 `phase`（第 N/M 步 · 尚未写入 / 已写入，同受 `engine.deviation_full_input` 门控）
+ */
+export interface GoalDeviationOutcome {
+  /** 本步是否真跑了判定（步号/消息长度门槛未过 ⇒ false）。 */
+  evaluated: boolean;
+  /** 判定器是否给出 `deviated=true`。 */
+  deviated: boolean;
+  /** 判定器给的理由（deviated 时非空）。 */
+  reason: string;
+  /** 是否命中豁免（既有产出豁免 ∨ 调研期豁免）。 */
+  exempt: boolean;
+  /** 豁免来源。 */
+  exemptBy: '' | 'artifact' | 'research';
+  /** 是否发起了 abort（软重启，或到上限恒发交人工）。 */
+  aborted: boolean;
+  /** 是否自增了 `goal_deviation_restarts`。 */
+  restarted: boolean;
+  /** 是否写了 `[目标偏离提醒]` 会话行。 */
+  reminded: boolean;
+  /** 是否走「终局只提醒」分支（剩余步数 ≤ 5、未免、未到上限）。 */
+  finalPhaseOnly: boolean;
+}
+
+/** `evaluateGoalDeviationStep` 只认这几个面（`StepScope` 结构上满足；rr 可喂最小对象）。 */
+export interface GoalDeviationStepScope {
+  db: Database.Database;
+  taskId: string;
+  projectId: string;
+  archetype: TaskArchetype | string;
+  stepCount: number;
+  maxSteps: number;
+  taskGoal: { goal: string; success_criteria?: string } | null;
+  ansClient: unknown;
+  ctx?: Parameters<typeof checkGoalDeviation>[4];
+  controller: AbortController;
+}
+
+export async function evaluateGoalDeviationStep(d: GoalDeviationStepScope): Promise<GoalDeviationOutcome> {
+  const none: GoalDeviationOutcome = {
+    evaluated: false, deviated: false, reason: '', exempt: false, exemptBy: '',
+    aborted: false, restarted: false, reminded: false, finalPhaseOnly: false,
+  };
+  try {
+    // 步号门槛（原内联块的外层条件，一字未改；rr 直调本函数时亦由这里兜）。
+    if (!d.taskGoal?.goal) return none;
+    if (!(d.stepCount > 0) || d.stepCount % 5 !== 0 || d.stepCount >= d.maxSteps) return none;
+    // zx_20260915 M4/P0-6(e): 开关 `engine.deviation_full_input` **在调用侧读**（关 ⇒ 三个新事实全空，
+    // 逐字回到本轮前行为：只喂 goal、3×200、无写豁免）。函数内读 setting 就是判据的第二份实现。
+    const fullDeviationInput = readBoolSetting(d.db, 'engine.deviation_full_input');
+    const recentConvs = d.db.prepare(
+      "SELECT content FROM wa_task_conversations WHERE task_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 3"
+    ).all(d.taskId) as Array<{ content: string }>;
+    const recentText = recentConvs.map(c => (c.content || '').slice(0, fullDeviationInput ? 400 : 200)).join('\n');
+    if (recentText.length <= 20) return none;
+    // zx_20260911_1 M3: 让判定器看见"被闸卡着"这一事实（原输入只有最近 3 条 assistant 消息，
+    // 门禁把模型逼进"修门禁"循环后自然读作"围绕门禁打转"）。读当前 ctxJson 的未满足产出明细——
+    // finalize 门禁刚写入的 output_validations 在此已落库，取的是最新事实。
+    const gateCtx = JSON.parse((d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json: string } | undefined)?.context_json || '{}');
+    // zx_20260916_3 M1: 槽位事实由**调用方**查好注入（buildDeviationContextBlock 保持纯函数，可被 rr 直跑真实现）。
+    // 不注入则判定器看不见"是引擎拦的"——把执行体反复尝试建子任务读作偏离并加码（同 zx_20260911_1 M3 的病）。
+    gateCtx.child_slots = { active: countActiveChildren(d.db, d.taskId), max: MAX_CHILD_BREADTH };
+    // zx_20260915 M4/P0-6(e): 同一次查询取最近 5 次工具调用名——**一次取数喂两用**
+    // （加宽输入 + 写豁免），输入与判据因此不可能分家。
+    const recentToolNames = readRecentToolNames(d.db, d.taskId, 5);
+    // zx_20260917 M5c（失明⑥⑦）: **两路**新事实，同受 `fullDeviationInput` 门控、同在调用侧读
+    // （关 ⇒ 两路皆空 ⇒ 判定器输入逐字回到本轮前）。
+    //  ⑥ 已完成项账本：落盘文件+**时刻序**（"顺序"的证据本身）+ 已登记且真在的产出物
+    //     ——治「未提及被读作未做」；⚠ 与下面第 6 参（门禁事实）同法：**查库由调用方做**
+    //     （`buildCompletedItemsBlock` 保持纯函数，rr 才能直跑这份真实现）。
+    //  ⑦ 用户/系统最近指令——治「取数硬编码 role='assistant' ⇒ 用户改了重点判分器看不见」。
+    //     ⚠ **新增一路**，不是放宽原 assistant 查询（那 3 条 400 字是既有裁定，不得被挤掉）。
+    const completedItems = fullDeviationInput
+      ? buildCompletedItemsBlock({ files: collectWrittenFiles(d.db, d.taskId), deliverables: realDeliverables(d.db, d.taskId) })
+      : '';
+    const userDirective = fullDeviationInput
+      ? buildUserDirectiveBlock(readRecentUserDirectives(d.db, d.taskId))
+      : '';
+    // zx_20261221_1 S2（M-02）：**阶段事实**——第 N/M 步 · 尚未写入/已写入（同受 `fullDeviationInput` 门控：
+    //   开关关 ⇒ 不传 ⇒ 判定器输入逐字回到本轮前）。
+    const hasDeliverable = hasRealDeliverable(d.db, d.taskId);
+    const phase = fullDeviationInput
+      ? { stepCount: d.stepCount, maxSteps: d.maxSteps, hasWritten: hasDeliverable || hasArtifactWrite(recentToolNames) }
+      : undefined;
+    const dev = await checkGoalDeviation(
+      d.ansClient, d.taskGoal.goal,
+      fullDeviationInput ? (d.taskGoal.success_criteria || '') : '',
+      recentText, d.ctx, buildDeviationContextBlock(gateCtx),
+      fullDeviationInput ? recentToolNames : [],
+      completedItems, userDirective, phase,
+    );
+    if (!dev?.deviated || !dev.reason) return { ...none, evaluated: true };
+    const outcome: GoalDeviationOutcome = { ...none, evaluated: true, deviated: true, reason: dev.reason };
+    let reminded = false;
+    // zx_20260917 M5b·病根⑤: **判定侧**收窄——"已经交出过东西"的任务不再被判为偏离。
+    // 四处后果（①会话行 ②事件⇒通知 ③自增 ④abort）**同一判据**，缺一处即是半修：
+    //   zx_20260915 只免了"不打断"（④），提醒/通知/自增照旧 ⇒ 用户照样收到"任务偏离目标"，
+    //   且计数爬到上限后由 `ai-task.goalRestartExceeded` **照样硬停**——豁免被削弱成"只是没立刻打断"。
+    // 理由：落产出是"在干活"的强信号；而判定器的输入面（近 3 条 assistant + 近 5 次工具名）在
+    //   目标达成后必然把**自证动作**（跑测试/回填/提交/复核）读作"偏离"——第二只标本即如此被误报。
+    const artifactExempt = goalDeviationExempt({
+      fullDeviationInput,
+      recentToolNames,
+      hasRealDeliverable: hasDeliverable,
+    });
+    // zx_20261221_1 S2（M-02）：**调研期豁免**——方案/文档/分析/调研类任务在「尚无产物写入的调研期」，
+    //   既有豁免天然为假（它只在有写入或有产出物时为真）⇒ 正常调研被误判偏离并软重启（真标本 9b198186）。
+    const researchExempt = researchPhaseDeviationExempt({
+      archetype: d.archetype,
+      hasRealDeliverable: hasDeliverable,
+      recentToolNames,
+      stepCount: d.stepCount,
+      maxSteps: d.maxSteps,
+    });
+    const deviationExempt = artifactExempt || researchExempt;
+    // ⚠ 与下面「abort 恒发」的既有裁定**不冲突**：那条裁定的目的是"使『到上限必交人工』不依赖 8 个恢复入口的完整性"，
+    //    改的是**判定侧**（这次到底算不算偏离）而非**中断侧**；一旦判为偏离，abort 的恒发规则一字未改。
+    if (!deviationExempt) {
+      const gctx = JSON.parse((d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json: string } | undefined)?.context_json || '{}') as Record<string, unknown>;
+      const restarts = Number(gctx.goal_deviation_restarts) || 0;
+      const capReached = goalDeviationCapReached(restarts);
+      // zx_20261221_1 S2（M-02）：终局保护——剩余步数 ≤ 5 时「只提醒不重启」；到上限（cap）时仍由下方恒发 abort 交人工。
+      const softRestartAllowed = goalDeviationSoftRestartAllowed({ deviated: true, exempt: false, stepCount: d.stepCount, maxSteps: d.maxSteps, restarts });
+      const finalPhaseOnly = !capReached && !softRestartAllowed;
+      // 同一步的终局提醒幂等（复评/重放不写第二行）
+      const alreadyFinalReminded = finalPhaseOnly && Number(gctx.goal_deviation_final_remind_step) === d.stepCount;
+      if (!alreadyFinalReminded) {
+        // A1 (2026-08-31): 偏离提醒作 user 消息写入（规避恢复时 system 行跳过），并软中断重启回流纠偏
+        d.db.prepare(
+          "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))"
+        ).run(crypto.randomUUID(), d.taskId, `[目标偏离提醒] ${dev.reason}。核心目标是「${d.taskGoal.goal}」，请回正聚焦。${goalDeviationFinalPhaseSuffix(finalPhaseOnly)}`);
+        reminded = true;
+        if (finalPhaseOnly) {
+          gctx.goal_deviation_final_remind_step = d.stepCount;
+          d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(gctx), d.taskId);
+        }
+      }
+      if (!finalPhaseOnly) {
+        // Phase B (2026-08-28 zx_1): 目标偏离实时透出（省察克治——偏离即纠，界面实时可见）
+        try { eventBus.emit('task.goal_deviation', { taskId: d.taskId, task_id: d.taskId, projectId: d.projectId, goal: d.taskGoal.goal, reason: dev.reason }).catch(() => {}); } catch { /* 推送失败不影响执行 */ }
+        // A1 (2026-08-31): 软中断重启回流（防持续偏离导致的死循环）
+        // zx_20260910_3 M2c: 自增受 GOAL_DEVIATION_MAX_RESTARTS 约束（不再有"递增了却注定暂停"的增量）；
+        // abort 恒发——由 ai-task 用**同一个**判据决定"重启(未达上限)还是交人工(已达上限)"。
+        // 若把 abort 也关在守卫里，则"到上限必交人工"这条不变量就只押在"每个恢复入口都返还了额度"上，
+        // 而恢复入口有 8 处（GUI 2 + IM 6）；恒发 abort 使该不变量不依赖入口的完整性。
+        try {
+          if (!goalDeviationCapReached(restarts)) {
+            gctx.goal_deviation_restarts = restarts + 1;
+            d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(gctx), d.taskId);
+          }
+          d.controller.abort(new Error('goal_deviation_restart'));
+        } catch {}
+      }
+      return {
+        ...outcome, exempt: false, exemptBy: '',
+        aborted: !finalPhaseOnly, restarted: !finalPhaseOnly && !capReached, reminded, finalPhaseOnly,
+      };
+    }
+    return { ...outcome, exempt: true, exemptBy: artifactExempt ? 'artifact' : 'research', reminded: false };
+  } catch {
+    return none;
+  }
 }
 
 export function createStepHandler(d: StepScope) {
@@ -853,6 +1039,50 @@ export function createStepHandler(d: StepScope) {
         if (errText) {
           recordRuntimeEvidence(d.db, { taskId: d.taskId, tool: tc.toolName, ok: false, denyReason: errText });
         }
+        // zx_20261222_2 S1：执行期同因拒绝熔断与出路提示 + 进行中浪费快照。
+        //   与运行证据 `deny_reason` **同源**取拒绝类别：shell 被拒时工具以 JSON 返回（`deny_kind` 在结果里）、
+        //   抛错时以 `tr.error` 归类（`denialKindOf` 只认一处真源，不另写类别正则）。`exploration_limit` 不入
+        //   `DENIAL_ADVICE` 表 ⇒ 即便被计到也不会触发（它已有自己的探索配额熔断，避免双喊）。
+        try {
+          const dLedger = (d.denialAdviceLedger ??= new DenialAdviceLedger());
+          let denialReason: string | null = null;
+          try {
+            const pr = JSON.parse(String(tr?.result ?? ''));
+            if (pr && typeof pr.deny_kind === 'string' && String(pr.deny_kind).trim()) {
+              denialReason = `deny_kind=${String(pr.deny_kind).trim()}; ${String(pr.error ?? pr.message ?? '')}`;
+            }
+          } catch { /* 非 JSON 结果：非拒绝路径 */ }
+          if (!denialReason && errText) denialReason = errText;
+          if (denialReason) {
+            dLedger.noteDenial(denialReason);
+            // 出路提示：达阈值且该类别未触发 ⇒ 注入一条系统提示、状态落 context_json.denial_advice（json_set 单格）。
+            if (readBoolSetting(d.db, DENIAL_ADVICE_SETTING_KEY)) {
+              const verdict = denialAdviceVerdict({ counts: dLedger.countsObject(), fired: dLedger.firedObject() });
+              if (verdict) {
+                dLedger.markFired(verdict.kind);
+                d.db.prepare("INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'system', ?, 0, datetime('now'))")
+                  .run(crypto.randomUUID(), d.taskId, verdict.text);
+                d.db.prepare("UPDATE wa_tasks SET context_json = json_set(COALESCE(context_json, '{}'), '$.denial_advice', json(?)) WHERE id = ?")
+                  .run(JSON.stringify({ counts: dLedger.countsObject(), fired: dLedger.firedObject() }), d.taskId);
+              }
+            }
+            // 进行中浪费快照：每次拒绝都随既有 task.execution_signal 带出（不新建事件类型，只新增 signalType）。
+            try {
+              const waste = buildStepWaste({
+                stepsUsed: computeStepsTotal(d.stepsTotalBase ?? 0, d.stepCount),
+                denials: summarizeToolDenials(d.db, d.taskId),
+                commandFailures: null,
+                toolRows: null,
+              });
+              eventBus.emit('task.execution_signal', {
+                taskId: d.taskId, task_id: d.taskId, projectId: d.projectId,
+                signalType: 'denial_waste',
+                message: `浪费 ${waste.wastedSteps} 步`,
+                denied: waste.denied, wastedSteps: waste.wastedSteps, wastedRate: waste.wastedRate,
+              }).catch(() => {});
+            } catch { /* 浪费快照 best-effort */ }
+          }
+        } catch { /* 出路提示与快照 best-effort，不阻断执行 */ }
         let rawResult = errText ? `[错误] ${errText}` : String(tr?.result ?? '');
         let resultStr = rawResult.slice(0, 500);
         // 工具结果超长落盘：>4096 字写入磁盘，DB 只存路径引用（防上下文溢出）
@@ -1264,6 +1494,8 @@ export function createStepHandler(d: StepScope) {
         currentSteps: d.stepCount,
         cumulativeTokens: d.totalTokensUsed,
         envErrors: d.toolErrorCount,
+        // zx_20261222_1 W4（M-01）：阈值参照任务自身估算（估 1.88M 的任务不在 1.36M 报「超预期」）。
+        estimatedTokens: d.estTokens,
       });
       if (upgrade) {
         d.complexityUpgraded = true;
@@ -1276,85 +1508,10 @@ export function createStepHandler(d: StepScope) {
     }
 
     // 省察克治：每5步检测目标偏离（王阳明·省察克治——时时反省，偏离即纠）
+    // zx_20261221_1 S2（M-02）：整段（判定 → 豁免 → 终局提醒/软重启）外移为 `evaluateGoalDeviationStep`，
+    //   可由受控回归用真实现直跑；此处只置步号门槛（与原先的外层条件逐字同形）。
     if (d.taskGoal?.goal && d.stepCount % 5 === 0 && d.stepCount > 0 && d.stepCount < d.maxSteps) {
-      try {
-        // zx_20260915 M4/P0-6(e): 开关 `engine.deviation_full_input` **在调用侧读**（关 ⇒ 三个新事实全空，
-        // 逐字回到本轮前行为：只喂 goal、3×200、无写豁免）。函数内读 setting 就是判据的第二份实现。
-        const fullDeviationInput = readBoolSetting(d.db, 'engine.deviation_full_input');
-        const recentConvs = d.db.prepare(
-          "SELECT content FROM wa_task_conversations WHERE task_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 3"
-        ).all(d.taskId) as Array<{ content: string }>;
-        const recentText = recentConvs.map(c => (c.content || '').slice(0, fullDeviationInput ? 400 : 200)).join('\n');
-        if (recentText.length > 20) {
-          // zx_20260911_1 M3: 让判定器看见"被闸卡着"这一事实（原输入只有最近 3 条 assistant 消息，
-          // 门禁把模型逼进"修门禁"循环后自然读作"围绕门禁打转"）。读当前 ctxJson 的未满足产出明细——
-          // finalize 门禁刚写入的 output_validations 在此已落库，取的是最新事实。
-          const gateCtx = JSON.parse((d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json: string } | undefined)?.context_json || '{}');
-          // zx_20260916_3 M1: 槽位事实由**调用方**查好注入（buildDeviationContextBlock 保持纯函数，可被 rr 直跑真实现）。
-          // 不注入则判定器看不见"是引擎拦的"——把执行体反复尝试建子任务读作偏离并加码（同 zx_20260911_1 M3 的病）。
-          gateCtx.child_slots = { active: countActiveChildren(d.db, d.taskId), max: MAX_CHILD_BREADTH };
-          // zx_20260915 M4/P0-6(e): 同一次查询取最近 5 次工具调用名——**一次取数喂两用**
-          // （加宽输入 + 写豁免），输入与判据因此不可能分家。
-          const recentToolNames = readRecentToolNames(d.db, d.taskId, 5);
-          // zx_20260917 M5c（失明⑥⑦）: **两路**新事实，同受 `fullDeviationInput` 门控、同在调用侧读
-          // （关 ⇒ 两路皆空 ⇒ 判定器输入逐字回到本轮前）。
-          //  ⑥ 已完成项账本：落盘文件+**时刻序**（"顺序"的证据本身）+ 已登记且真在的产出物
-          //     ——治「未提及被读作未做」；⚠ 与下面第 6 参（门禁事实）同法：**查库由调用方做**
-          //     （`buildCompletedItemsBlock` 保持纯函数，rr 才能直跑这份真实现）。
-          //  ⑦ 用户/系统最近指令——治「取数硬编码 role='assistant' ⇒ 用户改了重点判分器看不见」。
-          //     ⚠ **新增一路**，不是放宽原 assistant 查询（那 3 条 400 字是既有裁定，不得被挤掉）。
-          const completedItems = fullDeviationInput
-            ? buildCompletedItemsBlock({ files: collectWrittenFiles(d.db, d.taskId), deliverables: realDeliverables(d.db, d.taskId) })
-            : '';
-          const userDirective = fullDeviationInput
-            ? buildUserDirectiveBlock(readRecentUserDirectives(d.db, d.taskId))
-            : '';
-          const dev = await checkGoalDeviation(
-            d.ansClient, d.taskGoal.goal,
-            fullDeviationInput ? (d.taskGoal.success_criteria || '') : '',
-            recentText, d.ctx, buildDeviationContextBlock(gateCtx),
-            fullDeviationInput ? recentToolNames : [],
-            completedItems, userDirective,
-          );
-          if (dev?.deviated && dev.reason) {
-            // zx_20260917 M5b·病根⑤: **判定侧**收窄——"已经交出过东西"的任务不再被判为偏离。
-            // 四处后果（①会话行 ②事件⇒通知 ③自增 ④abort）**同一判据**，缺一处即是半修：
-            //   zx_20260915 只免了"不打断"（④），提醒/通知/自增照旧 ⇒ 用户照样收到"任务偏离目标"，
-            //   且计数爬到上限后由 `ai-task.goalRestartExceeded` **照样硬停**——豁免被削弱成"只是没立刻打断"。
-            // 理由：落产出是"在干活"的强信号；而判定器的输入面（近 3 条 assistant + 近 5 次工具名）在
-            //   目标达成后必然把**自证动作**（跑测试/回填/提交/复核）读作"偏离"——第二只标本即如此被误报。
-            const deviationExempt = goalDeviationExempt({
-              fullDeviationInput,
-              recentToolNames,
-              hasRealDeliverable: hasRealDeliverable(d.db, d.taskId),
-            });
-            // ⚠ 与下面「abort 恒发」的既有裁定**不冲突**：那条裁定的目的是"使『到上限必交人工』不依赖 8 个恢复入口的完整性"，
-            //    改的是**判定侧**（这次到底算不算偏离）而非**中断侧**；一旦判为偏离，abort 的恒发规则一字未改。
-            if (!deviationExempt) {
-              // A1 (2026-08-31): 偏离提醒作 user 消息写入（规避恢复时 system 行跳过），并软中断重启回流纠偏
-              d.db.prepare(
-                "INSERT INTO wa_task_conversations (id, task_id, role, content, token_count, created_at) VALUES (?, ?, 'user', ?, 0, datetime('now'))"
-              ).run(crypto.randomUUID(), d.taskId, `[目标偏离提醒] ${dev.reason}。核心目标是「${d.taskGoal.goal}」，请回正聚焦。`);
-              // Phase B (2026-08-28 zx_1): 目标偏离实时透出（省察克治——偏离即纠，界面实时可见）
-              try { eventBus.emit('task.goal_deviation', { taskId: d.taskId, task_id: d.taskId, projectId: d.projectId, goal: d.taskGoal.goal, reason: dev.reason }).catch(() => {}); } catch { /* 推送失败不影响执行 */ }
-              // A1 (2026-08-31): 软中断重启回流（防持续偏离导致的死循环）
-              // zx_20260910_3 M2c: 自增受 GOAL_DEVIATION_MAX_RESTARTS 约束（不再有"递增了却注定暂停"的增量）；
-              // abort 恒发——由 ai-task 用**同一个**判据决定"重启(未达上限)还是交人工(已达上限)"。
-              // 若把 abort 也关在守卫里，则"到上限必交人工"这条不变量就只押在"每个恢复入口都返还了额度"上，
-              // 而恢复入口有 8 处（GUI 2 + IM 6）；恒发 abort 使该不变量不依赖入口的完整性。
-              try {
-                const gctx = JSON.parse((d.db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(d.taskId) as { context_json: string } | undefined)?.context_json || '{}');
-                const restarts = Number(gctx.goal_deviation_restarts) || 0;
-                if (!goalDeviationCapReached(restarts)) {
-                  gctx.goal_deviation_restarts = restarts + 1;
-                  d.db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(gctx), d.taskId);
-                }
-                d.controller.abort(new Error('goal_deviation_restart'));
-              } catch {}
-            }
-          }
-        }
-      } catch {}
+      try { await evaluateGoalDeviationStep(d); } catch {}
     }
 
     // 知足者富：每3步检查是否已充分完成，引导早停（每任务只提示一次）
@@ -1379,10 +1536,20 @@ export function createStepHandler(d: StepScope) {
     // A7: 末步强制产出——剩余步数≤预留线且无产出物时，真正移除探索类工具，强制产出
     // zx_20261104_1 M4：固定 3 步对 60+ 步预算太薄（收尾可能要跑测试/补产出），改按上限派生
     //   `max(3, ceil(maxSteps*0.1))`；10 步以内仍为 3，与旧行为一致。
+    // zx_20261223_1 S4：把末步强制产出守卫的表达式抽成**同源**判定 `forceOutputWillFire`——
+    //   既用于此处守卫，也传给下方 `stepPaceVerdict({ ..., forceOutputActive })`：守卫不会触发
+    //   （如写探针使 `writeToolCount > 0`）时，step-pace 不得在末步预留区静默，避免「双沉默」到撞顶。
+    //   守卫条件本身不变（只看「无交付物且无写工具」，不误伤已写代码的普通任务）。
     const reserveSteps = stepReserveStepsOf(d.maxSteps);
-    if (d.maxSteps - d.stepCount <= reserveSteps && d.stepCount > 0) {
-      const delivCount = (d.db.prepare('SELECT COUNT(*) as c FROM wa_deliverables WHERE task_id = ?').get(d.taskId) as { c: number }).c;
-      if (delivCount === 0 && d.writeToolCount === 0) {
+    const inReserveZone = d.maxSteps - d.stepCount <= reserveSteps && d.stepCount > 0;
+    // zx_20261223_2 B3（M-18）：`delivCount` 查询只在末步预留区执行（`wa_deliverables` 无 task_id 索引，3,540 行，
+    //   旧版每步无条件 COUNT 全表扫）；区间外 `forceOutputWillFire` 恒 true（step-pace 只在预留区读它，行为逐位不变）。
+    const delivCount = inReserveZone
+      ? (d.db.prepare('SELECT COUNT(*) as c FROM wa_deliverables WHERE task_id = ?').get(d.taskId) as { c: number }).c
+      : -1;
+    const forceOutputWillFire = inReserveZone ? (delivCount === 0 && d.writeToolCount === 0) : true;
+    if (inReserveZone) {
+      if (forceOutputWillFire) {
         // zx_20261215_1 B2（M-09）：末步强制产出只保留**产出/收尾类**工具——去掉 `read_file` 与 `execute_command`
         //   （旧名单保留它们，真标本 cdc12813 里模型在末步提示后仍连发 read_file 直至用尽步数，强制产出落空）。
         // zx_20261217_3 B2（M-30/M-31）：`execute_command` 保留但收窄为**收尾白名单**（git add/commit、typecheck/build、
@@ -1599,6 +1766,8 @@ export function createStepHandler(d: StepScope) {
           const pv = stepPaceVerdict({
             stepCount: d.stepCount, estimateSteps: estSteps, maxSteps: d.maxSteps,
             state: (ctxJson.step_pace as StepPaceState | undefined) ?? null,
+            // zx_20261223_1 S4：与末步强制产出守卫**同源**——守卫不会触发时预留区照常提示收口。
+            forceOutputActive: forceOutputWillFire,
           });
           if (pv.hit) {
             ctxJson.step_pace = pv.nextState;

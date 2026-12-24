@@ -26,6 +26,9 @@ import { countSuccessfulRuntimeEvidence } from '../apps/worker-ant-desktop/src/m
 import { qualityLabel, isSelfAssessedQualityVia } from '../apps/worker-ant-desktop/src/main/core/quality-label.js';
 import { stripKeepingLines } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const ROOT = path.join(__dirname, '..');
 const A = 'apps/worker-ant-desktop';
 

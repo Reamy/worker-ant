@@ -60,6 +60,17 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PATH_LIKE_RE = /^(?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/]|~[\\/]|[A-Za-z0-9._-]+\/)/;
 
 /**
+ * zx_20261222_1 W3（M-37）：**文件名形**与**时间戳修订号**不按高熵凭据报。
+ * 真标本（A_20261221_1 S5 收口，12-22）：
+ *   · `P1_adapter_20261222_090321_ef464b.txt`（回归日志里的推送文件名）被误报 high_entropy；
+ *   · `2026-12-22T10:08:29-weight-0510a292`（有界自动调回的 revision id）被误报 high_entropy。
+ *   两类都不携带密钥熵（一个是 `.txt/.json` 等扩展名的产物名、一个是 ISO 时间戳 + 短后缀）；
+ *   只跳过 high_entropy，password/private/cloud key 仍照扫整行（真凭据不为误报让路）。
+ */
+const FILENAME_LIKE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:txt|log|json|jsonl|md|csv|ya?ml|py|ts|tsx|js|jsx|html|pdf|png|jpg|jpeg|sh|patch|diff)$/;
+const TIMESTAMP_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[-_.][A-Za-z0-9_-]+)*$/;
+
+/**
  * zx_20261203_6 S3「鉴」：**结构化串不按高熵凭据报**。
  * 真标本（怡寿里 S6）：测试里一行 CSV 模板串 `"withdrawNo,feeAmount,paidAmount\nW2026…"`
  * 含大写/小写/数字/符号 ⇒ 命中 `high_entropy`，逼模型把单号改成 `W-A` 才提交成功。
@@ -113,6 +124,8 @@ export function scanForSecrets(text: string, opts?: { kinds?: readonly SecretKin
       if (PATH_LIKE_RE.test(token) && !/[=:]/.test(token)) continue;
       // zx_20261203_6 S3：CSV/JSON/模板等结构化长串不是凭据（真标本见 looksStructuredToken 注释）。
       if (looksStructuredToken(token)) continue;
+      // zx_20261222_1 W3（M-37）：产物文件名形 / 时间戳修订号形不是凭据（见上方正则注释）。
+      if (FILENAME_LIKE_RE.test(token) || TIMESTAMP_ID_RE.test(token)) continue;
       // zx_20261216_1 B3（M-21）：中文文件名/报告名不是凭据——真标本 S3/S5：
       //   `"A股智能投资顾问_20261215_S3震荡做T做深与反量化公式实施报告.md"` 因含大小写/数字/符号被判
       //   high_entropy，逼模型把文件名拆成 REPORT_TOKENS 绕路。真凭据为 ASCII；含 CJK 一律跳过 high_entropy

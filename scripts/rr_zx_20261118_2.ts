@@ -38,6 +38,9 @@ import { isInsideAnyRoot } from '../apps/worker-ant-desktop/src/main/core/path-f
 import { collectRepoBoundary, formatRepoBoundary } from '../apps/worker-ant-desktop/src/main/core/repo-boundary.js';
 import { buildDecomposePrompt } from '../apps/worker-ant-desktop/src/main/core/task-decompose.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 let skipped = 0;

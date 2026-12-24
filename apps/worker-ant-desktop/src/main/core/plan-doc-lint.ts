@@ -17,7 +17,7 @@
 import { collectMilestones, parseMilestoneScheme } from './task-accounting.js';
 import { extractMilestoneBrief } from './plan-milestone-brief.js';
 
-export type PlanDocLintCode = 'milestone_declaration' | 'parent_requirement' | 'vacuity_hint' | 'milestone_brief_acceptance' | 'acceptance_too_short';
+export type PlanDocLintCode = 'milestone_declaration' | 'parent_requirement' | 'vacuity_hint' | 'milestone_brief_acceptance' | 'acceptance_too_short' | 'criteria_path_shape';
 
 export interface PlanDocLintIssue {
   code: PlanDocLintCode;
@@ -58,12 +58,58 @@ export function isPlanDocTaskText(text: string | null | undefined): boolean {
 
 /** 正文里的里程碑号提及（S/M + 1–2 位；与 `collectMilestones` 的词形同族）。 */
 const MILESTONE_MENTION_RE = /\b(?:S|M)\d{1,2}\b/;
-/** `### S1 …` 章节头（S4 明确只对 S 号章节判空性；M 号章节不在本轮范围）。 */
-const SECTION_HEAD_RE = /^###\s+(S\d{1,2})\b/;
+/**
+ * `### S1 …` 章节头（S4 明确只对 S 号章节判空性；M 号章节不在本轮范围）。
+ *
+ * zx_20261222_2 S3（G8）：`\b` 在 `.` 前成立 ⇒ 旧写法把 `### S1.1 缺口` 也认成 S1 节头，
+ *   于是节体被切成多段（`### S1.4 验收判据` 落不进 S1 节体）。加负向前瞻 `(?![\d.])`：
+ *   小数号标题不再当章节头（`### S1 名称` / `### S1名称` 仍命中）。
+ */
+const SECTION_HEAD_RE = /^###\s+(S\d{1,2})(?![\d.])/;
 /** 任何标题（用于给 `### S\d` 章节划界）。 */
 const ANY_HEAD_RE = /^#{1,3}\s/;
+/**
+ * 小节号标题（`### S1.1 …`）：同一 S 节内的子标题，**不截断**当前节体（zx_20261222_2 S3）。
+ *   只认 `Sx.y` 形；`### S2 …` / `## 二、…` 这类真章节仍由 `ANY_HEAD_RE` 截断。
+ */
+const SUBSECTION_HEAD_RE = /^#{1,3}\s+S\d{1,2}\.\d+\b/;
 /** 判据“能区分改前/改后”的标记词。 */
 const VACUITY_MARKERS_RE = /反例|改前|当前不满足|验收判据/;
+
+/**
+ * zx_20261222_3 B3（M-11 / M-13）：**判据路径形状预检**。
+ *
+ * 病根：验收判据里写短路径（如 `` `core/jobs/index.ts` ``、`` `core/agent-executor.ts` ``）——
+ *   判卷器把反引号内带 `/` 的串当路径解析（相对工作目录）⇒ `criteria_path_missing`，任务暂停。
+ * 判据：只扫**里程碑验收判据文本内**的反引号 token；形似文件路径（含扩展名或 ≥3 段）且不以
+ *   仓库顶层目录开头 ⇒ WARN（不阻断、不改写文档）。URL（`https://…`）、纯里程碑号、命令串不误报。
+ */
+const REPO_TOP_DIRS: readonly string[] = [
+  'apps/', 'packages/', 'scripts/', 'plans/', 'data/', 'docs/', 'site/', 'business-plan/',
+  'build/', 'release/', '.github/', 'tests/', 'test/',
+];
+/** 形似相对文件路径的 token：只含安全路径字符 + 至少一个 `/`；排除 URL/命令串（不含空格与 `:`）。 */
+const PATH_LIKE_TOKEN_RE = /^(?!\.\.\/)[A-Za-z0-9_.\-*@]+\/[A-Za-z0-9_.\-*@/]+$/;
+/** `criteriaPathShapeTokens` —— 返回验收判据里「像路径但非仓库相对全路径」的反引号 token（去重保序）。 */
+export function criteriaPathShapeTokens(acceptance: string): string[] {
+  const text = String(acceptance ?? '');
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(/`([^`\n]+)`/g)) {
+    let tok = String(m[1] ?? '').trim();
+    if (!tok || tok.includes('://') || !PATH_LIKE_TOKEN_RE.test(tok)) continue;
+    if (tok.startsWith('./')) tok = tok.slice(2);
+    const segs = tok.split('/');
+    const hasExt = /\.[A-Za-z0-9]{1,8}$/.test(segs[segs.length - 1] ?? '');
+    // 形似文件路径：末段有扩展名，或 ≥3 段（两段无扩展名如 `S1/S2` 不当路径）。
+    if (!hasExt && segs.length < 3) continue;
+    if (REPO_TOP_DIRS.some((d) => tok.startsWith(d))) continue;
+    if (seen.has(tok)) continue;
+    seen.add(tok);
+    out.push(tok);
+  }
+  return out;
+}
 
 /** 父题面条目：`- ` 开头（允许 `* ` / `• ` 变体，减少中英文混排误伤）。 */
 const BULLET_RE = /^\s*[-*•]\s+(.+)$/;
@@ -211,6 +257,9 @@ function sSections(text: string): Array<{ id: string; body: string }> {
       continue;
     }
     if (cur && ANY_HEAD_RE.test(line)) {
+      // zx_20261222_2 S3（G8）：`### S1.1 …` 是 S1 节内的小节标题——不截断节体，
+      //   把标题行原样收进当前节体（`### S1.4 验收判据` 这类判据小节因此仍落在 S1 节体内）。
+      if (SUBSECTION_HEAD_RE.test(line)) { cur.body.push(line); continue; }
       out.push({ id: cur.id, body: cur.body.join('\n') });
       cur = null;
       continue;
@@ -314,6 +363,15 @@ export function lintPlanDoc(text: string | null | undefined, opts: LintPlanDocOp
         issues.push({
           code: 'acceptance_too_short',
           message: `里程碑 ${ms} 的验收判据疑似被截断（仅抽到「${bare.slice(0, 40)}」）——检查判据列表的子项缩进/写法，避免一键建单只拿到残缺判据。`,
+        });
+      }
+      // zx_20261222_3 B3（M-11 / M-13）：判据路径形状预检——短路径会被判卷器报 criteria_path_missing。
+      const badPaths = criteriaPathShapeTokens(brief.acceptance);
+      if (badPaths.length > 0) {
+        const shown = badPaths.slice(0, 5).join('、');
+        issues.push({
+          code: 'criteria_path_shape',
+          message: `里程碑 ${ms} 验收判据里的路径 ${shown} 不是仓库相对全路径，判卷器会报 criteria_path_missing；请改全路径（如 apps/worker-ant-desktop/src/main/…/${badPaths[0]} 的完整路径）或去掉反引号。`,
         });
       }
       continue;

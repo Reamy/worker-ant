@@ -66,6 +66,23 @@ export function describeFlashUnavailable(
   return 'ANS 未返回可用的无 reasoning 便宜档（auxModelRequest: chat + cost-optimal + exclude reasoning + preferRemote 零命中或解析失败）';
 }
 
+/**
+ * zx_20261221_1 S3：**步级账头的 flash 未启用原因**（`step_models.flashUnavailableReason` 的唯一来源）。
+ *
+ * 与 `describeFlashUnavailable` 同源（不另立第二套 reason 判据）：flash 档在位 ⇒ 原因 null（不写该键）；
+ * 不在位 ⇒ 一句可读原因（pro 含 reasoning 禁混跑 / ANS 未返回无 reasoning 便宜档）。
+ * **仅解释、不改决策**：本函数不碰 `tier` / `fallbackReason`。
+ */
+export function stepModelRecordMeta(opts: {
+  flashTier: FlashTierEndpoint | null;
+  proCapabilities?: unknown;
+}): { flashModel: string | null; flashUnavailableReason: string | null } {
+  return {
+    flashModel: opts.flashTier?.name ?? null,
+    flashUnavailableReason: describeFlashUnavailable(opts.proCapabilities, opts.flashTier),
+  };
+}
+
 const stepCallLogger = createLogger('step-model-router');
 
 /**
@@ -124,6 +141,8 @@ export interface WireStepRoutingOpts {
   /**
    * zx_20261216_4 S4：主模型能力清单（执行体已在 C-4b 判据处用同一值决定 flashTier 是否传 null；
    * 这里再收一份只为把「为何禁 flash」写成可读原因落账 `fallbackReason`）。缺省 ⇒ 按不可知处理（可混）。
+   * zx_20261221_1 S3：同一份能力清单也经 `stepModelRecordMeta` 落到步级账头
+   * `step_models.flashUnavailableReason`（同一原因，不再算第二份）。
    */
   proCapabilities?: unknown;
   /** 思考过程上屏（与主链路同一回调）。 */
@@ -183,7 +202,7 @@ export function wireStepRoutedModel(opts: WireStepRoutingOpts): LanguageModelV1 
     onDecision: (rec) => {
       const withRun = { ...rec, runId: opts.runId };
       try {
-        appendStepModelRecord(opts.db, opts.taskId, withRun, { flashModel: opts.flashTier?.name ?? null });
+        appendStepModelRecord(opts.db, opts.taskId, withRun, stepModelRecordMeta(opts));
       } catch { /* 账写失败不阻断执行 */ }
       void eventBus.emit('task.step_model', { taskId: opts.taskId, task_id: opts.taskId, projectId: opts.projectId, ...withRun }).catch(() => {});
     },

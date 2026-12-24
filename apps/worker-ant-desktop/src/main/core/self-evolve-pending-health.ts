@@ -17,6 +17,8 @@
  */
 import type Database from 'better-sqlite3';
 import { parseDbUtcMs } from './self-evolve-impact.js';
+// zx_20261222_2 S2：最近一次预验证段（只解析 `apply_result`，不新建表、不写库）。
+import { parseLatestPreverify, type PreverifyVerdict } from './self-evolve-preverify.js';
 import {
   DENIAL_SCAN_WINDOW_DAYS,
   DENIAL_SCAN_MIN_COUNT,
@@ -53,6 +55,11 @@ export interface PendingHealthItem {
   thenEvidence: number | null;
   now: PendingEvidenceNow;
   verdict: PendingHealthVerdict;
+  /**
+   * zx_20261222_2 S2：最近一次**预验证**（解析 `apply_result` 最新 `[预验证 …]` 段；无记录 ⇒ `null`）。
+   * 只读；`verdict` 三态 ok / failed / skipped（skipped 是「没跑成」，不等于失败）。
+   */
+  preverify: { at: string; verdict: PreverifyVerdict } | null;
   /** 给人看的一句话（与 verdict 同源；界面原样显示，不另拼第二份）。 */
   text: string;
 }
@@ -341,10 +348,10 @@ export function pendingHealthText(item: Pick<PendingHealthItem, 'ageDays' | 'the
  */
 export function buildPendingHealth(db: HealthDb, opts: { nowMs?: number } = {}): PendingHealthResult {
   const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
-  let rows: Array<{ id?: unknown; kind?: unknown; target?: unknown; payload_json?: unknown; created_at?: unknown }>;
+  let rows: Array<{ id?: unknown; kind?: unknown; target?: unknown; payload_json?: unknown; created_at?: unknown; apply_result?: unknown }>;
   try {
     rows = db.prepare(
-      "SELECT id, kind, target, payload_json, created_at FROM wa_self_evolve_proposals WHERE status = 'pending' " +
+      "SELECT id, kind, target, payload_json, created_at, apply_result FROM wa_self_evolve_proposals WHERE status = 'pending' " +
       'ORDER BY created_at ASC, rowid ASC LIMIT 200',
     ).all() as typeof rows;
   } catch (e) {
@@ -368,7 +375,12 @@ export function buildPendingHealth(db: HealthDb, opts: { nowMs?: number } = {}):
     const verdict: PendingHealthVerdict = now.status === 'ok'
       ? (now.count >= now.threshold ? 'holds' : 'insufficient')
       : 'unknown';
-    const item: PendingHealthItem = { id, kind, target, createdAt, ageDays, thenEvidence, now, verdict, text: '' };
+    const preverify = parseLatestPreverify(row.apply_result);
+    const item: PendingHealthItem = {
+      id, kind, target, createdAt, ageDays, thenEvidence, now, verdict,
+      preverify: preverify ? { at: preverify.at, verdict: preverify.verdict } : null,
+      text: '',
+    };
     item.text = pendingHealthText(item);
     return item;
   });

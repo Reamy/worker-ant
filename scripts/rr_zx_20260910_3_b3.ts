@@ -31,6 +31,9 @@ import { stripKeepingLines } from './lib/rr-pins.js';
 import {
   boolSetting, normalizeBooleanSettingValues, BOOL_SETTING_KEYS,
 } from '../apps/worker-ant-desktop/src/main/core/settings-bool.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: new (p?: string) => any };
 

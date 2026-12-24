@@ -21,6 +21,7 @@ import { WebSocketServer } from 'ws';
 import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
 import { readSettingsSource } from './lib/settings-src.js';
 import {
+  BROWSER_DEFAULT_ORIGINS,
   BROWSER_TOOL_NAMES,
   browserOrigins,
   browserPort,
@@ -108,7 +109,9 @@ async function main(): Promise<void> {
     eq(browserPort({ WA_BROWSER_PORT: '9333' } as NodeJS.ProcessEnv), 9333, 'A16 端口 env 生效');
     eq(browserPort({ WA_BROWSER_PORT: '99999' } as NodeJS.ProcessEnv), 9222, 'A17 非法端口回落缺省');
     eq(browserOrigins({ WA_BROWSER_ORIGINS: 'https://A.com/, *.b.com, c.com' } as NodeJS.ProcessEnv), ['a.com', 'b.com', 'c.com'], 'A18 域名 env 归一');
-    eq(browserOrigins({ WA_BROWSER_ORIGINS: '' } as NodeJS.ProcessEnv), ['zhihu.com', 'juejin.cn', 'okjike.com'], 'A19 空 env 回落缺省');
+    eq(browserOrigins({ WA_BROWSER_ORIGINS: '' } as NodeJS.ProcessEnv), [...BROWSER_DEFAULT_ORIGINS], 'A19 空 env 回落缺省（与 BROWSER_DEFAULT_ORIGINS 同源）');
+    ok(BROWSER_DEFAULT_ORIGINS.includes('mp.weixin.qq.com') && BROWSER_DEFAULT_ORIGINS.includes('toutiao.com') && BROWSER_DEFAULT_ORIGINS.includes('baijiahao.baidu.com'),
+      'A19b 缺省已扩到头条号 / 微信公众号 / 百家号（zx_20261222_4）');
   }
 
   // ── 假 CDP 服务 ───────────────────────────────────────────────────────
@@ -140,6 +143,7 @@ async function main(): Promise<void> {
         // 文件输入取对象引用（returnByValue:false）——给一个稳定的 objectId 供 DOM.setFileInputFiles 用。
         if ((msg.params as { returnByValue?: boolean })?.returnByValue === false) return reply({ result: { objectId: 'obj-file-input' } });
         const expr = String((msg.params as { expression?: string })?.expression ?? '');
+        if (expr.includes('wa:focus')) return reply({ result: { value: true } });
         if (expr.includes('wa:close')) return reply({ result: { value: state.closeButton ? { x: 900, y: 60, text: '关闭' } : null } });
         if (expr.includes('wa:read')) return reply({ result: { value: { text: state.dialogOpen ? state.text : state.editorText } } });
         if (expr.includes('[role="dialog"]') && expr.includes('.length')) return reply({ result: { value: state.dialogOpen ? 1 : 0 } });

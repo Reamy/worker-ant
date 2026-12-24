@@ -135,7 +135,7 @@ function runB(): void {
   console.log('\n[B] 建议回滚是只读标记');
   const db = mkdb();
   seedMixed(db);
-  const inbox = buildKnowledgeInbox(db, { limit: 50 });
+  const inbox = buildKnowledgeInbox(db, { limit: 50, nowMs: NOW });
   eq(inbox.improvements.status, 'ok', '改进账逐条组读取成功');
   const items = inbox.improvements.status === 'ok' ? inbox.improvements.items : [];
   eq(items.length, 4, '三类同尺逐条上屏（rule 2 + threshold 1 + skill 1）');

@@ -16,6 +16,9 @@ import path from 'node:path';
 import { checkBuildPins } from './lib/rr-pins.js';
 import { execStateOnStatusEvent } from '../apps/worker-ant-desktop/renderer/src/lib/exec-view.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

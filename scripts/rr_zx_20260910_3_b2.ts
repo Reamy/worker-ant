@@ -29,6 +29,9 @@ import { resumeWithQuota, settlePause, isDuplicatePauseResponse } from '../apps/
 // 真源写入函数本身（M2d-b 断言用）——agent-executor 不依赖 electron，可在受控回归里直接跑真实现
 import { persistAwaitingInput } from '../apps/worker-ant-desktop/src/main/core/agent-executor.js';
 import { engineExecSideFiles } from './lib/rr-engine-src.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: new (p?: string) => any };
 

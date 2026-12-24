@@ -284,6 +284,13 @@ export interface StepModelsRecord {
   at: string;
   /** flash 档模型名（null ＝ 本 run 未解析到 flash 档——回落可从这个字段核）。 */
   flashModel: string | null;
+  /**
+   * zx_20261221_1 S3：**flash 档未启用的可读原因**（账头一句解释：为什么本 run 没走 flash）。
+   *   · 仅非 null 时写（flash 可用 ⇒ 该键不出现；旧记录无此键 ⇒ 读侧按 null 处理，不补造）；
+   *   · 由接线层 `describeFlashUnavailable(proCapabilities, flashTier)` 给出（唯一真源）；
+   *   · **仅解释、不改决策**：`tier` 仍由 `routeStepModel` 决定，`fallbackReason` 仍按步落。
+   */
+  flashUnavailableReason?: string | null;
   /** 两档起步的档位数（落账可核，不必回读常量）。 */
   tiers: number;
   /** 每步一条（含重试的同步多条，attempt 区分）。 */
@@ -313,13 +320,25 @@ export function appendStepModelRecord(
   db: Database.Database,
   taskId: string,
   rec: StepRouteRecord,
-  meta?: { flashModel: string | null },
+  meta?: { flashModel: string | null; flashUnavailableReason?: string | null },
 ): void {
   try {
     const cur = readStepModelsRecord(db, taskId);
+    // zx_20261221_1 S3：flash 未启用原因只在**非 null**时写（可用 ⇒ 不写该键，不编空串原因）。
+    const rawReason = meta?.flashUnavailableReason;
+    const reason = typeof rawReason === 'string' && rawReason.trim() !== '' ? rawReason : null;
+    // 已有原因的旧账不动（不覆盖）；旧账缺原因、本次有 ⇒ 续写补上（只补不算新决策）。
+    const curHasReason = typeof cur?.flashUnavailableReason === 'string' && cur.flashUnavailableReason.trim() !== '';
     const next: StepModelsRecord = cur
-      ? { ...cur, at: rec.at, steps: [...cur.steps, rec] }
-      : { at: rec.at, flashModel: meta?.flashModel ?? null, tiers: STEP_TIERS.length, steps: [rec] };
+      ? {
+          ...cur, at: rec.at, steps: [...cur.steps, rec],
+          ...(!curHasReason && reason ? { flashUnavailableReason: reason } : {}),
+        }
+      : {
+          at: rec.at, flashModel: meta?.flashModel ?? null, tiers: STEP_TIERS.length,
+          ...(reason ? { flashUnavailableReason: reason } : {}),
+          steps: [rec],
+        };
     db.prepare("UPDATE wa_tasks SET context_json = json_set(context_json, '$.step_models', json(?)) WHERE id = ?")
       .run(JSON.stringify(next), taskId);
   } catch {

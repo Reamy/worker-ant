@@ -43,6 +43,9 @@ import { buildImprovementCards, createImprovementTaskFromCard } from '../apps/wo
 import { generateQualityLowProposals } from '../apps/worker-ant-desktop/src/main/core/self-evolve-scan.js';
 import { recordProposal } from '../apps/worker-ant-desktop/src/main/core/self-evolve.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

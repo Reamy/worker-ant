@@ -76,6 +76,12 @@ function usageNumber(v: unknown): number {
 //   病根（zx_20261214_4 M-10）：S1 第二轮第 117 步模型返回空响应（0/0 tokens、text 空、无工具调用），
 //   旧实现把它当正常最终答复收口 → 走 run_close → 验收判 0 改动 → 判「验收未通过」暂停。
 //   判定/重试策略的纯函数放这里（零 SDK 依赖，rr 可直跑）；接线在 run-stream-sdk 的 runStep。
+/**
+ * zx_20261221_2 B1（M-12 / M-20）：单步输出触顶（`finishReason==='length'`）且本步无工具调用时，
+ * 不再把它当「最终答复」收口——向会话追加此续步提示后继续下一步（仍受 maxSteps/预算约束）。
+ */
+export const LENGTH_TRUNCATION_CONTINUE_PROMPT = '上一步输出达到单步上限并被截断（finishReason=length）。请继续未完成的工作；需要落盘的长内容必须用 write_file 分段写入（不要一次性作为回复文本输出），完成后按正常流程收口。';
+
 export const EMPTY_MODEL_RESPONSE_MAX_RETRIES = 1;
 export const EMPTY_MODEL_RESPONSE_RETRY_DELAY_MS = 500;
 
@@ -138,7 +144,8 @@ export async function runSteppedLoop(input: SteppedLoopInput): Promise<SteppedLo
   while (steps < maxSteps) {
     const r = await input.runStep(messages);
     steps += 1;
-    if (String(r.finishReason ?? '').trim() === 'length') truncatedSteps += 1;
+    const finishReasonText = String(r.finishReason ?? '').trim();
+    if (finishReasonText === 'length') truncatedSteps += 1;
     messages = [...messages, ...(r.newMessages ?? [])];
     text += r.text || '';
     lastText = r.text || '';
@@ -160,6 +167,13 @@ export async function runSteppedLoop(input: SteppedLoopInput): Promise<SteppedLo
     // 无工具调用 ⇒ 本步是最终答复，收口；不要为了“跑满 maxSteps”再问一遍。
     //   有 finishReason 用它；缺省回退到“本步是否新增了 tool 消息”。
     const stepHasTool = (r.newMessages ?? []).some((m) => (m as { role?: string }).role === 'tool');
+    // zx_20261221_2 B1（M-12 / M-20）：`finishReason==='length'`（输出被单步上限截断）不是最终答复——
+    //   继续循环并把截断续步提示注入下一步（无工具调用时）；仍受 maxSteps 上限约束，防死循环。
+    if (finishReasonText === 'length') {
+      if (input.compact) messages = input.compact(messages, r.usage);
+      if (!stepHasTool) messages = [...messages, { role: 'user', content: LENGTH_TRUNCATION_CONTINUE_PROMPT } as CoreMessage];
+      continue;
+    }
     if (r.finishReason ? r.finishReason !== 'tool-calls' : !stepHasTool) break;
     if (input.compact) messages = input.compact(messages, r.usage);
   }

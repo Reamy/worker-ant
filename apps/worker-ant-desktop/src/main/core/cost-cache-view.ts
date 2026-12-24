@@ -43,8 +43,15 @@ function compactCount(n: number): string {
 
 export function formatCostCacheLine(view: CostCacheView): string {
   const parts: string[] = [];
-  if (view.cacheReadTokens !== null && view.cacheHitRate !== null && view.promptTokens !== null) {
-    parts.push(`输入缓存命中 ${compactCount(view.cacheReadTokens)}/${compactCount(view.promptTokens)}（${(view.cacheHitRate * 100).toFixed(1)}%）`);
+  if (view.cacheReadTokens !== null && view.promptTokens !== null) {
+    // zx_20261221_2 B7（M-23）：百分比必须与分子/分母同口径——以 cacheReadTokens/promptTokens 派生为准，
+    //   仅当派生不可得（prompt=0）才回落 view.cacheHitRate；两者都无 ⇒ 不可得（不再拼出自相矛盾百分比）。
+    const derived = view.promptTokens > 0 ? Math.min(1, Math.max(0, view.cacheReadTokens / view.promptTokens)) : view.cacheHitRate;
+    if (derived !== null) {
+      parts.push(`输入缓存命中 ${compactCount(view.cacheReadTokens)}/${compactCount(view.promptTokens)}（${(derived * 100).toFixed(1)}%）`);
+    } else {
+      parts.push('输入缓存读数不可得');
+    }
   } else {
     parts.push('输入缓存读数不可得');
   }
@@ -76,7 +83,9 @@ export function buildCostCacheView(input: CostCacheInput): CostCacheView {
   const cacheReadTokens = finiteNonNeg(ce.cache_read_tokens) ?? (stepCacheReadSeen ? stepCacheRead : null);
   const cacheWriteTokens = finiteNonNeg(ce.cache_write_tokens) ?? null;
   let cacheHitRate = finiteNonNeg(ce.cache_hit_rate);
-  if (cacheHitRate === null && cacheReadTokens !== null && promptTokens !== null && promptTokens > 0) {
+  // zx_20261221_2 B7（M-23）：cacheReadTokens 与 promptTokens 都在 ⇒ 以 cacheReadTokens/promptTokens 重算命中率
+  //   （旧的单轮 ce.cache_hit_rate 只是参考；多轮任务下两者口径混用会自相矛盾）。
+  if (cacheReadTokens !== null && promptTokens !== null && promptTokens > 0) {
     cacheHitRate = Math.min(1, Math.max(0, Math.round((cacheReadTokens / promptTokens) * 10_000) / 10_000));
   }
   const reasoningTokens = finiteNonNeg(ce.reasoningTokens) ?? (stepReasoningSeen ? stepReasoning : null);

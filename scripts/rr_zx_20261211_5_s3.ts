@@ -15,13 +15,16 @@
  *   A-1 产出物默认展开 + 区头主要成果数：`useState(true)` ≥ 1，`主要成果` ≥ 3（含区头「主要成果 M 条」）。
  *   N-1 三个操作区各有锚点：TaskStageNav 含 stage-budget / stage-milestones / stage-artifacts 各 ≥1；
  *       TaskDetailPage 有对应 `id="stage-*"` 容器。
- *   C-1 复杂度不增：TaskDetailPage useState ≤ 109。
+ *   C-1 复杂度不增：TaskDetailPage useState ≤ 110（zx_20261222_2 S1 新增 liveWaste 一枚，棘轮 109 → 110）。
  *
  * 纪律：G-6 无轮次字面量；断言 label/detail 不含失败字形（run-rr-all 以「✗」计失败记号）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { stripKeepingLines } from './lib/rr-pins.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 
 let pass = 0;
 let fail = 0;
@@ -105,9 +108,11 @@ function main(): void {
   ok(pg.includes('id="stage-milestones"'), 'N-1c TaskDetailPage 有 stage-milestones 容器');
   ok(pg.includes('id="stage-artifacts"'), 'N-1d TaskDetailPage 有 stage-artifacts 容器');
 
-  console.log('\n【C-1】复杂度不增（TaskDetailPage useState ≤ 109）');
+  // zx_20261222_2 S1 改钉（棘轮 +1，仍是硬上限）：任务详情面新增「进行中浪费」状态 `liveWaste`
+  //   （拒绝快照随既有 task.execution_signal=denial_waste 带出，方案 §S1 设计 3 的落点）⇒ 基线 109 → 110。
+  console.log('\n【C-1】复杂度不增（TaskDetailPage useState ≤ 110）');
   const usCount = rawPg.split('\n').filter((l) => l.includes('useState')).length;
-  ok(usCount <= 109, 'C-1a useState 行数 ≤ 109', `count=${usCount}`);
+  ok(usCount <= 110, 'C-1a useState 行数 ≤ 110', `count=${usCount}`);
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail === 0 ? 0 : 1);

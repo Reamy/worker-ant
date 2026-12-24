@@ -6,7 +6,7 @@
  * 运行时统一从 wa_task_templates 表（status='active'）加载到模板池，支持用户自定义模板。
  */
 import type Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export interface TaskTemplate {
   id: string;
@@ -147,7 +147,102 @@ export const TASK_TEMPLATES: Record<string, TaskTemplate> = {
     ],
     keywords: ['release', 'notes', '发布', '变更', '版本', 'changelog'],
   },
+  // ===== zx_20261222_4：推广运营模板（G3 / G5；关键词用推广专用词，避免误命中既有题面）=====
+  promotion_push: {
+    id: 'promotion_push',
+    name: '推广运营发帖',
+    category: 'document',
+    description: '按推广方案定题 → 生成多平台变体稿 → 过检查清单 → 受控发布并记账',
+    subtasks: [
+      {
+        title: '定题与发布前检查',
+        description: '读取 business-plan/tg/yy_20261222_1.md 与 business-plan/materials/launch-post.md（若当前项目不是工蚁仓，则用 promotion_ops 技能内置口径）。确认当日主题、唯一 USP「执行在你机器上，任务不睡觉。」与唯一 CTA，列出目标平台（头条号/公众号/知乎/掘金/即刻/百家号）并逐条核对发布前 10 项清单（含禁词、隐私口径、版本号、脱敏）；把标题+正文传给 promotion_check（errors 必须为空；warnings 逐条核对：首段 USP、单一 CTA、知乎本人项目声明、敏感串）。不得编造数据或案例。',
+        acceptance_criteria: '主题/唯一 USP/唯一 CTA/目标平台/清单核对结果齐全，禁词命中为 0',
+      },
+      {
+        title: '生成多平台变体稿',
+        description: '一稿多形：由同一母本改写为头条微头条与图文、微信公众号长文、知乎回答或专栏、掘金长文/评论更新、即刻短帖等；各平台开头/标题/CTA 至少改一处，不原样复制三段以上。稿件写入当前项目工作目录 promotion/outbox/<日期>/ 并逐篇标注来源与边界。',
+        acceptance_criteria: '每个目标平台有对应稿件文件，标题/CTA/边界段齐全，文件落盘且非空',
+      },
+      {
+        title: '受控发布并记账',
+        description: '用浏览器代发工具（browser_status/launch/open/read/act）在已登录会话里操作白名单平台；先调用 browser_read({fields:true}) 获取可见可编辑字段与唯一 selector（同源 iframe 内用 `iframe#id >>> inner` 语法），不要连续猜 selector；公众号编辑器有纯 ProseMirror 与 iframe 两种版式，不要写死 iframe，正文用 fields 返回的可见 contenteditable/ProseMirror selector；长文正文可用 browser_act fill 的 format:"markdown" 插入受限 Markdown 富文本（rich:false 表示已降级纯文本，可接受或改用 type 分段）；图片直接 browser_act upload（无需先点本地上传；封面/多图先用 fields 找对应 input[type=file] 的 selector）；发布前需用户打开 publish.browser_publish 并对每次发布逐次确认，保存/发布/发送都会触发确认，用户点「允许这次发布」后必须用**完全相同参数**重调 browser_act、不要改写 selector；正式对外发布仅在用户显式要求时进行，群发/扫码类动作停手交用户；已实测平台：头条号（图文/微头条）、微信公众号（图文）、百家号（图文）的存草稿+正文+多图+封面（2026-12-23）；知乎/掘金/即刻编辑器尚未实测，一律先用 fields 返回的 selector、不写死；遇到验证码/滑块/实名/登录墙立即停手交回用户（needs_human），不重试不绕过；任何 browser_* 报错立即停手原样回报。发布后从页面/列表取永久链接，用 promotion_ledger（action=append）记录 platform/title/url/published_at(UTC)/form/screenshot_path/reads/interactions/leads/paid/faq_top3；之后每日后台指标用 promotion_ledger（action=update）按 id/url 回写（不要重复 append）；未采集的指标留空，不补 0。媒体与封面（2026-12-23 实测）：插图/封面是否成功用 browser_read({selector}) 的 found/tag/matches 判定（img 的 text 空仍算命中）；公众号正文图可连续 browser_act upload；百家号多图点 [class*=insertimage] 弹层内 upload files:[…] 并点确定，正文 iframe 以 fields 返回的 #ueditor_0/#ueditor_1 selector 为准不写死；百家号封面 click text=选择封面→upload→text=确定；公众号封面 click text=拖拽或选择封面→菜单→click text=从正文选择→「选择图片」面板→选缩略图→click text=下一步→click text=确认→封面区现「更换封面」（已保存验证）；头条图文工具栏第12个无文本按钮=图片（弹层 upload files:[…] 多图），传正文图后封面区 click text=编辑替换→弹层点上传图片→upload→确定可替换封面；头条图文：草稿箱「编辑」会在新标签页打开编辑器（先 browser_status 取新 targetId）；若「头条创作助手」展开遮挡发布区按钮，先 browser_read selector="svg.close-btn" 再 click 收起助手；browser_act click 回包 covered_by 表示未点击（被遮挡），须先收起遮挡层再试；**头条图文发布前若未上传封面图（展示封面默认单图但无图）会无法预览/发布：先选「无封面」（点 label.byte-radio:has(input[value="1"]) 并用 browser_read selector 确认 .byte-radio-inner.checked 命中），再走「预览」→预览态「发布/确认发布」（逐次确认）；2026-12-24 实测成功后作品管理出现已发布条目与 https://www.toutiao.com/item/<id>/ 链接**；头条微头条：入口 profile_v4/weitoutiao/publish，正文 fill，图片弹层可能第2次点击才开（input#upload-drag-input），左侧 button...save-draft 存草稿后须到草稿箱核验条目（2026-12-24 实测微头条存草稿不落草稿箱）；默认只存草稿、不点发布类按钮，正式对外发布仅在用户显式要求并逐次确认后点（第七节），未通处如实停手。',
+        acceptance_criteria: '已发布或已存草稿有链接/记录与 UTC 时刻；promotion_ledger 落行或更新；遇人工闸如实记录停手原因',
+      },
+    ],
+    keywords: ['推广运营', '推广发帖', '发推文', '公众号', '头条号', '百家号', '文案', 'promotion_push'],
+  },
+  promotion_patrol: {
+    id: 'promotion_patrol',
+    name: '推广评论/私信巡检',
+    category: 'monitor',
+    description: '打开白名单平台只读巡检 → 汇总待回复评论/私信 → 生成回复建议交用户确认',
+    subtasks: [
+      {
+        title: '打开平台并检查登录/风控',
+        description: '用 browser_status / browser_launch / browser_open / browser_read 依次打开目标平台页面（知乎/掘金/即刻/头条号/微信公众号/百家号；白名单在 设置 → 高级设置 → 浏览器代发 配置）。发现 needs_human（验证码/滑块/实名/登录墙）立即停手并记录原因，不重试、不绕过。',
+        acceptance_criteria: '每个目标平台有打开/读取结果；needs_human 项如实记录且未继续动作',
+      },
+      {
+        title: '汇总待回复评论与入站私信',
+        description: '只读页面正文，汇总未回复的评论与主动入站私信（不含冷私信）；每条记录平台、页面、原文摘要、时间（若页面可见）；写入当前项目工作目录 promotion/inbox/<日期>.md。读不到或需登录的部分如实标「未读到（原因）」，不编造。**公众号 2026-12-24 实测**：左栏「互动管理」默认展开，点击是 toggle；text=留言 进入 appmsgcomment 列表页（空态「暂无相应留言」/0 条）；text=私信 进入 cgi-bin/message?t=message/list（空态「暂无私信」）；数据分析点击只展开子菜单，需再点 text=内容分析 进入 appmsganalysis 读指标（缺数写「无数据」不补 0）。其余平台评论/私信入口待实测写实。',
+        acceptance_criteria: 'inbox 文件落盘；每条含平台/原文摘要；未读到项有原因',
+      },
+      {
+        title: '生成回复建议并交用户确认',
+        description: '按推广口径（USP、隐私边界、价格与许可边界、24 小时内回复）起草每条回复；需要发送时走 browser_act + 用户逐次确认（publish.browser_publish 打开后每次动作单独确认）；不删负面评论、不自动通过验证码/实名/登录墙。',
+        acceptance_criteria: '回复建议覆盖待回复项；发送动作均有逐次确认记录；未确认/被拒项未发送',
+      },
+    ],
+    keywords: ['推广巡检', '评论巡检', '私信巡检', '回评', 'promotion_patrol'],
+  },
+  promotion_metrics: {
+    id: 'promotion_metrics',
+    name: '推广数据巡检与账本更新',
+    category: 'monitor',
+    description: '按平台只读采集发布数据 → 回写推广账本指标 → 汇总当日/周数据与异常',
+    subtasks: [
+      {
+        title: '打开平台数据后台并读取指标',
+        description: '用 browser_status / browser_open / browser_read 只读打开目标平台数据后台（头条号作品数据、微信公众号数据分析/发表记录、百家号数据、知乎创作中心、掘金创作者中心、即刻主页数据）；记录每篇已发布内容的阅读/曝光、互动/评论、收藏/分享、报名（若页面可见）。**公众号 2026-12-24 实测**：左栏点击 text=数据分析 只展开子菜单，需再点 text=内容分析 进入 appmsganalysis（daily_v2）；空态指标为 0 时按页面读数记录，页面显示「暂无数据」写无数据不补 0。遇 needs_human（验证码/滑块/实名/登录墙）立即停手并如实记录原因，不重试、不绕过。',
+        acceptance_criteria: '每个目标平台有打开/读取结果；指标逐篇记录并标注页面来源；未读到项有原因',
+      },
+      {
+        title: '回写推广账本指标',
+        description: '先调用 promotion_ledger（action=list）核对已登记帖子；对已存在的帖子调用 promotion_ledger（action=update）按 id 或 url 回写 reads/interactions/leads/paid/faq_top3/note 等新读数（不要重复 append 以免虚增发布数）；未采集的指标留空不补 0，不编造数据；未在账本中的新发布先用 append 补登再 update。',
+        acceptance_criteria: '已发布帖子的指标更新落账本；update 均成功且未新增重复发布行；缺数保持 null/未填',
+      },
+      {
+        title: '汇总当日数据与异常',
+        description: '输出当日/本周数据汇总（各平台发布量、阅读/互动/报名/付费；缺数写「无数据」）、异常项（限流/风控/零互动）与次日关注点，写入报告并注册产出物。',
+        acceptance_criteria: '报告含各平台指标汇总与缺数说明；异常项逐条列明；产出物已注册',
+      },
+    ],
+    keywords: ['推广数据', '数据巡检', '推广周账', '推广指标', 'promotion_metrics'],
+  },
 };
+
+// ==================== zx_20261222_8 R7-D：内置模板源码同步指纹 ====================
+
+/** 上次种子写入的模板内容指纹（wa_settings JSON map：id → hash） */
+export const TEMPLATE_SEED_HASH_SETTING = 'template.seed_hashes';
+
+/**
+ * 已知旧版种子指纹（首次启用指纹同步前的老库行；来源 r4 `fcf0368a` 的种子内容）。
+ * 只用于「未被用户改过的旧内置行」一次性升级；不匹配的行一律视为用户编辑/未知来源，不覆盖。
+ */
+export const LEGACY_TEMPLATE_SEED_HASHES: Record<string, string> = {
+  promotion_push: '20f263584401f281',
+  promotion_patrol: '2c3d5646a8984359',
+};
+
+/** 内置模板内容指纹（不含 priority/match_count/status/source；用于判断「行是否仍是我们上次种下的内容」） */
+export function templateSeedHash(t: Pick<TaskTemplate, 'name' | 'category' | 'description' | 'subtasks' | 'keywords'>): string {
+  return createHash('sha256')
+    .update(JSON.stringify({ name: t.name, category: t.category, description: t.description, subtasks: t.subtasks, keywords: t.keywords }))
+    .digest('hex')
+    .slice(0, 16);
+}
 
 // ==================== B1 (2026-09-01) 模板持久化：DB 模板池 ====================
 

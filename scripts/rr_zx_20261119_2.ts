@@ -42,6 +42,9 @@ import { readBoolSetting } from '../apps/worker-ant-desktop/src/main/core/settin
 import { summarizeToolDenials, buildDenialCheckLine, recordToolDenialLedger } from '../apps/worker-ant-desktop/src/main/core/tool-denials.js';
 import { buildTaskOutcome } from '../apps/worker-ant-desktop/src/main/core/task-outcome.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 let skipped = 0;

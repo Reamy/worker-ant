@@ -27,6 +27,9 @@ import { runS3 } from './rr_zx_20261203_4_parts/s3.js';
 import { runS4 } from './rr_zx_20261203_4_parts/s4.js';
 import { runS5 } from './rr_zx_20261203_4_parts/s5.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

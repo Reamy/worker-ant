@@ -43,6 +43,7 @@ import { boolSetting, readBoolSetting } from '../settings-bool.js';
 // zx_20261120_3 M1「职·全」：自治任务继承触发任务岗位，否则项目默认。
 import { resolveDispatchPosition, positionContextFields } from '../positions.js';
 import { buildUnansweredBanner, composeResumeInput } from '../pause-settlement.js';
+import { buildBrowserReplayBanner } from '../browser/replay-hint.js';
 import { markEngineDrafted } from '../turn-authorship.js';
 // zx_20261119_2 M3「审」：父任务强制收口前的有界机检（只核子任务产出物是否在盘上）。
 import { preflightChildrenArtifacts, buildArtifactPrecheckNote } from '../parent-artifact-precheck.js';
@@ -1372,6 +1373,15 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
         } catch { /* 读不到 ctx 则不拦——判不了就不拦（与 isDuplicatePauseResponse 同一纪律） */ }
       }
 
+      // zx_20261223_6 B3：恢复时自动带入原被确认的 browser_act 参数（`[待回放]` 横幅）——
+      //   病根见 `core/browser/replay-hint.ts` 头注释；始终读（不走 answer_provenance 开关）。
+      let replayBanner = '';
+      try {
+        const g2 = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}');
+        replayBanner = buildBrowserReplayBanner(g2);
+      } catch { /* 读不到 ctx 则不注入——判不了就不误导 */ }
+      const resumeBanner = [replayBanner, answerBanner].filter(Boolean).join('\n\n');
+
       // 构建恢复上下文消息（原后端 getTaskContext：项目信息 + 任务信息 + 验收标准 + 失败经验）
       const synthesized = !message;
       const synthBlock = message || (() => {
@@ -1442,7 +1452,7 @@ export function registerAiTaskHandlers(ctx: JobContext, scheduler: {
       // P0-5(c) 注入三规则（①替掉自造块 ②前置不吞真实消息 ③forceFinalize 亦前置）由
       //   `composeResumeInput` 一处实现——回归直跑它，而非在此复刻一份判据。
       const { resumeMsg, finalMsg } = composeResumeInput({
-        banner: answerBanner, synthesized, synthBlock, forceFinalize, forceFinalizeMsg,
+        banner: resumeBanner, synthesized, synthBlock, forceFinalize, forceFinalizeMsg,
       });
       // E1 (2026-09-03): 恢复上下文去重——同任务 60s 内已有同款 [系统恢复] 则跳过重复注入
       //（修复 ask_user 恢复与进程续跑并发时把完整任务上下文注入两次、成倍放大后续 token 成本）

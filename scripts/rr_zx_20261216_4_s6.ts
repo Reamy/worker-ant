@@ -27,6 +27,9 @@ import { buildTools } from '../apps/worker-ant-desktop/src/main/core/agent-execu
 import { persistAwaitingInput } from '../apps/worker-ant-desktop/src/main/core/pause-task.js';
 import { eventBus } from '../apps/worker-ant-desktop/src/main/core/event-bus.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 type AnyDb = import('better-sqlite3').Database;
 
 let pass = 0;
@@ -119,7 +122,9 @@ async function main(): Promise<void> {
     const h = (e: { data: Record<string, unknown> }) => { events.push(e.data); };
     eventBus.on('task.awaiting_input', h);
     const tools = buildTools({ db } as never, 't-single', 'p1', dir) as unknown as AskTool;
-    await tools.ask_user.execute({ question: '选哪项？', options: ['甲', '乙'] });
+    // zx_20261223_1 S3（计划外夹具修正）：`engine.ask_gate` 缺省开后 `ask_user` 必带建议（trim ≥4 字）；
+    //   本组只钉 multiSelect 归一，故按其新前置条件补上 recommendation。
+    await tools.ask_user.execute({ question: '选哪项？', options: ['甲', '乙'], recommendation: '选甲：代价最小' });
     await Promise.resolve();
 
     const ai = ctxOf(db, 't-single').awaiting_input as Record<string, unknown>;
@@ -135,7 +140,7 @@ async function main(): Promise<void> {
     addTask(db, 't-false', 'executing');
     events.length = 0;
     const tools2 = buildTools({ db } as never, 't-false', 'p1', dir) as unknown as AskTool;
-    await tools2.ask_user.execute({ question: '单选项？', options: ['A', 'B'], multiSelect: false });
+    await tools2.ask_user.execute({ question: '单选项？', options: ['A', 'B'], multiSelect: false, recommendation: '选 A：改动面最小' });
     await Promise.resolve();
     eventBus.off('task.awaiting_input', h);
     eq((ctxOf(db, 't-false').awaiting_input as Record<string, unknown>).multiSelect, false, 'B8 显式 false ⇒ 落库 false');

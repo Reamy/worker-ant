@@ -151,6 +151,12 @@ export function listSkillsForTask(
   return [...out.values()];
 }
 
+/**
+ * 提示词型技能返回给模型的指令上限（字符）。
+ * zx_20261224_1：原 4000 会把推广运营操作卡尾部（红线/新平台卡）静默截断；提到 12000 并留出余量。
+ */
+export const MAX_PROMPT_SKILL_CHARS = 12000;
+
 /** 执行一条已解析的技能定义（与 `executeSkill` 同一套错误语义）。 */
 async function runSkillDefinition(name: string, skill: SkillDefinition, input: string, ctx: SkillContext): Promise<string> {
   try {
@@ -160,7 +166,7 @@ async function runSkillDefinition(name: string, skill: SkillDefinition, input: s
         skill: name,
         type: 'prompt',
         description: skill.description,
-        instructions: skill.content.slice(0, 4000),
+        instructions: skill.content.slice(0, MAX_PROMPT_SKILL_CHARS),
       });
     }
     return JSON.stringify({
@@ -211,7 +217,7 @@ export async function executePositionSkill(
       skill: name,
       type: 'prompt',
       description: skill.description,
-      instructions: skill.content.slice(0, 4000),
+      instructions: skill.content.slice(0, MAX_PROMPT_SKILL_CHARS),
     });
   }
   return JSON.stringify({ error: `岗位技能 ${name} 无执行体`, skill: name });
@@ -267,8 +273,30 @@ export const securityCheckSkill: SkillDefinition = {
   },
 };
 
+/** 内置技能：推广运营（提示词型）——zx_20261222_4 G3：给 Agent 一份推广口径/清单/工具用法，不新增执行器。 */
+export const promotionOpsSkill: SkillDefinition = {
+  name: 'promotion_ops',
+  description: '推广运营作业口径：平台矩阵、发布前清单、禁词边界、账本与停手线',
+  category: 'custom',
+  content: [
+    '你是工蚁的推广运营执行者；所有对外内容只服务一个 USP：执行在你机器上，任务不睡觉。定位：本机私有的 AI 打工队。身份口径：头条号/知乎/掘金/即刻使用「工蚁」（被占用用「工蚁助手」）；微信公众号账号名保留「工蚁AI」（用户 2026-12-24 确认：工蚁/工蚁助手均被占用，属唯一例外）。',
+    '一、平台矩阵：主攻 头条号（微头条+图文）、微信公众号订阅号（长文）、知乎（真实问题回答/专栏）；同步 掘金（技术长文+评论区更新）、即刻（短帖）；百家号按数据再开。每次只选当日主题所需平台，不广撒网。',
+    '二、一稿多形：一份母本改写为各平台稿；每篇只留一个 CTA（头条/即刻/知乎：评论区说一声或私信「试用」；公众号：文末阅读原文到 workerant.cn）；不原样复制三段以上；不把 76 工具/参数表当主图。',
+    '三、发布前 10 项清单：①标题服务 USP/定位且非标题党；②首段含「执行在你机器上，任务不睡觉」或定位句；③只演一条路径（发一句话→本机干活→收回成果）；④唯一 CTA；⑤版本号与当前对外版本一致（以 apps/worker-ant-desktop/package.json 与 launch-post.md 为准）且价格/试用天数正确；⑥无禁词（自动发货/已上架/自动学会/零配置/保证最优/通用省 X% 等）；⑦隐私口径准确（代码不经过我们的服务器；执行在你机器上；模型端点由你选；匿名统计 5 字段、仅打包版、可关、实例数≠下载数）；⑧交代边界（Win/Linux 未签名、Intel Mac 暂未提供、签发仍人工）；⑨截图用正式包副本或已脱敏资产，无真实路径/Key/联系人/业务数据；⑩发布后记录链接+UTC+截图+后台数。发布前必须把标题+正文传给 promotion_check（errors 必须为空；warnings 逐条核对：首段 USP、单一 CTA、知乎本人项目声明、疑似脱敏敏感串）。',
+    '四、工具：浏览器代发用 browser_status/launch/open/read/screenshot/act（read 可带 selector 读评论区；act 支持 scroll/wait 与 PageDown 等按键；同源 iframe 内元素可找）；`browser_act fill` 可选 `format:"markdown"` 把受限 Markdown（#标题 / -列表 / 1.列表 / >引用 / **粗体** / `代码` / [文字](https://…)）先转义 HTML 再以富文本插入，失败会降级纯文本并回 rich:false；白名单在 设置→高级设置→浏览器代发 配置（缺省含知乎/掘金/即刻/头条号/公众号/百家号；留空=缺省）。三闸缺省全关，发布类点击必须 publish.browser_publish 且每次由用户逐次确认；遇验证码/滑块/实名/登录墙立即停手（needs_human），不绕过、不重试。上传只允许 business-plan/materials/images/ 与 data/browser-uploads/ 的图片。',
+    '五、预检与记账：发布前先把标题+正文传给 promotion_check 扫描禁词/边界（errors 非空先改稿；warnings 逐条核对）；每次发布后调用 promotion_ledger（action=append）记 platform/title/url/published_at(UTC)/screenshot_path/reads/interactions/leads，并可带 form（形态）/paid（付费数）/faq_top3（高频问题 Top 3，≤3 项）；**发布后每天从平台后台读到的新指标用 action=update 按 id 或 url 回写（不要重复 append，避免虚增发布数）**；数据巡检任务用 promotion_metrics 模板；缺数据留空不补 0；weekly 用 action=week 生成 11 列周账（日期/平台/标题/形态/链接/阅读/互动/报名/付费/高频问题 Top 3/备注）与 next_focus（下周只改哪一件事）。排期用 schedule_create 建每日/每周计划（错过不补跑）。',
+    '六、公众号操作卡（2026-12-22 实测，2026-12-23 复验；**仅存草稿实测口径**）：①先调用 browser_read({fields:true}) 看可见可编辑字段/按钮及其唯一 selector，不要连续猜 selector；②首页点 text=文章 新建图文；公众号有**两种编辑器版式**：新建页可能是纯 ProseMirror（无 iframe，type=10），旧版是 iframe #ueditor_0（type=77）——**不要写死 iframe 选择器**；③标题是可见 div.ProseMirror（placeholder「请在这里输入标题」，iframe 内字段带 frame >>> inner 前缀），fill 它；隐藏 textarea#title 会被拒（不可见，不要填）；④正文取 fields 中另一可见 contenteditable/ProseMirror 字段（placeholder/textHead 含「从这里开始写正文」），直接用它返回的 selector；只有位于 iframe 内时才形如 `iframe#ueditor_0 >>> body[contenteditable]`；若某 selector 报找不到元素，停手重读 fields 换返回的 selector，不盲猜；⑤图片直接 browser_act upload（只允许 images/ 或 data/browser-uploads/），无需先点「图片/本地上传」；菜单 text=本地上传 点不到时也直接用 upload；⑥保存用 text=保存为草稿（触发发布逐次确认）；用户点「允许这次发布」后，必须用**完全相同的参数**（同 action/selector/targetId/publish）重调 browser_act，**不要改写 selector**（改参数会再次暂停）；仅存草稿模式：绝不点 发表/群发/发布（正式对外发布仅在用户显式要求时改按第七节受控发布流程）；⑦任何 browser_* 返回 error 立即停手原样回报，不要自行打开其它网站或排查源码。',
+    '七、受控正式发布与多平台操作卡（2026-12-23 口径）：①正式对外发布只在**用户显式要求**且 publish.browser_publish 已打开时进行；保存/发布/发送/更新等按钮都会触发逐次确认，用户点「允许这次发布」后必须用完全相同的参数重调 browser_act、不要改写 selector；群发类动作（如订阅号群发需管理员扫码）遇扫码/验证即停手交用户，不绕过。②通用发布步骤：browser_read({fields:true}) 看字段与按钮 → fill 标题/正文（长文可用 format:"markdown" 插入受限 Markdown 富文本；rich:false 表示已降级纯文本，可接受或改用 type 分段）→ 图片直接 browser_act upload（封面/多图先用 fields 找对应 input[type=file] 的 selector）→ 保存草稿或发布 → 发布后从页面/列表取永久链接 → promotion_ledger append 记 platform/title/url/published_at(UTC)/form/screenshot_path（缺指标留空不补 0；之后每日指标用 action=update 回写）；③平台入口（登录态由用户手动准备，不读 Cookie/密码）：头条号 mp.toutiao.com（微头条/图文）、微信公众号 mp.weixin.qq.com（订阅号长文）、知乎 zhihu.com（回答/专栏）、掘金 juejin.cn、即刻 web.okjike.com、百家号 baijiahao.baidu.com。④实测状态（2026-12-24）：头条号（图文/微头条）、微信公众号（图文）、百家号（图文）的存草稿+正文+多图+封面已实测（详见六/七·补）；**知乎/掘金/即刻编辑器尚未实测**（不写死选择器、不编造成功）：先用 browser_read({fields:true}) 拿可见字段与唯一 selector；遇登录页/验证码/滑块/实名/扫码立即停手交用户（needs_human）；任何 browser_* 报错立即停手原样回报、不自行打开其它站点；若用户允许后仍失败，停手并把 fields 摘要回报，等待用户指示。**正式发布流程在 2026-12-24 实测后按平台写实补卡；写卡前不得宣称已发布。**',
+    '七·补、媒体与封面（2026-12-23 实测，20261223_5）：图片是否插入看 browser_read({selector}) 的 found/tag/matches（ok:true 即命中；img/br text 空仍命中）。①公众号正文图：连续upload→查 div.ProseMirror img 与 img[src*="mmbiz"] matches；封面：click text=拖拽或选择封面→菜单→click text=从正文选择→「选择图片」面板→选缩略图→click text=下一步→click text=确认→封面区现「更换封面」；无弹层勿upload。②百家号多图：click [class*="insertimage"]→upload files:[…]→确定；正文 iframe 以 fields 返回的 #ueditor_0/#ueditor_1 为准；封面：click text=选择封面→upload→确定 (1)→封面区变「编辑 / 更换」。③头条图文：工具栏第12个无文本按钮=图片（弹层 upload files:[…]→确定）；传正文图后封面区 click text=编辑替换→抽屉 click text=上传图片→upload→确定→封面替换成功；默认只存草稿、不点发布类按钮，正式对外发布仅在用户显式要求且逐次确认后点（第七节）。④头条草稿箱「编辑」会在新标签页打开编辑器（URL 带 pgc_id）：先 browser_status 取新 targetId 再操作；若页面展开「头条创作助手」面板，其 AI 输入框/浮层会遮挡「预览/预览并发布」按钮区域（命中测试落 TEXTAREA/svg 而非按钮）——先 browser_read selector="svg.close-btn" 确认存在后 click 它收起助手，再点按钮；browser_act click 已加命中测试，若回包 covered_by 表示未点击，必须收起遮挡层后重试，不得当成功。**头条发布前置（2026-12-24 实测）**：未上传封面图时展示封面默认「单图」但无图，会挡住预览/发布（点「预览并发布」无反应、不报错）；必须先选「无封面」（点 label.byte-radio:has(input[value="1"])；`text=无封面` 点击可能不切换，需用 browser_read selector="label.byte-radio:has(input[value=\"1\"]) .byte-radio-inner.checked" 确认 found:true 后再继续）——用户手动选无封面后「预览出现→确认发布」成功，作品管理出现已发布条目与公开链接 https://www.toutiao.com/item/<id>/ 。发布后从作品管理点击文章标题（或读取链接）取公开链接，再 promotion_ledger append/update。⑤头条微头条：入口 https://mp.toutiao.com/profile_v4/weitoutiao/publish（首页/左侧 click text=微头条 进入）；正文 fill；工具栏「图片」第 1 次点击可能不弹层，Escape 后第 2 次点击才打开弹层（内有 input#upload-drag-input）；upload 后点弹层「确定」插图；左侧 button...save-draft 为「存草稿」、底部 button.byte-btn-primary...publish-content 为「发布」；**存草稿后必须到草稿箱（profile_v4/manage/draft）核验条目才可宣称已保存**（2026-12-24 实测：微头条点存草稿两次草稿箱仍 0 条、重进只提示「已恢复上次编辑未保存的内容」——当前账号下该入口不落草稿箱，勿把 toast/接口 ok 当落库）。',
+    '九、评论/私信巡检与数据后台操作卡（2026-12-24 实测·公众号）：①左栏「互动管理」默认展开，点击是 toggle（误点会收起）；点 text=留言 进入 appmsgcomment 列表页（空态「暂无相应留言」/0 条，有内容则只汇总未回复项）；点 text=私信 进入 cgi-bin/message?t=message/list 页（空态「暂无私信」）；②「数据分析」点击只展开子菜单，需再点 text=内容分析 进入 appmsganalysis（daily_v2）读阅读/分享/留言等；未读到数字如实写「无数据」，不编造；③巡检只读，不发送/不回复/不点发表群发；④其余平台评论/私信/数据入口待 2026-12-24 后续实测再写实，未写进卡的不得宣称已适配。',
+    '十、其他平台只读实测要点（2026-12-24，仅只读探查，**未发布/未输入**）：①知乎：消息页 https://www.zhihu.com/notifications（顶部「私信」4 条未读；popover 按钮点击常被遮挡，用 browser_open 直连 https://www.zhihu.com/messages 更稳；私信列表 11 会话）；专栏编辑器 https://zhuanlan.zhihu.com/write（标题 textarea placeholder「请输入标题（最多 100 个字）」，正文 .public-DraftEditor-content contenteditable；空稿态 发布/预览 disabled=true；无保存草稿按钮，有发布设置；工具栏「更多」点击曾触发错误页，勿盲点）。②掘金：编辑器 https://juejin.cn/editor/drafts/new（标题 header input.title-input，正文 textarea，按钮「草稿箱」「发布」；文案「文章将自动保存至草稿箱」，无存草稿按钮；首页无写文章入口，直接开 URL；通知 https://juejin.cn/notification 空态）。③即刻：创建动态按钮 aria-label=创建动态（无文字，点击开 Modal，弹层渲染有延迟需再读 fields）；正文 div[role=textbox][contenteditable] placeholder「分享你的想法...」；提交 footer button[type=submit] 文案「发送」空稿 disabled；有 input[type=file] 与圈子输入；通知 https://web.okjike.com/notification（1 条）；未找到私信入口。④百家号：列表 /builder/rc/content；旧草稿 article_id 不允许再编辑；新建编辑器 /builder/rc/edit?type=news（标题 contenteditable、正文 `#ueditor_0 >>> body`、存草稿/预览/定时发布/发布 四按钮、创作声明/封面）；侧栏导航不在 fields 快照、text= 点击可能不跳转；/builder/rc/stat/content 只读仅渲染侧栏+AI 助手无指标。以上均为只读卡；正式发布流程须实测后再写卡，不得宣称已发布。',
+    '八、红线：不做冷私信/群发/买号/买量/刷评/自问自答；不编造用户案例或数据；不删负面评论；平台风控即停手交用户；不保存明文密码/Cookie；不虚构「已入驻」。',
+  ].join('\n'),
+};
+
 skills.set(codeReviewSkill.name, codeReviewSkill);
 skills.set(securityCheckSkill.name, securityCheckSkill);
+skills.set(promotionOpsSkill.name, promotionOpsSkill);
 
 /** 注册技能 */
 export function registerSkill(skill: SkillDefinition): void {

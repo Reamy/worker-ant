@@ -129,7 +129,10 @@ async function main(): Promise<void> {
   console.log('\n【E】桌面接线');
   {
     const sel = strip(read('apps/worker-ant-desktop/src/main/core/exec-model-select.ts'));
-    ok(sel.includes("'cache_read_price_per_1k'") && (sel.match(/'cache_read_price_per_1k'/g) || []).length >= 2, 'E-1 applySwap 与 pinned 池提升都搬 cache_read_price_per_1k');
+    // zx_20261222_1 W1：applySwap 的键表已迁进 model-hop.ts（META_KEYS），与 pinned 池提升两处合计 ≥2。
+    const hop = strip(read('apps/worker-ant-desktop/src/main/core/model-hop.ts'));
+    const cacheKeyHits = ((sel.match(/'cache_read_price_per_1k'/g) || []).length) + ((hop.match(/'cache_read_price_per_1k'/g) || []).length);
+    ok(sel.includes("'cache_read_price_per_1k'") && hop.includes("'cache_read_price_per_1k'") && cacheKeyHits >= 2, 'E-1 applySwap(新真源 model-hop) 与 pinned 池提升都搬 cache_read_price_per_1k');
     const ae = strip(read('apps/worker-ant-desktop/src/main/core/agent-executor.ts'));
     ok(ae.includes('cacheReadPricePer1k: (modelResult.cache_read_price_per_1k as number | undefined) ?? null'), 'E-2 agent-executor 传缓存价（路由/定价/persist）');
     ok(ae.includes('get cacheReadPricePer1k()'), 'E-3 stepScope 暴露 cacheReadPricePer1k');

@@ -134,6 +134,16 @@ export const COMMIT_NO_COMBO_HINT = '同一条命令里不要用 `&&`/`;` 组合
  * 只补**提示**、不改任何判据/白名单：拒绝仍按原规则拒绝，出路一次说清。
  * 两处工具 `description`（`tools/shell.ts`）与多条拒绝文案同读这一常量，避免文案漂移。
  */
+/**
+ * zx_20261223_2 B4（修 M-12 残余）：**直接执行 shell 解释器**的拒绝文案单处真源。
+ *
+ * 旧文案只指 `ask_user→run_privileged`；真标本（S2 首步 `bash -c "grep -rn …"`）里模型只是想跑单条只读
+ * `grep`，被拒后多绕一步。保留原「特权」出路不动，**追加**单条只读/读文件的直接出路（不改任何拒绝判据）。
+ */
+export const SHELL_INTERPRETER_MESSAGE_BASE =
+  '禁止直接执行shell解释器。请使用 ask_user 请求批准，用户批准后 run_privileged 执行。'
+  + '只是单条只读命令时直接写（如 `grep -n x f`），不要套 `bash -c`/`sh -c`；读文件用 `read_file` / `search_content`。';
+
 export const SHELL_UNSUPPORTED_FORMS_HINT =
   '不支持的形态速查：变量赋值（如 `D=...; ls $D`）、`while`、`xargs`、`sh <脚本>`（直接执行 shell 解释器）、'
   + '多行 `python3 -c`（含换行/heredoc）、以及 `execute_command` 里的 `|` 管道。'
@@ -301,7 +311,7 @@ export function evaluateMultiSegment(command: string, tool: ShellTool, cwd: stri
       return fail(seg, i, {
         requires_privilege: true,
         command,
-        message: '禁止直接执行shell解释器。请使用 ask_user 请求用户批准，用户批准后用 run_privileged 执行。',
+        message: SHELL_INTERPRETER_MESSAGE_BASE,
       }, '禁止直接执行 shell 解释器。');
     }
     const intent = classifyBashCommand(head);
@@ -580,7 +590,7 @@ function validateReadonlyBashSingle(command: string): BashVerdict {
     const sCheck = stripSafeRedirections(s);
     const name = s.split(/\s+/)[0]?.split('/').pop() || '';
     if (['sh', 'bash', 'zsh'].includes(name)) {
-      return { ok: false, payload: { requires_privilege: true, command, message: `禁止直接执行shell解释器。请使用 ask_user 请求批准，用户批准后 run_privileged 执行。 ${SHELL_UNSUPPORTED_FORMS_HINT}` } };
+      return { ok: false, payload: { requires_privilege: true, command, message: `${SHELL_INTERPRETER_MESSAGE_BASE} ${SHELL_UNSUPPORTED_FORMS_HINT}` } };
     }
     if (name === 'cd') {
       // zx_20261113_2 M9：`cd` 不是特权命令，是「用错了工具」——点名 execute_command。

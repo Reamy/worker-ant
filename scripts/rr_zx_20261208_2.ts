@@ -24,6 +24,9 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/task-scope.js';
 import { applyTaskScopeChange } from '../apps/worker-ant-desktop/src/main/core/task-scope-change.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

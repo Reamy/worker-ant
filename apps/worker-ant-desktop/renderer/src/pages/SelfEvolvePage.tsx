@@ -39,6 +39,15 @@ const VERDICT_META: Record<SelfEvolveImpactReport['verdict'], { label: string; c
   insufficient: { label: '证据不足', cls: 'bg-warn-soft text-warn' },
 };
 
+/** zx_20261222_2 S2：预验证徽标（一次预验证段的三态 + 未跑；色板用既有 token）。 */
+const PREVERIFY_META: Record<'ok' | 'failed' | 'skipped' | 'none', { label: string; cls: string }> = {
+  ok: { label: '预验证通过', cls: 'bg-ok-soft text-ok' },
+  failed: { label: '预验证失败', cls: 'bg-bad-soft text-bad' },
+  skipped: { label: '预验证跳过', cls: 'bg-warn-soft text-warn' },
+  // 没跑过 ≠ 通过：pending 且无预验证段 ⇒ 明确写「未跑」。
+  none: { label: '预验证未跑', cls: 'bg-line text-ink-soft' },
+};
+
 /** zx_20261210_1 S2：可靠性维度的趋势词与比率格式化（一处，不在 JSX 散写）。 */
 const REL_VERDICT_LABEL: Record<string, string> = { down: '向好', up: '变差', flat: '持平', insufficient: '证据不足' };
 const ratePct = (r: number | null | undefined): string => (r == null ? '未采集' : `${(r * 100).toFixed(1)}%`);
@@ -331,6 +340,17 @@ export default function SelfEvolvePage() {
                       <span className={row.retired ? 'text-ink-mute' : row.status === 'quarantined' || row.status === 'unverified' ? 'text-warn' : 'text-ink-soft'}>
                         {STATUS_LABEL[row.status] ?? row.status}
                       </span>
+                      {/* zx_20261222_2 S2：待决行加一枚预验证徽标（通过 / 失败 / 跳过 / 未跑；非待决行仅在有记录时显示）。 */}
+                      {(row.status === 'pending' || row.preverify) ? (
+                        <div className="mt-1">
+                          <span
+                            className={`text-micro px-1.5 py-0.5 rounded ${PREVERIFY_META[row.preverify?.verdict ?? 'none'].cls}`}
+                            title={row.preverify ? `最近预验证：${row.preverify.at}` : '尚未预验证'}
+                          >
+                            {PREVERIFY_META[row.preverify?.verdict ?? 'none'].label}
+                          </span>
+                        </div>
+                      ) : null}
                     </td>
                     <td className="py-1.5 pr-2">
                       <ImpactCell report={row.impact} />

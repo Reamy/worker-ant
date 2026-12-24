@@ -42,6 +42,7 @@ export const ENGINE_TURN_TAGS: readonly string[] = [
   '[系统恢复]',             // ai-task 自造恢复块（synthBlock）
   '[系统]',                 // D1 逐子交付摘要恢复 / 偏离回正继续 / SDK 降级重试
   '[待回复]',               // pause-settlement buildUnansweredBanner：悬置提问守卫
+  '[待回放]',               // browser/replay-hint buildBrowserReplayBanner：恢复时原被确认的 browser_act 参数（zx_20261223_6）
   '[目标偏离提醒]',          // agent-executor 省察克治
   '[产出内容不充分]',        // agent-executor 充分性校验未过
   '[来自任务 ',              // agent-executor send_message_to_task：引擎代投的兄弟任务消息

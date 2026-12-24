@@ -36,6 +36,9 @@ import { runF } from './rr_zx_20261120_3_parts/f.js';
 import { runG } from './rr_zx_20261120_3_parts/g.js';
 import { runH } from './rr_zx_20261120_3_parts/h.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 let skipped = 0;

@@ -133,6 +133,11 @@ export interface ProposalItem {
    * 只读；`verdict` 三态 holds / insufficient / unknown，`text` 直接给人看。
    */
   health?: { ageDays: number | null; verdict: 'holds' | 'insufficient' | 'unknown'; text: string };
+  /**
+   * zx_20261222_2 S2：待决提案的**最近一次预验证**（`buildPendingHealth` 同源投影）。
+   * 无记录 ⇒ `null`（界面说「未跑」，不说「通过」）；只读。
+   */
+  preverify?: { at: string; verdict: 'ok' | 'failed' | 'skipped' } | null;
 }
 
 export interface KnowledgeInbox {
@@ -364,15 +369,21 @@ function groupProposals(db: InboxDb, limit: number, nowMs?: number): InboxGroup<
   const pending = all.filter((p) => String(p.status ?? '') === 'pending');
   // zx_20261220_2 S4：一次构建证据时效复核映射（与待办列表同一把尺；读失败只省略 health，不谎报）。
   let healthById = new Map<string, { ageDays: number | null; verdict: 'holds' | 'insufficient' | 'unknown'; text: string }>();
+  // zx_20261222_2 S2：预验证段与 health 同源（同一次 buildPendingHealth 解析 apply_result）。
+  let preverifyById = new Map<string, { at: string; verdict: 'ok' | 'failed' | 'skipped' }>();
   try {
     const h = buildPendingHealth(db as never, { nowMs });
-    for (const it of h.items) healthById.set(it.id, { ageDays: it.ageDays, verdict: it.verdict, text: it.text });
+    for (const it of h.items) {
+      healthById.set(it.id, { ageDays: it.ageDays, verdict: it.verdict, text: it.text });
+      if (it.preverify) preverifyById.set(it.id, { at: it.preverify.at, verdict: it.preverify.verdict });
+    }
   } catch { /* 复核读不到 ⇒ 不附 health，列表照常 */ }
   return okGroup(
     pending.length,
     pending.slice(0, limit).map((p) => {
       const impact = ruleProposalImpact(db as unknown as Parameters<typeof ruleProposalImpact>[0], p);
       const health = healthById.get(String(p.id ?? ''));
+      const preverify = preverifyById.get(String(p.id ?? '')) ?? null;
       return {
         id: String(p.id ?? ''),
         kind: String(p.kind ?? ''),
@@ -386,6 +397,8 @@ function groupProposals(db: InboxDb, limit: number, nowMs?: number): InboxGroup<
         counterKind: p.counter_kind == null ? null : String(p.counter_kind),
         ...(impact ? { impact } : {}),
         ...(health ? { health } : {}),
+        // zx_20261222_2 S2：预验证透传（无记录 ⇒ null，界面说「未跑」）。
+        preverify,
       };
     }),
   );
@@ -447,7 +460,7 @@ function groupRulesInEffect(db: InboxDb, limit: number): InboxGroup<ProposalItem
  * 纪律：单条算账失败 ⇒ 该条 `impactReport` 缺省（如实「算不出」）+ 不带 `recommendRollback`
  * （**不猜**它坏），不中断整组。
  */
-function groupImprovements(db: InboxDb, limit: number): InboxGroup<ProposalItem> {
+function groupImprovements(db: InboxDb, limit: number, nowMs?: number): InboxGroup<ProposalItem> {
   if (!tableExists(db, 'wa_self_evolve_proposals')) return errGroup(new Error('缺少表 wa_self_evolve_proposals'));
   const all = listProposals(db as unknown as Parameters<typeof listProposals>[0], 200);
   const rows = all.filter((p) => p.status === 'applied' || p.status === 'quarantined' || p.status === 'rolled_back');
@@ -456,7 +469,7 @@ function groupImprovements(db: InboxDb, limit: number): InboxGroup<ProposalItem>
     rows.slice(0, limit).map((p) => {
       let report: ImpactReport | null = null;
       try {
-        report = proposalImpact(db as unknown as Parameters<typeof proposalImpact>[0], p);
+        report = proposalImpact(db as unknown as Parameters<typeof proposalImpact>[0], p, nowMs !== undefined ? { now: nowMs } : {});
       } catch {
         report = null; // 算不出就说算不出（缺省字段），不编结论、不猜「变坏」
       }
@@ -506,7 +519,7 @@ export function buildKnowledgeInbox(db: InboxDb, opts: KnowledgeInboxOpts = {}):
     // zx_20261208_1 S6「口径上屏」：「申请适配」待办（只读；独立失败，不影响其余组）。
     providerRequests: safe(() => listProviderRequests(db as unknown as Parameters<typeof listProviderRequests>[0], { limit })),
     // zx_20261130_2 S5：三类同尺的一张改进账（只读；建议回滚也是只读标记）。
-    improvements: safe(() => groupImprovements(db, limit)),
+    improvements: safe(() => groupImprovements(db, limit, opts.nowMs)),
     impactSummary: readImpactSummary(db),
   };
 }

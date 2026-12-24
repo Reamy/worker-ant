@@ -79,6 +79,9 @@ import { createSafeProvider } from '../apps/worker-ant-desktop/src/main/core/ai-
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0; let pending = 0;
 
 function ok(cond: boolean, label: string, detail?: string): void {

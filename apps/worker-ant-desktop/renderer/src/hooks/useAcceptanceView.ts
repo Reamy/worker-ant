@@ -5,7 +5,7 @@
  * 表达式与原有注释**原样搬自** `TaskDetailPage.tsx`，不改逻辑。
  * 返回键名与页面原本的局部名逐个相同 ⇒ 解构后下游 JSX 零改动。
  */
-import type { AcceptanceCheckLike } from '../../../src/main/core/acceptance-check.js';
+import { acceptanceAcceptedByUser, type AcceptanceCheckLike } from '../../../src/main/core/acceptance-check.js';
 
 export interface AcceptanceViewInputs {
   ctx: Record<string, unknown> | null;
@@ -20,6 +20,8 @@ export interface AcceptanceView {
   waiverByCriterion: Map<string, { criterion?: string; reason?: string }>;
   acceptanceWaivedCount: number;
   acceptanceFailed: boolean;
+  /** zx_20261221_2 B8（M-28）：用户已明确接受本轮验收（未判成/已判未达）⇒ 读侧不误报失败。 */
+  acceptanceUserAccepted: boolean;
 }
 
 export function useAcceptanceView(i: AcceptanceViewInputs): AcceptanceView {
@@ -43,6 +45,9 @@ export function useAcceptanceView(i: AcceptanceViewInputs): AcceptanceView {
   const waiverByCriterion = new Map(acceptanceWaivers.map((w) => [String(w.criterion).trim(), w]));
   const acceptanceWaivedCount = (acceptanceCheck?.failed ?? []).filter((f) => (f as { waived?: boolean }).waived === true).length;
   // zx_20260916 M1：只有"已核验且确有未达项"才算验收未通过（`verified !== false` 且 `failed` 非空）。
-  const acceptanceFailed = !!acceptanceCheck && acceptanceCheck.verified !== false && (acceptanceCheck.failed ?? []).some((f) => (f as { waived?: boolean }).waived !== true);
-  return { acceptanceCheck, acceptanceFromSnapshot, acceptanceVisible, waiverByCriterion, acceptanceWaivedCount, acceptanceFailed };
+  // zx_20261221_2 B8（M-28）：用户已明确接受（completion_override）⇒ 不误报 acceptanceFailed；
+  //   并暴露 acceptanceUserAccepted 供展示层如实标注。
+  const acceptanceUserAccepted = acceptanceAcceptedByUser((ctx as { completion_override?: unknown } | null)?.completion_override);
+  const acceptanceFailed = !acceptanceUserAccepted && !!acceptanceCheck && acceptanceCheck.verified !== false && (acceptanceCheck.failed ?? []).some((f) => (f as { waived?: boolean }).waived !== true);
+  return { acceptanceCheck, acceptanceFromSnapshot, acceptanceVisible, waiverByCriterion, acceptanceWaivedCount, acceptanceFailed, acceptanceUserAccepted };
 }

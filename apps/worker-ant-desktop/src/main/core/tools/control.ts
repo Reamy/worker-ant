@@ -54,6 +54,9 @@ import { cleanTaskTitle } from '../task-title.js';
 import { resolveTaskId, type TaskIdDb } from '../task-id-suggest.js';
 // zx_20261214_3 M6：工具入参 options 的统一解析（数组/字符串 + 全角｜/分号/换行/逗号）。
 import { parseToolOptionsInput } from '../im/options.js';
+// zx_20261223_1 S3「追问质量门」：`ask_user` 的纯判定（必带建议 / 选项 ≤4 / 同问不重复问）与指纹。
+// 纯模块零 IO（不读库不读时钟）；落库在本文件用 `json_set` 单格写，复位在 `pause-settlement.ts`。
+import { ASK_GATE_SETTING_KEY, askGateFingerprintsOf, askGateRefusalJson, askGateVerdict, mergeAskGateFingerprint } from '../ask-gate.js';
 
 import { setDeliverableStatus, promoteTaskFileDeliverables, autoAssignPrimary, readAcceptanceCheck, docNotProbe } from '../deliverable-lifecycle.js';
 // zx_20261116_2 M2「证」：完成/覆盖时写下本任务的贡献声明（供验收取证按归属判卷）。
@@ -96,6 +99,30 @@ export function gitRootsOfDirs(dirs: string[]): string[] {
     }
   }
   return [...roots].sort();
+}
+
+/**
+ * zx_20261223_1 S3「追问质量门」：把问题指纹落进 `context_json.ask_gate.fingerprints`。
+ *
+ * **单格写**：`json_set(context_json, '$.ask_gate', json(?))` 只动这一格——实测（SQLite 3.x，见
+ * `rr_zx_20261223_1_s3.ts` C 组）：兄弟键的**值、键序、序列化结果逐字节不变**（新串恰为「原串规范化
+ * 序列化去掉闭合括号 + `,"ask_gate":…}`」）；⚠ 原串里多余空白不被保留（json_set 内部重排），
+ * 故判据钉在「兄弟键不改」而非「原文本空格保留」。新值（合并去重后的 fingerprints）
+ * 在 JS 里由 `mergeAskGateFingerprint` 算出（纯函数，不在这里再写一份合并规则）。
+ * `json_valid` 兜底：坏 JSON / NULL ⇒ 从 `{}` 起写，不因旧脏值把指纹丢掉。
+ *
+ * 导出供受控回归直跑真实现（`rr_zx_20261223_1_s3.ts`），而不是在 rr 里另抄一份 SQL 自我印证。
+ */
+export function writeAskGateFingerprint(
+  db: { prepare(sql: string): { run(...args: unknown[]): unknown } },
+  taskId: string,
+  context: Record<string, unknown> | null | undefined,
+  fingerprint: string,
+): void {
+  const next = mergeAskGateFingerprint(context, fingerprint);
+  db.prepare(
+    "UPDATE wa_tasks SET context_json = json_set(CASE WHEN json_valid(context_json) THEN context_json ELSE '{}' END, '$.ask_gate', json(?)) WHERE id = ?",
+  ).run(JSON.stringify(next), taskId);
 }
 
 export function controlTools(deps: ToolDeps) {
@@ -152,6 +179,25 @@ export function controlTools(deps: ToolDeps) {
         // M11: 外部一次性请求（no_interaction）不许暂停——短路提问，把"请自行决断"回给模型（次序即判据：**先**判可否问，**再**问）。
         const refusal = noInteractionAskRefusal(ctxJson);
         if (refusal) return refusal;
+        // zx_20261223_1 S3「追问质量门」（次序即判据：先判**可不可以问**（M11）→ 再判**问得合不合格**（本门）→ 才置停）：
+        //   · 开（缺省，读口 `readBoolSetting`）：必带建议（trim ≥4 字）/ 选项 ≤4 / 同一次等待内不重复问同一问题；
+        //     不通过 ⇒ 以工具结果 JSON 直接回给模型（与 `noInteractionAskRefusal` 同形），**不暂停、不写 awaiting_input**；
+        //     通过 ⇒ 先把指纹写进 `context_json.ask_gate.fingerprints`（`json_set` 单格，兄弟键逐字节保留），
+        //     再照旧走 `pauseForDecision`（其内部 `persistAwaitingInput` 现查 DB 合并，`ask_gate` 不被覆盖）。
+        //   · 关（显式 false）⇒ 全部放行，逐字回现状。
+        if (readBoolSetting(db, ASK_GATE_SETTING_KEY)) {
+          const gateRaw = (db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string } | undefined)?.context_json;
+          let gateCtx: Record<string, unknown> = {};
+          try { gateCtx = JSON.parse(gateRaw || '{}') as Record<string, unknown>; } catch { gateCtx = {}; }
+          const verdict = askGateVerdict({
+            question: args.question,
+            options: opts,
+            recommendation: args.recommendation,
+            priorFingerprints: askGateFingerprintsOf(gateCtx),
+          });
+          if (!verdict.ok) return askGateRefusalJson(verdict);
+          try { writeAskGateFingerprint(db, taskId, gateCtx, verdict.fingerprint); } catch { /* 指纹落盘失败不阻断提问 */ }
+        }
         // D7：推荐项随暂停载荷一起落库/上屏（asker 已作答的路径无需 recommendation）。
         return pauseForDecision(
           args.header || 'ask_user',
@@ -697,9 +743,16 @@ export function controlTools(deps: ToolDeps) {
         required: ['goal_summary'],
       }),
       execute: async (args: { goal_summary: string }) => {
-        const taskCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}');
+        const enterRow = db.prepare('SELECT context_json, parent_task_id FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string; parent_task_id?: string | null } | undefined;
+        const taskCtx = JSON.parse(enterRow?.context_json || '{}');
         const depth = (taskCtx.depth as number) || 0;
         if (depth >= MAX_PLAN_DEPTH) return JSON.stringify({ error: `计划嵌套已达最大深度(${MAX_PLAN_DEPTH}层)，请直接执行子任务而非再次分解。` });
+        // zx_20261221_2 B2（M-13）：实施类子任务（里程碑/父子链下）禁止进入计划模式——进入后状态置 planning，
+        //   自动拆解对里程碑任务又跳过 ⇒ 模型不拆子任务时 exit_plan_mode 无法满足「≥1 子任务」⇒ 死锁。
+        //   入口直接拒绝并告知直接执行；根任务（parent 空）保持既有能力。
+        if (enterRow?.parent_task_id && String(enterRow.parent_task_id).trim()) {
+          return JSON.stringify({ error: '实施类子任务不支持计划模式（parent_task_id 非空）：请直接执行，或按需用 create_task 建子任务，无需进入 planning。', refused: 'child_task_plan_mode' });
+        }
         // zx_20260921 M6（D3「拆解器在册、真库零产出」）: 引擎自己的 planning 出口**自己拆**。
         //   此前这里只回一句"请用 create_task 分解"——把拆解**指望模型**；而拆解器在真库里零产出
         //   （`source` 分布无 auto-decompose / 无 template）。本段把已在册的那把拆解器接到这条路上。
@@ -772,10 +825,23 @@ export function controlTools(deps: ToolDeps) {
         //   ⚠ 「是否有**待派发**的子」是**另一个问题**，由下方 `noDep` 那条查询独立回答——两个问题两个数，
         //     不合并（合并了就会像旧判据那样，把"子都干完了"读成"没有子"）。
         const subtasks = db.prepare('SELECT COUNT(*) as count FROM wa_tasks WHERE parent_task_id = ?').get(taskId) as { count: number };
-        if (subtasks.count === 0) return JSON.stringify({ error: '请先用create_task创建至少一个子任务后再退出计划模式' });
+        const exitRow = db.prepare('SELECT context_json, parent_task_id FROM wa_tasks WHERE id = ?').get(taskId) as { context_json?: string; parent_task_id?: string | null } | undefined;
+        const exitIsChildTask = !!(exitRow?.parent_task_id && String(exitRow.parent_task_id).trim());
+        // zx_20261221_2 B2（M-13）：里程碑/子任务（parent_task_id 非空）本就不自动拆解、也无须拆子任务即可直接执行；
+        //   零子任务时允许退出计划模式，并**退回 executing**（而非 pending——pending 下变更类工具仍会被闸拒，
+        //   当前 run 的后续 write_file/bash 会再次卡死）。根任务零子任务仍按原判据拒绝。
+        if (subtasks.count === 0) {
+          if (exitIsChildTask) {
+            const childCtx = JSON.parse(exitRow?.context_json || '{}');
+            db.prepare("UPDATE wa_tasks SET status = 'executing', context_json = ?, updated_at = datetime('now') WHERE id = ?")
+              .run(JSON.stringify(mergePlanModeContext(childCtx, { mode: 'execution', plan: args.plan_summary, subtaskCount: 0 })), taskId);
+            return JSON.stringify({ status: 'executing', plan: args.plan_summary, subtaskCount: 0, startedCount: 0, note: '里程碑/子任务免拆：已退回执行态继续当前 run' });
+          }
+          return JSON.stringify({ error: '请先用create_task创建至少一个子任务后再退出计划模式' });
+        }
         // zx_20260911_3 M1(奥卡姆·只补写不重建): 原以全新对象整体覆写 context_json（指纹：前三键恒为 mode/plan/subtaskCount）
         //  ⇒ 事后关联写入的 scheme_ref 在此被抹掉，整棵子树自此与方案板失联。改为只合并本工具自有三键。
-        const exCtx = JSON.parse((db.prepare('SELECT context_json FROM wa_tasks WHERE id = ?').get(taskId) as { context_json: string })?.context_json || '{}');
+        const exCtx = JSON.parse(exitRow?.context_json || '{}');
         db.prepare("UPDATE wa_tasks SET status = 'pending', context_json = ?, updated_at = datetime('now') WHERE id = ?")
           .run(JSON.stringify(mergePlanModeContext(exCtx, { mode: 'execution', plan: args.plan_summary, subtaskCount: subtasks.count })), taskId);
         // 启动无依赖的子任务

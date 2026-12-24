@@ -44,6 +44,9 @@ const readSrc = (rel: string): string => fs.readFileSync(path.join(root, rel), '
 //   锚点由写死 `id="settings-ans"` 改为派生 `id={blockAnchor('ans')}`（settingsNav 的 `settings-` 前缀）。
 import { readSettingsSource } from './lib/settings-src.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 /** 内部键不得出现在给人看的句子里（`paused`/`pending`/`live` 这类是给机器的）。 */
 const INTERNAL_KEY_RE = /\b(paused|pending|executing|live|queued|ghost|idle|terminal|failed|completed|archived)\b/i;
 

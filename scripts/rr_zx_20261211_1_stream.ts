@@ -16,6 +16,9 @@ import path from 'node:path';
 import { checkBuildPins, stripKeepingLines, buildNotOlderThan } from './lib/rr-pins.js';
 import { makeStreamCallbacks } from '../apps/worker-ant-desktop/src/main/core/run-stream-sdk.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  PASS ${label}${detail ? ` — ${detail}` : ''}`); }

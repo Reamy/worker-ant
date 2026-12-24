@@ -142,7 +142,7 @@ async function main(): Promise<void> {
       logger: { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} } as never,
     } as never) as unknown as {
       escalate_to_human: { execute: (a: { issue: string; options?: string }) => Promise<string> };
-      ask_user: { execute: (a: { question: string; options?: string }) => Promise<string> };
+      ask_user: { execute: (a: { question: string; options?: string; recommendation?: string }) => Promise<string> };
     };
 
     // ── E-1 ★★真调用那一跳：`escalate_to_human` ⇒ 咽喉被调 且入参 `decisionType==='escalation'` ──
@@ -159,8 +159,10 @@ async function main(): Promise<void> {
     eq(calls[0]?.options, null, 'E-1g 未给 options ⇒ 传 `null`（不臆造空数组）');
 
     // ── E-2 反证：`ask_user` 仍走同一咽喉（同族未改坏）───────────────────────────────
+    // zx_20261223_1 S3（计划外夹具修正）：`engine.ask_gate` 缺省开后，`ask_user` 必带建议（trim ≥4 字）
+    //   才放行到暂停咽喉——本反证只钉「走同一咽喉」，故按其新前置条件补上 recommendation。
     calls.length = 0;
-    await tools.ask_user.execute({ question: '要不要开灯？' });
+    await tools.ask_user.execute({ question: '要不要开灯？', recommendation: '选 A：先开灯再验灯控' });
     eq(calls.length, 1, 'E-2a 反证：`ask_user` 仍经同一咽喉（恰被调 1 次）');
     eq(calls[0]?.decisionType, 'ask_user', 'E-2b 无 header ⇒ decisionType 缺省 `\'ask_user\'`（原语义未动）');
 

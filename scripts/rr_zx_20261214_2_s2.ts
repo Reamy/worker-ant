@@ -10,7 +10,7 @@
  *   K-1 不新增第二份账：`STATE_CORE_INFO` 六键与值（key/label，不含 action 字段）不变；
  *       `buildStateCoreInfo` 派生口径不变（列哪几项 / 文本 / 是否已知三条）。
  *   D-1 默认展开段 ≤2（穷举 11 状态）；B-1 `TITLE_ROW_BADGES` 长度 ≤6；
- *   C-1 `grep -c "useState" TaskDetailPage.tsx` 不高于 S1 基线 109。
+ *   C-1 `grep -c "useState" TaskDetailPage.tsx` 不高于基线 110（S1 基线 109 → zx_20261222_2 S1 加 liveWaste 一枚后 110）。
  *
  * 纪律：断言 label 不含失败字形「✗」（run-rr-all 以「✗」计失败记号）。
  */
@@ -30,6 +30,9 @@ import {
 import { StateCoreInfo } from '../apps/worker-ant-desktop/renderer/src/components/task/StateCoreInfo.js';
 import { ModelDowngradeBadge } from '../apps/worker-ant-desktop/renderer/src/components/task/ModelDowngradeBadge.js';
 import { modelDowngradeView, type ModelSelection } from '../apps/worker-ant-desktop/src/main/core/model-selection.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 
 /**
  * tsx（esbuild）在仓库根无 tsconfig.json 时按 **classic** JSX 编译 .tsx，被渲染的 renderer 组件
@@ -245,9 +248,11 @@ function main(): void {
   ok(badgeItems.length > 0 && badgeItems.length <= 6, 'B-1a TITLE_ROW_BADGES 清单长度 ≤6',
     `count=${badgeItems.length} [${badgeItems.join(',')}]`);
 
-  console.log('\n【C-1】复杂度不增（useState ≤ S1 基线 109）');
+  // zx_20261222_2 S1 改钉（棘轮 +1，仍是硬上限）：任务详情面新增「进行中浪费」状态 `liveWaste`
+  //   （拒绝快照随既有 task.execution_signal=denial_waste 带出，方案 §S1 设计 3 的落点）⇒ 基线 109 → 110。
+  console.log('\n【C-1】复杂度不增（useState ≤ 基线 110）');
   const usCount = rawPg.split('\n').filter((l) => l.includes('useState')).length;
-  ok(usCount <= 109, 'C-1a useState 行数不高于 S1 基线', `count=${usCount} baseline=109`);
+  ok(usCount <= 110, 'C-1a useState 行数不高于基线', `count=${usCount} baseline=110`);
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail === 0 ? 0 : 1);

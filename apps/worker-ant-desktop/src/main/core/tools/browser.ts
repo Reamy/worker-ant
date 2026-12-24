@@ -18,9 +18,12 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { jsonSchema } from 'ai';
 import type { ToolDeps } from './deps.js';
-import { readBoolSettingDefaultOff } from '../settings-bool.js';
+import { readBoolSettingDefaultOff, readSettingRaw } from '../settings-bool.js';
 import { recordAudit } from '../audit-log.js';
 import {
+  BROWSER_DEFAULT_ORIGINS,
+  BROWSER_ORIGINS_SETTING_KEY,
+  BROWSER_PLATFORMS,
   BROWSER_TOOL_NAMES,
   UPLOAD_IMAGE_EXTS,
   UPLOAD_MAX_BYTES,
@@ -34,6 +37,7 @@ import {
 } from '../browser/policy.js';
 import { isInsideAnyRoot } from '../path-fence.js';
 import { realOrResolved } from '../real-path.js';
+import { markdownRichTags, markdownToPlainText, markdownToSafeHtml } from '../browser/rich-text.js';
 import type { KeyModifiers } from '../browser/cdp.js';
 
 export { BROWSER_TOOL_NAMES };
@@ -154,6 +158,24 @@ async function withSession<T>(port: number, targetId: string | undefined, fn: (s
 /** 逐次确认的有效期：用户允许后 10 分钟内、且必须针对**同一次动作**（指纹一致）才认。 */
 const CONSENT_TTL_MS = 10 * 60_000;
 
+/**
+ * zx_20261223_4 B2（E3）：实测确认属于**入口导航文案**却含「发布」二字的非按钮控件。
+ * 只有非 button/input/role=button 且文案精确等于其中之一时才不进发布闸（真发布按钮仍一律走闸 + 逐次确认）。
+ */
+const SAFE_PUBLISH_NAV_LABELS = new Set(['发布作品', '发布微头条']);
+
+/**
+ * zx_20261223_4 B4（E5）：`input[type=file]` 的 accept 是否**接受图片**。
+ * 空 accept / 任意类型通配 / 含 `image/` 或图片扩展名 ⇒ 接受；`video/*`、`audio/*`、`.mp4` 等明确非图片 ⇒ 不接受。
+ */
+const ANY_MIME = '*'.concat('/', '*');
+function acceptAllowsImage(accept: string): boolean {
+  const a = String(accept ?? '').trim().toLowerCase();
+  if (!a) return true;
+  const parts = a.split(',').map((s) => s.trim()).filter(Boolean);
+  return parts.some((p) => p === ANY_MIME || p.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/.test(p));
+}
+
 function audit(deps: ToolDeps, action: string, detail: Record<string, unknown>): void {
   try {
     recordAudit(deps.db as never, {
@@ -175,7 +197,8 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
   const actEnabled = (): boolean => readBoolSettingDefaultOff(db, K_ACT);
   const publishEnabled = (): boolean => readBoolSettingDefaultOff(db, K_PUBLISH);
   const port = browserPort();
-  const origins = browserOrigins();
+  // zx_20261222_4：按调用时读取设置（DB 设置 > env > 缺省）——设置页保存白名单后即时生效，不重启。
+  const origins = (): string[] => browserOrigins(process.env, readSettingRaw(db, BROWSER_ORIGINS_SETTING_KEY));
   // 惰性取数据目录：老 rr 夹具的假 ctx 没有 dataDir，创建期不得因截图路径而抛（只有真截图才需要它）。
   const shotsDirOf = (): string => {
     const dir = String(deps.ctx.dataDir ?? '').trim();
@@ -211,7 +234,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
     }
   };
 
-  const publishConsent = (o: { action: string; url: string; selector?: string; elementText?: string; key?: string }): { allowed: boolean; payload?: string } => {
+  const publishConsent = (o: { action: string; url: string; selector?: string; elementText?: string; key?: string; targetId?: string; publish?: boolean }): { allowed: boolean; payload?: string } => {
     if (typeof deps.pauseForDecision !== 'function') {
       return { allowed: false, payload: JSON.stringify({ error: '无法请求用户确认（pauseForDecision 不可用）' }) };
     }
@@ -237,7 +260,14 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
       };
     }
 
-    ctx.browser_publish_pending = { fingerprint: fp, action: o.action, url: o.url, selector: o.selector ?? '', element_text: o.elementText ?? '', at: now };
+    ctx.browser_publish_pending = {
+      fingerprint: fp, action: o.action, url: o.url, selector: o.selector ?? '', element_text: o.elementText ?? '',
+      // zx_20261223_6 B1：存全量可重放参数，供恢复时注入原被确认调用（指纹算法不变，仍为 taskId|action|url|selector|element_text|key）
+      target_id: o.targetId ?? '',
+      publish: o.publish === true,
+      ...(o.key ? { key: o.key } : {}),
+      at: now,
+    };
     saveCtx(ctx);
     let host = o.url;
     try {
@@ -268,7 +298,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
         fingerprint: fp,
         host,
         question,
-        note: '已暂停等待用户逐次确认；用户允许后，请用**完全相同的参数**再次调用 browser_act。',
+        note: '已暂停等待用户逐次确认；用户允许后，请用**完全相同的参数**（同一 action/selector/targetId/publish）再次调用 browser_act，不要改写 selector；改参数会再次暂停。',
         pause: parsePause(pause),
       }),
     };
@@ -303,7 +333,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
   return {
     browser_status: {
       description:
-        '检查「浏览器代发」是否可用：连本机 CDP（缺省 127.0.0.1:9222），返回 Chrome 版本与可操作标签页。只读；不要求已登录。失败会给出启动命令提示。',
+        '检查「浏览器代发」是否可用：连本机 CDP（缺省 127.0.0.1:9222），返回 Chrome 版本、当前生效白名单与可操作标签页。只读；不要求已登录。失败会给出启动命令提示。',
       parameters: jsonSchema({ type: 'object' as const, properties: {}, required: [] }),
       execute: async () => {
         if (!enabled()) return disabled(K_ENABLED);
@@ -311,12 +341,17 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
           const { cdpVersion, cdpTargets } = await loadCdp();
           const v = await cdpVersion(port);
           const targets = await cdpTargets(port);
+          const activeOrigins = origins();
           return JSON.stringify({
             ok: true,
             port,
             browser: v.Browser ?? null,
-            targets: targets.map((t) => ({ id: t.id, title: t.title, url: t.url, allowed: isAllowedBrowserUrl(t.url, origins).ok })),
-            note: '只列页面标签页；发布前请确认目标页在白名单内。工蚁不读 Cookie/密码。',
+            origins: activeOrigins,
+            usingDefaultOrigins: activeOrigins.length === BROWSER_DEFAULT_ORIGINS.length
+              && activeOrigins.every((o, i) => o === BROWSER_DEFAULT_ORIGINS[i]),
+            platforms: BROWSER_PLATFORMS.map((p) => ({ id: p.id, label: p.label, origins: p.origins, entryUrl: p.entryUrl })),
+            targets: targets.map((t) => ({ id: t.id, title: t.title, url: t.url, allowed: isAllowedBrowserUrl(t.url, activeOrigins).ok })),
+            note: '白名单可在 设置 → 高级设置 → 浏览器代发 配置（留空=缺省）；发布前请确认目标页在白名单内。工蚁不读 Cookie/密码。',
           });
         } catch (e) {
           return JSON.stringify({ ok: false, port, error: (e as Error).message, hint: `请先启动代发浏览器（用户手动登录一次）：\n${chromeHint()}` });
@@ -326,7 +361,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
 
     browser_launch: {
       description:
-        '启动「代发浏览器」：用独立 profile（data/browser-profile）开本机 Chrome，并开放 127.0.0.1 上的 CDP 端口。若已在运行则直接返回。启动后请由用户在该窗口手动登录知乎/掘金/即刻；工蚁不读 Cookie/密码。',
+        '启动「代发浏览器」：用独立 profile（data/browser-profile）开本机 Chrome，并开放 127.0.0.1 上的 CDP 端口。若已在运行则直接返回。启动后请由用户在该窗口手动登录目标平台（知乎/掘金/即刻/头条号/微信公众号/百家号）；工蚁不读 Cookie/密码。',
       parameters: jsonSchema({ type: 'object' as const, properties: {}, required: [] }),
       execute: async () => {
         if (!enabled()) return disabled(K_ENABLED);
@@ -372,7 +407,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
               port,
               browser: v.Browser ?? null,
               profile: profileDir,
-              note: '浏览器已启动。请由用户在该窗口手动登录知乎/掘金/即刻，登录后不要关闭窗口；工蚁不读 Cookie/密码。',
+              note: '浏览器已启动。请由用户在该窗口手动登录目标平台（知乎/掘金/即刻/头条号/微信公众号/百家号），登录后不要关闭窗口；白名单可在 设置 → 高级设置 → 浏览器代发 配置。工蚁不读 Cookie/密码。',
             });
           } catch {
             await sleep(300);
@@ -384,26 +419,37 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
 
     browser_open: {
       description:
-        '在代发浏览器中打开一个白名单域名（https）的页面。已有标签页则导航，否则新开一个。返回 targetId 供后续 read/act 使用。',
+        '在代发浏览器中打开一个白名单域名（https）的页面：显式传 targetId 则导航该标签页；否则复用同 hostname 的现有标签页；都没有同域页时新开一个（绝不导航其它平台标签页）。返回 targetId 与 mode（navigate/new）供后续 read/act 使用。',
       parameters: jsonSchema({
         type: 'object' as const,
-        properties: { url: { type: 'string', description: '要打开的 https URL（必须在白名单域名内）' } },
+        properties: {
+          url: { type: 'string', description: '要打开的 https URL（必须在白名单域名内）' },
+          targetId: { type: 'string', description: '可选：指定要导航的标签页 id（缺省按同 hostname 复用，否则新开）' },
+        },
         required: ['url'],
       }),
-      execute: async (args: { url: string }) => {
+      execute: async (args: { url: string; targetId?: string }) => {
         if (!enabled()) return disabled(K_ENABLED);
-        const verdict = isAllowedBrowserUrl(args.url, origins);
+        const verdict = isAllowedBrowserUrl(args.url, origins());
         if (!verdict.ok) return JSON.stringify({ error: verdict.reason });
         const url = verdict.url.toString();
         const { cdpTargets, cdpNewTarget, CdpSession, navigate } = await loadCdp();
         try {
           const targets = await cdpTargets(port);
-          if (targets.length === 0) {
-            const t = await cdpNewTarget(port, url);
-            audit(deps, 'browser.open', { url, targetId: t.id, mode: 'new' });
-            return JSON.stringify({ ok: true, targetId: t.id, url });
+          let t: (typeof targets)[number] | undefined;
+          // zx_20261223_4 B3（E4）：不再盲导航 targets[0]——显式 targetId > 同 hostname 复用 > 新开标签页。
+          if (args.targetId) {
+            t = targets.find((x) => x.id === args.targetId);
+            if (!t) return JSON.stringify({ error: `找不到标签页：${args.targetId}` });
+          } else {
+            const wantHost = verdict.url.hostname.toLowerCase();
+            t = targets.find((x) => { try { return new URL(x.url).hostname.toLowerCase() === wantHost; } catch { return false; } });
           }
-          const t = targets[0]!;
+          if (!t) {
+            const nt = await cdpNewTarget(port, url);
+            audit(deps, 'browser.open', { url, targetId: nt.id, mode: 'new' });
+            return JSON.stringify({ ok: true, targetId: nt.id, url, mode: 'new' });
+          }
           const session = await CdpSession.connect(t.webSocketDebuggerUrl!);
           try {
             await navigate(session, url);
@@ -411,7 +457,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
             session.close();
           }
           audit(deps, 'browser.open', { url, targetId: t.id, mode: 'navigate' });
-          return JSON.stringify({ ok: true, targetId: t.id, url });
+          return JSON.stringify({ ok: true, targetId: t.id, url, mode: 'navigate' });
         } catch (e) {
           return JSON.stringify({ error: (e as Error).message, hint: '先确认 browser_status 可用' });
         }
@@ -420,23 +466,41 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
 
     browser_read: {
       description:
-        '读取当前标签页的 URL / 标题 / 正文（截断）。只读；页面不在白名单内会拒绝。返回 blockers：出现验证码/滑块/实名/登录墙时如实报告，模型应停手交回用户。',
+        '读取当前标签页的 URL / 标题 / 正文（截断；含同源 iframe 文本）。只读；页面不在白名单内会拒绝。返回 blockers：出现验证码/滑块/实名/登录墙时如实报告，模型应停手交回用户。可选 selector：返回命中元素信息（支持 iframe#id >>> inner；找不到如实报错）：找到时 ok:true 即元素存在，并带 found:true / tag / matches（命中元素数）/ text / text_length（img/br 的 text 为空但仍算命中，不要误判为未找到）。可选 fields=true：返回可见可交互元素/字段快照（含唯一 selector、placeholder、是否 editable/可见、iframe 归属、rect），建议在猜 selector 前先调用。',
       parameters: jsonSchema({
         type: 'object' as const,
         properties: {
           targetId: { type: 'string', description: '标签页 id（可选；缺省取第一个 https 标签页）' },
           maxText: { type: 'number', description: '正文最多返回多少字符（缺省 12000，上限 30000）' },
+          selector: { type: 'string', description: '可选：只读该元素文本（CSS selector；支持 iframe#id >>> inner）' },
+          fields: { type: 'boolean', description: '可选：true 时返回可见可交互元素/字段快照（selector/placeholder/editable/可见/iframe/rect）' },
         },
         required: [],
       }),
-      execute: async (args: { targetId?: string; maxText?: number }) => {
+      execute: async (args: { targetId?: string; maxText?: number; selector?: string; fields?: boolean }) => {
         if (!enabled()) return disabled(K_ENABLED);
         try {
           return await withSession(port, args.targetId, async (session) => {
-            const { pageInfo } = await loadCdp();
+            const { pageInfo, readElementText, probeSelector, describePageFields } = await loadCdp();
             const info = await pageInfo(session, args.maxText ?? 12000);
-            const verdict = isAllowedBrowserUrl(info.url, origins);
+            const verdict = isAllowedBrowserUrl(info.url, origins());
             if (!verdict.ok) return JSON.stringify({ error: `当前页不在白名单：${verdict.reason}`, url: info.url });
+            const sel = String(args.selector ?? '').trim();
+            if (sel) {
+              const pr = await probeSelector(session, sel);
+              if (!pr.found) return JSON.stringify({ error: `找不到元素：${sel}`, url: info.url });
+              const blockerEl = detectBrowserBlocker(pr.text);
+              return JSON.stringify({
+                ok: true, url: info.url, title: info.title, selector: sel,
+                found: true, tag: pr.tag, matches: pr.matches, text: pr.text, text_length: pr.text.length,
+                blockers: blockerEl ? [blockerEl] : [],
+              });
+            }
+            if (args.fields === true) {
+              const fields = await describePageFields(session, 80);
+              const blockerFields = detectBrowserBlocker(info.text);
+              return JSON.stringify({ ok: true, url: info.url, title: info.title, fields, blockers: blockerFields ? [blockerFields] : [] });
+            }
             const blocker = detectBrowserBlocker(info.text);
             return JSON.stringify({ ok: true, url: info.url, title: info.title, text: info.text, blockers: blocker ? [blocker] : [] });
           });
@@ -460,7 +524,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
           return await withSession(port, args.targetId, async (session, target) => {
             const { pageInfo, capturePng } = await loadCdp();
             const info = await pageInfo(session, 2000);
-            const verdict = isAllowedBrowserUrl(info.url, origins);
+            const verdict = isAllowedBrowserUrl(info.url, origins());
             if (!verdict.ok) return JSON.stringify({ error: `当前页不在白名单：${verdict.reason}`, url: info.url });
             const png = await capturePng(session);
             const shotsDir = shotsDirOf();
@@ -479,31 +543,49 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
 
     browser_act: {
       description:
-        '在代发浏览器里执行一个动作：click（点击 selector）/ fill（聚焦全选后输入，并读回校验；富文本失败会回落 execCommand）/ type（向当前焦点插入文本）/ press（Enter/Tab/Escape/Backspace，可带 modifiers）/ upload（把根内图片放进 input[type=file]）/ close（Escape → 关闭/取消控件；需二次确认时只报告，不自动点确认）。需要 publish.browser_act；发布/提交类动作还需 publish.browser_publish，且每次都会暂停等你逐次确认。动作前后复核白名单与验证码/登录墙；命中即停手返回 needs_human。upload 只允许 business-plan/materials/images/（含子目录） 与 data/browser-uploads/（含子目录） 内的 png/jpg/jpeg/gif/webp，≤20MiB。',
+        '在代发浏览器里执行一个动作：click（点击 selector；同源 iframe 内亦可找，支持 iframe#id >>> inner）/ fill（先校验目标可见可编辑且聚焦成功，再全选输入并读回；不可见/不可编辑/焦点不符直接拒且不发送任何输入；富文本失败仅在焦点仍属于目标时回落 execCommand；可选 format:"markdown" 把受限 Markdown（#标题/-列表/1.列表/>引用/**粗体**/`代码`/[文字](https://…)）先转义 HTML 再以富文本插入：先试 insertHTML，结构标签缺失时再试合成 paste（ProseMirror 类），rich:true 仅在文本命中且 #/##/***/列表/代码等要求的结构标签都在时为真，否则 rich:false 并给 tags_missing；文本都写入失败则降级纯文本 strategy:"plain"）/ type（向当前焦点插入文本；无 selector 时校验 active 可编辑可见；可选 selector 先聚焦目标）/ press（Enter/Tab/Escape/Backspace/PageDown/PageUp/ArrowDown/ArrowUp/Home/End/Space，可带 modifiers）/ scroll（window 滚动或 selector 滚入视口）/ wait（等待 ms，或等 selector/可见 text 出现，≤30s）/ upload（把根内图片放进 input[type=file]；未传 selector 时按图片兼容性从页面 file input 中选择，只有非图片控件时返回 candidates 不盲传；上传单张用 file，批量用 files:[…]（≤10 张，每张同根/类型/大小规则，选中的控件须带 multiple 否则拒并提示逐张））/ close（Escape → 关闭/取消控件；需二次确认时只报告，不自动点确认）。需要 publish.browser_act；发布/提交类动作还需 publish.browser_publish，且每次都会暂停等你逐次确认；导航/标题类入口（非按钮）不被当成发布按钮。动作前后复核白名单与验证码/登录墙；命中即停手返回 needs_human。upload 只允许 business-plan/materials/images/（含子目录） 与 data/browser-uploads/（含子目录） 内的 png/jpg/jpeg/gif/webp，≤20MiB。',
       parameters: jsonSchema({
         type: 'object' as const,
         properties: {
           targetId: { type: 'string', description: '标签页 id（可选）' },
-          action: { type: 'string', description: 'click | fill | type | press | upload | close' },
-          selector: { type: 'string', description: 'click/fill 必填：CSS selector，或 text=可见文本（如 text=下一步）；upload 可选（缺省 input[type="file"]）' },
-          text: { type: 'string', description: 'fill/type 必填：要输入的文本' },
-          file: { type: 'string', description: 'upload 必填：图片路径（绝对或相对工作目录；只允许 materials/images/（含子目录） 与 data/browser-uploads/（含子目录） 内的 png/jpg/jpeg/gif/webp，≤20MiB）' },
-          key: { type: 'string', description: 'press 必填：Enter | Tab | Escape | Backspace' },
+          action: { type: 'string', description: 'click | fill | type | press | scroll | wait | upload | close' },
+          selector: { type: 'string', description: 'click/fill 必填：CSS selector（支持 iframe#id >>> inner）、或 text=可见文本；type 可选（先聚焦目标）；scroll 可选；wait 可选；upload 可选（缺省 input[type="file"]）' },
+          text: { type: 'string', description: 'fill/type 必填：要输入的文本；fill 且 format:"markdown" 时按受限 Markdown 富文本插入；wait 可选（等可见文本出现）' },
+          format: { type: 'string', enum: ['plain', 'markdown'], description: 'fill 可选：plain（缺省，纯文本）| markdown（受限 Markdown → 安全 HTML 富文本；失败降级纯文本并回 rich:false）' },
+          file: { type: 'string', description: 'upload 必填（与 files 二选一）：图片路径（绝对或相对工作目录；只允许 materials/images/（含子目录） 与 data/browser-uploads/（含子目录） 内的 png/jpg/jpeg/gif/webp，≤20MiB）' },
+          files: { type: 'array', items: { type: 'string' }, description: 'upload 可选（与 file 二选一）：多张图片路径列表（≤10 张；逐张同 file 的根/类型/≤20MiB 规则；选中控件须带 multiple，否则报错提示逐张）' },
+          key: { type: 'string', description: 'press 必填：Enter | Tab | Escape | Backspace | PageDown | PageUp | ArrowDown | ArrowUp | Home | End | Space' },
+          direction: { type: 'string', description: 'scroll 可选：down | up | top | bottom | selector（缺省：有 selector 则 selector，否则 down）' },
+          amount: { type: 'number', description: 'scroll 可选：滚动像素（缺省 600，上限 5000）' },
+          ms: { type: 'number', description: 'wait 可选：等待毫秒（无 selector/text 时缺省 1000；有 selector/text 时作超时上限）' },
           modifiers: { type: 'array', items: { type: 'string' }, description: 'press 可选修饰键：meta / ctrl / shift / alt（如 ["meta"]+Enter 提交）' },
           publish: { type: 'boolean', description: '显式声明这是一次发布/提交动作（true 时必须已开 publish.browser_publish，且会逐次弹确认）' },
         },
         required: ['action'],
       }),
-      execute: async (args: { targetId?: string; action: 'click' | 'fill' | 'type' | 'press' | 'upload'; selector?: string; text?: string; key?: string; file?: string; modifiers?: string[]; publish?: boolean }) => {
+      execute: async (args: { targetId?: string; action: 'click' | 'fill' | 'type' | 'press' | 'scroll' | 'wait' | 'upload' | 'close'; selector?: string; text?: string; format?: 'plain' | 'markdown'; key?: string; file?: string; files?: string[]; direction?: string; amount?: number; ms?: number; modifiers?: string[]; publish?: boolean }) => {
         if (!enabled()) return disabled(K_ENABLED);
         if (!actEnabled()) return disabled(K_ACT);
         if (args.publish === true && !publishEnabled()) return disabled(K_PUBLISH);
         const action = String(args.action ?? '');
-        if (!['click', 'fill', 'type', 'press', 'upload', 'close'].includes(action)) return JSON.stringify({ error: `不支持的动作：${action}` });
+        if (!['click', 'fill', 'type', 'press', 'scroll', 'wait', 'upload', 'close'].includes(action)) return JSON.stringify({ error: `不支持的动作：${action}` });
         if ((action === 'click' || action === 'fill') && !String(args.selector ?? '').trim()) return JSON.stringify({ error: 'click/fill 需要 selector' });
         if ((action === 'fill' || action === 'type') && typeof args.text !== 'string') return JSON.stringify({ error: 'fill/type 需要 text' });
+        if (args.format !== undefined && args.format !== 'plain' && args.format !== 'markdown') return JSON.stringify({ error: 'format 只允许 plain | markdown' });
+        if (args.format !== undefined && action !== 'fill') return JSON.stringify({ error: 'format 仅适用于 fill 动作' });
         if (action === 'press' && !args.key) return JSON.stringify({ error: 'press 需要 key' });
-        if (action === 'upload' && !String(args.file ?? '').trim()) return JSON.stringify({ error: 'upload 需要 file' });
+        if (action === 'upload') {
+          const hasFile = typeof args.file === 'string' && args.file.trim().length > 0;
+          const hasFiles = Array.isArray(args.files) && args.files.length > 0;
+          if (!hasFile && !hasFiles) return JSON.stringify({ error: 'upload 需要 file 或 files' });
+          if (hasFile && hasFiles) return JSON.stringify({ error: 'upload 的 file 与 files 只能二选一' });
+          if (hasFiles) {
+            if (args.files!.some((f) => typeof f !== 'string' || !f.trim())) return JSON.stringify({ error: 'files 每项必须是非空字符串路径' });
+            if (args.files!.length > 10) return JSON.stringify({ error: 'files 最多 10 张' });
+          }
+        }
+        if (action === 'scroll' && args.publish === true) return JSON.stringify({ error: 'scroll 不接受 publish:true；滚动不是发布' });
+        if (action === 'wait' && args.publish === true) return JSON.stringify({ error: 'wait 不接受 publish:true；等待不是发布' });
         if (action === 'upload' && args.publish === true) return JSON.stringify({ error: 'upload 不接受 publish:true；上传不是发布，发送请另起一次 click 并走逐次确认' });
         if (action === 'close' && args.publish === true) return JSON.stringify({ error: 'close 不接受 publish:true；关闭不是发布' });
 
@@ -511,18 +593,42 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
           return await withSession(port, args.targetId, async (session, target) => {
             const cdp = await loadCdp();
             const before = await cdp.pageInfo(session, 4000);
-            const v1 = isAllowedBrowserUrl(before.url, origins);
+            const v1 = isAllowedBrowserUrl(before.url, origins());
             if (!v1.ok) return JSON.stringify({ error: `当前页不在白名单：${v1.reason}`, url: before.url });
             const blocker1 = detectBrowserBlocker(before.text);
             if (blocker1) return JSON.stringify({ ok: false, needs_human: true, reason: blocker1.reason, kind: blocker1.kind, url: before.url, note: '已停手：请用户在浏览器里完成验证/登录后再说继续。' });
 
             let elementText = '';
             let confirmed = false;
-            let fillInfo: { filled: boolean; fill_mode: string; editor_text_head: string; expected_head: string } | null = null;
+            let fillInfo: { filled: boolean; fill_mode: string; editor_text_head: string; expected_head: string; format?: string; rich?: boolean; strategy?: string; tags_missing?: string[]; read_via?: string } | null = null;
+            let scrollInfo: { ok: boolean; y: number; found?: boolean } | null = null;
+            let waitInfo: { ok: boolean; found?: boolean; waited_ms: number; reason?: string } | null = null;
+            let typeInfo: { active?: unknown; target?: { selector: string; mode: string } } | null = null;
             if (action === 'click') {
               const center = await cdp.elementCenter(session, String(args.selector));
               elementText = center.text;
-              const publishLike = args.publish === true || looksLikePublish(center.text) || looksLikePublish(String(args.selector));
+              // zx_20261224_1 B3：点击前命中测试——若中心点被其它元素（展开侧栏/浮层/面板）遮挡，不盲点，如实返回遮挡者。
+              if (center.hitOk === false) {
+                audit(deps, 'browser.act', { url: before.url, targetId: target.id, action, selector: String(args.selector).slice(0, 200), blocked: 'covered', covered_by: center.coveredBy || 'unknown' });
+                return JSON.stringify({
+                  ok: false,
+                  action,
+                  url: before.url,
+                  title: before.title,
+                  selector: String(args.selector),
+                  element_text: center.text,
+                  covered_by: center.coveredBy || 'unknown',
+                  error: '点击目标被其它元素遮挡，本次未点击',
+                  note: '请先关闭/收起遮挡层（如展开的侧栏/弹窗）或换可见入口，再重新 browser_read({fields:true}) 确认；不要盲点。',
+                });
+              }
+              // zx_20261223_4 B2（E3）：入口导航/标题不是发布按钮——导航容器/标题/两条已实测安全文案（仅非按钮控件）豁免；
+              // 显式 publish:true 永远不豁免；旧夹具无元数据时 navExempt=false，行为与旧版逐字节一致。
+              const navLabel = center.text.replace(/\s+/g, ' ').trim();
+              const navExempt = center.isNavigation === true
+                || center.isHeading === true
+                || (center.isButtonLike === false && SAFE_PUBLISH_NAV_LABELS.has(navLabel));
+              const publishLike = args.publish === true || (!navExempt && (looksLikePublish(center.text) || looksLikePublish(String(args.selector))));
               if (publishLike) {
                 if (!publishEnabled()) {
                   return JSON.stringify({
@@ -533,21 +639,41 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
                     note: '该元素像发布/提交按钮。请由用户在设置里显式打开 publish.browser_publish 后再执行；本次未点击。',
                   });
                 }
-                const consent = publishConsent({ action, url: before.url, selector: String(args.selector), elementText: center.text });
+                const consent = publishConsent({ action, url: before.url, selector: String(args.selector), elementText: center.text, targetId: target.id, publish: args.publish === true });
                 if (!consent.allowed) return consent.payload!;
                 confirmed = true;
               }
               await cdp.clickAt(session, center.x, center.y);
             } else if (action === 'fill') {
               if (args.publish === true) {
-                const consent = publishConsent({ action, url: before.url, selector: String(args.selector) });
+                const consent = publishConsent({ action, url: before.url, selector: String(args.selector), targetId: target.id });
                 if (!consent.allowed) return consent.payload!;
                 confirmed = true;
               }
-              const res = await cdp.fillSelector(session, String(args.selector), String(args.text));
-              fillInfo = { filled: res.ok, fill_mode: res.mode, editor_text_head: res.actualHead, expected_head: res.expectedHead };
+              const fmt = args.format === 'markdown' ? 'markdown' : 'plain';
+              let res: { ok: boolean; mode: string; actualHead: string; expectedHead: string; rich?: boolean; strategy?: string; tags_missing?: string[]; read_via?: string };
+              if (fmt === 'markdown') {
+                const md = String(args.text);
+                const html = markdownToSafeHtml(md);
+                const plain = markdownToPlainText(md);
+                const tags = markdownRichTags(md);
+                res = await cdp.fillHtmlSelector(session, String(args.selector), html, plain, tags);
+                fillInfo = {
+                  filled: res.ok, fill_mode: res.mode, editor_text_head: res.actualHead, expected_head: res.expectedHead,
+                  format: 'markdown', rich: res.rich === true,
+                  ...(res.strategy ? { strategy: res.strategy } : {}),
+                  ...(res.tags_missing ? { tags_missing: res.tags_missing } : {}),
+                  ...(res.read_via ? { read_via: res.read_via } : {}),
+                };
+              } else {
+                res = await cdp.fillSelector(session, String(args.selector), String(args.text));
+                fillInfo = {
+                  filled: res.ok, fill_mode: res.mode, editor_text_head: res.actualHead, expected_head: res.expectedHead,
+                  ...(res.read_via ? { read_via: res.read_via } : {}),
+                };
+              }
               if (!res.ok) {
-                audit(deps, 'browser.act', { url: before.url, targetId: target.id, action, selector: String(args.selector).slice(0, 200), text_chars: String(args.text ?? '').length, filled: false, confirmed_by_user: confirmed });
+                audit(deps, 'browser.act', { url: before.url, targetId: target.id, action, selector: String(args.selector).slice(0, 200), text_chars: String(args.text ?? '').length, filled: false, confirmed_by_user: confirmed, ...(fmt === 'markdown' ? { format: 'markdown', rich: false } : {}) });
                 return JSON.stringify({
                   ok: false,
                   action,
@@ -557,17 +683,87 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
                   note: '可改用 click 聚焦编辑区后，再用 type 逐段输入。',
                 });
               }
+              if (fmt === 'markdown' && res.rich === false) {
+                fillInfo = { ...fillInfo!, rich: false };
+              }
             } else if (action === 'type') {
               if (args.publish === true) {
-                const consent = publishConsent({ action, url: before.url });
+                const consent = publishConsent({ action, url: before.url, targetId: target.id });
                 if (!consent.allowed) return consent.payload!;
                 confirmed = true;
               }
-              await cdp.typeText(session, String(args.text));
+              const r = await cdp.typeText(session, String(args.text), args.selector);
+              typeInfo = r as { active?: unknown; target?: { selector: string; mode: string } };
+            } else if (action === 'scroll') {
+              const r = await cdp.scrollPage(session, { direction: args.direction, amount: args.amount, selector: args.selector });
+              scrollInfo = r;
+              if (!r.ok) {
+                audit(deps, 'browser.act', { url: before.url, targetId: target.id, action, selector: String(args.selector ?? '').slice(0, 200), found: false, y: r.y });
+                return JSON.stringify({ ok: false, action, url: before.url, scroll: r, error: `找不到要滚入视口的元素：${String(args.selector ?? '')}` });
+              }
+            } else if (action === 'wait') {
+              const r = await cdp.waitForPage(session, { ms: args.ms, selector: args.selector, text: args.text });
+              waitInfo = r;
+              if (!r.ok) {
+                audit(deps, 'browser.act', { url: before.url, targetId: target.id, action, waited_ms: r.waited_ms, found: false });
+                return JSON.stringify({ ok: false, action, url: before.url, wait: r, error: r.reason || '等待超时' });
+              }
             } else if (action === 'upload') {
-              const info = resolveUpload(String(args.file));
-              const inputSel = String(args.selector || 'input[type="file"]');
-              await cdp.setFileInputFiles(session, inputSel, info.abs);
+              const inputList = Array.isArray(args.files) && args.files.length > 0
+                ? args.files.map((f) => String(f))
+                : [String(args.file ?? '')];
+              // 逐件校验（根/扩展/大小/realpath）先于任何页面写入；任一件非法整批拒。
+              const infos = inputList.map((f) => resolveUpload(f));
+              const absPaths = infos.map((i) => i.abs);
+              const single = absPaths.length === 1;
+              const baseNames = infos.map((i) => path.basename(i.abs));
+              const sizes = infos.map((i) => i.bytes);
+              const totalBytes = sizes.reduce((a, b) => a + b, 0);
+              const explicitSel = String(args.selector ?? '').trim();
+              let chosenInput: { index: number; accept: string } | null = null;
+              if (explicitSel) {
+                if (!single) {
+                  const mi = await cdp.fileInputMultiple(session, explicitSel);
+                  if (mi.found && !mi.multiple) {
+                    audit(deps, 'browser.act', { url: before.url, targetId: target.id, action, files_count: absPaths.length, ok: false, reason: 'file_input_not_multiple' });
+                    return JSON.stringify({
+                      ok: false, action, url: before.url, files_count: absPaths.length,
+                      error: `目标文件输入控件不支持多选（${explicitSel} 无 multiple）；请逐张上传或改用支持多选的 selector。`,
+                    });
+                  }
+                }
+                await cdp.setFileInputFiles(session, explicitSel, single ? absPaths[0]! : absPaths);
+              } else {
+                const cands = await cdp.listFileInputs(session).catch(() => [] as Array<{ index: number; accept: string; id: string; name: string; visible: boolean; multiple: boolean }>);
+                const imageCands = cands.filter((c) => acceptAllowsImage(c.accept));
+                if (imageCands.length > 0) {
+                  const chosen = imageCands[0]!;
+                  if (!single && !chosen.multiple) {
+                    audit(deps, 'browser.act', { url: before.url, targetId: target.id, action, files_count: absPaths.length, ok: false, reason: 'file_input_not_multiple', candidate_count: cands.length });
+                    return JSON.stringify({
+                      ok: false, action, url: before.url, files_count: absPaths.length,
+                      error: `选中的图片文件控件（#${chosen.index} accept=${chosen.accept || '*'}）不支持多选（无 multiple）；请逐张上传或改用支持多选的 selector。`,
+                      chosen_file_input: chosen, candidates: cands,
+                    });
+                  }
+                  await cdp.setFileInputFilesAt(session, chosen.index, single ? absPaths[0]! : absPaths);
+                  chosenInput = { index: chosen.index, accept: chosen.accept };
+                } else if (cands.length > 0) {
+                  const listTxt = cands.map((c) => `#${c.index} accept=${c.accept || '*'}`).join('; ');
+                  audit(deps, 'browser.act', {
+                    url: before.url, targetId: target.id, action,
+                    file_basename: baseNames[0], file_bytes: sizes[0], upload_root: infos[0]!.root, files_count: absPaths.length,
+                    ok: false, reason: 'no_image_file_input', candidate_count: cands.length,
+                  });
+                  return JSON.stringify({
+                    ok: false, action, url: before.url, files_count: absPaths.length,
+                    error: `页面有 ${cands.length} 个 input[type=file] 但都不接受图片（${listTxt}）；请先打开图片上传入口或在弹层内传 selector。`,
+                    candidates: cands,
+                  });
+                } else {
+                  await cdp.setFileInputFiles(session, 'input[type="file"]', single ? absPaths[0]! : absPaths);
+                }
+              }
               await sleep(1200);
               const afterUpload = await cdp.pageInfo(session, 6000);
               // 只读弹层正文判"上传失败/验证墙"，避免把背景 feed 里的同样字样误判进本次上传。
@@ -579,20 +775,25 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
                 url: afterUpload.url,
                 targetId: target.id,
                 action,
-                file_basename: path.basename(info.abs),
-                file_bytes: info.bytes,
-                upload_root: info.root,
+                file_basename: baseNames[0],
+                file_bytes: sizes[0],
+                upload_root: infos[0]!.root,
+                files_count: absPaths.length,
+                ...(single ? {} : { file_basenames: baseNames.join(','), total_bytes: totalBytes }),
                 ok: !uploadError,
                 needs_human: !!blocker,
+                ...(chosenInput ? { file_input_index: chosenInput.index, file_input_accept: chosenInput.accept } : {}),
               });
               return JSON.stringify({
                 ok: !uploadError,
                 action,
                 url: afterUpload.url,
                 title: afterUpload.title,
-                file: path.basename(info.abs),
-                file_bytes: info.bytes,
-                upload_root: info.root,
+                files_count: absPaths.length,
+                ...(single
+                  ? { file: baseNames[0], file_bytes: sizes[0], upload_root: infos[0]!.root }
+                  : { files: baseNames, file_bytes_list: sizes, total_bytes: totalBytes, upload_root: infos[0]!.root }),
+                ...(chosenInput ? { file_input_index: chosenInput.index, file_input_accept: chosenInput.accept } : {}),
                 note: '若平台弹出裁切/编辑步骤，继续用 click 完成（selector 支持 text=按钮文案，如 text=下一步）；发送仍需第 ③ 闸 + 逐次确认。',
                 ...(uploadError ? { error: uploadError } : {}),
                 ...(blocker ? { needs_human: true, reason: blocker.reason, kind: blocker.kind, note: '上传后出现验证/登录墙：请用户接手。' } : {}),
@@ -653,7 +854,7 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
               });
             } else {
               if (args.publish === true) {
-                const consent = publishConsent({ action, url: before.url, key: String(args.key) });
+                const consent = publishConsent({ action, url: before.url, key: String(args.key), targetId: target.id });
                 if (!consent.allowed) return consent.payload!;
                 confirmed = true;
               }
@@ -672,6 +873,9 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
               title: after.title,
               ...(elementText ? { element_text: elementText } : {}),
               ...(fillInfo ? { fill: fillInfo } : {}),
+              ...(scrollInfo ? { scroll: scrollInfo } : {}),
+              ...(waitInfo ? { wait: waitInfo } : {}),
+              ...(typeInfo ? { type: typeInfo } : {}),
               ...(blocker2 ? { needs_human: true, reason: blocker2.reason, kind: blocker2.kind, note: '动作后出现验证/登录墙：请用户接手。' } : {}),
             };
             audit(deps, 'browser.act', {
@@ -681,10 +885,13 @@ export function browserTools(deps: ToolDeps): Record<string, { description: stri
               ...(args.selector ? { selector: String(args.selector).slice(0, 200) } : {}),
               ...(typeof args.text === 'string' ? { text_chars: args.text.length } : {}),
               ...(args.key ? { key: args.key } : {}),
+              ...(scrollInfo ? { direction: args.direction ?? (args.selector ? 'selector' : 'down'), y: scrollInfo.y } : {}),
+              ...(waitInfo ? { waited_ms: waitInfo.waited_ms, found: waitInfo.found } : {}),
+              ...(typeInfo?.target ? { type_selector: typeInfo.target.selector.slice(0, 160) } : {}),
               publish_requested: args.publish === true,
               confirmed_by_user: confirmed,
               element_text: elementText.slice(0, 120),
-              ...(fillInfo ? { filled: fillInfo.filled, fill_mode: fillInfo.fill_mode } : {}),
+              ...(fillInfo ? { filled: fillInfo.filled, fill_mode: fillInfo.fill_mode, ...(fillInfo.format ? { format: fillInfo.format, rich: fillInfo.rich === true } : {}), ...(fillInfo.strategy ? { fill_strategy: fillInfo.strategy } : {}), ...(fillInfo.tags_missing ? { tags_missing: fillInfo.tags_missing } : {}), ...(fillInfo.read_via ? { read_via: fillInfo.read_via } : {}) } : {}),
               needs_human: !!blocker2,
             });
             logger.info({ taskId: taskId.slice(0, 8), action, url: after.url, needsHuman: !!blocker2 }, '浏览器代发动作已执行');

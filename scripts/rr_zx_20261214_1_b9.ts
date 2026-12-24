@@ -15,6 +15,9 @@ import path from 'node:path';
 import { stripKeepingLines } from './lib/rr-pins.js';
 import { writeExecutionMetrics } from '../apps/worker-ant-desktop/src/main/core/exec-metrics.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const ROOT = path.join(__dirname, '..');
 
 let pass = 0;

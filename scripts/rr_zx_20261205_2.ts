@@ -27,6 +27,9 @@ import { extractMilestoneBrief } from '../apps/worker-ant-desktop/src/main/core/
 import { groupChecksByRun } from '../apps/worker-ant-desktop/src/main/core/run-checks-view.js';
 import { stepsLedgerOf } from '../apps/worker-ant-desktop/renderer/src/lib/format.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

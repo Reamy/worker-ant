@@ -27,6 +27,9 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/model-selection.js';
 import { selectModelForTask, type AnsClientLike } from '../apps/worker-ant-desktop/src/main/core/exec-model-select.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 type AnyDb = import('better-sqlite3').Database;
 
 let pass = 0;

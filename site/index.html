@@ -21,7 +21,7 @@
     <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="icon" href="/favicon-16.png" sizes="16x16" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="stylesheet" href="/styles.css?v=0.14.0" />
+    <link rel="stylesheet" href="/styles.css?v=0.15.0" />
   </head>
   <body>
     <header class="nav">
@@ -59,7 +59,7 @@
           <div class="cta-row">
             <a
               class="btn btn-primary"
-              href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-mac-arm64.dmg"
+              href="https://github.com/Reamy/worker-ant/releases/download/v0.15.0/worker-ant-0.15.0-mac-arm64.dmg"
               rel="noopener"
               >下载 macOS 版</a
             >
@@ -70,7 +70,7 @@
 
           <p class="trust">
             开源（AGPL-3.0）· 引擎跑在你本机 · BYO Key，我们不碰你的模型账单 · macOS / Windows / Linux 安装包均已发布 ·
-            v0.14.0：桌面里买好就激活 · 按任务类别选对模型 · 每一步都算得清
+            v0.15.0：首屏更快 · 执行更稳 · 推广代发更能办事
           </p>
 
           <figure class="hero-demo">
@@ -85,63 +85,62 @@
         </div>
       </section>
 
-      <!-- ============ 0.5 新能力（v0.14.0） ============ -->
+      <!-- ============ 0.5 新能力（v0.15.0） ============ -->
       <section id="new" class="band band-alt">
         <div class="wrap">
-          <h2>这一版补的三件事</h2>
+          <h2>这一版补的三件事：更快、更稳、更会办事</h2>
           <div class="cards-3">
             <article class="card">
-              <h3>桌面里买好就激活</h3>
+              <h3>更快：总览与任务详情</h3>
               <p>
-                设置 → 许可与激活：5 张 SKU 卡，<strong>受控收银台</strong>去面包多支付，回来填订单号
-                <strong>「获取授权」</strong>；签发后桌面自动取回文本，本地验签 + 到期 + 设备绑定通过才激活。
+                总览健康检查交互档改用 <code>PRAGMA quick_check(1)</code>（大库约 0.47 秒，此前同步跑全量
+                <code>integrity_check</code> 约 2 秒）+ 15 秒短缓存；总览各只读请求并行发出，不再串行等待。
               </p>
               <p>
-                团队版每台机器用<strong>同一订单号自助取件</strong>（逐机签发，上限 20
-                台，服务端拦超发），不用再交指纹表单。 签发仍由人工完成，不是自动发货；旧「粘贴许可文本」保留折叠兜底。
+                任务详情主数据到达即先渲染，项目 / 任务列表 / 事件 / 运行参数 / 相似任务 /
+                派单预览并行加载；切换任务同样并行。
               </p>
               <p class="note">
-                边界：Cloudflare
-                只做已签好文本的取件柜（不存私钥、不验签、不联网校验）；吊销只停云端取件，已激活离线许可不能远程失效。
+                边界：健康卡依据如实写 <code>quick_check=ok</code>；全量
+                <code>integrity_check</code> 留给测试与离线校验，不冒充全量。
               </p>
             </article>
             <article class="card">
-              <h3>按任务类别选对模型</h3>
+              <h3>更稳：执行期与收口</h3>
               <p>
-                规划 / 编码 / 界面交互 / 设计各有<strong>模型类别强度表</strong>（单一真源）；自动选型按类别强度取器，
-                <strong>指定模型必达</strong>，不被成本护栏换弱。
+                截断步不再被当成最终答复直接收口；文档完成门要求真实产出；规划状态死锁修复；同因拒绝短路并给可执行出路；
+                provider 配额耗尽短期熔断；临时探针文件不计入交付物。
               </p>
               <p>
-                建单给 <strong>top-3 推荐</strong>（一行理由带「类别契合」+ 价格）；下拉
-                <code>[首选]/[强]/[兜底]</code> 前缀同源派生；目录 2.4.0（15 供应商 / 93 模型）。
+                缓存读数跨轮累计口径一致；按模型钳制温度并兜底重试；自省提案只产待批、永不自动应用；用户情绪→回执语气更克制，
+                等待可见有次数上限，追问更少但更准。
               </p>
-              <p class="note">
-                边界：推荐按规则排序，不宣称「最优」；缺价如实 <code>null</code>；类别判型可误判，可手动指定覆盖。
-              </p>
+              <p class="note">边界：质量复算不替代自评，缺必需维度不编分、旧任务不补 0；不承诺通用省 X%。</p>
             </article>
             <article class="card">
-              <h3>每一步都算得清</h3>
+              <h3>更会办事：受控浏览器代发 2.0</h3>
               <p>
-                采集 provider 真实<strong>输入缓存命中</strong>与推理读数，缓存友好折叠 + 折后成本；
-                输出上限有界、<strong>截断可见</strong>；步级上下文来源账 + 按步龄折叠（可回取）+ 浪费步账。
+                白名单桌面可配并默认支持 6 平台（头条号 / 微信公众号 / 知乎 / 掘金 / 即刻 /
+                百家号）；内置推广模板、技能、 发布账本与 11 列周账、发布前禁词/边界预检。
               </p>
               <p>
-                完成质量并列<strong>自评与引擎复算</strong>；同参重复与步数节奏只提示不封禁；技能按需召回 + 技能体检；
-                偏好只落待确认候选；IM 与桌面实时一致、配额受阻不丢信。
+                浏览器原语增强：同源 iframe、滚动/等待/按键、多文件上传、受限 Markdown
+                富文本、点击前命中测试（被遮挡返回
+                <code>covered_by</code> 不盲点）、允许后自动原样重放一次确认；已实机走通多平台存草稿与头条号图文 /
+                即刻短帖受控发布。
               </p>
               <p class="note">
-                边界：不承诺通用「省 X%」（只报真实读数，缺读数如实说不可得）；<code
-                  >engine.run_compact=shadow/off</code
-                >
-                可回退；<code>engine.quality_rubric</code> 仍缺省关（影子落账），缺必需维度不编分。
+                边界：仍是已登录会话 + 三闸 + 每次逐次确认 + 白名单 + 验证码 / 实名 /
+                扫码停手，<strong>不是无人值守自动发帖</strong>； 未实测平台留待真实首帖随发随验。
               </p>
             </article>
           </div>
           <p class="band-foot">
-            上一版（v0.13.0）的<strong>定时任务 / 评价标准与模型 / 记忆回执与岗位技能</strong>仍在；v0.12.0 的<strong
+            上一版（v0.14.0）的<strong>桌面内购买与自助激活 / 按任务类别选模型 / 缓存·成本·质量账</strong>仍在；v0.13.0
+            的<strong>定时任务 / 评价标准 / 记忆回执</strong>、v0.12.0 的<strong
               >更新续传 / 真实用量账 / 一屏看清</strong
-            >、v0.11.0 的<strong>一句话派活 / 团队包 / 跨机成果物</strong>仍可演示。打包版自带匿名使用统计（5
-            字段、可关、实例数 ≠ 下载数）。
+            >、 v0.11.0 的<strong>一句话派活 / 团队包 / 跨机成果物</strong>仍可演示。打包版自带匿名使用统计（5
+            字段、缺省开、可关；实例数 ≠ 下载数）。
           </p>
         </div>
       </section>
@@ -288,11 +287,14 @@
                 版本暂未提供。
               </p>
               <p class="muted">
-                <strong>v0.14.0 新增</strong>：桌面内购买与自助激活（5 SKU + 受控收银台 + 订单号取件 +
-                本地验签；团队同订单号逐机取件免指纹表单；签发仍人工）；按任务类别选模型（规划 / 编码 / 界面交互 /
-                设计强度单一真源，指定模型必达，建单 top-3
-                带类别契合）；每一步都算得清（输入缓存命中、折后成本、输出截断、步级上下文与步龄折叠、浪费步账、完成质量自评与引擎复算双栏）。其他：技能按需召回与技能体检、自省提案终态去重与证据时效、偏好证据化候选、协同值守三档与角色权重真生效、IM↔桌面实时一致与审批命令、IM
-                配额受阻不丢信、自愈归真、懒加载失效自恢复、产出物版本按需取正文、打包版匿名使用统计（5
+                <strong>v0.15.0 新增</strong>：首屏更快（总览并行加载 + 健康检查
+                quick_check/缓存；任务详情先渲染主数据、附属并行）；
+                执行更稳（截断不终局、规划死锁修复、同因拒绝短路与可行出路、配额短期熔断、临时件不入交付物、自省提案永不自动应用）；
+                情感觉察与交互（用户情绪→回执语气更克制、等待可见轻提醒、追问质量门）； 推广运营（受控浏览器代发白名单 6
+                平台、推广模板/技能、发布账本与 11
+                列周账、禁词/边界预检、富文本/多图/封面、点击命中测试防遮挡误点、允许后原样重放一次确认；仍非无人值守自动发帖）。<br />
+                <strong>v0.14.0 起已有</strong>：桌面内购买与自助激活（5 SKU + 受控收银台 + 订单号取件 +
+                本地验签；团队同订单号逐机取件免指纹表单；签发仍人工）；按任务类别选模型；每一步都算得清（缓存、成本、步级账与完成质量双栏）；技能按需召回与技能体检；自省提案终态去重；偏好证据化候选；协同值守三档；IM↔桌面实时一致与审批命令；自愈归真；懒加载失效自恢复；产出物版本按需取正文；打包版匿名使用统计（5
                 字段、缺省开、可关；实例数 ≠ 下载数）。<br />
                 <strong>v0.13.0 起已有</strong>：定时任务闭环（新建任务 / IM 一句话 / Agent
                 工具面都能排班；错过不补跑、连续失败 3 次自动停用）；评价标准卡（8 类任务 × 5
@@ -314,14 +316,14 @@
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-mac-arm64.dmg"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.15.0/worker-ant-0.15.0-mac-arm64.dmg"
                   rel="noopener"
                   >macOS dmg →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-mac-arm64.zip"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.15.0/worker-ant-0.15.0-mac-arm64.zip"
                   rel="noopener"
                   >macOS zip</a
                 >
@@ -329,27 +331,27 @@
               <p>
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-win-x64.exe"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.15.0/worker-ant-0.15.0-win-x64.exe"
                   rel="noopener"
                   >Windows 安装包 →</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-linux-x86_64.AppImage"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.15.0/worker-ant-0.15.0-linux-x86_64.AppImage"
                   rel="noopener"
                   >Linux AppImage</a
                 >
                 &nbsp;·&nbsp;
                 <a
                   class="link"
-                  href="https://github.com/Reamy/worker-ant/releases/download/v0.14.0/worker-ant-0.14.0-linux-amd64.deb"
+                  href="https://github.com/Reamy/worker-ant/releases/download/v0.15.0/worker-ant-0.15.0-linux-amd64.deb"
                   rel="noopener"
                   >Linux deb</a
                 >
               </p>
               <p>
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.14.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.15.0" rel="noopener"
                   >校验值（SHA-256）与发布说明</a
                 >
               </p>
@@ -487,7 +489,7 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             <strong>授权与安装包都已就绪</strong>：Pro、早鸟终身与 Team 授权包已在
             <a class="link" href="https://mbd.pub/o/author-bW2ZlHFtZg==/work" rel="noopener">面包多店铺</a>
             开售，企业版暂不售卖；macOS 版已完成 Developer ID 签名与 Apple 公证，Windows 与 Linux 版未签名但可正常安装，
-            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.14.0" rel="noopener"
+            <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.15.0" rel="noopener"
               >三平台安装包均已在 GitHub Releases 发布</a
             >。桌面端自带 <strong>14 天团队版试用</strong>。
           </p>
@@ -580,15 +582,18 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
             <details>
               <summary>能操作网页吗（点按钮、填表单）？</summary>
               <p>
-                能，但受控。它在你<strong>已登录</strong>的浏览器里读页、填写、点发布，只认知乎 / 掘金 /
-                即刻；三道授权闸默认关， 第三道打开后每次发布仍单独确认；验证码 / 滑块 / 实名 /
-                登录墙一律停手交回。<strong>不是无人值守的全自动发帖机</strong>，也不承诺平台改版后一直可用。
+                能，但受控。它在你<strong>已登录</strong>的浏览器里读页、填写、点发布，默认白名单覆盖头条号 / 微信公众号
+                / 知乎 / 掘金 / 即刻 /
+                百家号（也可在设置里自行配置）；三道授权闸默认关，第三道打开后每次发布仍单独确认，
+                允许后自动原样重放一次；验证码 / 滑块 / 实名 /
+                登录墙一律停手交回。<strong>不是无人值守的全自动发帖机</strong>，
+                也不承诺平台改版后一直可用；未实机验证的平台不宣称已自动发布。
               </p>
             </details>
             <details>
               <summary>旧版本会自己更新吗？</summary>
               <p>
-                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.14.0 覆盖安装一次；从 v0.10.0
+                v0.9.0 及更早的包内没有更新清单，收不到自动更新通知，需手动下载 v0.15.0 覆盖安装一次；从 v0.10.0
                 起可在应用内检查更新。v0.12.0 起下载断了会从断点续传，杀进程 /
                 重启应用也能接着下；但源本身不可达时仍会失败，不承诺弱网必成。
               </p>
@@ -626,7 +631,7 @@ cd apps/worker-ant-desktop &amp;&amp; bash run.sh    # 终端 2：桌面端</cod
                   开售</strong
                 >；企业版暂不售卖。<strong>安装包已发布</strong>——macOS 版（Apple Silicon）已完成 Developer ID 签名与
                 Apple 公证；Windows 10/11 与 Linux x86_64 版未做代码签名，首次运行可能被系统提示。均可从
-                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.14.0" rel="noopener"
+                <a class="link" href="https://github.com/Reamy/worker-ant/releases/tag/v0.15.0" rel="noopener"
                   >GitHub Releases</a
                 >
                 下载。也可在桌面端「设置 → 许可与激活」选方案 → 去面包多支付 → 回桌面填订单号取件 → 签发后本地验签激活

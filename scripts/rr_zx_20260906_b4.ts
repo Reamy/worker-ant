@@ -11,6 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { eventBus } from '../apps/worker-ant-desktop/src/main/core/event-bus.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }

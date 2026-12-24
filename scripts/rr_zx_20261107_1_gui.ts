@@ -12,6 +12,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildNotOlderThan, checkBuildPins, deriveBuildTag } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const SELF_ROUND = /^rr_(zx_\d{8}(?:_\d+)?)/.exec(path.basename(__filename, '.ts'))?.[1] ?? '';
 const ROOT = path.join(__dirname, '..');
 const RENDERER = path.join(ROOT, 'apps/worker-ant-desktop/renderer/src');

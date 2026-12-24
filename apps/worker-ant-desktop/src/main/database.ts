@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { TASK_TEMPLATES } from './core/task-templates.js';
+import { TASK_TEMPLATES, LEGACY_TEMPLATE_SEED_HASHES, TEMPLATE_SEED_HASH_SETTING, templateSeedHash } from './core/task-templates.js';
 import { PAUSE_REASON_STARTUP_SWEEP } from './core/pause-reason.js';
 import { pauseTask } from './core/pause-task.js';
 import { ansSeedCreds } from './core/ans-signed-request.js';
@@ -1356,14 +1356,52 @@ export function initDatabase(dataDir: string, dbName = 'worker-ant-server.db'): 
   // ===== B1: 任务模板种子化（内置模板 source='system'；后续匹配从表读取）=====
   // zx_20261005 M15：由「表空才种子」改为**逐 id `INSERT OR IGNORE`**——否则新增的内置示例模板
   //   只对新库可见，已装用户的库里永远补不上（上手第一跳的"跑出第一个成果"就少了现成素材）。
-  //   `OR IGNORE` 使已存在行（含用户编辑过/禁用过的系统模板）**不被回写覆盖**，即增不改。
+  // zx_20261222_8 R7-D：从「增不改」升级为「增 + 仅同步未被用户改过的旧种子」：
+  //   用 wa_settings['template.seed_hashes'] 记录上次种子内容指纹；行指纹 == 上次种子指纹 / 已知旧版指纹
+  //   且 source='system'、status='active' 时才 UPDATE 为新版内容；用户编辑过 / disabled / deleted /
+  //   非 system 的行一律保留不动（不覆盖、不复活、不改 source/priority/match_count）。
   const insTpl = db.prepare('INSERT OR IGNORE INTO wa_task_templates (id, name, category, description, subtasks, keywords, status, priority, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const selTpl = db.prepare('SELECT id, name, category, description, subtasks, keywords, status, source FROM wa_task_templates WHERE id = ?');
+  const updTpl = db.prepare("UPDATE wa_task_templates SET name = ?, category = ?, description = ?, subtasks = ?, keywords = ?, updated_at = datetime('now') WHERE id = ? AND source = 'system' AND status = 'active'");
+  let seedHashes: Record<string, string> = {};
+  try {
+    const hrow = db.prepare('SELECT value FROM wa_settings WHERE key = ?').get(TEMPLATE_SEED_HASH_SETTING) as { value?: string } | undefined;
+    if (hrow?.value) seedHashes = JSON.parse(hrow.value) as Record<string, string>;
+  } catch { seedHashes = {}; }
   let seeded = 0;
+  let synced = 0;
   for (const tpl of Object.values(TASK_TEMPLATES)) {
+    const newHash = templateSeedHash(tpl);
     const r = insTpl.run(tpl.id, tpl.name, tpl.category, tpl.description, JSON.stringify(tpl.subtasks), JSON.stringify(tpl.keywords), 'active', 0, 'system');
-    seeded += r.changes;
+    if (r.changes > 0) {
+      seeded += r.changes;
+      seedHashes[tpl.id] = newHash;
+      continue;
+    }
+    let existing: { id: string; name: string; category: string; description: string; subtasks: string; keywords: string; status: string; source: string } | undefined;
+    try { existing = selTpl.get(tpl.id) as typeof existing; } catch { existing = undefined; }
+    if (!existing || existing.source !== 'system' || existing.status !== 'active') continue;
+    let oldSub: unknown = existing.subtasks;
+    let oldKw: unknown = existing.keywords;
+    try { oldSub = JSON.parse(existing.subtasks); oldKw = JSON.parse(existing.keywords); } catch { /* 坏 JSON 按原值比指纹，不覆盖 */ }
+    const rowHash = templateSeedHash({ name: existing.name, category: existing.category, description: existing.description, subtasks: oldSub as never, keywords: oldKw as never });
+    if (rowHash === newHash) {
+      seedHashes[tpl.id] = newHash;
+      continue;
+    }
+    const prevHash = seedHashes[tpl.id] || LEGACY_TEMPLATE_SEED_HASHES[tpl.id];
+    if (!prevHash || rowHash !== prevHash) continue; // 用户编辑/未知来源：保留
+    const u = updTpl.run(tpl.name, tpl.category, tpl.description, JSON.stringify(tpl.subtasks), JSON.stringify(tpl.keywords), tpl.id);
+    if (u.changes > 0) {
+      synced += u.changes;
+      seedHashes[tpl.id] = newHash;
+    }
   }
+  try {
+    db.prepare("INSERT OR REPLACE INTO wa_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))").run(TEMPLATE_SEED_HASH_SETTING, JSON.stringify(seedHashes));
+  } catch { /* 设置表缺失不阻断启动 */ }
   if (seeded > 0) console.log('[DB] 已种子化任务模板:', seeded, '/', Object.keys(TASK_TEMPLATES).length);
+  if (synced > 0) console.log('[DB] 已同步内置任务模板更新:', synced);
 
   // 启动时重置残留状态（IM渠道不再重置，由initImIpc的启动恢复逻辑接管）
   // zx_20260917 M1: 逐条走 `pauseTask`（唯一写入口）——批量 UPDATE 落不下「因」，事后无人知道

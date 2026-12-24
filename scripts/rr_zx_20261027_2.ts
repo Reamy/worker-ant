@@ -21,6 +21,9 @@ import { checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
 import { collectTaskSubtree, deleteTaskSubtree } from '../apps/worker-ant-desktop/src/main/core/task-delete.js';
 import type { TaskJobDb } from '../apps/worker-ant-desktop/src/main/core/task-jobs.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }

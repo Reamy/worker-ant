@@ -417,6 +417,9 @@ const ARCHETYPE_KEYWORD_RULES: Array<{ pattern: RegExp; archetype: TaskArchetype
     archetype: 'analysis',
     reason: 'git 提交记录+汇总/周报=取事实做聚合（需 shell）',
   },
+  // zx_20261222_5 B2：推广运营题面（短题面也易落 conversation 兜底）⇒ document（含 write/promotion_ledger/browser 类）。
+  //   只认推广专用词，避免吞既有编码/调研题面；`产品推广营运规划方案编写` 仍由后续文档规则判 document。
+  { pattern: /(推广运营|推广发帖|发推文|推广巡检|评论巡检|私信巡检|推广周账|公众号|头条号|百家号|新媒体运营)/, archetype: 'document', reason: '推广运营/多平台文案=文档交付' },
   // 文档类：**文档/报告本身是交付物**——动词与文档名词紧邻（仅容"一份/技术/API/接口"这类定语）。
   //   zx_20261022_3：去掉 `写.*(文档|报告)` 的跨句松匹配——它把"把核对表写进证据文档"读成了写文档任务。
   { pattern: /生成.{0,20}(文档|报告|方案|计划|README|总结)/, archetype: 'document', reason: '明确文档生成意图' },
@@ -970,6 +973,12 @@ export function reassessComplexityDuringExecution(context: {
   currentSteps: number;
   cumulativeTokens: number;
   envErrors: number;
+  /**
+   * zx_20261222_1 W4（M-01）：任务自身估算的 token 数（`d.estTokens`；缺省/非正 ⇒ 只用标准阈值）。
+   * 病根：A_20261221_1 规划任务估 1.88M（document/35 步）却在 1.36M 时报「Token超标准任务预期(1361435>1000K)」
+   * ——阈值写死 1M 与任务自身估算分家，升级信号成噪声。
+   */
+  estimatedTokens?: number;
 }): { newLevel: ComplexityLevel; suggestedMaxSteps: number; reason: string } | null {
   if (context.originalLevel === 'complex') return null;
 
@@ -983,11 +992,17 @@ export function reassessComplexityDuringExecution(context: {
   }
 
   if (context.originalLevel === 'standard') {
-    if (context.cumulativeTokens > STANDARD_TOKEN_ESCALATION_THRESHOLD) {
+    // zx_20261222_1 W4：阈值取 `max(标准阈值, 任务自身估算)`——估算 1.88M 的任务在 1.36M 不算超预期；
+    //   无估算/估算 <1M 时与旧行为逐字相同（仍 1M）。
+    const est = Number(context.estimatedTokens);
+    const threshold = Number.isFinite(est) && est > 0
+      ? Math.max(STANDARD_TOKEN_ESCALATION_THRESHOLD, est)
+      : STANDARD_TOKEN_ESCALATION_THRESHOLD;
+    if (context.cumulativeTokens > threshold) {
       return {
         newLevel: 'complex',
         suggestedMaxSteps: 25,
-        reason: `Token超标准任务预期(${context.cumulativeTokens}>${Math.floor(STANDARD_TOKEN_ESCALATION_THRESHOLD / 1000)}K)`,
+        reason: `Token超标准任务预期(${context.cumulativeTokens}>${Math.floor(threshold / 1000)}K)`,
       };
     }
     if (context.envErrors >= 2) {

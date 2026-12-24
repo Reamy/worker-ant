@@ -37,6 +37,8 @@ import { initApprovalIpc } from './ipc/approval.ipc.js';
 import { setFeedbackEventEmitter } from './core/feedback-ingest.js';
 // zx_20261209_1 S6「评估维度与判据」：评估域事件发射器 + 维度基线事件（写侧真源 self-evolve-eval.ts）。
 import { ensureDimensionsBaseline, setEvalEventEmitter } from './core/self-evolve-eval.js';
+// zx_20261222_2 S2「生效后到期复盘」：复盘负向候选事件发射器（`self_evolve.impact_demote_candidate`）。
+import { setImpactReviewEmitter } from './core/self-evolve-impact-review.js';
 // S2（zx_20261208_4 §5）「可计数即计数，不造数」：导航徽标四数的**唯一计数真源**。
 //   ⚠ 本文件只用「算一次 / 注入显示端 / 合并刷新」三个口；不要在别处再算一份（第二落点即第二把尺）。
 import { setNavBadgesSink, scheduleNavBadgesRefresh } from './core/nav-badges.js';
@@ -91,6 +93,8 @@ import { createMobileDataPort } from './core/mobile-data.js';
 // zx_20261201_3 C4-b：任务完成回执的在场投递——设置 `presence.route` 缺省**开**（只写回执/走路由），
 //   桌面口播由 `presence.speak_desktop` 显式开；env `WA_PRESENCE_ROUTE=0` 仅作强制关（rr/运维）。
 import { deliverReceipt, endsFromTerminalRows } from './core/presence-deliver.js';
+// zx_20261221_1 S2（M-04）：20s 在场扫描的唯一真源（wa_tasks 执行态 ∪ wa_jobs running，按 taskId 去重）。
+import { collectPresenceSnapshot } from './core/presence-snapshot.js';
 import { createSystemSynth } from './core/tts-synth.js';
 import { terminalKindOf } from './core/external-terminals.js';
 // zx_20261018_2 批六「见新」：门态/门内调用**发生即上屏**（瞬态事件；面板轮询降为兜底）。
@@ -957,6 +961,9 @@ app.whenReady().then(async () => {
   //   降权与退役候选）与 EventStore 同点装配；并落一次维度基线事件（幂等——同版本只落一条，
   //   评估体系演进史可回放）。失败不阻断启动（评估域是旁路账，不是启动前置）。
   setEvalEventEmitter((type, data) => eventBus.emit(type, data));
+  // zx_20261222_2 S2：复盘负向候选事件（`self_evolve.impact_demote_candidate`）同点装配——
+  //   未注入 ⇒ 复盘段照写但事件不落库（结果里 emitterMissing=true 如实上告）。
+  setImpactReviewEmitter((type, data) => eventBus.emit(type, data));
   try { ensureDimensionsBaseline(db); } catch { /* 基线事件失败不阻断启动 */ }
 
   // 任务调度器：启动 Job 消费 + Cron + 超时检测
@@ -1487,24 +1494,15 @@ app.whenReady().then(async () => {
     //   **不新开定时器**（守住「不新增轮询」这条非目标）；值没变则不推（见 nav-badges 的「跃迁才说」）。
     scheduleNavBadgesRefresh(db);
     try {
-      const running = db.prepare("SELECT payload, started_at FROM wa_jobs WHERE status = 'running' AND type IN ('ai-task','resume-ai-task')").all() as Array<{ payload: string; started_at: string | null }>;
       const now = Date.now();
-      const presenceTasks: Array<{ taskId: string; projectId?: string; title: string; tokens: number; elapsedSec: number; staleSec: number; updatedAt: string | null }> = [];
-      const presenceRunKeys: string[] = []; // 与 presenceTasks 对齐: 每项 job started_at, 供超长回话"每 run 一次"判重
-      for (const j of running) {
-        const payload = (() => { try { return JSON.parse(j.payload) as { taskId?: string; projectId?: string }; } catch { return {} as { taskId?: string; projectId?: string }; } })();
-        const tid = payload.taskId;
-        if (!tid) continue;
-        const st = j.started_at ? new Date(j.started_at.replace(' ', 'T') + 'Z').getTime() : 0;
-        if (!st || now - st < 20_000) continue;
-        const elapsedSec = Math.floor((now - st) / 1000);
-        const tok = db.prepare('SELECT COALESCE(SUM(token_count), 0) AS t FROM wa_task_conversations WHERE task_id = ?').get(tid) as { t: number };
-        const tRow = db.prepare('SELECT title, updated_at FROM wa_tasks WHERE id = ?').get(tid) as { title: string; updated_at: string | null } | undefined;
-        const title = tRow?.title || '';
-        eventBus.emitTransient('task.heartbeat', { taskId: tid, task_id: tid, projectId: payload.projectId, title, tokens: tok.t, heartbeatElapsedSec: elapsedSec }).catch(() => {});
-        const upMs = tRow?.updated_at ? new Date(tRow.updated_at.replace(' ', 'T') + 'Z').getTime() : 0;
-        presenceTasks.push({ taskId: tid, projectId: payload.projectId, title, tokens: tok.t, elapsedSec, staleSec: upMs ? Math.max(0, Math.floor((now - upMs) / 1000)) : 0, updatedAt: tRow?.updated_at ?? null });
-        presenceRunKeys.push(j.started_at || '');
+      // zx_20261221_1 S2（M-04）：在场扫描真源 = wa_tasks 执行态（planning/preparing/executing/running）
+      //   ∪ wa_jobs running 作业，按 taskId 去重 ⇒ auto-pull 首跑（无作业行）同样在场；
+      //   取数/起跑回落/去重全在 core/presence-snapshot.ts（纯函数，rr 直跑真实现）；载荷形状与开关一字未改。
+      const presenceSnap = collectPresenceSnapshot(db, now);
+      const presenceTasks = presenceSnap.tasks;
+      const presenceRunKeys = presenceSnap.runKeys; // 与 presenceTasks 对齐: 每项 run 身份, 供超长回话"每 run 一次"判重
+      for (const p of presenceTasks) {
+        eventBus.emitTransient('task.heartbeat', { taskId: p.taskId, task_id: p.taskId, projectId: p.projectId, title: p.title, tokens: p.tokens, heartbeatElapsedSec: p.elapsedSec }).catch(() => {});
       }
       // D1/D2 (2026-09-08_1 空性·如实呈现实时 / 事上磨练): 最小化/离页在场可见(窗口标题+托盘 tooltip 带运行数)
       // + 托盘运行任务菜单(直达/暂停, ⚠无推进红标)——收口上轮 D1 缺口, 不展开窗口亦可处置僵尸。

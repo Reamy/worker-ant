@@ -60,6 +60,8 @@ import { listProposals, decideProposal, PROPOSAL_DECISIONS, verifyAppliedProposa
 //   受控回归跑不起来）。退役的判据/证据/人闸见 `self-evolve-retire.ts`（零 electron，rr 可直跑）。
 import { isRetiredStatus, retireProposal, scanRetireCandidates, undoRetire } from '../core/self-evolve-retire.js';
 import { impactSummary, proposalImpact } from '../core/self-evolve-impact.js';
+// zx_20261222_2 S2：待决提案的最近一次预验证段（解析 apply_result，不新建表、不写库）。
+import { parseLatestPreverify } from '../core/self-evolve-preverify.js';
 // zx_20261128_2 B3c：回归门真 runner（零 electron；repo root 由本文件传入）。
 import { runVerifyCmds } from '../core/self-evolve-verify-runner.js';
 // zx_20261122_1 M1「省·账」：模型实绩的只读出口（本文件只做壳；聚合在 core）。
@@ -156,31 +158,47 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
       return { data: { ok: true } };
     } catch { return { data: { ok: false } }; }
   });
+  // zx_20261224_1 性能：健康报告短缓存（15s）+ 交互档 quick_check；避免每次总览刷新在主线程跑 2s 全量 integrity_check。
+  let healthReportCache: { at: number; report: HealthReport } | null = null;
+  let healthReportInflight: Promise<HealthReport> | null = null;
+  const HEALTH_REPORT_TTL_MS = 15_000;
+  const getHealthReport = (): Promise<HealthReport> => {
+    const nowMs = Date.now();
+    if (healthReportCache && nowMs - healthReportCache.at < HEALTH_REPORT_TTL_MS) return Promise.resolve(healthReportCache.report);
+    if (healthReportInflight) return healthReportInflight;
+    const p = runHealthCheck({
+      db,
+      dbCheckMode: 'quick',
+      probeAns: async () => {
+        const r = await ansSignedRequest(resolveAnsCreds(db), ANS_HEALTH_PROBE_PATH, { timeoutMs: 3000, retries: 0 });
+        return { ok: r.ok, status: r.status, detail: r.detail };
+      },
+      scheduler: healthDeps.getScheduler ? healthDeps.getScheduler() : null,
+      heartbeatFile: healthDeps.heartbeatFile ?? null,
+      readTextFile: (p: string) => fsSync.readFileSync(p, 'utf8'),
+      diskFree: healthDeps.dataDir
+        ? () => {
+            const s = fsSync.statfsSync(healthDeps.dataDir as string);
+            return { total: Number(s.blocks) * Number(s.bsize), free: Number(s.bavail) * Number(s.bsize) };
+          }
+        : null,
+    }).then((r) => {
+      healthReportCache = { at: Date.now(), report: r };
+      return r;
+    }).finally(() => { healthReportInflight = null; });
+    healthReportInflight = p;
+    return p;
+  };
   ipcMain.handle('admin:health', async () => {
     try {
       // zx_20260930 M14-3: **真**健康自检（五面 × 三态 × 一句依据）。
       //   ① ANS：真发一次**受保护**请求（`/api/v1/models` 在 hmacAuth 下）——不是打公开的
       //      `/api/v1/health`，那只能证明"端口有人听"，证明不了三个认证头还认得（M9 的病）。
-      //   ② DB：`PRAGMA integrity_check` + 九张必要表在场。
+      //   ② DB：交互档 `PRAGMA quick_check(1)` + 九张必要表在场（全量 integrity_check 见健康报告缓存/离线；真库全量 ~2s）。
       //   ③ 调度器：进程内脉冲优先（`getScheduler`），拿不到才回落 `cron_heartbeat.json`（30 分钟阈值）。
       //   ④ IM：读 `wa_im_channels`，口径引 `imChannelEnabledSql()` 真源。
       //   ⑤ 资源：堆水位 + 磁盘剩余占比（`fs.statfs`）。
-      const report: HealthReport = await runHealthCheck({
-        db,
-        probeAns: async () => {
-          const r = await ansSignedRequest(resolveAnsCreds(db), ANS_HEALTH_PROBE_PATH, { timeoutMs: 3000, retries: 0 });
-          return { ok: r.ok, status: r.status, detail: r.detail };
-        },
-        scheduler: healthDeps.getScheduler ? healthDeps.getScheduler() : null,
-        heartbeatFile: healthDeps.heartbeatFile ?? null,
-        readTextFile: (p: string) => fsSync.readFileSync(p, 'utf8'),
-        diskFree: healthDeps.dataDir
-          ? () => {
-              const s = fsSync.statfsSync(healthDeps.dataDir as string);
-              return { total: Number(s.blocks) * Number(s.bsize), free: Number(s.bavail) * Number(s.bsize) };
-            }
-          : null,
-      });
+      const report: HealthReport = await getHealthReport();
 
       // zx_20261002 M12-3：五面状态**留档**（值变才写一条）——此前只有当下快照，"病是否变多变少"
       //   无从长期累计。写口是 `self-healing-monitor.logHealthTransitions`（本层顶层 import electron，
@@ -1317,6 +1335,11 @@ export function initAdminIpc(db: Database.Database, healthDeps: AdminHealthDeps 
           impact,
           /** 仅「已隔离 / 已退役」行有值：要不要建议退役、为什么（说得出因由才算数）。 */
           retire: retireById.get(row.id) ?? null,
+          /** zx_20261222_2 S2：最近一次预验证（无记录 ⇒ null，界面说「未跑」）。 */
+          preverify: (() => {
+            const pre = parseLatestPreverify(row.apply_result);
+            return pre ? { at: pre.at, verdict: pre.verdict } : null;
+          })(),
         };
       });
       let summary: unknown = null;

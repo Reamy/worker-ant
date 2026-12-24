@@ -51,6 +51,12 @@ import { feedbackMemoryApiOf, ingestFeedback } from '../feedback-ingest.js';
 import { emitKnowledgeChanged, emitModelAdvisorChanged } from '../refresh-events.js';
 // zx_20261204_4 S5：把「复盘判坏」接到自动停效（可解除；回滚仍只由人点）。
 import { runAutoQuarantine } from '../self-evolve-quarantine.js';
+// zx_20261222_2 S2「闭环最后一公里」：pending 预验证（跑既有 rr、不改状态）+ applied 到期复盘（负向只发候选）。
+import { buildPendingHealth } from '../self-evolve-pending-health.js';
+import { runPreverifyRound } from '../self-evolve-preverify.js';
+import { runImpactReviewRound } from '../self-evolve-impact-review.js';
+import { runVerifyCmds } from '../self-evolve-verify-runner.js';
+import { findRepoRoot } from '../ans-supervisor.js';
 // zx_20261124_1「准·常」：模型配置建议（每日；只产 pending，人工接受才落地）。
 import { runModelAdvisorScan } from '../model-advisor.js';
 // zx_20261128_2 B3b（RSI-2 真接通）：模型候选改进方案作业（开关缺省关）。
@@ -922,6 +928,76 @@ export function registerAllJobs(deps: JobDeps): void {
   // 启动后 5 分钟首跑（让影响窗口先有数据），此后每 24h。
   setTimeout(() => { scheduler.enqueue('self-evolve-quarantine', {}).catch(() => {}); }, 5 * 60_000);
   setInterval(() => { scheduler.enqueue('self-evolve-quarantine', {}).catch(() => {}); }, 24 * 3_600_000);
+
+  // ===== zx_20261222_2 S2「预验证」：待决提案在人工闸前先跑既有 rr（**不改状态**）=====
+  //   选条：`pending ∧ pending-health=holds ∧ verify_cmds 非空 ∧ 无 7 天内预验证记录`；
+  //   串行最多 3 条/轮（`PREVERIFY_MAX_PER_ROUND`）；只追加 apply_result 段
+  //   `[预验证 <ISO>] ok | failed:<cmd> | skipped:<reason>`；status 一动不动（人工闸不绕过）。
+  //   24h 一轮；启动后 2 分钟首跑（等库/作业装配就绪）。
+  let _selfEvolvePreverifyRunning = false;
+  scheduler.register('self-evolve-preverify', async () => {
+    if (_selfEvolvePreverifyRunning) return;
+    // zx_20261222_3 B4（M-15）：开关缺省开（readBoolSetting）；关 ⇒ 作业入口直接返回、不跑任何 rr。
+    if (!readBoolSetting(db, 'engine.self_evolve_preverify_on')) return;
+    _selfEvolvePreverifyRunning = true;
+    try {
+      const nowMs = Date.now();
+      const h = buildPendingHealth(db, { nowMs });
+      const repoRoot = findRepoRoot(__dirname);
+      const r = await runPreverifyRound(db, {
+        nowMs,
+        health: h,
+        runVerify: (cmds) => runVerifyCmds(cmds, repoRoot ? { repoRoot } : {}),
+      });
+      if (r.results.length > 0) {
+        logger.info({
+          scanned: r.scanned,
+          selected: r.results.length,
+          ok: r.results.filter((x) => x.verdict === 'ok').length,
+          failed: r.results.filter((x) => x.verdict === 'failed').length,
+          skipped: r.results.filter((x) => x.verdict === 'skipped').length,
+        }, '待决提案预验证完成（状态不变，人工闸照旧）');
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '待决提案预验证作业失败（不影响主流程）');
+    } finally {
+      _selfEvolvePreverifyRunning = false;
+    }
+  });
+  // 启动后 2 分钟首跑，此后每 24h。
+  setTimeout(() => { scheduler.enqueue('self-evolve-preverify', {}).catch(() => {}); }, 2 * 60_000);
+  setInterval(() => { scheduler.enqueue('self-evolve-preverify', {}).catch(() => {}); }, 24 * 3_600_000);
+
+  // ===== zx_20261222_2 S2「复盘」：applied 满 7 天且无复盘记录 ⇒ 调既有 proposalImpact 到期复盘 =====
+  //   结果追加 `apply_result` 段 `[复盘 <ISO>] …`；负向（worse / flat：同类拒绝频率未降或回升）
+  //   ⇒ emit `self_evolve.impact_demote_candidate`（**只陈述事实**；降权仍走既有隔离路径、由人确认）。
+  //   24h 一轮；启动后 6 分钟首跑（让影响窗口先有数据）。
+  let _selfEvolveImpactReviewRunning = false;
+  scheduler.register('self-evolve-impact-review', async () => {
+    if (_selfEvolveImpactReviewRunning) return;
+    // zx_20261222_3 B4（M-15）：开关缺省开（readBoolSetting）；关 ⇒ 作业入口直接返回。
+    if (!readBoolSetting(db, 'engine.self_evolve_impact_review_on')) return;
+    _selfEvolveImpactReviewRunning = true;
+    try {
+      const r = runImpactReviewRound(db, { nowMs: Date.now() });
+      if (r.reviewed.length > 0) {
+        logger.info({
+          scanned: r.scanned,
+          reviewed: r.reviewed.length,
+          negative: r.reviewed.filter((x) => x.negative).length,
+          emitted: r.reviewed.filter((x) => x.emitted).length,
+          emitterMissing: r.emitterMissing,
+        }, '生效提案到期复盘完成（负向只发候选，降权仍由人拍板）');
+      }
+    } catch (err) {
+      logger.warn({ errMsg: (err as Error).message }, '生效提案到期复盘作业失败（不影响主流程）');
+    } finally {
+      _selfEvolveImpactReviewRunning = false;
+    }
+  });
+  // 启动后 6 分钟首跑，此后每 24h。
+  setTimeout(() => { scheduler.enqueue('self-evolve-impact-review', {}).catch(() => {}); }, 6 * 60_000);
+  setInterval(() => { scheduler.enqueue('self-evolve-impact-review', {}).catch(() => {}); }, 24 * 3_600_000);
 
   // ===== zx_20261124_1「准·常」：模型配置建议 =====
   //   只产 `pending`；用户在模型页点接受才经 ANS API 落地。

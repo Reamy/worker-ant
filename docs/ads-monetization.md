@@ -260,3 +260,7 @@ node scripts/ads-publish.mjs deploy
 
 - 广告点击现在**即时触发**待报事件 flush，并保留周期补报；仍是匿名五字段（`event_id / campaign_id / surface / kind / occurred_at`），不读 IP / UA / Cookie。
 - 管理端（所有者本机独立 Electron 应用，`apps/_local-admin/`，不进公开仓）新增「广告管理」页签可读写 `site/ads.json` 并触发部署；公开仓只包含本目录的静态 `ads.json` 与 `_worker.js`。
+
+## 10. v0.15.0 补充（2026-12-24）
+
+- 官网随 v0.15.0 同步部署（`site/index.html` 下载入口指向 v0.15.0 Release，`styles.css?v=0.15.0`）；`ads.json` 5 条 campaign 与 `no-cache` 口径不变；广告统计不读取 IP/UA/Cookie。

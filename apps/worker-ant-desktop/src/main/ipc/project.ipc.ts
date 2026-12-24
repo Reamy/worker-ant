@@ -1238,7 +1238,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
       let execStartedAt: string | null = null;
       try {
         const r = db.prepare(
-          "SELECT MIN(occurred_at) AS at FROM wa_event_log WHERE aggregate_id = ? AND event_type = 'task.status_changed' AND json_valid(payload) AND json_extract(payload, '$.new_status') = 'executing'",
+          "SELECT MIN(occurred_at) AS at FROM wa_event_log WHERE aggregate_type = 'task' AND aggregate_id = ? AND event_type = 'task.status_changed' AND json_valid(payload) AND json_extract(payload, '$.new_status') = 'executing'",
         ).get(id) as { at?: string | null } | undefined;
         execStartedAt = r?.at ?? null;
       } catch { execStartedAt = null; }
@@ -1969,7 +1969,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
             const fromMetrics = Number(humanCtx.execution_metrics?.stepsUsed);
             if (Number.isFinite(fromMetrics) && fromMetrics > 0) return fromMetrics;
             try {
-              return (db.prepare("SELECT COUNT(*) AS c FROM wa_event_log WHERE aggregate_id = ? AND event_type = 'task.step_finished'").get(id) as { c: number }).c;
+              return (db.prepare("SELECT COUNT(*) AS c FROM wa_event_log WHERE aggregate_type = 'task' AND aggregate_id = ? AND event_type = 'task.step_finished'").get(id) as { c: number }).c;
             } catch { return 0; }
           })();
           const realTokens = Number(humanCtx.tokens_used) || 0;
@@ -3482,7 +3482,7 @@ export function initProjectIpc(db: Database.Database, dataDir: string, memoryGet
   ipcMain.handle('task:events', async (_event, { id }: { id: string }) => {
     try {
       const events = db.prepare(
-        "SELECT * FROM wa_event_log WHERE aggregate_id = ? ORDER BY occurred_at DESC LIMIT 50"
+        "SELECT * FROM wa_event_log WHERE aggregate_type = 'task' AND aggregate_id = ? ORDER BY occurred_at DESC LIMIT 50"
       ).all(id);
       return { data: events };
     } catch (err) {

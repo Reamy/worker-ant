@@ -62,8 +62,9 @@ function groupWiring(): void {
     'C3 用户确认接受未判完成时，凭据如实记 unjudged（含应答持久化裁定）');
 
   const agent = fs.readFileSync('apps/worker-ant-desktop/src/main/core/agent-executor.ts', 'utf8');
-  ok(agent.includes("if (!o.acceptanceUnjudged && (accVerdict === 'failed' || accVerdict === 'unjudged'))"),
-    'C4 completionCapFloors 支持跳过旧账压降');
+  // zx_20261221_2 B5 改钉（更强）：跳过旧账压降的判据扩为「未判成 ∨ 用户已接受已判未达」两旗同用
+  ok(agent.includes("if (!o.acceptanceUnjudged && !o.acceptanceFailedAccepted && (accVerdict === 'failed' || accVerdict === 'unjudged'))"),
+    'C4 completionCapFloors 支持跳过旧账压降（未判成 / 用户已接受已判未达两旗）');
 
   const ui = fs.readFileSync('apps/worker-ant-desktop/renderer/src/components/task/TaskAcceptance.tsx', 'utf8');
   const iFailedMap = ui.indexOf('(acceptanceCheck.failed ?? []).map');

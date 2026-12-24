@@ -18,6 +18,9 @@ import { checkBuildPins } from './lib/rr-pins.js';
 import { extractDeferredItems, createVerificationFixTask } from '../apps/worker-ant-desktop/src/main/core/verification-issues.js';
 import { noticeRootDeadDepTasks } from '../apps/worker-ant-desktop/src/main/core/self-healing-monitor.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

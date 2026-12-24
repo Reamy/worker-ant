@@ -21,7 +21,11 @@
  * 故其句子只陈述"偏离了什么"与"去哪看"，不给恢复引导、不出现任何状态词。
  */
 
-import { boolSetting } from './settings-bool.js';
+import { boolSetting, readBoolSetting } from './settings-bool.js';
+// zx_20261223_1 S2「用户情绪 → 回执语气」：项目级最近反馈（7 天 TTL）→ 回执开场一句（纯判据模块）。
+//   `neutral` 或开关 `im.notice_affect` 关 ⇒ 输出逐字等于现状；**状态词仍只由本文件现查 DB 得出**
+//   （情绪只影响开场句，不改状态词、不改变任何调用点签名）。
+import { affectLeadOf, latestFeedbackAffect, type Affect } from './affect-tone.js';
 import { buildPauseNotice, recordedPauseReason } from './pause-reason.js';
 import { parseDepIds } from './dep-graph.js';
 import { MAX_CHILD_BREADTH, countActiveChildren } from './task-accounting.js';
@@ -400,11 +404,43 @@ function injectedMemoryCountLine(db: TaskNoticeDb, taskId: string): string {
   }
 }
 
+/**
+ * zx_20261223_1 S2：任务的 `project_id`（**项目级**情绪作用域的取项目口）。
+ * 老库无该列 / 读不到 ⇒ `''`（不猜项目；`latestFeedbackAffect` 拿到空 projectId 直接 `neutral`）。
+ */
+function taskProjectIdOf(db: TaskNoticeDb, taskId: string): string {
+  try {
+    const row = db.prepare('SELECT project_id FROM wa_tasks WHERE id = ?').get(taskId) as
+      | { project_id?: unknown }
+      | undefined;
+    return typeof row?.project_id === 'string' ? row.project_id : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * zx_20261223_1 S2「用户情绪 → 回执语气」：本次通知的情绪档（**默认接线**，不留悬空入参）。
+ *
+ *   - `extra.affect` 显式覆盖优先（测试 / 调用方覆盖用）；
+ *   - 开关 `im.notice_affect`（`readBoolSetting`，缺省开）关 ⇒ `neutral`（逐字回现状）；
+ *   - 开 ⇒ 按任务所属项目取**同项目**最近一条反馈（7 天 TTL）；无项目 / 无记录 / 缺表 / 坏 JSON ⇒ `neutral`。
+ *
+ * ⚠ 情绪**不改状态词**：`level` / 状态词仍由本函数开头现查 DB 得出（同一把尺，不谎报）。
+ */
+function resolveAffect(db: TaskNoticeDb, taskId: string, override?: Affect): Affect {
+  if (override !== undefined) return override;
+  if (!readBoolSetting(db, 'im.notice_affect')) return 'neutral';
+  const projectId = taskProjectIdOf(db, taskId);
+  if (!projectId) return 'neutral';
+  return latestFeedbackAffect(db, { projectId, nowMs: Date.now() });
+}
+
 export function buildTaskNotice(
   db: TaskNoticeDb,
   taskId: string,
   kind: TaskNoticeKind,
-  extra?: { detail?: string; options?: readonly string[]; replyMoreHint?: string },
+  extra?: { detail?: string; options?: readonly string[]; replyMoreHint?: string; affect?: Affect },
 ): TaskNotice {
   const singleSource = boolSetting(
     (() => {
@@ -556,6 +592,18 @@ export function buildTaskNotice(
       body = `任务「${name}」${word}，等待你回复/决策。${detail ? `\n${detail}` : ''}`;
       message = `${ICON[level]} ${body}`;
       break;
+  }
+
+  // zx_20261223_1 S2「用户情绪 → 回执语气」：默认接线——按**项目级**最近反馈派生情绪档，
+  //   非 neutral 时在结论行之后补一句开场（不改状态词：上面现查 DB 的状态词一个字不动）。
+  //   neutral / 开关关 ⇒ 这里是空操作，body 一个字都不碰（输出逐字等于现状）。
+  //   `goal_deviation` 走上面的提前返回（偏离不是状态事态、不声明状态），不插情绪开场。
+  const affectLead = affectLeadOf(resolveAffect(db, taskId, extra?.affect));
+  if (affectLead) {
+    const bodyLines = body.split('\n');
+    body = bodyLines.length > 1
+      ? `${bodyLines[0]}\n${affectLead}\n${bodyLines.slice(1).join('\n')}`
+      : `${bodyLines[0]}\n${affectLead}`;
   }
 
   // zx_20261211_5 S5「一屏可答」: IM 单串经唯一 `buildOutboundEnvelope` 拼装三件套。

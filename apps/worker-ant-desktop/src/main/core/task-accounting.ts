@@ -807,6 +807,11 @@ export function collectMilestones(text: string | null | undefined): Set<string> 
   for (const m of scanText.matchAll(re)) {
     const num = Number(m[1]);
     if (!Number.isFinite(num)) continue;
+    // zx_20261222_2 S3（G7）：**声明号段**下小数 token 是小节号、不是里程碑——`Number('1.1') = 1.1`
+    //   落在 `S1–S2` 的 `[1,2]` 区间内被放过（本方案 v1 的 `### S1.1`–`S1.5` 因此登成 5 枚伪里程碑）。
+    //   只收整数号且 `min ≤ n ≤ max`；无声明时逐字保旧行为（`## M2.5` 仍是一枚，保 G9）。
+    //   不另立取号正则：仅在本唯一入口加这一条过滤。
+    if (scheme && String(m[1] ?? '').includes('.')) continue;
     if (scheme && (num < scheme.min || num > scheme.max)) continue;
     if (isMilestoneRoundRef(scanText, m.index ?? 0)) continue;
     if (structuralAllowed && !structuralAllowed.has(String(m[0]).toUpperCase())) continue;

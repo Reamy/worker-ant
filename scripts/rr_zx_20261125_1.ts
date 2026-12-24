@@ -36,6 +36,9 @@ import { positionLedger, projectLedger, userLedger } from '../apps/worker-ant-de
 import { computeDiff } from '../apps/worker-ant-desktop/src/main/core/file-diff.js';
 import { collectFileChangeEvents } from '../apps/worker-ant-desktop/src/main/core/file-change-log.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

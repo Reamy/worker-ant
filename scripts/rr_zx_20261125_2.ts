@@ -29,6 +29,9 @@ import { readNumberSetting } from '../apps/worker-ant-desktop/src/main/core/sett
 import { validateOutput } from '../apps/worker-ant-desktop/src/main/core/output-validator.js';
 import { deliverablePathVerdict } from '../apps/worker-ant-desktop/src/main/core/tools/write.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

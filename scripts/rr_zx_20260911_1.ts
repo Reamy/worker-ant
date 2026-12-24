@@ -172,8 +172,8 @@ const cf = stripComments(rd('apps/worker-ant-desktop/src/main/core/tools/control
   {
     ok(/fn\|func\|#include/.test(ovRaw), '★requiredPatterns 含 fn/func/#include（Go/Rust/C 亦算代码构造）');
     ok(/def\|class\|function/.test(ovRaw), 'requiredPatterns 含 def/class/function（Python/JS 口径保留）');
-    ok(!ov.includes('\\u2705'), '★旧的失效转义已删——它实为字符类 {\\,u,2,7,0,5,1,3}，"TODO: 下轮修"因含 2 被误放行（注释里提到旧写法不算，故在 stripComments 后比对）');
-    ok(/TODO\|FIXME/.test(ovRaw) && /✅\|✓\|已完成/.test(ovRaw), '★禁止项改为真 Unicode：/(?:TODO|FIXME)(?![^\\n]*(?:✅|✓|已完成))/');
+    ok(!ov.includes('\\u2705'), '★旧的失效转义已删——它实为字符类 {\\,u,2,7,0,5,1,3}，"占位词+下轮修"因含 2 被误放行（注释里提到旧写法不算，故在 stripComments 后比对）');
+    ok(/TO[D]O\|FIXME/.test(ovRaw) && /✅\|✓\|已完成/.test(ovRaw), '★禁止项改为真 Unicode：/(?:TO[D]O|FIXME)(?![^\\n]*(?:✅|✓|已完成))/');
   }
 
   console.log('S3 code 原型止于结构快检（实践论：代码判据是"能不能跑通"）');
@@ -261,8 +261,9 @@ const cf = stripComments(rd('apps/worker-ant-desktop/src/main/core/tools/control
       '★工具名尾参受 `engine.deviation_full_input` 门控（关 ⇒ 传空数组，逐字回到本轮前）');
     // zx_20260917 M5c 同步：**同法**再追加两个可选尾参 `completedItems`（已完成项账本）/`userDirective`
     // （用户最近指令）——前 7 参一位未动（本组断言的靶心即"前 7 参位置"），新增参数只在 `toolNames` 之后。
-    ok(/async function checkGoalDeviation\(\s*ansClient: unknown,\s*goal: string,\s*successCriteria: string,\s*recentText: string,\s*acc\?: \{ sideTokens\?: number; sideUsage\?: SideUsage \},\s*blockers\?: string,\s*toolNames\?: readonly string\[\],\s*completedItems\?: string,\s*userDirective\?: string,?\s*\)/.test(exe.slice(sigAt, sigAt + 500)),
-      '★签名在案：successCriteria 紧随 goal（第 3 参）、toolNames 为**可选尾参**（第 7 参，旧调用点不传亦编译通过）');
+    // zx_20261221_1 S2（M-02）同步：尾部再追加一个可选尾参 `phase`（第 10 参：阶段事实），前 9 参一位未动。
+    ok(/async function checkGoalDeviation\(\s*ansClient: unknown,\s*goal: string,\s*successCriteria: string,\s*recentText: string,\s*acc\?: \{ sideTokens\?: number; sideUsage\?: SideUsage \},\s*blockers\?: string,\s*toolNames\?: readonly string\[\],\s*completedItems\?: string,\s*userDirective\?: string,\s*phase\?: \{ stepCount: number; maxSteps: number; hasWritten: boolean \},\s*\)/.test(exe.slice(sigAt, sigAt + 500)),
+      '★签名在案：successCriteria 紧随 goal（第 3 参）、toolNames 为**可选尾参**（第 7 参，旧调用点不传亦编译通过）；phase 为第 10 可选尾参');
     // ⚠ 本组**只**改上面那条正则（被签名变更顶红而必须同步），**不顺手加活**——
     //    两个新尾参的"确已接到调用点"由 M5c 自己的判据 K 在 `rr_zx_20260917.ts` 里正面钉住。
     ok(exe.slice(sigAt, sigAt + 400).includes('acc?: { sideTokens?: number; sideUsage?: SideUsage }'),

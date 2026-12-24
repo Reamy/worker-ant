@@ -39,6 +39,9 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/agent-executor.js';
 import { resolveMaxSteps } from '../apps/worker-ant-desktop/src/main/core/step-budget.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 

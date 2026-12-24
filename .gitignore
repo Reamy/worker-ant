@@ -46,6 +46,8 @@ Cargo.lock
 
 # Desktop release
 apps/worker-ant-desktop/release/
+# 管理端本地安装件（zx_20261220_7；本机安装用，不入库）
+apps/_local-admin/release/
 # 随包 ANS 运行时（scripts/stage-ans-runtime.mjs 生成；106MB 依赖闭包，由打包步骤重建，不入库）
 apps/worker-ant-desktop/ans-runtime/
 

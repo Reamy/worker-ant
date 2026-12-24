@@ -39,6 +39,9 @@ import { readBoolSetting } from '../apps/worker-ant-desktop/src/main/core/settin
 // zx_20261217_2 热修（M-17）：task:create 切片窗口新增 depends_on 原子落库——归一用真实现注入（不在脚本里复刻）。
 import { parseDepIds } from '../apps/worker-ant-desktop/src/main/core/dep-graph.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }
@@ -401,9 +404,12 @@ console.log('\n【S4】调用面穷举——renderer 内 task 创建调用点恰
   })).filter((h) => h.n > 0);
   // zx_20261204_8 S3「一句话下达」新增第四个建单入口（`DispatchComposer`）——**不是放宽**：新入口同样必须带键，
   //   故期望表加它，并（下一段）逐位核它把键落在 `clientRequestId` 槽。
-  const expected = ['components/task/DispatchComposer.tsx', 'hooks/useMilestoneBoard.ts', 'pages/TaskDetailPage.tsx', 'pages/TasksPage.tsx'];
+  // zx_20261221_1 S1：详情页的建单调用随「任务详情页扁平化重构」下沉到 `hooks/useTaskDetailState.ts`
+  //   （同一处调用、同一个幂等键，只是换了载体）；而详情面合并读取器让旧路径 `pages/TaskDetailPage.tsx`
+  //   读到「详情面合并文本」（含该调用）故扫描同时命中两者。判据仍钉「每处恰 1 个调用点、无漏传键的第二入口」。
+  const expected = ['components/task/DispatchComposer.tsx', 'hooks/useMilestoneBoard.ts', 'hooks/useTaskDetailState.ts', 'pages/TaskDetailPage.tsx', 'pages/TasksPage.tsx'];
   eq(hits.map((h) => h.rel).sort(), expected,
-    `renderer 内 task 创建调用点恰 4 处（实测扫描面 ${walk(R).length} 个 .ts/.tsx）`);
+    `renderer 内 task 创建调用点恰 4 处（详情面 S1 后：调用点 4 个 -> 文件命中含详情面合并读取）实测扫描面 ${walk(R).length} 个 .ts/.tsx`);
   eq(hits.every((h) => h.n === 1), true, '每处文件内恰 1 个调用点（不存在"漏传键的第二个入口"）');
   // zx_20261202_7 S2：新增的方案板建单入口也必须带 clientRequestId（不能因为"新入口"绕过幂等键）。
   const hookSrc = stripComments(fs.readFileSync(path.join(R, 'hooks/useMilestoneBoard.ts'), 'utf-8'));

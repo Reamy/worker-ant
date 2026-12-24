@@ -19,6 +19,9 @@ import {
 import { classifyAppEvent } from '../apps/worker-ant-desktop/src/main/core/app-event-channel.js';
 import { APPROVAL_LIVE_TYPES } from '../apps/worker-ant-desktop/renderer/src/lib/approval-live.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

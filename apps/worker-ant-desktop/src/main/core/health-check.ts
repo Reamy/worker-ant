@@ -119,6 +119,12 @@ export interface HealthDeps {
   memory?: (() => { heapUsed: number; rss: number }) | null;
   /** 时刻源（G-4：判据不得依赖真实墙钟）。 */
   now?: (() => number) | null;
+  /**
+   * zx_20261224_1 性能：DB 完整性检查档位。
+   *   `full`（缺省）＝`PRAGMA integrity_check`（真库 ~2s，测试/离线/定时用）；
+   *   `quick`＝`PRAGMA quick_check(1)`（~0.47s，交互健康卡用；不做索引/表内容交叉核对，依据文案如实写 quick_check）。
+   */
+  dbCheckMode?: 'full' | 'quick';
 }
 
 async function checkAns(deps: HealthDeps, now: () => number): Promise<HealthItem> {
@@ -144,15 +150,18 @@ async function checkAns(deps: HealthDeps, now: () => number): Promise<HealthItem
 
 function checkDb(deps: HealthDeps): HealthItem {
   const label = 'DB 完整性';
+  const quick = deps.dbCheckMode === 'quick';
+  const pragmaName = quick ? 'quick_check' : 'integrity_check';
   let integrity = '';
   try {
-    const rows = deps.db.prepare('PRAGMA integrity_check').all() as Array<Record<string, unknown>>;
-    integrity = String((rows[0] as { integrity_check?: unknown } | undefined)?.integrity_check ?? '');
+    const rows = deps.db.prepare(quick ? 'PRAGMA quick_check(1)' : 'PRAGMA integrity_check').all() as Array<Record<string, unknown>>;
+    const row = rows[0] as Record<string, unknown> | undefined;
+    integrity = String((row?.integrity_check ?? row?.quick_check ?? ''));
   } catch (e) {
     return { key: 'db', label, level: 'unavailable', evidence: `完整性检查无法执行：${(e as Error)?.message ?? String(e)}` };
   }
   if (integrity !== 'ok') {
-    return { key: 'db', label, level: 'unavailable', evidence: `integrity_check 返回「${integrity || '(空)'}」` };
+    return { key: 'db', label, level: 'unavailable', evidence: `${pragmaName} 返回「${integrity || '(空)'}」` };
   }
   const missing: string[] = [];
   for (const t of NEEDED_TABLES) {
@@ -168,7 +177,7 @@ function checkDb(deps: HealthDeps): HealthItem {
   if (missing.length > 0) {
     return { key: 'db', label, level: 'degraded', evidence: `缺 ${missing.length} 张必要表：${missing.join('、')}` };
   }
-  return { key: 'db', label, level: 'ok', evidence: `integrity_check=ok，${NEEDED_TABLES.length} 张必要表齐备` };
+  return { key: 'db', label, level: 'ok', evidence: `${pragmaName}=ok，${NEEDED_TABLES.length} 张必要表齐备` };
 }
 
 function checkScheduler(deps: HealthDeps, now: () => number): HealthItem {

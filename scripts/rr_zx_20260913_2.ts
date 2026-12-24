@@ -28,6 +28,9 @@ import { collectSubtreeIds } from '../apps/worker-ant-desktop/src/main/core/task
 import { checkBuildPins } from './lib/rr-pins.js';
 import { engineSrc } from './lib/rr-engine-src.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
   if (cond) { pass++; console.log(`  ✓ ${label}${detail ? ` — ${detail}` : ''}`); }

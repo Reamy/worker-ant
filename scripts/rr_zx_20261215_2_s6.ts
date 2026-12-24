@@ -52,6 +52,9 @@ import {
   type ModelSelection,
 } from '../apps/worker-ant-desktop/src/main/core/model-selection.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 

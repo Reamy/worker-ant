@@ -37,8 +37,11 @@ import { categoryStrengthOf, normalizeModelKey, TASK_FIT_CATEGORY_LABEL, type Ta
 import { taskCategoryOf } from './model-category-fit.js';
 // zx_20261107_1 B6：选型五要素的**结构化载体**（行体由它派生，落 `context_json.model_selection`）。
 import { formatModelSelectionReason, degradeNoticeText, persistModelSelection, type ModelSelection, type ModelSelectionPinned } from './model-selection.js';
+import { applyEndpointHop, type EndpointHop } from './model-hop.js';
 import { resolvePinnedModel } from './model-preference.js';
 import { readModelAvoid } from './model-avoid.js';
+// zx_20261222_3 B5（M-18）：配额耗尽短期熔断（选型期并入 excludeUrls，到期自动失效）。
+import { activeQuotaCooldownUrls } from './quota-cooldown.js';
 import { createLogger } from './logger.js';
 // zx_20261214_4 S1: `chat/completions` 全路径的唯一真源（`packages/ans-client/src/chat-url.ts`），
 //   桌面探活复核不另手拼一份（`/v1`、`/v1beta` 等 URL 形态由它按 url 自身结构处理）。
@@ -185,20 +188,7 @@ export function capabilityMatchLabel(
  * ⚠ `capabilities` 声明为 `unknown`：值可能是**键缺席**（旧 ANS / 旧账）、数组、或脏数据，
  *   一律交 `compareModelCapabilities` 按"是不是数组"判（不在这里就地假定它是数组）。
  */
-interface EndpointHop {
-  url?: string;
-  api_key?: string;
-  model_name?: string;
-  capabilities?: unknown;
-  context_window?: unknown;
-  // zx_20261107_1 B6：降级/沿用换路时，费用与供应商身份必须**随跳走**——否则账上仍按上一跳的价归因。
-  input_price_per_1k?: unknown;
-  output_price_per_1k?: unknown;
-  /** zx_20261219_3 S3：缓存命中价随跳走（换路后仍按真实缓存价计费）。 */
-  cache_read_price_per_1k?: unknown;
-  provider_id?: unknown;
-  provider_currency?: unknown;
-}
+// zx_20261222_1 W1：`EndpointHop` 类型已收进 `model-hop.ts`（同源导出，见顶部 import）。
 
 /** 策略引擎在执行前闸口判了暂停 ⇒ 本段就此收尾，调用方须立刻 `return { content, steps: 0 }`。 */
 export interface ModelSelectStopped {
@@ -335,11 +325,15 @@ export async function selectModelForTask(o: {
     }
   }
   // zx_20261213_2 B3（F9）：带上次挂起端点的冷却避让（未过期的才带；过期条目 readModelAvoid 会滤掉）。
+  // zx_20261222_3 B5（M-18）：另并入进程内「配额耗尽至 reset 时刻」短期熔断的端点（activeQuotaCooldownUrls）——
+  //   同一 `excludeUrls` 机制由 ANS matcher 过滤；全避开时 matcher 回落保可用（既有契约）。
+  let avoidUrls: string[] = [];
   try {
     const prev = JSON.parse(taskCtxJson || '{}') as Record<string, unknown>;
-    const avoid = readModelAvoid(prev, Date.now());
-    if (avoid.length > 0) (modelReq as Record<string, unknown>).excludeUrls = avoid;
+    avoidUrls = readModelAvoid(prev, Date.now());
   } catch { /* 坏 ctx 不带避让 */ }
+  const excludeUrls = [...new Set([...avoidUrls, ...activeQuotaCooldownUrls(Date.now())])];
+  if (excludeUrls.length > 0) (modelReq as Record<string, unknown>).excludeUrls = excludeUrls;
   const modelResult = await ansClient.getOptimalModel(modelReq as Parameters<typeof ansClient.getOptimalModel>[0]) as Record<string, unknown>;
   // zx_20261212_2 B12（F9/F32）：辅助路排除 reasoning 后零命中，ANS 会放宽回退；如实留 WARN。
   if (modelResult.capabilityFallback === 'exclude') {
@@ -381,16 +375,9 @@ export async function selectModelForTask(o: {
    *   那支是**账户级故障的降级路**，备用也不合格＝"没有可用模型"，该抛；本处是"主端点已死、备用来救场"，
    *   两情形不同，故处置不同——**别把两处"统一"起来**（那是把一条真结论抹平成一句口号）。
    */
-  const applySwap = (hop: EndpointHop, apiKeyPolicy: 'reuse' | 'drop') => {
-    modelResult.url = hop.url || modelResult.url;
-    modelResult.model_name = hop.model_name || modelResult.model_name;
-    modelResult.api_key = hop.api_key || (apiKeyPolicy === 'reuse' ? modelResult.api_key : '') || '';
-    if (Array.isArray(hop.capabilities)) modelResult.capabilities = hop.capabilities;
-    else delete modelResult.capabilities;
-    // zx_20261107_1 B6：费用与供应商身份随跳走（旧 ANS 缺席时保持前值——"没有这个数"不改写已有真值）。
-    for (const k of ['input_price_per_1k', 'output_price_per_1k', 'cache_read_price_per_1k', 'provider_id', 'provider_currency'] as const) {
-      if (hop[k] !== undefined) modelResult[k] = hop[k];
-    }
+  const applySwap = (hop: EndpointHop, apiKeyPolicy: 'reuse' | 'drop', opts?: { replaceMeta?: boolean }) => {
+    // zx_20261222_1 W1：换路应用收进零依赖纯模块 `model-hop.ts`（rr 直跑真实现）。
+    applyEndpointHop(modelResult, hop, apiKeyPolicy, opts);
   };
 
   // zx_20261211_2 ③ 同能力成本护栏：主选非 cost-optimal 时，再按「同能力 + 最便宜」问一次；
@@ -482,7 +469,7 @@ export async function selectModelForTask(o: {
     // zx_20260930 M10: 换路写法**收进 `applySwap` 一处**（此前这里自己写四行）。
     //   `'drop'` = **不沿用旧钥匙**：这一跳是**另一家** provider，旧钥匙属于那个触发账户级故障的
     //   坏账户（zx_20260929 §4-17）。`capabilities` 随跳走，由 `applySwap` 一并处理（M6-1c）。
-    applySwap(sdkFallbackCfg, 'drop');
+    applySwap(sdkFallbackCfg, 'drop', { replaceMeta: true });
     logger.warn({ taskId: taskId.slice(0, 8), provider: sdkFallbackCfg.url, model: sdkFallbackCfg.model_name }, '账户级故障→切换到备用 provider');
     insertSystemNoticeOnce(
       db, taskId,

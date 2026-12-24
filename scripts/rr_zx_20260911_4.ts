@@ -837,9 +837,12 @@ async function m4(): Promise<void> {
     ok(st.get(SHAPE_MATCHED)?.status === 'completed', '形状命中者 test_a20260911_1.py 现按真实产出提升（D3：判据不认长相）', String(st.get(SHAPE_MATCHED)?.status));
     const ruler = docNotProbe('');
     const globClauses = [...ruler.matchAll(/NOT GLOB '([^']+)'/g)].map((m) => m[1]!);
-    ok(globClauses.length === 6
-      && globClauses.every((g) => /^\*\/\[0-9\](?:\[0-9\])?_(?:verify|probe|tmp)\*$/.test(g)),
-      '反证：生产判据已无**形状** GLOB（仅存已宣告标记的 1–2 位数字前缀 6 条；本夹具该行被放行的成因）', ruler);
+    // zx_20261223_2 B2（M-16）：新增「`_probe` token」已宣告形态 6 条（`*_<1–2位轮次>_probe<0–2位编号>.*`）；
+    //   仍不许 `test_`/`?`/裸关键词等按长相推断的 GLOB（改钉更强形状，不放宽）。
+    const isDeclaredGlob = (g: string) => /^\*\/\[0-9\](?:\[0-9\])?_(?:verify|probe|tmp)\*$/.test(g)
+      || /^\*_\[0-9\](?:\[0-9\])?_probe(?:\[0-9\](?:\[0-9\])?)?\.\*$/.test(g);
+    ok(globClauses.length === 12 && globClauses.every(isDeclaredGlob),
+      '反证：生产判据已无**形状** GLOB（仅存已宣告标记的 1–2 位数字前缀 6 条 + `_probe` token 6 条；本夹具该行被放行的成因）', ruler);
 
     // zx_20260913 M2-3(翻面断言): 旧谓词 `%/_probe%` 要求"斜杠紧邻 _probe"，`scripts/_f20_probe.py` 是**盲区**
     //   ——旧断言如实记录了"它被当成果提升"。M2-3 改为**路径段级**判据后盲区已闭：该行不再提升。

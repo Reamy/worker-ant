@@ -16,6 +16,9 @@ import { checkBuildPins } from './lib/rr-pins.js';
 import { POSITIONS_DDL, getPosition, updatePositionCard } from '../apps/worker-ant-desktop/src/main/core/positions.js';
 import { buildPositionCard } from '../apps/worker-ant-desktop/src/main/core/position-card.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

@@ -6,7 +6,7 @@
  *   B-1 标题行默认徽标 ≤ 6：`TITLE_ROW_BADGES` 清单长度 ≤ 6（治 T10 徽标过载）。
  *   D-1 默认展开阶段段 ≤ 2：穷举全部 11 个任务状态，任一状态下 `TaskStageSection` 的 `defaultOpen`
  *       为真者 ≤ 2（结论段恒真=1；过程/证据二者 fallback 互斥、至多其一为真；收尾段恒假=0）。守住不增。
- *   C-1 复杂度不增：useState 计数 ≤ 109。
+ *   C-1 复杂度不增：useState 计数 ≤ 110（zx_20261222_2 S1 新增 liveWaste 一枚，棘轮 109 → 110）。
  *   F-1 首屏三问条保留：FirstScreenBar 仍渲染（不重造、不删除）。
  *   A-1 需用户操作卡片首屏可见：NextActionBar（等待输入/待验收/策略暂停的动作条）在段外、
  *       先于任一 TaskStageSection 渲染，不受折叠影响。
@@ -19,6 +19,9 @@ import path from 'node:path';
 import { stripKeepingLines } from './lib/rr-pins.js';
 import { stageOpenFor } from '../apps/worker-ant-desktop/renderer/src/lib/collapse-mode.js';
 import { presentTaskStatus, ALL_TASK_STATUS } from '../apps/worker-ant-desktop/renderer/src/lib/task-status-presentation.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 
 let pass = 0; let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {
@@ -69,9 +72,12 @@ function main(): void {
   ok(/stageOpenFor\(collapseMode, 'stage-accept', stageEvidenceOpen\)/.test(pg), 'D-1d 证据段 fallback=stageEvidenceOpen');
   ok(/stageOpenFor\(collapseMode, 'stage-close', false\)/.test(pg), 'D-1e 收尾段 fallback 恒假（false）');
 
-  console.log('\n【C-1】复杂度不增（useState ≤ 109，与 `grep -c "useState"` 同行数口径）');
+  // zx_20261222_2 S1 改钉（棘轮 +1，仍是硬上限）：任务详情面新增「进行中浪费」状态 `liveWaste`
+  //   （拒绝快照随既有 task.execution_signal=denial_waste 带出，方案 §S1 设计 3 的落点）⇒ 基线 109 → 110；
+  //   判据仍是「不得高于基线」，不新增第二份状态口径。
+  console.log('\n【C-1】复杂度不增（useState ≤ 110，与 `grep -c "useState"` 同行数口径）');
   const usCount = rawPg.split('\n').filter((l) => l.includes('useState')).length;
-  ok(usCount <= 109, 'C-1a useState 行数 ≤ 109', `count=${usCount}`);
+  ok(usCount <= 110, 'C-1a useState 行数 ≤ 110', `count=${usCount}`);
 
   console.log('\n【F-1】首屏状态卡保留三问（zx_20261220_1 S6 起由 TaskHeadlineCard 承接）');
   ok(/<TaskHeadlineCard\s+view=\{taskHeadline\}/.test(pg), 'F-1a TaskHeadlineCard 渲染首屏三问/关键字段（单一投影）');

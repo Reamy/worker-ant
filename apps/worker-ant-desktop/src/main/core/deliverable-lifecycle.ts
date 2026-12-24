@@ -374,7 +374,15 @@ export function docNotProbe(alias = ''): string {
   //   真标本（2026-11-26）：`bf08d6f0` 任务树 12 条成果里 2 条是 reasoning-probe trace，且被标 completed + 验收✓。
   //   与 JS 侧 `isProbePath` 的 reasoningProbe 逐字同义（同一批标本对拍）。
   const reasoningProbe = `${c} NOT LIKE '%/reasoning-probe/%'`;
-  return `(${esc('verify')} AND ${esc('probe')} AND ${esc('tmp')} AND ${numeric('verify')} AND ${numeric('probe')} AND ${numeric('tmp')} AND ${toolsProbe} AND ${reasoningProbe})`;
+  // zx_20261223_2 B2（M-16）：`zx_YYYYMMDD_N_probe*.py` 类探针——斜杠后并非紧跟 `_`/数字（数字前还有轮次号），
+  //   旧 esc/numeric 均不命中 ⇒ 13 个探针被登记为 completed 交付物。补按文件名 `_<1–2位轮次>_probe<0–2位编号>.<ext>` token 判：
+  //   必须带 `_<数字>_` 前缀（避免误伤 `foo_probe.md` 与四位日期前缀 `20261021_probe.md`——既有 rr 刻意保留其为真产出）；
+  //   GLOB 大小写敏感（与 JS 侧 `isProbePath` 的 probeToken 逐条同尺、同批标本对拍）。
+  const probeToken = [
+    `${c} NOT GLOB '*_[0-9]_probe.*'`, `${c} NOT GLOB '*_[0-9]_probe[0-9].*'`, `${c} NOT GLOB '*_[0-9]_probe[0-9][0-9].*'`,
+    `${c} NOT GLOB '*_[0-9][0-9]_probe.*'`, `${c} NOT GLOB '*_[0-9][0-9]_probe[0-9].*'`, `${c} NOT GLOB '*_[0-9][0-9]_probe[0-9][0-9].*'`,
+  ].join(' AND ');
+  return `(${esc('verify')} AND ${esc('probe')} AND ${esc('tmp')} AND ${numeric('verify')} AND ${numeric('probe')} AND ${numeric('tmp')} AND ${toolsProbe} AND ${reasoningProbe} AND ${probeToken})`;
 }
 
 /**
@@ -398,7 +406,11 @@ export function isProbePath(p: string): boolean {
   const toolsProbe = /\/tools\/probe[-_]/i.test(s);
   // zx_20261126_3「洁」：与上方 `docNotProbe` 的 reasoningProbe 逐字同义。
   const reasoningProbe = /\/reasoning-probe\//i.test(s);
-  return esc || numeric || toolsProbe || reasoningProbe;
+  // zx_20261223_2 B2（M-16）：与上方 `docNotProbe` 的 probeToken 逐字同义——文件名
+  //   `_<1–2位轮次>_probe<0–2位编号>.<ext>` token（GLOB 大小写敏感 ⇒ 本处亦不加 `i`）；
+  //   同批标本由 rr_zx_20261223_2_b2 对拍（`foo_probe.md` / `20261021_probe.md` / 3 位编号均不认）。
+  const probeToken = /_(\d{1,2})_probe(\d{1,2})?\.[\s\S]*$/.test(s);
+  return esc || numeric || toolsProbe || reasoningProbe || probeToken;
 }
 
 /**
@@ -448,6 +460,10 @@ export function isEngineDataArtifact(absPath: string, dataDir: string): boolean 
   const base = segs[segs.length - 1] ?? '';
   if (/\.db(?:-wal|-shm)?$/i.test(base)) return true;
   if (segs.length === 1 && ENGINE_DATA_ROOT_FILES.has(base)) return true;
+  // zx_20261221_2 B8（M-25）：`data/tmp_*.py` 等数据根下的临时脚本不是任务成果
+  //   （S1 实证：data/tmp_rr_fail_scan.py 等 6 件被 write_file 自动登记成交付物，污染清单）。
+  //   只认数据根直属 `tmp[._-]*`；`data/projects|attachments` 等业务文件不误伤。
+  if (segs.length === 1 && /^tmp[._-]/i.test(base)) return true;
   // 这三类保持**按形态**收窄（既有标本：探针目录里的非 jsonl、projects 业务报告、入站附件都不是引擎件）。
   if (first === 'reasoning-probe' && /\.jsonl$/i.test(base)) return true;
   if (first === 'world-snapshot-diffs' && /\.json$/i.test(base)) return true;

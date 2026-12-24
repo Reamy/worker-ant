@@ -15,6 +15,9 @@
 //   措辞在 `core/quality-label.ts`，本层同样**只取不写**（不自己判 `via`、不自己算差值）。
 import { isSelfAssessedQualityVia, qualityLabel, qualityPairLabel } from '../../../src/main/core/quality-label.js';
 import { deriveQualityPair } from '../../../src/main/core/quality-recompute.js';
+// zx_20261223_1 S1「等待可见与轻提醒」：「已等多久」的**格式化唯一真源**（详情页等待区块同引它）。
+//   放在 main 侧零依赖纯模块里 ⇒ 渲染层跨 root 直接引（同 `settings-bool.js` 范式），不写第二套格式。
+import { awaitingWaitingText } from '../../../src/main/core/awaiting-clock.js';
 export { qualityLabel, qualityPairLabel, deriveQualityPair };
 
 export interface TaskBadgeView {
@@ -50,6 +53,9 @@ export function isAwaitingReplyTask(t: TaskBadgeView): boolean {
  * 只读 `context_json.awaiting_input.asked_at`（`pauseForDecision` 落的同源时刻）；读不到 ⇒ null，
  * **不拿 updated_at 顶替**（那是任意写操作都会变的），也不编。
  * `now` 可注入 ⇒ 受控回归不依赖墙钟。
+ *
+ * zx_20261223_1 S1：**格式委托 `awaitingWaitingText`**（同 `core/awaiting-clock.ts` 唯一真源，详情页等待区块同引）——
+ * 本函数只保留列表的两条策略：非 paused/无 asked_at/非法 ⇒ null、`<10 分钟`不贴徽标。
  */
 export function awaitingAgeOf(t: TaskBadgeView, now: number = Date.now()): string | null {
   if (t.status !== 'paused') return null;
@@ -59,10 +65,10 @@ export function awaitingAgeOf(t: TaskBadgeView, now: number = Date.now()): strin
   const ms = Date.parse(askedAt);
   if (!Number.isFinite(ms)) return null;
   const mins = Math.floor((now - ms) / 60_000);
+  // 「<10 分钟不贴徽标」是**列表**的降噪策略（详情页不套这条），留在这一层；
+  // 格式化本身委托 `awaitingWaitingText`（唯一真源，详情页同引）——不在此手写第二套「已等 X」。
   if (!Number.isFinite(mins) || mins < 10) return null;
-  if (mins < 60) return `已等 ${mins} 分钟`;
-  const hours = Math.floor(mins / 60);
-  return hours < 48 ? `已等 ${hours} 小时` : `已等 ${Math.floor(hours / 24)} 天`;
+  return awaitingWaitingText(askedAt, now) || null;
 }
 
 /** 一行一个账徽标；没有该说的账就返回 null（不贴空徽标）。 */

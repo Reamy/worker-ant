@@ -20,6 +20,9 @@ import { runVerifyCmds } from '../apps/worker-ant-desktop/src/main/core/self-evo
 import { positionFallbackReasonLabel } from '../apps/worker-ant-desktop/src/main/core/position-match-labels.js';
 import { adoptPositionSuggestion } from '../apps/worker-ant-desktop/src/main/core/positions.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

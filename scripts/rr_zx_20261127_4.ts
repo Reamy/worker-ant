@@ -25,11 +25,14 @@ import { resolveExplorationQuota } from '../apps/worker-ant-desktop/src/main/cor
 import { isExplicitSingleFileRead, makeNonExplorationCappedTool } from '../apps/worker-ant-desktop/src/main/core/exec-strategy.js';
 import { milestoneEmptyNotice } from '../apps/worker-ant-desktop/src/main/core/task-accounting.js';
 import { deleteTaskSubtree } from '../apps/worker-ant-desktop/src/main/core/task-delete.js';
-import { noticeStaleAwaitingInput } from '../apps/worker-ant-desktop/src/main/core/self-healing-monitor.js';
+import { AWAIT_REMIND_AFTER_MS, noticeStaleAwaitingInput } from '../apps/worker-ant-desktop/src/main/core/self-healing-monitor.js';
 import { awaitingAgeOf } from '../apps/worker-ant-desktop/renderer/src/lib/task-badges.js';
 import { FORM_POSITION_RULES, lessonJoinerFor, readRetrospectiveLesson } from '../apps/worker-ant-desktop/src/main/core/positions.js';
 import { appendActionHint } from '../apps/worker-ant-desktop/src/main/core/lesson-text.js';
 import { execFileSync } from 'node:child_process';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 
 let pass = 0;
 let fail = 0;
@@ -363,6 +366,9 @@ async function sectionD(): Promise<void> {
   eq(del2.ok, true, 'D7 缺表老库仍能删（逐表跳过，不整棵回滚）');
 
   // D8-D13 待答过久提醒（now 注入，不碰墙钟）
+  // zx_20261223_1 S1 改钉：`noticeStaleAwaitingInput` 缺省已走「30 分钟首档 + 4 小时二档」两档提醒，
+  //   本组 D8-D13 钉的是**旧单档 4 小时语义**（B 任务只等 1 小时，旧语义不提醒）⇒ 显式传 `afterMs`。
+  //   ⚠ 这是「钉更强的新真源」，不是放宽：两档语义由 `scripts/rr_zx_20261223_1_s1.ts` 单独钉。
   const db2 = new DatabaseSync(':memory:');
   db2.exec(`
     CREATE TABLE wa_tasks (id TEXT PRIMARY KEY, project_id TEXT, title TEXT, status TEXT DEFAULT 'paused', context_json TEXT DEFAULT '{}');
@@ -373,16 +379,16 @@ async function sectionD(): Promise<void> {
   db2.prepare("INSERT INTO wa_tasks (id, project_id, title, status, context_json) VALUES ('A','p','等我的','paused',?)").run(ctx(askedAt));
   db2.prepare("INSERT INTO wa_tasks (id, project_id, title, status, context_json) VALUES ('B','p','刚问的','paused',?)").run(ctx('2026-11-27T11:43:31.492Z'));
   const nowMs = Date.parse('2026-11-27T12:43:31.492Z'); // A 等 5h，B 等 1h
-  const n1 = noticeStaleAwaitingInput(db2 as never, { now: nowMs });
+  const n1 = noticeStaleAwaitingInput(db2 as never, { now: nowMs, afterMs: AWAIT_REMIND_AFTER_MS });
   eq(n1.notified, ['A'], 'D8 只提醒等超过阈值的那一个');
   eq(Number((db2.prepare('SELECT COUNT(*) c FROM wa_notifications').get() as { c: number }).c), 1, 'D9 通知确实落了一行');
   const title = String((db2.prepare('SELECT title FROM wa_notifications LIMIT 1').get() as { title: string }).title);
   ok(title.includes('5 小时'), 'D10 通知说得出等了多久', title);
-  eq(noticeStaleAwaitingInput(db2 as never, { now: nowMs }).notified, [], 'D11 同一次等待只提醒一次');
+  eq(noticeStaleAwaitingInput(db2 as never, { now: nowMs, afterMs: AWAIT_REMIND_AFTER_MS }).notified, [], 'D11 同一次等待只提醒一次');
   eq(Number((db2.prepare('SELECT COUNT(*) c FROM wa_notifications').get() as { c: number }).c), 1, 'D12 重复扫描不叠通知');
   // 恢复后再次暂停 = 新的一笔等待（asked_at 变了）⇒ 会再提醒
   db2.prepare("UPDATE wa_tasks SET context_json = ? WHERE id = 'A'").run(ctx('2026-11-27T12:00:00.000Z'));
-  eq(noticeStaleAwaitingInput(db2 as never, { now: Date.parse('2026-11-27T17:30:00.000Z') }).notified.includes('A'), true, 'D13 新一笔等待会再提醒');
+  eq(noticeStaleAwaitingInput(db2 as never, { now: Date.parse('2026-11-27T17:30:00.000Z'), afterMs: AWAIT_REMIND_AFTER_MS }).notified.includes('A'), true, 'D13 新一笔等待会再提醒');
 
   // D14-D16 列表"已等多久"（纯函数、now 注入）
   const view = (status: string, digest: Record<string, unknown>): { status: string; context_digest: string } => ({ status, context_digest: JSON.stringify(digest) });

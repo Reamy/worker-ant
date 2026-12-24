@@ -1,6 +1,6 @@
 # 工蚁系统架构文档
 
-> **现行形态（2026-12-20，v0.14.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
+> **现行形态（2026-12-24，v0.15.0）**：只有一个应用形态 —— **Electron 桌面端**（整个引擎运行在 main 进程内）+ **ANS**（AI 资源中心，默认 `:27183`）。
 > 2026-08-08 之前的「浏览器三服务（:9410 Web / :9411 Server / :3001 ANS）」已归档到 `apps/_archive/`，**勿改勿跑**，本文不再描述。
 > 以源码为准。
 
@@ -121,6 +121,14 @@
 | `core/step-budget.ts` / `exec-step.ts` / `task-scheduler.ts`                                                             | 只读提示 20/40/60 三级升级；探索配额单文件只读 `sed -n` 同豁免；在途作业活体判定同源、终态不覆写                                         |
 | `renderer/src/assets/loading.mp4` + `App.tsx`                                                                            | 启动加载页：WA 动画完整播一次后循环等待                                                                                                  |
 | `core/im/task-notice-format.ts`                                                                                          | IM 通知少而准：超 1500 字截断（保护结论/要点/下一步）、同任务非终态短窗冷却 120s、终态白名单                                             |
+
+### v0.15.0 变更（按职责）
+
+- **renderer**：任务详情页由单体拆为壳 + 区块组件 + `useTaskDetailState` 状态 hook；任务详情主数据先渲染、附属读取并行；总览 `loadAll` 并行发射只读 IPC + 同 tab 并发合并；每步成本/缓存与档位明细上屏；等待可见与轻提醒、情绪→回执语气、追问质量门。
+- **main/core**：执行期同因拒绝短路与出路提示、截断步不终局与文档完成门、温度按模型钳制、provider 配额短期熔断、缓存读数跨轮累计、临时探针文件不入交付物、自省提案跨终态去重与证据时效、方案里程碑取号与文档 lint；健康检查交互档 `quick_check(1)` + 15s 缓存。
+- **浏览器代发**：`core/browser/cdp.ts` 增同源 iframe 选择器、`scroll`/`wait`/更多按键、`probeSelector`（found/tag/matches）、多文件 upload、`fillHtmlSelector`（受限 Markdown→安全 HTML、失败降级 `rich:false`）、点击命中测试 `hitOk/coveredBy`；`core/tools/browser.ts` 发布闸、逐次确认、允许后原样回放（`browser/replay-hint.ts`）与白名单动态读取。
+- **推广运营**：新增 `promotion-ledger.ts`（append/update/list/week 11 列）、`promotion-guard.ts`（禁词/边界预检）、模板 `promotion_push` / `promotion_patrol` / `promotion_metrics`、技能 `promotion_ops`；推广账本落 `<dataDir>/promotion/`（JSONL + weekly Markdown），不新增表。
+- **可观测与验证**：全量 rr 674 套件；新增性能套件 `rr_zx_20261224_1_b4_perf`、推广/操作卡/点击命中测试等多套回归；诚实边界不变（购买签发仍人工、匿名统计 5 字段/可关、浏览器代发三闸与逐次确认等）。
 
 ### v0.14.0 变更（按职责）
 

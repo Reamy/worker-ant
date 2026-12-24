@@ -14,6 +14,9 @@ import { createRequire } from 'node:module';
 import { annotateAcceptance } from '../apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.js';
 // zx_20261208_1 S1「一屏一事」：deliverable.* 开关词表下沉 `lib/settings-options.ts`，读整份设置面（断言本身不变）。
 import { readSettingsSource } from './lib/settings-src.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: new (p?: string) => any };
 

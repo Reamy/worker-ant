@@ -32,6 +32,9 @@ import { buildSelfEvolveDigest } from '../apps/worker-ant-desktop/src/main/core/
 import { buildKnowledgeInbox } from '../apps/worker-ant-desktop/src/main/core/knowledge-inbox.js';
 import { collectSelfEvolveSignals } from '../apps/worker-ant-desktop/src/main/core/self-evolve-propose-job.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

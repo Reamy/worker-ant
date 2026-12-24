@@ -183,12 +183,12 @@ export class ExploreQuotaLedger {
 }
 
 /**
- * 76 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
+ * 78 个工具的元数据表（zx_20260914 M2-5b 订正：原写 `47`，已漂移 9 个；M3-1 新增 `list_skills` → 56+1；
  * zx_20260921 M5 新增 `view_image` / `read_document` → 57+2；zx_20261004 M8 新增
  * `list_devices` / `device_status` / `device_control` → 59+3；zx_20261018_1 批五新增 `device_intent` → 62+1；
  * zx_20261030_2 M3 新增 `await_subagents` → 63+1；zx_20261125_2 B2 新增 `wait_background_job` / `yield_to_background` → 64+2；
  * zx_20261204_3 S2 新增 `retrieve_tool_output` → 73+1；zx_20261217_2 S1 新增 `schedule_create` / `schedule_list` /
- * `schedule_cancel` → 76+3）。
+ * `schedule_cancel` → 76+3；zx_20261222_4 新增 `promotion_ledger` → 76+1；zx_20261222_5 新增 `promotion_check` → 77+1）。
  *
  * `list_skills` 须在册：`toolRegistry.listReadOnlyNames()` 供 Step1 只读工具集派生（agent-executor），
  * 缺登即被剔出只读步——而「开跑第一步先看看有哪些技能」正是只读步最需要的场景。
@@ -237,6 +237,8 @@ export const TOOL_METAS: ToolMeta[] = [
   { name: 'list_files', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '列出目录文件' },
   { name: 'list_agents', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '列出可用子代理' },
   { name: 'list_my_preferences', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '列出用户偏好' },
+  // zx_20261222_5 B2：推广文案禁词/边界预检（只读纯文本扫描；六档底线都可用）。
+  { name: 'promotion_check', category: 'readonly', isReadOnly: true, permissionLevel: 'normal', description: '推广文案禁词/边界预检（只读；否定语境豁免；返回 errors/warnings）' },
 
   // media
   { name: 'view_image', category: 'media', isReadOnly: true, permissionLevel: 'normal', description: '查看盘上图片的元数据（尺寸/格式/字节数）' },
@@ -254,6 +256,8 @@ export const TOOL_METAS: ToolMeta[] = [
   { name: 'create_deliverable', category: 'write', isReadOnly: false, permissionLevel: 'normal', description: '创建交付物' },
   { name: 'register_deliverable', category: 'write', isReadOnly: false, permissionLevel: 'normal', description: '注册交付物' },
   { name: 'mark_exemplar', category: 'write', isReadOnly: false, permissionLevel: 'normal', description: '标记范例' },
+  // zx_20261222_4 B3：推广发布账本/周账（本地 JSONL；未采集数据不补 0；变更类工具须在 WORLD_MUTATING_TOOLS 同册）。
+  { name: 'promotion_ledger', category: 'write', isReadOnly: false, permissionLevel: 'normal', description: '记录/查询推广发布与周账（本地 JSONL；未采集数据不补 0）' },
 
   // control
   { name: 'ask_user', category: 'control', isReadOnly: false, permissionLevel: 'normal', description: '询问用户（暂停任务）' },

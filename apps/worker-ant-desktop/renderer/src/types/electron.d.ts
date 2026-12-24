@@ -67,6 +67,11 @@ interface TaskEvent {
   level?: string;
   message?: string;
   signalType?: string;
+  // zx_20261222_2 S1：进行中浪费快照（task.execution_signal 的 signalType='denial_waste' 附带）——
+  //   与 core/step-waste.ts 的 buildStepWaste 同口径 `{ denied, wastedSteps, wastedRate }`。
+  denied?: number;
+  wastedSteps?: number;
+  wastedRate?: number | null;
   // Phase B (2026-08-28 zx_5) 任务执行预估
   steps?: number;
   basedOn?: number;

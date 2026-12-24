@@ -9,7 +9,7 @@
  *       completed 核心清单含 结论/产出物/完成质量/目标达成 四键。
  *   D-1 默认展开段 ≤2 不回归：穷举 11 个状态，任一态 `TaskStageSection` `defaultOpen` 为真者 ≤2。
  *   B-1 标题行徽标 ≤6 不回归：`TITLE_ROW_BADGES` 清单长度 ≤6。
- *   C-1 复杂度不增：`useState` 行数 ≤ 109（S1 基线）。
+ *   C-1 复杂度不增：`useState` 行数 ≤ 110（S1 基线 109 → zx_20261222_2 S1 加 liveWaste 一枚后 110）。
  *   O-1 三深操作全态一次直达：每态到「调预算 / 看里程碑 / 看产出物」的展开次数 ≤1
  *       （预算在段外=0；里程碑在过程段内、产出物在证据段内，其段默认展开时=0、否则=1）。
  *
@@ -21,6 +21,9 @@ import { stripKeepingLines } from './lib/rr-pins.js';
 import { stageOpenFor } from '../apps/worker-ant-desktop/renderer/src/lib/collapse-mode.js';
 import { presentTaskStatus, ALL_TASK_STATUS } from '../apps/worker-ant-desktop/renderer/src/lib/task-status-presentation.js';
 import { STATE_CORE_INFO, resolveCoreStateKey } from '../apps/worker-ant-desktop/renderer/src/lib/state-core-info.js';
+
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
 
 let pass = 0;
 let fail = 0;
@@ -84,9 +87,11 @@ function main(): void {
   const badgeItems = badgeBlock ? (badgeBlock[1].match(/'[^']*'/g) || []) : [];
   ok(badgeItems.length > 0 && badgeItems.length <= 6, 'B-1a TITLE_ROW_BADGES 清单长度 ≤6', `count=${badgeItems.length} [${badgeItems.join(',')}]`);
 
-  console.log('\n【C-1】复杂度不增（useState ≤ 109）');
+  // zx_20261222_2 S1 改钉（棘轮 +1，仍是硬上限）：任务详情面新增「进行中浪费」状态 `liveWaste`
+  //   （拒绝快照随既有 task.execution_signal=denial_waste 带出，方案 §S1 设计 3 的落点）⇒ 基线 109 → 110。
+  console.log('\n【C-1】复杂度不增（useState ≤ 110）');
   const usCount = rawPg.split('\n').filter((l) => l.includes('useState')).length;
-  ok(usCount <= 109, 'C-1a useState 行数 ≤ 109', `count=${usCount}`);
+  ok(usCount <= 110, 'C-1a useState 行数 ≤ 110', `count=${usCount}`);
 
   console.log('\n【O-1】三深操作全态一次直达（每态展开次数 ≤1）');
   // 结构性锚点：预算在段外（先于结论段），里程碑在过程段内，产出物在证据段内。

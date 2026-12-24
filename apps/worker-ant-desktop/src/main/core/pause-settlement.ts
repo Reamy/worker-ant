@@ -154,6 +154,11 @@ export function settlePause(
       delete ctx.awaiting_input;
       delete ctx.pending_approval;
       voidStepCapAutoResume(ctx);
+      // zx_20261223_1 S3「追问质量门」：答复/恢复即复位提问指纹——`ask_gate` 与 `awaiting_input` 在**同一个
+      //   `if (clear)` 支**里清（排在既有 `voidStepCapAutoResume(ctx)` 之后，别打断该支既有的语句相邻关系）；
+      //   「答后追问同一事」才算新问题（否则 `repeat_question` 会误伤）；`clear=false`（连续拒绝、仍暂停）
+      //   逐字不变——指纹保留（问题还没答复，仍是同一轮）。
+      delete ctx.ask_gate;
     }
     db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(ctx), taskId);
     if (clear) {
@@ -180,6 +185,9 @@ export function clearTerminalPauseKeys(ctx: Record<string, unknown>): boolean {
   let changed = false;
   if ('awaiting_input' in ctx) { delete ctx.awaiting_input; changed = true; }
   if ('pending_approval' in ctx) { delete ctx.pending_approval; changed = true; }
+  // zx_20261223_1 S3「追问质量门」：终态任务同样收口提问指纹（与 `awaiting_input` **同一处**清；
+  //   任务已终态，`ask_gate` 再留着只会是下次复用时读不到的陈旧账）。
+  if ('ask_gate' in ctx) { delete ctx.ask_gate; changed = true; }
   return changed;
 }
 
@@ -262,6 +270,9 @@ export function resumeWithQuota(
   // 答复记账**先于**状态写：两者都在同一次 ctxJson 写里落库（不新增第二条 UPDATE）
   const a = opts?.answer;
   const askedAt = a ? applyAnswerTo(ctx, a) : null;
+  // zx_20261223_2 B1（修 M-17）：IM 答复路径与 GUI 同收口——确为答复（`opts.answer` 在）时清掉追问指纹
+  //   `ask_gate`（与 `settlePause(clear=true)` 同点；启动类恢复不传 answer ⇒ 指纹保留，问题尚未答复）。
+  if (a) delete ctx.ask_gate;
   const up = db.prepare("UPDATE wa_tasks SET status = 'pending', context_json = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(ctx), taskId) as { changes?: number } | undefined;
   // 一行都没改（任务不存在）时不冒充"答复已落账"——宁可不发事件，也不发一条读不到底的账
   if (a && ((up?.changes ?? 0) > 0)) emitAnswer(taskId, projectId, a, askedAt);

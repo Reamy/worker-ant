@@ -19,6 +19,9 @@ import {
   type ContextCompressStatsView,
 } from '../apps/worker-ant-desktop/src/main/core/context-compress-view.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

@@ -146,7 +146,7 @@ import { controlTools } from './tools/control.js';
 import { shellTools } from './tools/shell.js';
 import { memoryTools } from './tools/memory.js';
 import { resourceTools } from './tools/resource.js';
-import { deviceTools } from './tools/device.js'; import { scheduleTools } from './tools/schedule.js'; // zx_20261217_2 S1：同行以守 R-75a 行数棘轮（<4000）
+import { deviceTools } from './tools/device.js'; import { scheduleTools } from './tools/schedule.js'; import { promotionTools } from './tools/promotion.js'; // zx_20261217_2 S1 / zx_20261222_4：同行以守 R-75a 行数棘轮（<4000）
 import { classifyArchetypeDetailed, classifyArchetypeKeyword, classifyByFamilyResemblance, FAMILY_REPRESENTATIVES, getAdaptiveStrategy, ARCHETYPE_BUDGETS, applyPriorityTilt, determineExecutionMode, applyExecutionMode, assessComplexity, narrowToolFace, applySubagentToolScope, restrictToolFaceByPosition, buildToolFaceBrief, buildUnavailableNotice, applyArchetypeFloor, resolvePlanningDocCorrection, type TaskArchetype, type ArchetypeDecision } from './task-archetype.js';
 import { resolveArchetypeStage } from './archetype-align.js';
 import { applyCompletionEfficiency, recordCompletionEfficiency, wasteForTask } from './completion-efficiency.js';
@@ -161,6 +161,8 @@ import { captureRunStartBaseline, writeRunStartBaseline } from './run-baseline.j
 // zx_20261109_1 B3：内容充分性旁路 LLM 的 run 级熔断器（类型只在编译期，运行时不新增边）。
 import type { SufficiencyBreaker } from './output-validator.js';
 import { resolveMaxSteps, stepsCapReached, buildStepCapNote, stepCapRemainingFromCtx, stepCapHintForRun, budgetCapReached, recordStepCapHit, buildStepContinuationNote, recordMaxSteps, planProfileBaseMaxSteps, capPlanProfileMaxSteps, STEP_CAP_GRANT_LIMIT } from './step-budget.js'; import { resolveStepOutputCap } from './output-budget.js';
+import { resolveModelTemperature } from './model-temperature.js';
+import { sdkFallbackRecordFrom, type SdkFallbackCfg } from './model-hop.js'; import { noteQuotaCooldown } from './quota-cooldown.js'; // zx_20261222_3 B5（M-18）：配额耗尽短期熔断（同行守 R-75a）
 import { readNumberSetting } from './settings-number.js'; import { STEP_CAP_GRANT_LIMIT_SETTING_KEY, STEP_CAP_GRANT_LIMIT_MIN, STEP_CAP_GRANT_LIMIT_MAX } from './settings-keys.js';
 import { resumeLedgerTotal } from './resume-ledger.js';
 import { computeDiff } from './file-diff.js';
@@ -1060,7 +1062,7 @@ export function buildTools(
     ...shellTools(deps),
     ...memoryTools(deps),
     ...resourceTools(deps),
-    ...deviceTools(deps), ...scheduleTools(deps),
+    ...deviceTools(deps), ...scheduleTools(deps), ...promotionTools(deps),
   }, { db, taskId });
   guardToolExecutes(face); return face;
 }
@@ -2196,7 +2198,7 @@ export async function executeTask(
       // zx_20261119_1 「循」——完成留迹 + 模板块循意 + 父子不重工 + 工具不撞墙。**只改这一处**。
       // zx_20261119_2 「核」——派生修复有名有据 + 开局改动跨仓有账 + 父收口机检 + 子仓路径可认 + 工具少空转 + 同仓构建有序。**只改这一处**。
       const prefixFp = fingerprintMessages(messages, stablePrefixEnd);
-      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261220_6',
+      const feats ={ requirementCard: true, contextWatermark: true, historySummaryOnly: true, readListOnResume: true, goalRestartCap: true, build: 'zx_20261224_1',
         archetype_source: decision.source,
         ctx_prefix_hash: prefixFp.hash, ctx_prefix_chars: prefixFp.chars, ctx_prefix_end: prefixFp.end, ctx_tools_hash: fingerprintTools(tools).hash, ctx_tools_chars: fingerprintTools(tools).chars };
       // zx_20260916_1 M5 (#6): 读**恢复账总数**（用户介入 + 系统自动），不再单读 `resume_count`——
@@ -2621,7 +2623,7 @@ export async function executeTask(
           messages,
           tools,
           maxSteps,
-          temperature: options?.temperature ?? adaptiveStrategy.temperature,
+          temperature: resolveModelTemperature(modelName, options?.temperature ?? adaptiveStrategy.temperature) ?? (options?.temperature ?? adaptiveStrategy.temperature),
           maxOutputTokens,
           abortSignal: controller.signal,
           onStepFinish: stepHandlerWithQuotaPersist,
@@ -2648,7 +2650,7 @@ export async function executeTask(
           messages, stablePrefixEnd: prefixEnd, contextWindowTokens: ctxWindowForWater,
           tools,
           maxSteps,
-          temperature: options?.temperature ?? adaptiveStrategy.temperature,
+          temperature: resolveModelTemperature(modelName, options?.temperature ?? adaptiveStrategy.temperature) ?? (options?.temperature ?? adaptiveStrategy.temperature),
           maxOutputTokens,
           abortSignal: controller.signal,
           onStepFinish: stepHandlerWithQuotaPersist,
@@ -2932,7 +2934,7 @@ export async function executeTask(
         }
       }
       const errMsg = (aiErr as Error).message || String(aiErr);
-      const fatal = isAccountFatalError(aiErr, errMsg);
+      const fatal = isAccountFatalError(aiErr, errMsg); try { noteQuotaCooldown(baseUrl, errMsg); } catch { /* zx_20261222_3 B5：配额熔断记录 best-effort（同行守 R-75a） */ }
       logger.error({ taskId: taskId.slice(0, 8), projectId: projectId.slice(0, 8), modelName, baseUrl, errMsg, statusCode: getSdkErrorStatus(aiErr), fatal }, 'AI SDK 调用失败');
       // A2 (2026-08-31): 首次 SDK 失败 → 标记 sdk_failed 返回（ai-task 重新入队重试一次）；二次失败 → ~~标记 failed~~
       // zx_20260923 M1（T1 裁定）: 二次失败改落 **`paused`**（见下）；且"这一次要不要重试"的判据已由
@@ -2950,7 +2952,7 @@ export async function executeTask(
       } catch { /* 忽略 */ }
       // A4 (2026-08-31): 账户级故障（余额/鉴权/权限，401/402/403）——与模型能力无关，降级到非 reasoning 无用。
       // 首次 → 记录 ANS 已算好的跨 provider 备用（fallback），复用降级重试切过去；备用不存在或备用也失败 → 暂停并通知用户。
-      const sdkFallbackCfg = (mr.fallback as { url?: string; api_key?: string; model_name?: string; capabilities?: string[] } | undefined);
+      const sdkFallbackCfg = mr.fallback as SdkFallbackCfg | undefined;
       const hasFreshFallback = !retryCtx.sdk_fallback && sdkFallbackCfg?.url && sdkFallbackCfg.model_name && sdkFallbackCfg.url !== baseUrl;
       if (fatal || retryCtx.sdk_fallback) {
         if (fatal && hasFreshFallback) {
@@ -2959,7 +2961,7 @@ export async function executeTask(
           //   这一格**没有任何字段可比对**，"已回验"这句账实际不成立。
           //   ⚠ 值是 `undefined`（旧 ANS 未带 capabilities）时 `JSON.stringify` **丢弃该键**——
           //     这正是想要的编码：**键缺席 = 无从比对**（不编"不符"），与"实得空清单"区别开。
-          retryCtx.sdk_fallback = { url: sdkFallbackCfg!.url, api_key: sdkFallbackCfg!.api_key || '', model_name: sdkFallbackCfg!.model_name, capabilities: sdkFallbackCfg!.capabilities };
+          retryCtx.sdk_fallback = sdkFallbackRecordFrom(sdkFallbackCfg!);
           openSdkIncident(retryCtx, new Date().toISOString());
           retryCtx.sdk_fatal = { statusCode: getSdkErrorStatus(aiErr), provider: baseUrl, model: modelName, errMsg, occurredAt: new Date().toISOString() };
           db.prepare('UPDATE wa_tasks SET context_json = ? WHERE id = ?').run(JSON.stringify(retryCtx), taskId);
@@ -3690,7 +3692,7 @@ export function completionCapFloors(
     taskId: string; workingDir: string; archetype?: string; hasDeliverables: boolean;
     /** zx_20261104_1 M2：**本 run**（不是本任务史）的产出计数；不传 ⇒ 不解此判（历史出口行为零变） */
     runArtifacts?: { mutations: number; newDeliverables: number };
-    acceptanceUnjudged?: boolean; // zx_20261212_2 B3：本轮验收未判成（不是没通过）——旧账不再用于压降。
+    acceptanceUnjudged?: boolean; acceptanceFailedAccepted?: boolean; // zx_20261212_2 B3：未判成旧账不压降；zx_20261221_2 B5：用户已接受已判未达不按验收未过压降
   },
 ): { cap: number; typeNote: string; registerNote: string } {
   const { taskId, workingDir, archetype, hasDeliverables, runArtifacts } = o;
@@ -3754,15 +3756,13 @@ export function completionCapFloors(
   //   判据**唯一**在 `acceptanceVerdictOf`（承 M1c「一处真源」）；`not_checked` 一律不压降——
   //   「未核验 ≠ 未通过」（A4）：把未核验也算未通过，会让 `no_criteria`/`no_user_criteria` 的规划类整类压到 45。
   const accVerdict = acceptanceVerdictOf(readAcceptanceCheck(db, taskId));
-  if (!o.acceptanceUnjudged && (accVerdict === 'failed' || accVerdict === 'unjudged')) {
+  if (!o.acceptanceUnjudged && !o.acceptanceFailedAccepted && (accVerdict === 'failed' || accVerdict === 'unjudged')) {
     cap = capScoreByAcceptanceVerdict(cap, accVerdict);
     // 与上两条不同：**追加**而非"仅当无备注时填"——验收未过/未判成是独立事实，
     // 不得因前面已有一条压降说明（如"无真实产出证据"）就被吞掉（两因并存时读者须两因都看见）。
     // zx_20261116_3 M3「判」：有题未判成也封 60（用户裁定），并点名"待重判"。
-    typeNote += accVerdict === 'failed'
-      ? ' [验收未通过，评分压降<60]'
-      : ' [验收未判成，评分压降<60，待重判]';
-  }
+    typeNote += accVerdict === 'failed' ? ' [验收未通过，评分压降<60]' : ' [验收未判成，评分压降<60，待重判]';
+  } else if (o.acceptanceFailedAccepted && accVerdict === 'failed') typeNote += ' [验收未达已由用户确认接受，不压降]';
   const registerNote = missingRegistrations.length > 0 ? ` [注册缺失: ${missingRegistrations.join(', ')}]` : '';
   return { cap, typeNote, registerNote };
 }

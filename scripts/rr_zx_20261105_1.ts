@@ -88,6 +88,9 @@ import { buildArchiveDraft } from '../apps/worker-ant-desktop/src/main/core/arch
 import { eventBus } from '../apps/worker-ant-desktop/src/main/core/event-bus.js';
 import { ROUND_RE, checkBuildPins, deriveBuildTag, stripKeepingLines } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const ROOT = path.join(__dirname, '..');
 const A = 'apps/worker-ant-desktop';
 const SELF_ROUND = path.basename(__filename, '.ts').replace(/^rr_/, '');

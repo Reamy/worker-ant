@@ -59,6 +59,9 @@ import {
 } from '../apps/worker-ant-desktop/src/main/core/world-snapshot.js';
 import { ROUND_RE, checkBuildPins, stripKeepingLines } from './lib/rr-pins.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const ROOT = path.join(__dirname, '..');
 const A = 'apps/worker-ant-desktop';
 const MAIN = `${A}/src/main/core`;

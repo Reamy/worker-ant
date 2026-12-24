@@ -117,7 +117,7 @@ export const SETTINGS_BLOCKS: Record<string, { label: string; keywords: string }
   sysinfo: { label: '系统信息', keywords: '系统 信息 版本 平台 数据库 开源许可' },
   update: { label: '自动更新', keywords: '自动 更新 检查 下载 进度 重启' },
   stack: { label: '技术栈', keywords: '技术栈 框架 组件 electron react vite tailwind' },
-  advanced: { label: '高级设置', keywords: '高级 设置 开关 布尔 白名单 bool_setting_keys' },
+  advanced: { label: '高级设置', keywords: '高级 设置 开关 布尔 白名单 域名 浏览器代发 bool_setting_keys' },
 };
 
 /** 深链前缀：`#settings-<分区 id>` 或 `#settings-<区块 id>`（区块深链会自动落到所属分区）。 */

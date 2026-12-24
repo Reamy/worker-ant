@@ -1024,6 +1024,11 @@ export interface SelfEvolveImpactRow {
   retired: boolean;
   impact: SelfEvolveImpactReport | null;
   retire: SelfEvolveRetireVerdict | null;
+  /**
+   * zx_20261222_2 S2：待决提案的最近一次预验证（`apply_result` 最新 `[预验证 …]` 段）。
+   * `null` ⇒ 未跑（界面说「预验证未跑」，不冒充通过）。
+   */
+  preverify?: { at: string; verdict: 'ok' | 'failed' | 'skipped' } | null;
 }
 
 /** `proposalImpact()` 的报告（渲染层只读它的字段，不重算任何阈值）。 */

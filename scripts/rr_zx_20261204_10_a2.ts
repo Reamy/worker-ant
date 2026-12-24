@@ -16,6 +16,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { implBriefRefusal } from '../apps/worker-ant-desktop/renderer/src/lib/milestone-brief-guard.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 let pass = 0;
 let fail = 0;
 function ok(cond: boolean, label: string, detail?: string): void {

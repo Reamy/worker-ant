@@ -115,25 +115,25 @@ bash scripts/rebuild-ans-native.sh
 # 注意：macOS 的 dmg/zip 与 Windows 的 exe 各有独立 *.blockmap；
 # Linux AppImage 的块映射内嵌在文件里（latest-linux.yml 记 blockMapSize），**不单独产出**
 # AppImage.blockmap——不要往 gh release create 里写一个不存在的文件。
-gh release create v0.14.0 \
-  release/worker-ant-0.14.0-mac-arm64.dmg \
-  release/worker-ant-0.14.0-mac-arm64.dmg.blockmap \
-  release/worker-ant-0.14.0-mac-arm64.zip \
-  release/worker-ant-0.14.0-mac-arm64.zip.blockmap \
+gh release create v0.15.0 \
+  release/worker-ant-0.15.0-mac-arm64.dmg \
+  release/worker-ant-0.15.0-mac-arm64.dmg.blockmap \
+  release/worker-ant-0.15.0-mac-arm64.zip \
+  release/worker-ant-0.15.0-mac-arm64.zip.blockmap \
   release/latest-mac.yml \
-  release/worker-ant-0.14.0-win-x64.exe \
-  release/worker-ant-0.14.0-win-x64.exe.blockmap \
+  release/worker-ant-0.15.0-win-x64.exe \
+  release/worker-ant-0.15.0-win-x64.exe.blockmap \
   release/latest.yml \
-  release/worker-ant-0.14.0-linux-x86_64.AppImage \
+  release/worker-ant-0.15.0-linux-x86_64.AppImage \
   release/latest-linux.yml \
-  release/worker-ant-0.14.0-linux-amd64.deb \
+  release/worker-ant-0.15.0-linux-amd64.deb \
   release/SHA256SUMS.txt \
   --repo Reamy/worker-ant \
-  --title "工蚁 v0.14.0 — <一句话主题>" \
+  --title "工蚁 v0.15.0 — <一句话主题>" \
   --notes-file <发布说明.md>
 
 # 发布后核对：清单资产确实在最新 release 里
-gh release view v0.14.0 --repo Reamy/worker-ant --json assets \
+gh release view v0.15.0 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 
@@ -170,13 +170,13 @@ release（不消耗 GitHub API 配额），再按 `latest*.yml` 里的文件名�
 
 1. **资产名必须与 yml 里的 `files[].url` 逐字一致**（故产物名统一 ASCII `worker-ant-<version>-…`，见打包一节）。
 2. 清单与安装包必须在**同一个 release**，且 release **不能是草稿/预发布**（`/releases/latest` 会跳过它们）。
-3. tag 用默认的 `v<version>`（`v0.14.0`），与 yml 的 `version` 对应。
+3. tag 用默认的 `v<version>`（`v0.15.0`），与 yml 的 `version` 对应。
 
 **每次发版**：按上一节命令把 `latest*.yml` 与 `*.blockmap` 一并交给 `gh release create`
 （示例已包含），发布后核对：
 
 ```bash
-gh release view v0.14.0 --repo Reamy/worker-ant --json assets \
+gh release view v0.15.0 --repo Reamy/worker-ant --json assets \
   --jq '.assets[].name' | grep -E '^latest(-mac|-linux)?\.yml$'
 ```
 
@@ -218,14 +218,14 @@ R2 自定义域，默认桶 `worker-ant-releases`、前缀 `desktop/stable/`、`
 > 官网 Pages 单文件上限 25 MiB（0.9.0 安装件 110–145 MB，见 `data/baseline_zx_20261126_1.json`），
 > 所以无论用 GitHub 还是 R2，安装包都不放 Pages。
 
-## 官网静态文件与广告源（v0.14.0）
+## 官网静态文件与广告源（v0.15.0）
 
 - 官网（Cloudflare Pages 项目 `worker-ant`，`workerant.cn`）除落地页外还承载 `site/ads.json`（社区版赞助位静态源）与
   `site/_worker.js`（`POST /api/ads/events` 匿名事件收数，D1 绑定变量 `ADS_DB`；仓库根 `wrangler.toml` 已声明）。
 - 部署命令：`node scripts/ads-publish.mjs deploy`（等价 `npx wrangler pages deploy site --project-name worker-ant --branch main`）。
 - 建表 / 冒烟 / 看数 / 停投步骤见 `docs/ads-monetization.md` §8；改广告用 `node scripts/ads-publish.mjs add|pause|resume|validate`，不要把任何密钥写进 `site/ads.json`（公网可读）。
-- 发版顺序：**先 `gh release create` 让 v0.14.0 资产就位，再部署官网**——避免站点先指向尚不存在的下载链接。
-- v0.14.0 起同一 Worker 还承载 `/api/license/claim` 与 `/api/admin/*`、`/api/desktop/usage`；部署前确认 `LICENSE_ADMIN_TOKEN` secret 已配置（`set-token` 后须一次新部署才绑定）。详见 `docs/license-cloud.md` 与 `docs/desktop-usage-reporting.md`。
+- 发版顺序：**先 `gh release create` 让 v0.15.0 资产就位，再部署官网**——避免站点先指向尚不存在的下载链接。
+- v0.15.0 起同一 Worker 还承载 `/api/license/claim` 与 `/api/admin/*`、`/api/desktop/usage`；部署前确认 `LICENSE_ADMIN_TOKEN` secret 已配置（`set-token` 后须一次新部署才绑定）。详见 `docs/license-cloud.md` 与 `docs/desktop-usage-reporting.md`。
 
 ## 默认账户
 

@@ -15,6 +15,9 @@ import { createRequire } from 'node:module';
 import { retireTaskDeliverables } from '../apps/worker-ant-desktop/src/main/core/deliverable-lifecycle.js';
 import { eventBus } from '../apps/worker-ant-desktop/src/main/core/event-bus.js';
 
+import { installTaskDetailSourceRedirect } from './lib/task-detail-src.js';
+installTaskDetailSourceRedirect();
+
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as {
   DatabaseSync: new (path?: string) => {

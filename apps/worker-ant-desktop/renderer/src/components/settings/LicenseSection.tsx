@@ -16,6 +16,7 @@ import { ads as adsApi, license as licenseApi, usageReport as usageReportApi, ty
 import { Section } from '../ui/Card';
 import Switch from './Switch';
 import UsageBar from './UsageBar';
+import BrowserOriginsSetting from './BrowserOriginsSetting';
 import { blockAnchor } from '../../lib/settingsNav';
 import {
   ADVANCED_BOOL_KEYS,
@@ -689,6 +690,7 @@ export default function LicenseSection(p: LicenseSectionProps) {
             {ADVANCED_GROUPS.filter((g) => ADVANCED_BOOL_KEYS.some((k) => advancedGroupOf(k) === g.label)).map((g) => (
               <div key={g.label}>
                 <p className="text-xs font-medium text-ink-mute mb-2">{g.label}</p>
+                {g.label === '浏览器代发' && <BrowserOriginsSetting />}
                 <div className="space-y-3">{ADVANCED_BOOL_KEYS.filter((k) => advancedGroupOf(k) === g.label).map(advRow)}</div>
               </div>
             ))}

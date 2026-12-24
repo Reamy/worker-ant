@@ -153,3 +153,26 @@ export function usagePartOf(o: {
     reasoningTokens: finiteNonNeg(o?.reasoningTokens),
   };
 }
+
+/**
+ * zx_20261221_2 B7（M-23）：**跨轮累计** `provider_usage_raw`——把既有累计值与本轮 usage 合并后再归一。
+ * 病根：`run-stream-sdk` 每轮用 `emptyAccumulatedUsage()` 起算覆盖写 ⇒ 多轮 resume 后只剩最后一轮 cache 读数
+ *   （promptTokens 累计与 cacheRead 单轮混在一份 cost_estimate 里，展示口径自相矛盾）。
+ * 纪律：沿用 mergeUsagePart 同尺——某轮无 cache 读数不置 null/不补 0；两轮都无 cache 读数 ⇒ 仍只有旧两键。
+ */
+export function mergeProviderUsageRaw(prevRaw: unknown, currentUsage: {
+  promptTokens?: unknown; completionTokens?: unknown;
+  cacheReadTokens?: unknown; cacheWriteTokens?: unknown; reasoningTokens?: unknown;
+} | null | undefined): Record<string, unknown> {
+  const prevObj = prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw)
+    ? prevRaw as Record<string, unknown> : {};
+  const prevPart: UsagePart = {
+    promptTokens: finiteNonNeg(prevObj.promptTokens),
+    completionTokens: finiteNonNeg(prevObj.completionTokens),
+    cacheReadTokens: finiteNonNeg(prevObj.cacheReadTokens),
+    cacheWriteTokens: finiteNonNeg(prevObj.cacheWriteTokens),
+    reasoningTokens: finiteNonNeg(prevObj.reasoningTokens),
+  };
+  const merged = mergeUsagePart(mergeUsagePart(emptyAccumulatedUsage(), prevPart), usagePartOf(currentUsage));
+  return toProviderUsageRaw(merged);
+}
